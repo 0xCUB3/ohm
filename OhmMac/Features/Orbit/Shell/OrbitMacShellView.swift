@@ -87,7 +87,7 @@ struct OrbitMacShellView: View {
             let space = model.browser.shownSpace
         else { return nil }
         return space.tabs.models
-            .filter { $0.nativeView != .ask && !$0.isStartPage }
+            .filter { $0.nativeView != .ask && !$0.isStartPage && $0.placement.isPersons }
             .max(by: { $0.lastActivatedAt < $1.lastActivatedAt })
     }
 
@@ -433,6 +433,11 @@ struct OrbitMacShellView: View {
                 if let newID, let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
                     lastDrawerThreadByTabID[tabID] = newID
                 }
+            }
+            // An agent's tab comes with the chat that works in it, so the person sees both at once.
+            .onChange(of: model.browser.shownTab?.id) { _, _ in
+                guard let owner = model.browser.shownTab?.agentID, activeDrawerThreadID != owner else { return }
+                openAskInDrawer(threadID: owner)
             }
             // The full Ask tab owns its conversation while it is selected.
             .onChange(of: model.isShowingAskSurface) { _, showingAsk in

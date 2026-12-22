@@ -38,6 +38,9 @@ final class BrowserMacApplication {
                 guard let self, let space = self.browser.spaceModel(spaceID) else { return true }
                 return self.spaceAccess.isLocked(space)
             }
+            made.ask.onThreadOver = { [weak self] threadID in
+                self?.browser.closeAgentTabs(of: threadID, keepingShown: true)
+            }
             made.ask.spaceIDForTab = { [weak self] tabID in
                 self?.browser.core.state.spaceID(forTab: tabID)
             }
@@ -264,6 +267,11 @@ final class BrowserMacApplication {
         windowLayouts.adoptLegacyRecords(into: core)
         browser.sweepAtLaunch()
         self.browser = browser
+        mediaSessions.silences = { [weak browser] tabID in
+            browser?.core.state.workspaces.values.contains { workspace in
+                workspace.spaces.models.contains { $0.tabs.model(tabID)?.placement == .agent }
+            } == true
+        }
         self.cloudSync = cloudSync
         filterLists = BrowserFilterListUpdater(core: core)
         let initialLayout = windowLayouts.layout(for: BrowserMacWindowRequest.initial.id)

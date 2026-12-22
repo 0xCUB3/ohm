@@ -36,6 +36,9 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
     ///   window was reserved for, or else the Space the window shows, after
     ///   the tab the window shows there.
     ///
+    /// What the page of a tab an agent opened asks for, a window of its own
+    /// included, opens as another tab of that agent, never shown.
+    ///
     /// The new tab owns the offered page, and the window shows it when the
     /// engine brought the page to the front. A Space that is locked, being
     /// deleted or of another profile, a window that is not open, or a tab the
@@ -54,7 +57,8 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
             && ReferenceEquals(opener.Engine, engine) && opener.ProfileId == ProfileId
                 ? opener
                 : null;
-        if (source is { IsHidden: false } && SpaceId is not null) {
+        var agentId = source is null ? null : AgentTab(pages, source)?.AgentId;
+        if (source is { IsHidden: false } && SpaceId is not null && agentId is null) {
             if (!AdoptedAsWindow(pages, engine, source, turn)) turn.Issue(engine, new RejectOfferedPage(OfferId));
             return;
         }
@@ -63,12 +67,12 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
             LoadInSource(pages, source, turn);
             return;
         }
-        if (!Adopted(pages, engine, source, turn)) turn.Issue(engine, new RejectOfferedPage(OfferId));
+        if (!Adopted(pages, engine, source, agentId, turn)) turn.Issue(engine, new RejectOfferedPage(OfferId));
     }
 
     /// Opens the offered page's tab and gives the page to it, and answers
     /// whether a Space took it.
-    private bool Adopted(Pages pages, Engine engine, Page? source, PageTurn turn) {
+    private bool Adopted(Pages pages, Engine engine, Page? source, Guid? agentId, PageTurn turn) {
         Guid workspaceId, windowId, spaceId;
         Guid? afterTabId;
         if (source is { TabId: { } sourceTab }) {
@@ -84,9 +88,11 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
         if (space is null || space.ProfileId != ProfileId) return false;
         var tabId = pages.Ids.Next();
         try {
-            workspace.Handle(new OpenTab(workspaceId, windowId, space.Id, tabId,
-                new TabContent(Url, View: null, Title: null), TabPlacement.Current, afterTabId, Foreground),
-                pages.Clock.Now, pages.Ids, pages);
+            SessionIntent opening = agentId is { } agent
+                ? new OpenAgentTab(workspaceId, space.Id, tabId, agent, Url)
+                : new OpenTab(workspaceId, windowId, space.Id, tabId, new TabContent(Url, View: null, Title: null),
+                    TabPlacement.Current, afterTabId, Foreground);
+            workspace.Handle(opening, pages.Clock.Now, pages.Ids, pages);
         } catch (Rejected) {
             // The Space's tabs are full, or the address is one no tab shows.
             return false;
@@ -98,10 +104,16 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
             openedByPage: true, openerTabId: source?.TabId);
         pages.Add(page);
         turn.Changes.Publish(new PageOpened(page.State));
-        turn.Changes.Publish(new OfferedPageAdopted(page.Id, workspaceId, windowId, space.Id, tabId, Foreground));
+        turn.Changes.Publish(new OfferedPageAdopted(page.Id, workspaceId, windowId, space.Id, tabId,
+            Foreground && agentId is null));
         turn.Issue(engine, new AdoptOfferedPage(page.Id, OfferId, page.ProfileId, workspace.IsPrivateBrowsing, windowId));
         return true;
     }
+
+    /// The tab an agent opened whose page is `source`, or null.
+    private static TabState? AgentTab(Pages pages, Page source) =>
+        pages.Device.Attached(source.WorkspaceId)?.Current.Spaces.FirstOrDefault(space => space.Id == source.SpaceId)?
+            .Tabs.FirstOrDefault(tab => tab.Id == source.TabId && !tab.Placement.IsPersons);
 
     /// Opens the Quick Window page the window `source` asked for becomes, in
     /// `source`'s Space and window, gives it the offered page, and answers

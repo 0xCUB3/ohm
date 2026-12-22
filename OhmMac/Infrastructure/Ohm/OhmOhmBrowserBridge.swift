@@ -52,6 +52,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// tells it from Ohm's other ones.
     private let agentName: String
     private let agentClient: String?
+    /// Whose tabs the ones this bridge opens are, which the core keeps with each: an Ask chat's, or a connection's.
+    private let agentID: UUID
+    /// The Space the agent opens its tabs in, which stays put while the person looks around in others. Nil opens them
+    /// in the Space the front window shows.
+    var homeSpaceID: UUID?
     /// The refs and outline of each tab's latest snapshot observed by this bridge.
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
@@ -72,15 +77,24 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var gates: [UUID: VisiblePageGate] = [:]
     private var lastMoved: [UUID: ContinuousClock.Instant] = [:]
     private var lastNotice: ContinuousClock.Instant?
+    /// Told each tab the agent works in, as it does.
+    var onWork: ((UUID) -> Void)?
 
     // MARK: - Initializers
 
     init(
-        application: BrowserMacApplication, agentName: String = String(localized: "Ask"), agentClient: String? = nil
+        application: BrowserMacApplication, agentName: String = String(localized: "Ask"), agentClient: String? = nil,
+        agentID: UUID = UUID()
     ) {
         self.application = application
         self.agentName = agentName
         self.agentClient = agentClient
+        self.agentID = agentID
+    }
+
+    /// A bridge of the same kind for the tabs of chat `threadID` alone.
+    func hand(for threadID: UUID) -> OhmOhmBrowserBridge {
+        OhmOhmBrowserBridge(application: application, agentName: agentName, agentClient: agentClient, agentID: threadID)
     }
 
     // MARK: - Actions - Turns
@@ -105,6 +119,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         lastMoved.removeAll()
         if let agentSessionID { _ = try? core.send(EndAgentSession(sessionID: agentSessionID)) }
         agentSessionID = nil
+        onWork = nil
     }
 
     // MARK: - Actions - Tabs
@@ -112,7 +127,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
         let active = await activeTabID()
         return spaces().flatMap { space in
-            space.tabs.models.filter { $0.nativeView == nil }.map { summary(of: $0, in: space, activeID: active) }
+            space.tabs.models.filter { $0.nativeView == nil && ($0.placement.isPersons || $0.agentID == agentID) }.map {
+                summary(of: $0, in: space, activeID: active)
+            }
         } + hiddenCopies.ids.compactMap(copySummary)
     }
 
@@ -133,12 +150,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
+    /// Opens `url` among the agent's own tabs, which takes nothing from the person: the core shows it in no window.
+    /// Only a request to see it, which the dispatcher checks, shows it.
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-        guard let browser = activeBrowser,
-            let space = browser.shownSpace, !application.spaceAccess.isLocked(space),
-            let id = browser.openNewTab(url: url, in: space.id, selecting: !background)
+        guard let space = workingSpace, !application.spaceAccess.isLocked(space),
+            let store = normalWindowModels(over: space).first?.browser ?? activeBrowser,
+            let id = store.openAgentTab(url, for: agentID, in: space.id)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
-        if !background { browser.selectTab(id) }
+        if !background { _ = await focusTab(id: id) }
         // No window loads a tab behind the one shown, so the agent's page does.
         if let page = try? page(id) {
             await settle(page)
@@ -156,7 +175,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// tab `source`, or of the tab shown. A copy whose Space locks stays out of
     /// reach like any page there.
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
-        let space = source.flatMap(self.space(of:)) ?? activeBrowser?.shownSpace
+        let space = source.flatMap(self.space(of:)) ?? workingSpace
         guard let space, !application.spaceAccess.isLocked(space), !frontmostWindowIsPrivate || source != nil,
             let id = hiddenCopies.open(
                 url, in: space, pool: normalWindowModels(over: space).first?.pages ?? application.pages,
@@ -177,6 +196,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return summary
     }
 
+    /// Closes tab `id`, but never one of the agent's own that a window shows: the person is looking at it.
     func closeTab(id: UUID) async -> Bool {
         if hiddenCopies.close(id) {
             forget(id)
@@ -184,10 +204,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             observed[id] = nil
             return true
         }
-        guard let (space, _) = locate(id),
+        guard let (space, tab) = locate(id), !(tab.agentID == agentID && isShown(id)),
             let target = normalWindowModels(over: space).first?.browser ?? activeBrowser,
             !target.isPrivateBrowsing,
-            target.closeTab(id, in: space.id)
+            // A page of the agent's own goes without asking the person whether it may.
+            tab.agentID == agentID ? target.closeSessionTab(id, in: space.id) : target.closeTab(id, in: space.id)
         else { return false }
         forget(id)
         application.vault.clearTrackedSecrets(forTab: id)
@@ -294,7 +315,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard !frontmostWindowIsPrivate, let browser = activeBrowser, !browser.isPrivateBrowsing else {
             throw OhmVaultError.privateSpaceBlocked
         }
-        guard let space = browser.shownSpace, !application.spaceAccess.isLocked(space) else {
+        guard let space = workingSpace, !application.spaceAccess.isLocked(space) else {
             throw OhmVaultError.lockedSpaceBlocked
         }
         let items = try await application.vault.listSummaries(
@@ -1358,6 +1379,20 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             .filter { !application.spaceAccess.isLocked($0) }
     }
 
+    /// The Space the agent works in: its own, or nothing while that one is locked. Without one, the Space the front
+    /// window shows.
+    private var workingSpace: SpaceModel? {
+        guard let homeSpaceID else { return activeBrowser?.shownSpace }
+        return spaces().first { $0.id == homeSpaceID }
+    }
+
+    /// Whether some window has tab `tabID` as the one it shows in its Space.
+    private func isShown(_ tabID: UUID) -> Bool {
+        normalWindowModels().contains { model in
+            model.browser.spaceModels.contains { model.browser.selectedTabID(in: $0.id) == tabID }
+        }
+    }
+
     private func locate(_ tabID: UUID) -> (SpaceModel, TabStateModel)? {
         for space in spaces() {
             if let tab = space.tabs.model(tabID), tab.nativeView == nil { return (space, tab) }
@@ -1385,7 +1420,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard page.live.url.map({ URL(string: $0)?.webScheme != nil || $0 == "about:blank" }) ?? true else {
             throw BrowserBridgeError.scriptError("Ask works only on web pages.")
         }
-        if hiddenCopies.page(tabID) == nil { try showBadge(on: tabID) }
+        if hiddenCopies.page(tabID) == nil {
+            try showBadge(on: tabID)
+            onWork?(tabID)
+        }
         let enginePage = page.enginePage
         if held[tabID] != enginePage.id, !(reading && Self.isOnScreen(page)),
             enginePage.holdRendering(
@@ -1599,7 +1637,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             isActive: tab.id == activeID,
             engine: engine.map { $0 == defaultEngine ? .webkit : .compatibility } ?? .webkit,
             spaceID: space.id, spaceName: space.settings.name, isPinned: tab.placement == .pinned,
-            customTitle: tab.customTitle, isAgentTab: badged.contains(tab.id), copiedURLString: copiedURLString)
+            customTitle: tab.customTitle, isAgentTab: tab.agentID == agentID, copiedURLString: copiedURLString)
     }
 
     // MARK: - Actions - Parsing

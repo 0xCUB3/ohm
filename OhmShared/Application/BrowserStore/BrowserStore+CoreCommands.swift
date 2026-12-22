@@ -74,6 +74,36 @@ extension BrowserStore {
         return family.perform(opening, from: self) == nil ? nil : id
     }
 
+    /// Opens `url` in Space `spaceID` as a tab of agent `agentID`'s own, which
+    /// no window shows.
+    func openAgentTab(_ url: URL, for agentID: UUID, in spaceID: UUID) -> UUID? {
+        let id = UUID()
+        let opening = OpenAgentTab(
+            workspaceID: family.workspaceID, spaceID: spaceID, tabID: id, agentID: agentID, address: url.absoluteString)
+        return family.perform(opening, from: self) == nil ? nil : id
+    }
+
+    /// Closes agent `agentID`'s tabs in every Space. With `keepingShown`, one
+    /// a window shows becomes the person's.
+    @discardableResult
+    func closeAgentTabs(of agentID: UUID, keepingShown: Bool) -> Bool {
+        family.perform(
+            CloseAgentTabs(
+                workspaceID: family.workspaceID, windowID: windowID, agentID: agentID, keepsShown: keepingShown),
+            from: self) != nil
+    }
+
+    /// Makes an agent's tab an ordinary open tab of the person's, after the
+    /// ones there.
+    @discardableResult
+    func keepAgentTab(_ id: UUID, in spaceID: UUID) -> Bool {
+        family.perform(
+            MoveTab(
+                workspaceID: family.workspaceID, spaceID: spaceID, tabID: id, placement: .current, folderID: nil,
+                beforeTabID: nil, leavesSplit: false),
+            from: self) != nil
+    }
+
     /// Closes a tab the way its section closes one: the core archives an open
     /// tab and puts a saved or pinned tab's page away. A window that showed it
     /// returns to the tab it showed before, which the core's device chooses.

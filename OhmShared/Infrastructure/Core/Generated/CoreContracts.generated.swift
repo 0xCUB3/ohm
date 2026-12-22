@@ -5199,6 +5199,13 @@ struct ClickPage: PageRequest, Equatable, Sendable {
     let modifiers: KeyModifiers
 }
 
+struct CloseAgentTabs: Intent, SessionIntent, Equatable, Sendable {
+    let workspaceID: UUID
+    let windowID: UUID
+    let agentID: UUID
+    let keepsShown: Bool
+}
+
 struct CloseBorrowedWindow: Intent, WorkspaceIntent, Equatable, Sendable {
     let windowID: UUID
 }
@@ -9301,6 +9308,14 @@ struct OpenAddress: Intent, SessionIntent, Equatable, Sendable {
     let tabID: UUID
     let address: String
     let placesAsNewTab: Bool
+}
+
+struct OpenAgentTab: Intent, SessionIntent, Equatable, Sendable {
+    let workspaceID: UUID
+    let spaceID: UUID
+    let tabID: UUID
+    let agentID: UUID
+    let address: String
 }
 
 struct OpenAsk: Equatable, Sendable {
@@ -14094,6 +14109,7 @@ struct TabState: Equatable, Sendable, Identifiable {
     let savedTitle: String?
     let savedFaviconURL: String?
     let savedIconAccent: TabIconAccent?
+    let agentID: UUID?
     let iconMode: TabIconMode
     let displayTitle: String
     let isAwayFromSavedAddress: Bool
@@ -14125,6 +14141,7 @@ struct TabState: Equatable, Sendable, Identifiable {
         var savedTitle: String?
         var savedFaviconURL: String?
         var savedIconAccent: TabIconAccent?
+        var agentID: UUID?
     }
 
     /// The record's fields alone, as a platform sends it back.
@@ -14149,7 +14166,8 @@ struct TabState: Equatable, Sendable, Identifiable {
             keepsPageLoaded: keepsPageLoaded,
             savedTitle: savedTitle,
             savedFaviconURL: savedFaviconURL,
-            savedIconAccent: savedIconAccent
+            savedIconAccent: savedIconAccent,
+            agentID: agentID
         )
     }
 }
@@ -51784,6 +51802,7 @@ struct TabPlacement: Hashable, Sendable {
     var capacity: Int? { facts.capacity }
     var importedSymbol: String? { facts.importedSymbol }
     var isGrid: Bool { facts.isGrid }
+    var isPersons: Bool { facts.isPersons }
     var paletteRow: PaletteRowKind { facts.paletteRow }
     private let facts: Facts
 
@@ -51801,6 +51820,7 @@ struct TabPlacement: Hashable, Sendable {
         capacity: Int?,
         importedSymbol: String?,
         isGrid: Bool,
+        isPersons: Bool,
         paletteRow: PaletteRowKind
     ) {
         self.tag = tag
@@ -51817,6 +51837,7 @@ struct TabPlacement: Hashable, Sendable {
             capacity: capacity,
             importedSymbol: importedSymbol,
             isGrid: isGrid,
+            isPersons: isPersons,
             paletteRow: paletteRow
         )
     }
@@ -51835,6 +51856,7 @@ struct TabPlacement: Hashable, Sendable {
         capacity: 12,
         importedSymbol: "pin.fill",
         isGrid: true,
+        isPersons: true,
         paletteRow: PaletteRowKind.pinnedTab
     )
     static let saved = TabPlacement(
@@ -51851,6 +51873,7 @@ struct TabPlacement: Hashable, Sendable {
         capacity: nil,
         importedSymbol: nil,
         isGrid: false,
+        isPersons: true,
         paletteRow: PaletteRowKind.savedTab
     )
     static let current = TabPlacement(
@@ -51867,10 +51890,28 @@ struct TabPlacement: Hashable, Sendable {
         capacity: nil,
         importedSymbol: nil,
         isGrid: false,
+        isPersons: true,
+        paletteRow: PaletteRowKind.tab
+    )
+    static let agent = TabPlacement(
+        tag: 3,
+        name: "agent",
+        title: LocalizedStringResource("Agent Tabs"),
+        symbol: "sparkles",
+        rank: 3,
+        fallbackRank: 3,
+        isDurable: false,
+        holdsFolders: false,
+        holdsSplits: false,
+        isCollapsible: false,
+        capacity: nil,
+        importedSymbol: nil,
+        isGrid: false,
+        isPersons: false,
         paletteRow: PaletteRowKind.tab
     )
 
-    static let all: [TabPlacement] = [pinned, saved, current]
+    static let all: [TabPlacement] = [pinned, saved, current, agent]
 
     static func named(_ name: String?) -> TabPlacement? {
         all.first { $0.name == name }
@@ -51897,6 +51938,7 @@ struct TabPlacement: Hashable, Sendable {
         let capacity: Int?
         let importedSymbol: String?
         let isGrid: Bool
+        let isPersons: Bool
         let paletteRow: PaletteRowKind
 
         init(
@@ -51912,6 +51954,7 @@ struct TabPlacement: Hashable, Sendable {
             capacity: Int?,
             importedSymbol: String?,
             isGrid: Bool,
+            isPersons: Bool,
             paletteRow: PaletteRowKind
         ) {
             self.name = name
@@ -51926,6 +51969,7 @@ struct TabPlacement: Hashable, Sendable {
             self.capacity = capacity
             self.importedSymbol = importedSymbol
             self.isGrid = isGrid
+            self.isPersons = isPersons
             self.paletteRow = paletteRow
         }
     }
@@ -55011,6 +55055,10 @@ final class TabStateModel: ObservedModel, Identifiable {
         access(keyPath: \.savedIconAccent)
         return savedIconAccentStorage
     }
+    var agentID: UUID? {
+        access(keyPath: \.agentID)
+        return agentIDStorage
+    }
     var iconMode: TabIconMode {
         access(keyPath: \.iconMode)
         return iconModeStorage
@@ -55059,6 +55107,7 @@ final class TabStateModel: ObservedModel, Identifiable {
     @ObservationIgnored private var savedTitleStorage: String?
     @ObservationIgnored private var savedFaviconURLStorage: String?
     @ObservationIgnored private var savedIconAccentStorage: TabIconAccent?
+    @ObservationIgnored private var agentIDStorage: UUID?
     @ObservationIgnored private var iconModeStorage: TabIconMode
     @ObservationIgnored private var displayTitleStorage: String
     @ObservationIgnored private var isAwayFromSavedAddressStorage: Bool
@@ -55089,6 +55138,7 @@ final class TabStateModel: ObservedModel, Identifiable {
             savedTitle: savedTitle,
             savedFaviconURL: savedFaviconURL,
             savedIconAccent: savedIconAccent,
+            agentID: agentID,
             iconMode: iconMode,
             displayTitle: displayTitle,
             isAwayFromSavedAddress: isAwayFromSavedAddress,
@@ -55120,6 +55170,7 @@ final class TabStateModel: ObservedModel, Identifiable {
         savedTitleStorage = value.savedTitle
         savedFaviconURLStorage = value.savedFaviconURL
         savedIconAccentStorage = value.savedIconAccent
+        agentIDStorage = value.agentID
         iconModeStorage = value.iconMode
         displayTitleStorage = value.displayTitle
         isAwayFromSavedAddressStorage = value.isAwayFromSavedAddress
@@ -55206,6 +55257,10 @@ final class TabStateModel: ObservedModel, Identifiable {
         if savedIconAccentStorage != value.savedIconAccent {
             savedIconAccentStorage = value.savedIconAccent
             withMutation(keyPath: \.savedIconAccent) {}
+        }
+        if agentIDStorage != value.agentID {
+            agentIDStorage = value.agentID
+            withMutation(keyPath: \.agentID) {}
         }
         if iconModeStorage != value.iconMode {
             iconModeStorage = value.iconMode

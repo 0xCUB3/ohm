@@ -24,13 +24,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// and the currently active turn's policy (if a turn is running).
     @MainActor
     private final class ThreadHost {
+        let hand: OhmOhmBrowserBridge
         let dispatcher: AgentToolDispatcher
         let server: OhmUnixMCPServer
         let socketDirectory: URL
         var activeTurn: (turnID: UUID, policy: AgentPolicyContext)?
         private var repl: OhmJSREPL?
 
-        init(dispatcher: AgentToolDispatcher, server: OhmUnixMCPServer, socketDirectory: URL) {
+        init(hand: OhmOhmBrowserBridge, dispatcher: AgentToolDispatcher, server: OhmUnixMCPServer, socketDirectory: URL)
+        {
+            self.hand = hand
             self.dispatcher = dispatcher
             self.server = server
             self.socketDirectory = socketDirectory
@@ -119,10 +122,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
     }
 
-    private var hasActiveTurns: Bool {
-        threadHosts.values.contains { $0.activeTurn != nil }
-    }
-
     // MARK: - Initializers
 
     init(
@@ -134,7 +133,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         self.memory = memory
         self.maxWarmIdleTransports = max(0, maxWarmIdleTransports)
         self.acpSessions = acpSessionArchive.read() ?? [:]
-        browser.onPersonStopped = { [weak self] in self?.stopRunningTurns() }
         credentialsObserver = NotificationCenter.default.addObserver(
             forName: ProviderAuthController.credentialsDidChangeNotification,
             object: nil,
@@ -522,7 +520,16 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         host.activeTurn = (request.turnID, policy)
-        await prepareDispatcher(host.dispatcher, for: targetTabID, personWords: request.personWords)
+        host.hand.homeSpaceID = origin.spaceID
+        if !origin.access.isPrivateSpace {
+            var working: UUID?
+            host.hand.onWork = { tabID in
+                guard tabID != working else { return }
+                working = tabID
+                continuation.yield(.previewTabs([tabID]))
+            }
+        }
+        await prepareDispatcher(host.dispatcher, for: targetTabID, request: request)
         async let validatedWorkspaceTask = host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
         async let mcpSocketPathTask = host.server.socketURL.path
         async let mcpNonceTask = host.server.sessionNonce
@@ -692,20 +699,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 address: request.page?.address, tabID: targetTabID, spaceID: request.page?.spaceID ?? origin.spaceID)
         if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
         var sawOutput = false
-        var reportedTabs = Set<UUID>()
         for await event in await active.transport.start(request: harnessRequest) {
             guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else { break }
-            switch event {
-            case .toolCallFinished, .completed:
-                if !origin.access.isPrivateSpace {
-                    let tabs = await host.dispatcher.attachedTabIDs.subtracting(host.dispatcher.hiddenCopyIDs)
-                    guard turns.isActive(threadID: request.threadID, turnID: request.turnID) else { return }
-                    let additions = tabs.subtracting(reportedTabs)
-                    if !additions.isEmpty { continuation.yield(.previewTabs(additions)) }
-                    reportedTabs = tabs
-                }
-            default: break
-            }
             switch event {
             case .textDelta(let text):
                 sawOutput = true
@@ -830,10 +825,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         // Revokes this thread's grants before its hand's next browser action can run.
         await threadHosts[threadID]?.dispatcher.humanTakeover()
         turns.revoke(threadID: threadID)
-        if let host = threadHosts[threadID] { host.activeTurn = nil }
+        if let host = threadHosts[threadID] {
+            host.activeTurn = nil
+            host.hand.release()
+        }
         approvals.deny(threadID: threadID)
         await stopCachedTransport(for: threadID)
-        if !hasActiveTurns { browser.release() }
     }
 
     /// Hands the page back. A hand bound to no tab works the active one, as
@@ -843,22 +840,21 @@ final class OhmMacAskBackend: BrowserAskBackend {
         await threadHosts[threadID]?.dispatcher.handBack(attachedTabs: 1)
     }
 
-    /// Stops every running turn, as when the person presses Stop on a tab
-    /// Ask works on.
-    private func stopRunningTurns() {
-        approvals.deny()
-        let activeThreadIDs = threadHosts.compactMap { $0.value.activeTurn != nil ? $0.key : nil }
-        for threadID in activeThreadIDs {
-            turns.revoke(threadID: threadID)
-            threadHosts[threadID]?.activeTurn = nil
-            guard let transport = transports[threadID]?.transport else { continue }
-            transportLastUsed.removeValue(forKey: threadID)
-            if !Self.resumesNatively(transport.kind) {
-                transports[threadID]?.handoffDelivered = false
-                transports[threadID]?.lastPrefetchedPage = nil
-            }
-            Task { await transport.stop() }
+    /// Stops chat `threadID`'s running turn, as when the person presses Stop
+    /// on a tab it works in.
+    private func stopRunningTurn(of threadID: UUID) {
+        approvals.deny(threadID: threadID)
+        guard let host = threadHosts[threadID], host.activeTurn != nil else { return }
+        turns.revoke(threadID: threadID)
+        host.activeTurn = nil
+        host.hand.release()
+        guard let transport = transports[threadID]?.transport else { return }
+        transportLastUsed.removeValue(forKey: threadID)
+        if !Self.resumesNatively(transport.kind) {
+            transports[threadID]?.handoffDelivered = false
+            transports[threadID]?.lastPrefetchedPage = nil
         }
+        Task { await transport.stop() }
     }
 
     /// Marks non-natively-resuming cached transports as needing a fresh handoff
@@ -901,7 +897,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         transportLastUsed.removeValue(forKey: threadID)
         hibernatingTasks.removeValue(forKey: threadID)?.task.cancel()
         let host = threadHosts.removeValue(forKey: threadID)
-        if !hasActiveTurns { browser.release() }
         if evicted != nil || host != nil {
             Task {
                 await evicted?.transport.stop()
@@ -927,7 +922,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         threadHosts.removeAll()
         turns.clearAll()
         for host in hosts { await Self.close(host) }
-        browser.release()
     }
 
     // MARK: - Actions - Agents
@@ -1070,8 +1064,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if let opening = openingHosts[threadID] { return try await opening.value }
         let task = Task<ThreadHost, Error> { @MainActor in
             let directory = OhmThreadTurnRegistry.socketDirectory(for: threadID)
+            let hand = browser.hand(for: threadID)
+            hand.onPersonStopped = { [weak self] in self?.stopRunningTurn(of: threadID) }
             let dispatcher = AgentToolDispatcher(
-                bridge: browser, memoryVault: memory.vault,
+                bridge: hand, memoryVault: memory.vault,
                 artifactsDirectory: directory.appending(path: "artifacts", directoryHint: .isDirectory))
             let server = OhmUnixMCPServer(
                 socketURL: directory.appending(path: "ohm.sock"), dispatcher: dispatcher, requireNonceHandshake: true,
@@ -1086,7 +1082,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                     }
                 },
                 allowWorkspaceTools: true)
-            let host = ThreadHost(dispatcher: dispatcher, server: server, socketDirectory: directory)
+            let host = ThreadHost(hand: hand, dispatcher: dispatcher, server: server, socketDirectory: directory)
             await dispatcher.setREPLEvaluator { [weak host] code, policy in
                 guard let repl = await host?.makeREPL() else { throw AgentDispatchError.replUnavailable }
                 let result = try await repl.evaluate(code, context: policy)
@@ -1123,11 +1119,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// Resets per-turn taint scope and loop breaker on the thread's dispatcher
     /// and binds it to the turn's tab, dropping any previous turn's tab grant.
     private func prepareDispatcher(
-        _ dispatcher: AgentToolDispatcher, for tabID: UUID?, personWords: String
+        _ dispatcher: AgentToolDispatcher, for tabID: UUID?, request: BrowserAskTurnRequest
     ) async {
         await dispatcher.resetLoopBreaker()
         await dispatcher.replaceAttachedTab(tabID)
-        await dispatcher.resetScopeForNewRun(personWords: personWords)
+        let attached = [tabID].compactMap(\.self) + (request.page?.sources ?? []).map(\.id)
+        await dispatcher.resetScopeForNewRun(
+            personWords: request.personWords, personRequest: request.personRequest, attachedTabs: Set(attached))
         if tabID == nil {
             await dispatcher.handBack(attachedTabs: 1)
         } else {
@@ -1146,11 +1144,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         approvals.deny(turnID: turnID)
         if let dispatcher = threadHosts[threadID]?.dispatcher { Task { await dispatcher.closeHiddenCopies() } }
-        if !hasActiveTurns { browser.release() }
+        threadHosts[threadID].map { if $0.activeTurn == nil { $0.hand.release() } }
     }
 
     private static func close(_ host: ThreadHost) async {
         host.activeTurn = nil
+        host.hand.release()
         await host.server.stop()
         SubprocessLifecycle.untrackSocketDirectory(host.socketDirectory)
         try? FileManager.default.removeItem(at: host.socketDirectory)

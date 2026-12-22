@@ -64,7 +64,8 @@ internal static partial class StoredSessionCodec {
         };
         if (settings.Branding is { } branding) value[Key.Branding] = Encode(branding);
         value[Key.Folders] = EncodeAll(space.Folders, Encode);
-        value[Key.Tabs] = EncodeAll(space.Tabs, Encode);
+        // The tabs agents opened last while Ohm runs, and never sync.
+        value[Key.Tabs] = EncodeAll([.. space.Tabs.Where(tab => tab.Placement.IsPersons)], Encode);
         value[Key.SplitGroups] = EncodeAll(space.SplitGroups, Encode);
         value[Key.ArchivedTabs] = EncodeAll(space.ArchivedTabs, Encode);
         value[Key.History] = EncodeHistory(space.History);

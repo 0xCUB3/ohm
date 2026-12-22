@@ -8,7 +8,7 @@ extension SpaceModel {
 
     var pinnedTabs: [TabStateModel] { tabs.models.filter { $0.placement == .pinned } }
     var savedTabs: [TabStateModel] { tabs.models.filter { $0.placement == .saved } }
-    var currentTabs: [TabStateModel] { tabs.models.filter { !$0.placement.isDurable } }
+    var currentTabs: [TabStateModel] { tabs.models.filter { $0.placement == .current } }
     /// The saved tabs in no folder.
     var unfiledSavedTabs: [TabStateModel] { savedTabs.filter { $0.folderID == nil } }
 

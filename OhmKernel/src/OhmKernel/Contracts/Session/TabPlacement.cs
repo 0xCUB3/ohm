@@ -1,7 +1,7 @@
 namespace OhmKernel.Contracts;
 
 /// Where a tab lives in its Space. `All` lists the sections in the order a
-/// Space shows them: pinned, saved, then open.
+/// Space shows them: pinned, saved, open, then the tabs agents opened.
 ///
 /// The stored session and the synced tab and folder records spell a placement
 /// as its `Name`, so a name never changes. A placement travels as its index in
@@ -23,8 +23,12 @@ public sealed class TabPlacement {
     public static readonly TabPlacement Current = new(name: "current", title: "Open", symbol: "rectangle.stack.fill", rank: 2,
         fallbackRank: 0, isDurable: false, holdsFolders: true, holdsSplits: true, isCollapsible: false, capacity: null,
         paletteRow: PaletteRowKind.Tab);
+    /// The tabs an agent opened for its own work, each belonging to the agent `TabState.AgentId` names.
+    public static readonly TabPlacement Agent = new(name: "agent", title: "Agent Tabs", symbol: "sparkles", rank: 3, fallbackRank: 3,
+        isDurable: false, holdsFolders: false, holdsSplits: false, isCollapsible: false, capacity: null, paletteRow: PaletteRowKind.Tab,
+        isPersons: false);
 
-    public static IReadOnlyList<TabPlacement> All { get; } = [Pinned, Saved, Current];
+    public static IReadOnlyList<TabPlacement> All { get; } = [Pinned, Saved, Current, Agent];
 
     #endregion
 
@@ -79,6 +83,12 @@ public sealed class TabPlacement {
     /// rows, so ordering and dropping in it run across columns as well.
     public bool IsGrid { get; }
 
+    /// The person's own tabs live here. Nothing the person does to their tabs
+    /// as a group reaches a section that is not theirs: stepping, falling back,
+    /// clearing, cleaning up and searching pass over it, and it is never
+    /// stored, synced or archived, so its tabs go when Ohm quits.
+    public bool IsPersons { get; }
+
     /// The row a palette search shows a tab of the section as.
     public PaletteRowKind PaletteRow { get; }
 
@@ -90,7 +100,8 @@ public sealed class TabPlacement {
 
     private TabPlacement(string name, string title, string symbol, int rank, int fallbackRank, bool isDurable, bool holdsFolders,
         bool holdsSplits, bool isCollapsible, int? capacity, PaletteRowKind paletteRow, TabPlacement? overflowsTo = null,
-        string? importedSymbol = null, bool isGrid = false, Func<AppPreferences, SavedTabClosePolicy>? closePolicy = null) {
+        string? importedSymbol = null, bool isGrid = false, bool isPersons = true,
+        Func<AppPreferences, SavedTabClosePolicy>? closePolicy = null) {
         Name = name;
         Title = title;
         Symbol = symbol;
@@ -105,6 +116,7 @@ public sealed class TabPlacement {
         OverflowsTo = overflowsTo;
         ImportedSymbol = importedSymbol;
         IsGrid = isGrid;
+        IsPersons = isPersons;
         this.closePolicy = closePolicy;
     }
 

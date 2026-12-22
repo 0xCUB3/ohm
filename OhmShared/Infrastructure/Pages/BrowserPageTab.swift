@@ -53,7 +53,7 @@ struct BrowserPageTab: Equatable {
                 faviconURL: nil, iconAccent: nil, storedIconMode: nil, placement: .current, folderID: nil,
                 splitGroupID: nil, lastActivatedAt: .now, positionModifiedAt: nil, customTitle: nil,
                 titleModifiedAt: nil, keepsPageLoaded: false, savedTitle: nil, savedFaviconURL: nil,
-                savedIconAccent: nil, iconMode: .automatic, displayTitle: title,
+                savedIconAccent: nil, agentID: nil, iconMode: .automatic, displayTitle: title,
                 isAwayFromSavedAddress: false, pageIconIsCurrent: false, displayAddress: nil, surface: .webPage,
                 nativeView: nil),
             faviconData: nil)

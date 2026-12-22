@@ -164,7 +164,7 @@ public sealed partial class Palette {
     }
 
     private IEnumerable<AddressCandidate> CompletionCandidates() {
-        foreach (var tab in context.Space!.Tabs.Where(tab => !tab.IsStartPage)) {
+        foreach (var tab in context.Space!.Tabs.Where(tab => !tab.IsStartPage && tab.Placement.IsPersons)) {
             int source = tab.Placement.IsDurable ? AddressCandidate.SavedTabSource : AddressCandidate.OpenTabSource;
             if (tab.Url is { } url && AddressCandidate.Of(url, source, tab.LastActivatedAt, visits: 0) is { } shown) yield return shown;
             if (tab.SavedAddress is { } saved

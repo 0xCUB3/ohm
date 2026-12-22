@@ -287,7 +287,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             .filter { !spaceAccess.isLocked($0) }
             .flatMap { space in
                 space.tabs.models.compactMap { tab -> OhmCore.ShareableTab? in
-                    guard tab.nativeView == nil,
+                    guard tab.nativeView == nil, tab.placement.isPersons,
                         let address = tab.url,
                         let rawURL = URL(string: address),
                         rawURL.webScheme != nil,

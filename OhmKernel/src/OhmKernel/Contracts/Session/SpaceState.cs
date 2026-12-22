@@ -108,11 +108,12 @@ public sealed record SpaceState(
 
     #region Actions - Sidebar
 
-    /// Whether the Space's sidebar shows the section's rows: a section a person
-    /// may collapse shows them while the Space keeps its saved tabs expanded.
+    /// Whether a person steps through the section's rows: a section they may
+    /// collapse shows them while the Space keeps its saved tabs expanded, and
+    /// the tabs agents opened are never among them.
     public bool Shows(TabPlacement section) {
         ArgumentNullException.ThrowIfNull(section);
-        return !section.IsCollapsible || Settings.IsSavedTabsExpanded;
+        return section.IsPersons && (!section.IsCollapsible || Settings.IsSavedTabsExpanded);
     }
 
     /// The rows a person steps through in the Space's sidebar, in order; see

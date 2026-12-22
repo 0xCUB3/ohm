@@ -16,6 +16,7 @@ struct OrbitSidebarView: View {
     // MARK: - Variables
 
     let model: BrowserRootModel
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.colorScheme) private var colorScheme
     var editingLocation = false
@@ -160,6 +161,9 @@ struct OrbitSidebarView: View {
                     model: model,
                     length: 40
                 )
+
+                let agents = model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
+                if !agents.isEmpty { OrbitAgentTabsSection(groups: agents, space: space, model: model) }
             }
             .padding(.horizontal, 8)
             .animation(

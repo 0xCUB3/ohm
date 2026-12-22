@@ -191,4 +191,45 @@ final class BrowserAgentCatalogTests: XCTestCase {
             boundTabID: firstTabID, spaceID: space.id)
         XCTAssertEqual(OhmMacAskBackend.targetTabID(for: turnWithoutPage), firstTabID)
     }
+
+    func testAChatsTabsAreItsOwnAndTakeNothingFromThePerson() async throws {
+        let fixture = try BrowserAgentFixture()
+        let app = fixture.application
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+        let space = fixture.space
+        let mine = try XCTUnwrap(
+            model.browser.openNewTab(url: try XCTUnwrap(URL(string: "about:blank")), in: space.id, selecting: true))
+        let order = space.sidebar.section(.current).rows.map(\.id)
+
+        let chat = UUID()
+        let bridge = OhmOhmBrowserBridge(application: app).hand(for: chat)
+        let other = OhmOhmBrowserBridge(application: app).hand(for: UUID())
+        bridge.homeSpaceID = space.id
+        let page = try XCTUnwrap(URL(string: "about:blank"))
+        let first = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
+        let second = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
+
+        XCTAssertEqual(model.browser.selectedTabID(in: space.id), mine)
+        XCTAssertEqual(space.sidebar.section(.current).rows.map(\.id), order)
+        let own = await bridge.listTabs(includePrivate: false).filter(\.isAgentTab).map(\.id)
+        XCTAssertEqual(Set(own), [first, second])
+        let seenByOther = await other.listTabs(includePrivate: false).map(\.id)
+        XCTAssertFalse(seenByOther.contains(first), "Another chat's tabs are neither its own nor the person's")
+
+        // The person looks at one and keeps the other: neither closes with the chat.
+        model.browser.selectTab(first)
+        let closedWhileShown = await bridge.closeTab(id: first)
+        XCTAssertFalse(closedWhileShown)
+        XCTAssertTrue(model.browser.keepAgentTab(second, in: space.id))
+        let third = try XCTUnwrap(model.browser.openAgentTab(page, for: chat, in: space.id))
+        XCTAssertTrue(model.browser.closeAgentTabs(of: chat, keepingShown: true))
+        XCTAssertNil(space.tabs.model(third))
+        XCTAssertEqual(space.tabs.model(first)?.placement, .current)
+        XCTAssertEqual(space.tabs.model(second)?.placement, .current)
+        XCTAssertEqual(model.browser.selectedTabID(in: space.id), first)
+        let left = await bridge.listTabs(includePrivate: false).filter(\.isAgentTab)
+        XCTAssertTrue(left.isEmpty)
+    }
 }

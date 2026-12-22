@@ -86,7 +86,7 @@ struct OrbitAskComposerView: View {
             let space = model.browser.shownSpace
         else { return [] }
         return space.tabs.models.compactMap { tab in
-            guard tab.nativeView == nil, !tab.isStartPage,
+            guard tab.nativeView == nil, !tab.isStartPage, tab.placement.isPersons,
                 let page = model.askPage(tab.id),
                 let ctx = BrowserAskPageContext(page: page)
             else { return nil }

@@ -44,6 +44,8 @@ final class AskSessionStore {
 
     static let fullAccessKey = "ohm.ask.fullAccess"
     private static let deltaBatchInterval: Duration = .milliseconds(50)
+    /// How long the tabs a finished chat opened stay before they close by themselves.
+    private static let agentTabLife: Duration = .seconds(15 * 60)
     private static let prewarmDebounce: Duration = .milliseconds(150)
     /// How often, and how many times, to ask a Mac still checking its agents what it found.
     private static let remoteProgressInterval: Duration = .seconds(1)
@@ -61,6 +63,8 @@ final class AskSessionStore {
     /// Opens a link in a reply about the page given, where every window shares
     /// one way to; false for one only the system opens.
     @ObservationIgnored var openLink: ((URL, BrowserAskReadPage?) -> Bool)?
+    /// Told when a chat is over for good, deleted or settled past its Undo, so the tabs it opened close.
+    @ObservationIgnored var onThreadOver: ((UUID) -> Void)?
 
     /// Every thread, most recently used first.
     private(set) var threads: [BrowserAskThread]
@@ -914,6 +918,12 @@ final class AskSessionStore {
     /// Single-point settle mutation: marks settled, clears unread, and unpins consistently.
     private func settle(at index: Int, now: Date) {
         threads[index].settledAt = now
+        let id = threads[index].id
+        Task { [weak self] in
+            // Undo shows for four seconds.
+            try? await Task.sleep(for: .seconds(6))
+            if let self, thread(id)?.settledAt == now { onThreadOver?(id) }
+        }
         threads[index].hasUnread = false
         threads[index].isPinned = false
     }
@@ -1015,6 +1025,7 @@ final class AskSessionStore {
             runningRemoteStop = nil
         }
         previewTabIDs[id] = nil
+        onThreadOver?(id)
         threads.removeAll { $0.id == id }
         draftsByThreadID[id] = nil
         attachedPagesByThreadID[id] = nil
@@ -2122,6 +2133,7 @@ final class AskSessionStore {
     /// Closes a turn whose events ended without saying how it went.
     private func finish(_ turnID: UUID, in id: UUID) {
         running[turnID] = nil
+        closeTabsWhenIdle(of: id)
         var completedImplicitly = false
         var turnState: BrowserAskTurnState?
         setTurn(turnID, in: id) { turn in
@@ -2155,6 +2167,16 @@ final class AskSessionStore {
             return
         }
         save()
+    }
+
+    /// Lets go of the tabs chat `id` opened once nothing happened in it for `agentTabLife`.
+    private func closeTabsWhenIdle(of id: UUID) {
+        Task { [weak self] in
+            let last = self?.thread(id)?.turns.last?.id
+            try? await Task.sleep(for: Self.agentTabLife)
+            guard let self, let thread = thread(id), !thread.isRunning, thread.turns.last?.id == last else { return }
+            onThreadOver?(id)
+        }
     }
 
     private struct UnfinishedStepOutcome {

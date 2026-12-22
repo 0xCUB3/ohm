@@ -41,11 +41,14 @@ public sealed class BrowserTab {
 
     #region Actions - Persistence
 
-    /// A stored tab, with a blank rename read as no rename. A web page needs an
+    /// A stored tab, with a blank rename read as no rename, and an agent only
+    /// on a tab in the agents' section, which holds none without one. A web page needs an
     /// address and nothing else may have one, and a native view names its
     /// kind. Refused with `InvalidTabContent` otherwise.
     public static BrowserTab Restore(TabState state) {
         var restored = state with { CustomTitle = string.IsNullOrWhiteSpace(state.CustomTitle) ? null : state.CustomTitle.Trim() };
+        if (restored.Placement.IsPersons) restored = restored with { AgentId = null };
+        else if (restored.AgentId is null) restored = restored with { Placement = TabPlacement.Current };
         if (restored.NativeContent is { } native && (string.IsNullOrWhiteSpace(native.Kind) || restored.Url is not null))
             throw new Rejected(new InvalidTabContent(restored.Id));
         return new(restored);
@@ -168,11 +171,16 @@ public sealed class BrowserTab {
 
     internal void MarkPosition(DateTimeOffset now) => State = State with { PositionModifiedAt = BrowserEditTimestamp.Normalize(now) };
 
+    /// A tab placed in a section of the person's is theirs from then on; only
+    /// `OpenAgentTab` puts one in the agents' section.
     public void Place(TabPlacement placement, Guid? folder, DateTimeOffset? now = null, bool preservesSplit = false) {
+        ArgumentNullException.ThrowIfNull(placement);
+        if (!placement.IsPersons && Placement != placement) throw new Rejected(new AgentTabUnavailable(Id));
         if (Placement == placement && FolderId == folder) return;
         var savedUrl = placement.IsDurable ? SavedUrl ?? Url : null;
         State = State.SavedAt(savedUrl) with {
             Placement = placement,
+            AgentId = placement.IsPersons ? null : State.AgentId,
             FolderId = folder,
             SplitGroupId = preservesSplit ? SplitGroupId : null
         };

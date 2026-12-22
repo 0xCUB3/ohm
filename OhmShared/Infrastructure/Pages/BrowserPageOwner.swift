@@ -418,6 +418,9 @@ extension BrowserPageOwner {
         mediaSessionStore?.setMuted(muted, of: assignment)
     }
 
+    /// Lets an agent's tab play with sound, now that the person has it.
+    func hear(_ tabID: UUID) { mediaSessionStore?.hear(tabID) }
+
     // MARK: - Lifecycle
 
     /// Retires an empty surface whose initial navigation became a download:

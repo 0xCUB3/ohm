@@ -109,7 +109,7 @@ public sealed partial class BrowserTabCollection {
         if (!deleting && removed.FirstOrDefault(t => t.Placement.IsDurable) is { } durable)
             throw new Rejected(new CurrentTabsOnly(durable.Id));
         var orderedFolders = new FolderTree(folders).PreserveOrder(removing, tabs);
-        foreach (var tab in removed.Where(t => !t.Content.IsStartPage)) {
+        foreach (var tab in removed.Where(t => !t.Content.IsStartPage && t.Placement.IsPersons)) {
             var value = tab.State with { SplitGroupId = null };
             if (deleting) value = value.SavedAt(null) with { Placement = TabPlacement.Current, FolderId = null };
             archive.Add(new(value, now, reason));

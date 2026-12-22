@@ -31,8 +31,16 @@ struct OrbitTopbarView: View {
         CGFloat(pinnedTabs.count) * 37 + CGFloat(horizontalEntries.count + (selectedPin == nil ? 0 : 1)) * 624
     }
 
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+
+    private var agentGroups: [OrbitAgentTabGroup] {
+        guard let space = activeSpace else { return [] }
+        return model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
+    }
+
     var needsStrip: Bool {
-        !pinnedTabs.isEmpty || horizontalEntries.count > 1 || (horizontalEntries.first?.tabs.count ?? 0) > 1
+        !pinnedTabs.isEmpty || activeSpace?.tabs.models.contains { $0.placement == .agent } == true
+            || horizontalEntries.count > 1 || (horizontalEntries.first?.tabs.count ?? 0) > 1
     }
 
     private var activeSpace: SpaceModel? {
@@ -150,7 +158,9 @@ struct OrbitTopbarView: View {
     ) -> some View {
         let slots = max(1, Int((total * 0.4) / 37))
         let visibleCount = pins.count > slots ? slots - 1 : pins.count
-        let available = total - CGFloat(min(slots, pins.count)) * 37
+        let agents = agentGroups
+        let available =
+            total - CGFloat(min(slots, pins.count)) * 37 - (agents.isEmpty ? 0 : OrbitAgentTabsButton.width)
         return HStack(spacing: 0) {
             ForEach(pins.prefix(visibleCount)) { pin in
                 OrbitPinnedTab(tab: pin, space: space, model: model, selected: pin.id == selectedTabID)
@@ -158,6 +168,9 @@ struct OrbitTopbarView: View {
             }
             if pins.count > visibleCount { overflowMenu(of: pins.dropFirst(visibleCount), in: space) }
             tabs(entries, in: space, available: available)
+            if !agents.isEmpty {
+                OrbitAgentTabsButton(groups: agents, space: space, model: model).transition(.opacity)
+            }
         }
         .overlay(alignment: .leading) {
             if pins.isEmpty {
