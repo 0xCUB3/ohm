@@ -59,13 +59,8 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
 
     // MARK: - Variables
 
-    /// How long the last turn's memory took to gather, in milliseconds.
-    private(set) var lastRouteMilliseconds: Double?
-
     private var made: (vault: MemoryVault, router: MemoryRouter, index: MemorySearchIndex)?
     private var hasReconciled = false
-    private var importPlan: AsideImportPlan?
-    private var consolidationPlan: MemoryConsolidationPlan?
 
     /// The vault, made now when it isn't yet; making it touches no file.
     var vault: MemoryVault { service.vault }
@@ -89,11 +84,9 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     func assembleContext(for context: MemoryAccessContext, query: String) async -> MemoryBundle {
         guard !context.isPrivateSpace else { return .empty }
         reconcileOnce()
-        let bundle =
+        return
             (try? await service.router.assembleContext(
                 for: context, query: query, tokenBudget: Self.turnTokenBudget)) ?? .empty
-        lastRouteMilliseconds = bundle.assemblyMilliseconds
-        return bundle
     }
 
     // MARK: - Actions - Settings
@@ -103,19 +96,12 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
         guard !context.isPrivateSpace else { return .empty }
         reconcileOnce()
         return try await Self.translating {
-            let statistics = try await vault.statistics(context: context)
-            let counts = statistics.countsByOwner
+            let counts = try await vault.noteCounts(context: context)
             let pending = try await vault.pendingApprovals(context: context)
             return BrowserMemorySummary(
                 vaultURL: await vault.rootDirectory,
-                sharedNotes: counts[.shared]?.total ?? 0,
-                spaceNotes: context.writeOwner == .shared ? 0 : counts[context.writeOwner ?? .shared]?.total ?? 0,
-                pinnedNotes: counts.values.map(\.pinned).reduce(0, +),
-                mutedNotes: counts.values.map(\.muted).reduce(0, +),
-                indexBytes: statistics.indexBytes,
-                journalBytes: statistics.journalBytes,
-                isIndexOpen: await service.index.isOpen,
-                lastRouteMilliseconds: lastRouteMilliseconds,
+                sharedNotes: counts[.shared] ?? 0,
+                spaceNotes: context.writeOwner == .shared ? 0 : counts[context.writeOwner ?? .shared] ?? 0,
                 proposals: pending.map(Self.proposal),
                 journal: try await vault.recentTransactions(context: context).reversed().map {
                     BrowserMemoryJournalEntry(
@@ -145,32 +131,8 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
         }
     }
 
-    func noteBody(_ blockID: String, for access: BrowserMemoryAccess) async throws -> String? {
-        let context = Self.context(access)
-        guard !context.isPrivateSpace else { return nil }
-        return try await Self.translating { try await vault.readNote(blockID: blockID, context: context)?.body }
-    }
-
-    func pin(_ blockID: String, pinned: Bool, for access: BrowserMemoryAccess) async throws {
-        try await Self.translating {
-            try await vault.pin(blockID: blockID, pinned: pinned, context: Self.context(access))
-        }
-    }
-
-    func setMuted(_ blockID: String, muted: Bool, for access: BrowserMemoryAccess) async throws {
-        try await Self.translating {
-            try await vault.setMuted(blockID: blockID, muted: muted, context: Self.context(access))
-        }
-    }
-
     func forget(_ blockID: String, for access: BrowserMemoryAccess) async throws -> String? {
         try await Self.translating { try await vault.forget(blockID: blockID, context: Self.context(access))?.rawValue }
-    }
-
-    func edit(_ blockID: String, body: String, for access: BrowserMemoryAccess) async throws {
-        try await Self.translating {
-            _ = try await vault.editNote(blockID: blockID, newBody: body, context: Self.context(access))
-        }
     }
 
     func approve(_ blockID: String, expectedDigest: String, for access: BrowserMemoryAccess) async throws {
@@ -196,94 +158,12 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
         }
     }
 
-    // MARK: - Actions - Import and Consolidation
-
-    func previewAsideImport(from source: URL?, for access: BrowserMemoryAccess) async throws
-        -> BrowserAsideImportPreview?
-    {
-        importPlan = nil
-        let context = Self.context(access)
-        guard !context.isPrivateSpace else { return nil }
-        #if os(macOS)
-            let importer = source.map(AsideMemoryImporter.init(sourceDirectory:)) ?? AsideMemoryImporter()
-        #else
-            guard let source else { return nil }
-            let importer = AsideMemoryImporter(sourceDirectory: source)
-        #endif
-        guard let plan = try await Self.translating({ try await importer.preview(into: vault, context: context) })
-        else { return nil }
-        importPlan = plan
-        return BrowserAsideImportPreview(
-            sourceURL: importer.sourceDirectory,
-            items: plan.items.map { item in
-                BrowserAsideImportPreview.Item(
-                    id: item.blockID, title: item.title, kind: item.kind.rawValue, scopeLabel: item.scope.label,
-                    sourcePath: item.sourcePath, destinationPath: item.destinationPath, isProject: item.scope.isProject,
-                    change: item.action == .create ? .new : item.action == .update ? .update : .unchanged,
-                    requiresReview: item.requiresReview, redactions: item.redactions.values.reduce(0, +),
-                    refusalsStripped: item.refusalsStripped)
-            },
-            skippedCount: plan.skipped.count, duplicateLinesDropped: plan.duplicateLinesDropped,
-            redactionsByCategory: plan.redactionsByCategory,
-            itemSummaries: plan.items.map(Self.importSummary)
-                + plan.skipped.map {
-                    BrowserAsideImportItemSummary(
-                        id: "skip:\($0.sourcePath)", title: $0.sourcePath, action: "Skip", detail: $0.reason)
-                })
-    }
-
-    func applyAsideImport(for access: BrowserMemoryAccess) async throws -> BrowserAsideImportSummary {
-        guard let plan = importPlan else {
-            throw BrowserMemoryFailure(errorDescription: String(localized: "Preview the import first."))
-        }
-        let result = try await Self.translating {
-            try await AsideMemoryImporter(sourceDirectory: URL(fileURLWithPath: plan.sourceDirectory))
-                .apply(plan, to: vault, context: Self.context(access))
-        }
-        importPlan = nil
-        return BrowserAsideImportSummary(
-            created: result.created, updated: result.updated, unchanged: result.unchanged,
-            pendingReview: result.pendingReview.count)
-    }
-
-    func previewConsolidation(for access: BrowserMemoryAccess) async throws -> BrowserConsolidationPreview {
-        consolidationPlan = nil
-        let context = Self.context(access)
-        guard !context.isPrivateSpace else { return BrowserConsolidationPreview(changes: [], contradictions: []) }
-        let plan = try await Self.translating { try await MemoryConsolidator(vault: vault).plan(context: context) }
-        consolidationPlan = plan
-        return BrowserConsolidationPreview(
-            changes: plan.changes.map {
-                .init(
-                    id: $0.blockID, filePath: $0.relativePath, reason: $0.reason, beforeText: $0.beforeText,
-                    keptBlockID: $0.keptBlockID)
-            },
-            contradictions: plan.contradictions.map {
-                .init(subject: $0.subject, blockIDs: $0.blockIDs, excerpts: $0.excerpts)
-            })
-    }
-
-    func applyConsolidation(for access: BrowserMemoryAccess) async throws -> BrowserConsolidationSummary {
-        guard let plan = consolidationPlan else {
-            throw BrowserMemoryFailure(errorDescription: String(localized: "Preview the consolidation first."))
-        }
-        let result = try await Self.translating {
-            try await MemoryConsolidator(vault: vault).apply(plan, context: Self.context(access))
-        }
-        consolidationPlan = nil
-        return BrowserConsolidationSummary(
-            transactionIDs: result.transactionIDs.map(\.rawValue), applied: result.appliedBlockIDs.count,
-            skipped: result.skippedBlockIDs.count)
-    }
-
     // MARK: - Actions - Memory
 
     /// Cancels the router's upkeep, finalizes statements and closes SQLite,
-    /// and drops the approval ledger, compiled patterns and kept plans, which
+    /// and drops the approval ledger and compiled patterns, which
     /// leaves no open handle; nothing reopens until the next query.
     func relieveMemoryPressure() async {
-        importPlan = nil
-        consolidationPlan = nil
         if let made { await made.router.relieveMemoryPressure() }
         MemoryRiskScanner.releaseCompiledPatterns()
     }
@@ -303,16 +183,6 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
 
     private static func context(_ access: BrowserMemoryAccess) -> MemoryAccessContext {
         MemoryAccessContext(spaceID: access.spaceID?.memorySpaceID, isPrivateSpace: access.isPrivate)
-    }
-
-    /// What importing `item` does: adds or updates it, holds a rule for
-    /// review, or skips it when that revision is already imported.
-    private static func importSummary(_ item: AsideImportPlan.Item) -> BrowserAsideImportItemSummary {
-        let change = item.action == .create ? "Add" : "Update"
-        let action = item.action == .unchanged ? "Skip" : item.requiresReview ? "\(change) · Review" : change
-        return BrowserAsideImportItemSummary(
-            id: item.blockID, title: item.title, action: action,
-            detail: item.action == .unchanged ? String(localized: "Already imported, unchanged") : item.detail)
     }
 
     private static func proposal(_ record: MemoryNoteRecord) -> BrowserMemoryProposal {

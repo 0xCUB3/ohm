@@ -112,31 +112,6 @@ struct MemoryRecallToolTests {
         #expect(onlyMemory.map(\.id) == ["memory:b-thesis"])
     }
 
-    @Test("memory_search prioritizes v2 notes ahead of legacy v1 cards when limit truncates")
-    func memorySearchPrioritizesV2Notes() async throws {
-        let fixture = Fixture()
-        defer { try? FileManager.default.removeItem(at: fixture.root) }
-        try await fixture.seed()
-        _ = try await fixture.vault.rememberDirect(
-            text: "Legacy thesis note from v1 vault", isPrivateSpace: false)
-
-        let truncated = await fixture.dispatcher.dispatch(
-            AgentToolCall(name: "memory_search", argumentsJSON: #"{"query":"thesis","limit":1}"#),
-            context: Fixture.turn("space-a"))
-        #expect(!truncated.isError)
-        let first = try JSONDecoder().decode([MemorySearchHit].self, from: Data(truncated.contentJSON.utf8))
-        #expect(first.map(\.blockID) == ["overleaf-source"])
-
-        let expanded = await fixture.dispatcher.dispatch(
-            AgentToolCall(name: "memory_search", argumentsJSON: #"{"query":"thesis","limit":5}"#),
-            context: Fixture.turn("space-a"))
-        #expect(!expanded.isError)
-        let both = try JSONDecoder().decode([MemorySearchHit].self, from: Data(expanded.contentJSON.utf8))
-        #expect(both.first?.blockID == "overleaf-source")
-        #expect(both.contains { $0.relativePath == "MEMORY.md" })
-        #expect(!expanded.contentJSON.contains("SPACE B"))
-    }
-
     @Test("A Private Space recalls nothing and never reaches the bridge or SQLite")
     func privateRecallIsZeroAccess() async throws {
         let fixture = Fixture()
@@ -253,7 +228,9 @@ struct MemoryRecallToolTests {
         #expect(renamedPayload["content"]?.contains("Space A workspace layout.") == true)
 
         // Muting an approved note blocks both path and ID reads.
-        try await fixture.vault.setMuted(blockID: "space-layout", muted: true, context: spaceA)
+        let layout = try String(contentsOf: renamedURL, encoding: .utf8)
+        try Data(layout.replacingOccurrences(of: "\nid: ", with: "\nmuted: true\nid: ").utf8).write(to: renamedURL)
+        _ = try await fixture.vault.refreshIndex(context: spaceA)
         let mutedByID = await fixture.dispatcher.dispatch(
             AgentToolCall(name: "memory_read", argumentsJSON: #"{"id":"space-layout"}"#),
             context: Fixture.turn("space-a"))
@@ -287,13 +264,16 @@ struct MemoryRecallToolTests {
         #expect(!forgetBig.contentJSON.contains("undoTransactionID"))
 
         // If a note approved as `.ohmCanUndo` grows past the journal limit before deletion, refuse irreversibility.
-        _ = try await fixture.vault.rememberNote(
-            "Small note.", kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "growing-note")
+        let growing = try #require(
+            await fixture.vault.rememberNote(
+                "Small note.", kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "growing-note"))
+        let growingURL = fixture.root.appendingPathComponent(growing.relativePath)
         let growingCtx = AgentPolicyContext(
             memoryAccess: spaceA,
             approvalHandler: { req in
                 #expect(req.reversibility == .ohmCanUndo)
-                _ = try? await fixture.vault.editNote(blockID: "growing-note", newBody: bigBody, context: spaceA)
+                let small = try? String(contentsOf: growingURL, encoding: .utf8)
+                try? Data(((small ?? "") + bigBody).utf8).write(to: growingURL)
                 return true
             })
         let refusedGrowth = await fixture.dispatcher.dispatch(

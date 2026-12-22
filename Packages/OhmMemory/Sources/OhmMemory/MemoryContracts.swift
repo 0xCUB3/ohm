@@ -43,10 +43,6 @@ public struct MemoryBlockMetadata: Sendable, Equatable, Hashable, Codable {
         case routine(id: String)
         case pack(id: String)
 
-        public var isProject: Bool {
-            if case .project = self { true } else { false }
-        }
-
         /// Short human label shown on delivery receipts.
         public var label: String {
             switch self {
@@ -252,15 +248,6 @@ public struct MemoryBundle: Sendable, Equatable, Codable {
     public let receipts: [MemoryDeliveryReceipt]
     public let totalTokenCost: Int
     public let assemblyMilliseconds: Double
-
-    public init(
-        renderedPrompt: String, receipts: [MemoryDeliveryReceipt], totalTokenCost: Int, assemblyMilliseconds: Double
-    ) {
-        self.renderedPrompt = renderedPrompt
-        self.receipts = receipts
-        self.totalTokenCost = totalTokenCost
-        self.assemblyMilliseconds = assemblyMilliseconds
-    }
 
     public static let empty = MemoryBundle(renderedPrompt: "", receipts: [], totalTokenCost: 0, assemblyMilliseconds: 0)
 

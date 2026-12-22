@@ -430,53 +430,27 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
-    func testMemorySessionStoreIsolatesGenerationAndTracksActiveOperations() async {
+    func testMemorySessionStoreIsolatesGeneration() async {
         let backend = StubMemoryBackend()
         let store = MemorySessionStore(backend: backend)
         let spaceA = BrowserMemoryAccess(spaceID: UUID(), isPrivate: false)
         let spaceB = BrowserMemoryAccess(spaceID: UUID(), isPrivate: false)
         store.access = spaceA
 
-        // Overlapping operations keep isWorking == true until all complete.
+        // Switching Spaces drops previous state and discards a stale in-flight completion.
         let refreshA = Task { await store.refresh() }
-        let previewImportA = Task { await store.previewAsideImport() }
-        let previewConsolidateA = Task { await store.previewConsolidation() }
-        await backend.waitForStarts(count: 3)
-        XCTAssertTrue(store.isWorking)
-
-        // Switching Spaces drops previous state and discards all stale in-flight completions.
+        await backend.waitForStarts(count: 1)
         store.access = spaceB
-        backend.releaseAll(
-            summary: BrowserMemorySummary(sharedNotes: 99, spaceNotes: 7),
-            asidePreview: BrowserAsideImportPreview(
-                sourceURL: URL(fileURLWithPath: "/tmp/aside"), items: [], skippedCount: 0,
-                duplicateLinesDropped: 0, redactionsByCategory: [:]),
-            consolidationPreview: BrowserConsolidationPreview(changes: [], contradictions: [])
-        )
+        backend.releaseNext(summary: BrowserMemorySummary(sharedNotes: 99, spaceNotes: 7))
         await refreshA.value
-        await previewImportA.value
-        await previewConsolidateA.value
-        XCTAssertFalse(store.isWorking)
         XCTAssertNil(store.summary)
-        XCTAssertNil(store.asideImportPreview)
-        XCTAssertNil(store.consolidationPreview)
         XCTAssertNil(store.failure)
 
-        // Overlapping operations within the same generation keep isWorking true until the last finishes.
         let first = Task { await store.refresh() }
         await backend.waitForStarts(count: 1)
-        let second = Task { await store.previewConsolidation() }
-        await backend.waitForStarts(count: 1)
-        XCTAssertTrue(store.isWorking)
         backend.releaseNext(summary: BrowserMemorySummary(sharedNotes: 1, spaceNotes: 2))
         await first.value
-        XCTAssertTrue(store.isWorking)
-        backend.releaseNext(
-            consolidationPreview: BrowserConsolidationPreview(changes: [], contradictions: []))
-        await second.value
-        XCTAssertFalse(store.isWorking)
         XCTAssertEqual(store.summary?.sharedNotes, 1)
-        XCTAssertNotNil(store.consolidationPreview)
 
         // A cancelled refresh in the same generation does not overwrite summary or set failure.
         let cancelledRefresh = Task { await store.refresh() }
@@ -484,7 +458,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         cancelledRefresh.cancel()
         backend.releaseNext(summary: BrowserMemorySummary(sharedNotes: 77, spaceNotes: 88))
         await cancelledRefresh.value
-        XCTAssertFalse(store.isWorking)
         XCTAssertEqual(store.summary?.sharedNotes, 1)
         XCTAssertNil(store.failure)
 
@@ -493,7 +466,6 @@ final class BrowserAskArchiveTests: XCTestCase {
         await backend.waitForStarts(count: 1)
         backend.releaseNext(error: CancellationError())
         await failingCancel.value
-        XCTAssertFalse(store.isWorking)
         XCTAssertEqual(store.summary?.sharedNotes, 1)
         XCTAssertNil(store.failure)
     }
@@ -2412,6 +2384,14 @@ final class BrowserAskArchiveTests: XCTestCase {
             lockedTabID: lockedTab.id,
             privateTabID: privateTab.id)
     }
+
+    @MainActor
+    func testALinkedDeviceIsNotToldOfSignInsAndPayments() {
+        let use = VaultUse(kind: .password, site: "example.com", account: "name")
+        XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .signInUsed(use)))
+        XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .paidUnasked(summary: "Pay", site: "example.com")))
+        XCTAssertNotNil(OhmMacDeviceLinkHost.streamEvent(from: .textDelta("Hi")))
+    }
 }
 
 @MainActor
@@ -2562,8 +2542,6 @@ private final class StubMemoryBackend: BrowserMemoryBackend {
     private var pending: [CheckedContinuation<Void, Never>] = []
     private var nextSummary = BrowserMemorySummary.empty
     private var nextError: (any Error)?
-    private var nextAsidePreview: BrowserAsideImportPreview?
-    private var nextConsolidationPreview = BrowserConsolidationPreview(changes: [], contradictions: [])
 
     func waitForStarts(count: Int) async {
         if startedCount >= count {
@@ -2573,31 +2551,11 @@ private final class StubMemoryBackend: BrowserMemoryBackend {
         await withCheckedContinuation { waitingForStart = (count, $0) }
     }
 
-    func releaseNext(
-        summary: BrowserMemorySummary? = nil,
-        asidePreview: BrowserAsideImportPreview? = nil,
-        consolidationPreview: BrowserConsolidationPreview? = nil,
-        error: (any Error)? = nil
-    ) {
+    func releaseNext(summary: BrowserMemorySummary? = nil, error: (any Error)? = nil) {
         if let summary { nextSummary = summary }
-        if let asidePreview { nextAsidePreview = asidePreview }
-        if let consolidationPreview { nextConsolidationPreview = consolidationPreview }
         nextError = error
         guard !pending.isEmpty else { return }
         pending.removeFirst().resume()
-    }
-
-    func releaseAll(
-        summary: BrowserMemorySummary? = nil,
-        asidePreview: BrowserAsideImportPreview? = nil,
-        consolidationPreview: BrowserConsolidationPreview? = nil
-    ) {
-        if let summary { nextSummary = summary }
-        if let asidePreview { nextAsidePreview = asidePreview }
-        if let consolidationPreview { nextConsolidationPreview = consolidationPreview }
-        let items = pending
-        pending.removeAll()
-        for item in items { item.resume() }
     }
 
     private func suspend() async {
@@ -2623,40 +2581,10 @@ private final class StubMemoryBackend: BrowserMemoryBackend {
         -> [BrowserMemoryBlockRow]
     { [] }
 
-    func noteBody(_: String, for _: BrowserMemoryAccess) async throws -> String? { nil }
-    func pin(_: String, pinned _: Bool, for _: BrowserMemoryAccess) async throws {}
-    func setMuted(_: String, muted _: Bool, for _: BrowserMemoryAccess) async throws {}
     func forget(_: String, for _: BrowserMemoryAccess) async throws -> String? { nil }
-    func edit(_: String, body _: String, for _: BrowserMemoryAccess) async throws {}
     func approve(_: String, expectedDigest _: String, for _: BrowserMemoryAccess) async throws {}
     func reject(_: String, expectedDigest _: String, for _: BrowserMemoryAccess) async throws {}
 
-    func previewAsideImport(from _: URL?, for _: BrowserMemoryAccess) async throws -> BrowserAsideImportPreview? {
-        await suspend()
-        return nextAsidePreview
-    }
-
-    func applyAsideImport(for _: BrowserMemoryAccess) async throws -> BrowserAsideImportSummary {
-        BrowserAsideImportSummary(created: 0, updated: 0, unchanged: 0, pendingReview: 0)
-    }
-
-    func previewConsolidation(for _: BrowserMemoryAccess) async throws -> BrowserConsolidationPreview {
-        await suspend()
-        return nextConsolidationPreview
-    }
-
-    func applyConsolidation(for _: BrowserMemoryAccess) async throws -> BrowserConsolidationSummary {
-        BrowserConsolidationSummary(transactionIDs: [], applied: 0, skipped: 0)
-    }
-
     func undo(_: String, for _: BrowserMemoryAccess) async throws {}
     func relieveMemoryPressure() async {}
-
-    @MainActor
-    func testALinkedDeviceIsNotToldOfSignInsAndPayments() {
-        let use = VaultUse(kind: .password, site: "example.com", account: "name")
-        XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .signInUsed(use)))
-        XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .paidUnasked(summary: "Pay", site: "example.com")))
-        XCTAssertNotNil(OhmMacDeviceLinkHost.streamEvent(from: .textDelta("Hi")))
-    }
 }

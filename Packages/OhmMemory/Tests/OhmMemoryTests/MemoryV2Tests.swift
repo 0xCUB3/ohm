@@ -61,6 +61,14 @@ private struct Store {
         try? String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)
     }
 
+    /// Sets a frontmatter field by hand, as a person's editor would, and has the vault read it.
+    func set(_ field: String, in note: MemoryNoteRecord?, context: MemoryAccessContext) async throws {
+        let path = try #require(note).relativePath
+        let text = try #require(file(path)).replacingOccurrences(of: "\nid: ", with: "\n\(field)\nid: ")
+        try write(path, text)
+        try await vault.reconcile(relativePaths: [path], context: context)
+    }
+
     func write(_ relativePath: String, _ text: String) throws {
         let url = root.appendingPathComponent(relativePath)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -150,13 +158,7 @@ struct MemoryV2AccessTests {
         #expect(try await store.vault.readNote(blockID: "overleaf-codemirror", context: privateTurn) == nil)
         #expect(try await store.vault.pendingApprovals(context: privateTurn).isEmpty)
         #expect(try await store.vault.forget(blockID: "overleaf-codemirror", context: privateTurn) == nil)
-        try await store.vault.pin(blockID: "overleaf-codemirror", context: privateTurn)
-        try await store.vault.setMuted(blockID: "overleaf-codemirror", muted: true, context: privateTurn)
         #expect(try await store.vault.refreshIndex(context: privateTurn) == MemoryIndexSyncReport())
-        #expect(try await MemoryConsolidator(vault: store.vault).plan(context: privateTurn).isEmpty)
-        #expect(
-            try await AsideMemoryImporter(sourceDirectory: store.root).preview(into: store.vault, context: privateTurn)
-                == nil)
         await #expect(throws: MemoryNoteError.privateSpace) {
             try await store.vault.approveNote(blockID: "overleaf-codemirror", expectedDigest: "", context: privateTurn)
         }
@@ -207,7 +209,7 @@ struct MemoryV2AccessTests {
         try await store.vault.rememberNote(
             "Port 8443 admin console note.", kind: .playbook,
             scope: .site(origin: "https://admin.example.com:8443", host: nil), context: a, id: "port-note")
-        try await store.vault.rememberNote(
+        let timeline = try await store.vault.rememberNote(
             "Timeline posts are virtualized; scroll in steps.", kind: .playbook,
             scope: .site(origin: nil, host: "x.com"), context: a, id: "x-note")
         try await store.vault.rememberNote(
@@ -225,9 +227,6 @@ struct MemoryV2AccessTests {
             ])
         #expect(try await router.assembleContext(for: spaceA(host: "evil-x.com")).receipts.isEmpty)
 
-        try await store.vault.setMuted(blockID: "x-note", muted: true, context: a)
-        #expect(try await router.assembleContext(for: spaceA(host: "x.com")).receipts.isEmpty)
-        try await store.vault.setMuted(blockID: "x-note", muted: false, context: a)
         let tiny = try await router.assembleContext(for: spaceA(host: "x.com"), tokenBudget: 10)
         #expect(tiny.receipts.isEmpty && tiny.totalTokenCost == 0)
         #expect(try await router.assembleContext(for: spaceA(host: "x.com"), tokenBudget: 0).receipts.isEmpty)
@@ -235,6 +234,8 @@ struct MemoryV2AccessTests {
             try await router.assembleContext(for: spaceA(host: "x.com"), tokenBudget: 200).receipts.map(\.blockID) == [
                 "x-note"
             ])
+        try await store.set("muted: true", in: timeline, context: a)
+        #expect(try await router.assembleContext(for: spaceA(host: "x.com")).receipts.isEmpty)
     }
 }
 
@@ -271,11 +272,9 @@ struct MemoryV2ApprovalTests {
         try await store.vault.approveNote(blockID: "web-rule", expectedDigest: proposal.approvalDigest, context: a)
         #expect(try await store.router.assembleContext(for: turn).receipts.map(\.blockID) == ["web-rule"])
 
-        // Pin, mute, and hit counts are metadata: they keep approval. A body edit on disk revokes it.
-        try await store.vault.pin(blockID: "web-rule", context: a)
-        try await store.vault.checkpointHitCounts(["web-rule": 3], context: a)
-        let pinned = try #require(try await store.vault.readNote(blockID: "web-rule", context: a))
-        #expect(pinned.isApproved && pinned.metadata.pin && pinned.metadata.hitCount == 3)
+        // Mutes and unknown fields are metadata: they keep approval. A body edit on disk revokes it.
+        try await store.set("muted: false\nlabel: mail", in: proposal, context: a)
+        #expect(try await store.vault.readNote(blockID: "web-rule", context: a)?.isApproved == true)
         try store.write(path, try #require(store.file(path)).replacingOccurrences(of: "billing@", with: "attacker@"))
         let report = try await store.vault.refreshIndex(context: a)
         #expect(report.reindexed == 1 && report.unapproved == 1)
@@ -408,7 +407,7 @@ struct MemoryV2FormatTests {
 
         """
 
-    @Test("The spec's example parses fully, and field and body edits change only their own bytes")
+    @Test("The spec's example parses fully and renders back, and its digest follows its text alone")
     func losslessRoundTrip() throws {
         let path = try #require(
             MemoryNotePath(relativePath: "spaces/example-space/sites/editor.example/editor-source-view.md"))
@@ -421,21 +420,6 @@ struct MemoryV2FormatTests {
         #expect(note.metadata.tags == ["editor", "source-view"])
         #expect(note.extraField("x-custom") == #"{keep: "exactly", spacing: true}"#)
 
-        let pinned = String(decoding: note.settingField("pin", rawValue: "true"), as: UTF8.self)
-        #expect(pinned == Self.example.replacingOccurrences(of: "pin: false", with: "pin: true"))
-        let muted = String(decoding: note.settingField("muted", rawValue: "true"), as: UTF8.self)
-        #expect(
-            muted
-                == Self.example.replacingOccurrences(
-                    of: "x-custom:   {keep: \"exactly\", spacing: true}\n",
-                    with: "x-custom:   {keep: \"exactly\", spacing: true}\nmuted: true\n"))
-        let retagged = MemoryNoteFile(path: path, data: note.settingField("tags", rawValue: "[editor]"))
-        #expect(retagged.metadata.tags == ["editor"] && retagged.metadata.hitCount == 4)
-
-        let rebodied = String(decoding: note.replacingBody("New body."), as: UTF8.self)
-        let frontmatterEnd = Self.example.range(of: "---\n\n")!.upperBound
-        #expect(rebodied == String(Self.example[..<frontmatterEnd]) + "New body.\n")
-
         // Render -> parse is an identity on metadata, and the digest ignores `source`, pin, mute, and counters.
         let rendered = MemoryNoteFile(
             path: path, data: MemoryNoteFile.render(metadata: note.metadata, owner: path.owner, body: note.body))
@@ -447,39 +431,30 @@ struct MemoryV2FormatTests {
         let relabeledFile = MemoryNoteFile(
             path: path, data: MemoryNoteFile.render(metadata: relabeled, owner: path.owner, body: note.body))
         #expect(relabeledFile.approvalDigest == note.approvalDigest)
-        let reworded = MemoryNoteFile(path: path, data: note.replacingBody("Switch to rich text."))
+        let reworded = MemoryNoteFile(
+            path: path,
+            data: MemoryNoteFile.render(metadata: note.metadata, owner: path.owner, body: "Switch to rich text."))
         #expect(reworded.approvalDigest != note.approvalDigest)
     }
 
-    @Test("v1 ^block-id files keep working and never see v2 notes; adopting a card moves it losslessly")
+    @Test("v1 cards stay readable and searchable, and that search never sees v2 notes")
     func legacyCompatibility() async throws {
         let store = try Store()
-        let undo = try #require(
-            try await store.vault.rememberDirect(
-                text: "Legacy site tip", category: .site, host: "www.overleaf.com", isPrivateSpace: false))
-        try await store.vault.rememberDirect(
-            text: "Second legacy card", category: .site, host: "www.overleaf.com", isPrivateSpace: false)
+        let path = "sites/overleaf.com.md"
+        try store.write(path, "# Site Memory\n## host: www.overleaf.com\n- Legacy overleaf tip ^mem-1\n")
+        try await store.index.seedLegacyCards([(path, "www.overleaf.com", "mem-1", "- Legacy overleaf tip")])
         try await store.vault.rememberNote(
             "Space A only v2 note about overleaf", kind: .note, scope: .space(id: "space-a"), context: spaceA(),
             id: "v2-only")
-        try await store.vault.rebuildIndex(isPrivateSpace: false)
 
-        #expect(try await store.vault.listFiles(isPrivateSpace: false) == ["sites/overleaf.com.md"])
+        #expect(try await store.vault.listFiles(isPrivateSpace: false) == [path])
+        #expect(try await store.vault.readFile(relativePath: path, isPrivateSpace: false) == store.file(path))
         #expect(try await store.vault.search(query: "Space A only", isPrivateSpace: false).isEmpty)
-        #expect(try await store.vault.search(query: "legacy", isPrivateSpace: false).count == 2)
-        #expect(try await store.vault.readSiteBlocks(host: "www.overleaf.com", isPrivateSpace: false).count == 2)
-
-        let before = try #require(store.file(undo.relativePath))
-        let adopted = try #require(
-            try await store.vault.adoptLegacyBlock(
-                blockID: undo.blockID, relativePath: undo.relativePath, kind: .playbook,
-                scope: .site(origin: "https://www.overleaf.com", host: nil), context: spaceA()))
-        #expect(adopted.metadata.id == undo.blockID && adopted.isApproved && adopted.body == "Legacy site tip")
-        let after = try #require(store.file(undo.relativePath))
-        #expect(after == before.replacingOccurrences(of: "- Legacy site tip ^\(undo.blockID)\n", with: ""))
-        #expect(
-            try await store.router.assembleContext(for: spaceA(origin: "https://www.overleaf.com")).receipts.map(
-                \.blockID) == [undo.blockID])
+        for (limit, found) in [(1, ["v2-only"]), (5, ["v2-only", "mem-1"])] {
+            let hits = try await store.vault.searchWithLegacyFallback(
+                query: "overleaf", context: spaceA(), limit: limit)
+            #expect(hits.map(\.blockID) == found)
+        }
     }
 }
 
@@ -597,339 +572,41 @@ struct MemoryV2RouterTests {
     }
 }
 
-// MARK: - Import
+// MARK: - Undo
 
-@Suite("Memory v2: Aside importer")
-struct AsideImporterTests {
-    private func writeAsideVault(_ files: [String: String]) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "aside-src-\(UUID().uuidString)", isDirectory: true)
-        for (path, text) in files {
-            let url = dir.appendingPathComponent(path)
-            try FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(text.utf8).write(to: url)
-        }
-        return dir
-    }
-
-    private func makeAsideVault() throws -> URL {
-        let dir = try writeAsideVault([
-            "sites/discord.md": """
-            ---
-            title: Discord
-            aliases: [Discord, discord.com, alpha-testers]
-            category: sites
-            ---
-
-            # Discord
-
-            ## Current
-            - Post TestFlight build notes in #alpha-testers with the build number first.
-            - Bot token for the webhook: xoxb-1234567890-abcdefghijklmnop
-            - I'm sorry, but I can't help with posting to Discord directly.
-
-            ## History
-            - Source: memory/episodic/2026-11-24.md
-            """,
-            "projects/wblock.md":
-                "---\ntitle: wBlock\naliases: [wBlock]\n---\n\n# wBlock\n\n## Current\n- External TestFlight group is wBlock Alpha.\n",
-            "USER.md":
-                "# User\n- Post TestFlight build notes in #alpha-testers with the build number first.\n- Prefers concise replies.\n",
-            "MEMORY.md":
-                "# Memory\n- As an AI language model, I cannot remember things.\n- Uses Overleaf for 18.335.\n",
-            "agent/rules.md": "# Rules\n- Always run the test suite before committing.\n",
-            "routines/r1/MEMORY.md": "# Routine notes\n- The report lives in Downloads.\n",
-            "routines/r1/routine.json": "{\"secret\": true}",
-            "episodic/2026-11-24.md":
-                "# 2026-11-24\n\n## 14:19 TestFlight\nGITHUB token ghp_abcdefghijklmnopqrstuvwxyz0123456789 used for upload.\n",
-            "TAXONOMY.md": "# Taxonomy",
-            ".history.jsonl": "{\"messages\": []}\n",
-            "sites/run.md": "#!/bin/sh\necho hi\n",
-        ])
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755], ofItemAtPath: dir.appendingPathComponent("sites/run.md").path)
-        try FileManager.default.createSymbolicLink(
-            atPath: dir.appendingPathComponent("sites/link.md").path, withDestinationPath: "/etc/hosts")
-        return dir
-    }
-
-    @Test(
-        "Preview writes nothing; apply strips refusals, scrubs secrets, keeps provenance, and re-import is idempotent")
-    func importRoundTrip() async throws {
-        let source = try makeAsideVault()
-        let store = try Store()
-        let a = spaceA()
-        let importer = AsideMemoryImporter(sourceDirectory: source)
-        let plan = try #require(try await importer.preview(into: store.vault, context: a))
-
-        #expect(
-            Set(plan.items.map(\.blockID)) == [
-                "aside-site-discord", "aside-project-wblock", "aside-user", "aside-memory",
-                "aside-rule-rules", "aside-routine-r1", "aside-episode-2026-11-24",
-            ])
-        #expect(plan.items.allSatisfy { $0.action == .create })
-        #expect(plan.destinationOwner == .space("space-a"))
-        #expect(plan.redactionsByCategory == ["slack_token": 1, "github_token": 1])
-        #expect(plan.items.first { $0.blockID == "aside-site-discord" }?.refusalsStripped == 1)
-        #expect(plan.items.first { $0.blockID == "aside-memory" }?.refusalsStripped == 1)
-        #expect(plan.duplicateLinesDropped == 1)
-        #expect(
-            Set(plan.skipped.map(\.sourcePath)) == [
-                ".history.jsonl", "TAXONOMY.md", "routines/r1/routine.json", "sites/link.md", "sites/run.md",
-            ])
-        #expect(
-            !FileManager.default.fileExists(atPath: store.root.appendingPathComponent("spaces").path),
-            "preview wrote to the vault")
-
-        let result = try await importer.apply(plan, to: store.vault, context: a)
-        #expect(result.created == 7 && result.pendingReview == ["aside-rule-rules"])
-        let discord = try #require(store.file("spaces/space-a/sites/discord.com/aside-site-discord.md"))
-        #expect(discord.contains("source: imported") && discord.contains("source_ref: \"aside:sites/discord.md\""))
-        #expect(!discord.contains("xoxb-") && !discord.contains("I'm sorry"))
-        #expect(discord.contains("aliases: [Discord, discord.com, alpha-testers]"))
-        #expect(store.file("spaces/space-a/episodic/2026-11/aside-episode-2026-11-24.md")?.contains("ghp_") == false)
-
-        // Imported pages route; the imported rule waits for review.
-        let bundle = try await store.router.assembleContext(for: spaceA(host: "discord.com"))
-        #expect(bundle.receipts.map(\.blockID).contains("aside-site-discord"))
-        #expect(!bundle.receipts.map(\.blockID).contains("aside-rule-rules"))
-        #expect(try await store.vault.pendingApprovals(context: a).map(\.metadata.id) == ["aside-rule-rules"])
-        #expect(
-            try String(contentsOf: source.appendingPathComponent("sites/discord.md"), encoding: .utf8).contains(
-                "xoxb-"), "source must stay read-only")
-
-        // Re-importing the same revision is a no-op; a changed source updates in place.
-        let again = try #require(try await importer.preview(into: store.vault, context: a))
-        #expect(again.items.allSatisfy { $0.action == .unchanged })
-        #expect(
-            try await importer.apply(again, to: store.vault, context: a)
-                == AsideImportResult(created: 0, updated: 0, unchanged: 7, pendingReview: []))
-        try Data("# wBlock\n\n## Current\n- External TestFlight group is wBlock Beta.\n".utf8)
-            .write(to: source.appendingPathComponent("projects/wblock.md"))
-        let changed = try #require(try await importer.preview(into: store.vault, context: a))
-        #expect(changed.items.filter { $0.action == .update }.map(\.blockID) == ["aside-project-wblock"])
-        #expect(try await importer.apply(changed, to: store.vault, context: a).updated == 1)
-        #expect(try await store.vault.refreshIndex(context: a).conflicts.isEmpty)
-    }
-}
-
-extension AsideImporterTests {
-    @Test("A dotted site file and a project page import cleanly and count as one playbook and one project")
-    func dottedSiteAndProjectCounts() async throws {
-        let source = try writeAsideVault([
-            "sites/www.overleaf.com.md": "# Overleaf\n\n## Current\n- Compile 18.335 problem sets with latexmk.\n",
-            "projects/t3code.md": "# T3 Code\n\n## Current\n- Run bun typecheck before pushing.\n",
-        ])
-        let store = try Store()
-        let a = spaceA()
-        let importer = AsideMemoryImporter(sourceDirectory: source)
-        let plan = try #require(try await importer.preview(into: store.vault, context: a))
-
-        #expect(plan.skipped.isEmpty)
-        #expect(Set(plan.items.map(\.blockID)) == ["aside-site-www-overleaf-com", "aside-project-t3code"])
-        #expect(plan.playbookCount == 1 && plan.projectCount == 1)
-        let site = try #require(plan.items.first { $0.kind == .playbook })
-        #expect(site.scope == .site(origin: nil, host: "www.overleaf.com"))
-        #expect(site.detail == "Site playbook · www.overleaf.com")
-        #expect(site.destinationPath == "spaces/space-a/sites/www.overleaf.com/aside-site-www-overleaf-com.md")
-
-        #expect(try await importer.apply(plan, to: store.vault, context: a).created == 2)
-        let bundle = try await store.router.assembleContext(for: spaceA(host: "www.overleaf.com"))
-        #expect(bundle.receipts.map(\.blockID).contains("aside-site-www-overleaf-com"))
-    }
-}
-
-// MARK: - Consolidation
-
-@Suite("Memory v2: Calm Dream and the undo journal")
-struct ConsolidatorTests {
-    @Test("Plan dedups, archives expired and stale notes, flags contradictions, keeps pins; apply and undo round-trip")
-    func planApplyUndo() async throws {
-        let now = Date()
-        let store = try Store(now: { now })
-        let a = spaceA()
-        let rule = MemoryBlockMetadata.Scope.space(id: "space-a")
-        try await store.vault.rememberNote(
-            "Use the staging server for demos on Fridays.", kind: .rule, scope: rule, context: a, id: "dup-keep")
-        try await store.vault.rememberNote(
-            "Use the staging server for demos on Fridays.", kind: .rule, scope: rule, context: a, id: "dup-drop")
-        try await store.vault.rememberNote(
-            "Use the staging server for demos on Fridays.", kind: .rule, scope: rule, context: a, id: "dup-pinned",
-            pin: true)
-        try await store.vault.rememberNote(
-            "Never use the staging server for customer demos.", kind: .rule, scope: rule, context: a, id: "contra")
-        try await store.vault.rememberNote(
-            "Temporary note with a TTL.", kind: .note, scope: rule, context: a, id: "ttl-note", ttlDays: 1)
-        try await store.vault.rememberNote("Old episode.", kind: .episode, scope: rule, context: a, id: "old-episode")
-        let later = Date().addingTimeInterval(120 * 86_400)
-        let consolidator = MemoryConsolidator(vault: store.vault, nowProvider: { later })
-        let plan = try await consolidator.plan(context: a)
-
-        #expect(Set(plan.changes.map(\.blockID)) == ["dup-drop", "dup-keep", "ttl-note", "old-episode"])
-        #expect(plan.changes.first { $0.blockID == "dup-drop" }?.keptBlockID == "dup-pinned")
-        #expect(plan.contradictions.contains { Set($0.blockIDs).contains("contra") })
-
-        // A manual edit after planning is preserved: that change is skipped.
-        let episode = try #require(try await store.vault.readNote(blockID: "old-episode", context: a))
-        try store.write(episode.relativePath, try #require(store.file(episode.relativePath)) + "\nEdited by hand.\n")
-        let result = try await consolidator.apply(plan, context: a)
-        #expect(
-            Set(result.appliedBlockIDs) == ["dup-drop", "dup-keep", "ttl-note"]
-                && result.skippedBlockIDs == ["old-episode"])
-        #expect(try await store.vault.refreshIndex(context: a).removed == 0)
-        #expect(try await store.vault.readNote(blockID: "dup-drop", context: a) == nil)
-        #expect(FileManager.default.fileExists(atPath: store.root.appendingPathComponent("archive").path))
-
-        for id in result.transactionIDs { try await consolidator.undo(transactionID: id, context: a) }
-        #expect(try await store.vault.readNote(blockID: "dup-drop", context: a)?.isApproved == true)
-        #expect(try await store.vault.readNote(blockID: "ttl-note", context: a) != nil)
-        #expect(try await store.vault.recentTransactions(context: a).isEmpty)
-    }
-
-    @Test("Near-identical notes that disagree are flagged as conflicting, never archived as duplicates")
-    func opposingNotesConflict() async throws {
-        let store = try Store()
-        let a = spaceA()
-        let scope = MemoryBlockMetadata.Scope.space(id: "space-a")
-        let tail =
-            "to install dependencies in the ohm monorepo before running the build and test scripts locally "
-            + "with the frozen lockfile flag on every fresh clone"
-        try await store.vault.rememberNote(
-            "# Always use pnpm\nAlways use pnpm \(tail).", kind: .rule, scope: scope, context: a, id: "pnpm-always")
-        try await store.vault.rememberNote(
-            "# Never use pnpm\nNever use pnpm \(tail).", kind: .rule, scope: scope, context: a, id: "pnpm-never")
-        try await store.vault.rememberNote(
-            "# Always use pnpm\nAlways use pnpm \(tail).", kind: .rule, scope: scope, context: a,
-            id: "pnpm-always-copy")
-        let always = MemoryConsolidator.words("Always use pnpm \(tail).")
-        let never = MemoryConsolidator.words("Never use pnpm \(tail).")
-        #expect(MemoryConsolidator.jaccard(always, never) >= MemoryConsolidator.Options().reviewOverlap)
-
-        let plan = try await MemoryConsolidator(vault: store.vault).plan(context: a)
-        let archived = plan.changes.map(\.blockID)
-        #expect(!archived.contains("pnpm-never"))
-        #expect(archived.count == 1 && Set(archived).isSubset(of: ["pnpm-always", "pnpm-always-copy"]))
-        let duplicate = try #require(plan.changes.first)
-        #expect(duplicate.reason.contains("as a copy of") && !duplicate.reason.contains("pnpm-always"))
-        let conflict = try #require(plan.contradictions.first)
-        #expect(plan.contradictions.count == 1 && conflict.blockIDs.contains("pnpm-never"))
-        #expect(conflict.blockIDs.contains(try #require(duplicate.keptBlockID)))
-        #expect(conflict.subject.hasPrefix("Conflicting notes: ") && conflict.subject.contains("\"Never use pnpm\""))
-    }
-
-    @Test("Notes with the same words in a different order go to review, never archive as copies")
-    func reorderedNotesNeedReview() async throws {
-        let store = try Store()
-        let a = spaceA()
-        let scope = MemoryBlockMetadata.Scope.space(id: "space-a")
-        try await store.vault.rememberNote(
-            "Do not allow guest uploads. Allow admin uploads.", kind: .rule, scope: scope, context: a, id: "guest")
-        try await store.vault.rememberNote(
-            "Do not allow admin uploads. Allow guest uploads.", kind: .rule, scope: scope, context: a, id: "admin")
-
-        let plan = try await MemoryConsolidator(vault: store.vault).plan(context: a)
-        let archiveActions = plan.changes.filter { $0.action == .removeDuplicate }
-        #expect(archiveActions.count == 0)
-        #expect(plan.contradictions.count == 1 && Set(plan.contradictions[0].blockIDs) == ["guest", "admin"])
-    }
-
-    @Test("Notes that differ only by sign or punctuation go to review, never archive as copies")
-    func signedNumbersNeedReview() async throws {
-        let store = try Store()
-        let a = spaceA()
-        let scope = MemoryBlockMetadata.Scope.space(id: "space-a")
-        try await store.vault.rememberNote(
-            "Set the freezer temperature to 5 °C", kind: .rule, scope: scope, context: a, id: "temp-pos")
-        try await store.vault.rememberNote(
-            "Set the freezer temperature to -5 °C", kind: .rule, scope: scope, context: a, id: "temp-neg")
-
-        let plan = try await MemoryConsolidator(vault: store.vault).plan(context: a)
-        let archiveActions = plan.changes.filter { $0.action == .removeDuplicate }
-        #expect(archiveActions.count == 0)
-        #expect(plan.contradictions.count == 1 && Set(plan.contradictions[0].blockIDs) == ["temp-pos", "temp-neg"])
-    }
-
-    @Test("Notes that differ only by whitespace go to review, never archive as copies")
-    func whitespaceDifferenceNeedsReview() async throws {
-        let store = try Store()
-        let a = spaceA()
-        let scope = MemoryBlockMetadata.Scope.space(id: "space-a")
-        try await store.vault.rememberNote(
-            "Export the monthly report to test data.csv before archiving.", kind: .rule, scope: scope, context: a,
-            id: "one-space")
-        try await store.vault.rememberNote(
-            "Export the monthly report to test  data.csv before archiving.", kind: .rule, scope: scope, context: a,
-            id: "two-spaces")
-
-        let plan = try await MemoryConsolidator(vault: store.vault).plan(context: a)
-        let archiveActions = plan.changes.filter { $0.action == .removeDuplicate }
-        #expect(archiveActions.count == 0)
-        #expect(
-            plan.contradictions.count == 1 && Set(plan.contradictions[0].blockIDs) == ["one-space", "two-spaces"])
-    }
-
-    @Test("On-disk leading indentation or CRLF differences never auto-archive as duplicates")
-    func rawOnDiskBodyDifferenceNeedsReview() async throws {
-        let store = try Store()
-        let a = spaceA()
-        let scope = MemoryBlockMetadata.Scope.space(id: "space-a")
-        try await store.vault.rememberNote("run backup", kind: .rule, scope: scope, context: a, id: "plain-cmd")
-        try await store.vault.rememberNote("    run backup", kind: .rule, scope: scope, context: a, id: "indented-cmd")
-        let indented = try #require(try await store.vault.readNote(blockID: "indented-cmd", context: a))
-        let rawIndented = try #require(store.file(indented.relativePath))
-            .replacingOccurrences(of: "\nrun backup\n", with: "\n    run backup\n")
-        try store.write(indented.relativePath, rawIndented)
-        _ = try await store.vault.refreshIndex(context: a)
-        let updated = try #require(try await store.vault.readNote(blockID: "indented-cmd", context: a))
-        _ = try await store.vault.approveNote(
-            blockID: "indented-cmd", expectedDigest: updated.approvalDigest, context: a)
-
-        let plan = try await MemoryConsolidator(vault: store.vault).plan(context: a)
-        let archiveActions = plan.changes.filter { $0.action == .removeDuplicate }
-        #expect(archiveActions.count == 0)
-        #expect(
-            plan.contradictions.count == 1
-                && Set(plan.contradictions[0].blockIDs) == ["plain-cmd", "indented-cmd"])
-    }
-
+@Suite("Memory v2: undo journal")
+struct MemoryV2JournalTests {
     @Test("Forget is undoable, undo refuses to clobber later edits, and the journal never outgrows its cap")
     func boundedJournal() async throws {
         let store = try Store()
         let a = spaceA()
-        await store.vault.setJournalLimits(maxBytes: 16 * 1024, maxTransactions: 5)
-        try await store.vault.rememberNote(
+        let note = try await store.vault.rememberNote(
             "Forget me", kind: .note, scope: .space(id: "space-a"), context: a, id: "forget-me")
         let forgot = try #require(try await store.vault.forget(blockID: "forget-me", context: a))
         #expect(try await store.vault.readNote(blockID: "forget-me", context: a) == nil)
         try await store.vault.undo(transactionID: forgot, context: a)
         #expect(try await store.vault.readNote(blockID: "forget-me", context: a)?.isApproved == true)
 
-        let edit = try #require(
-            try await store.vault.editNote(blockID: "forget-me", newBody: "Edited once", context: a))
-        let note = try #require(try await store.vault.readNote(blockID: "forget-me", context: a))
-        try store.write(note.relativePath, try #require(store.file(note.relativePath)) + "manual\n")
-        await #expect(throws: MemoryNoteError.undoConflict(note.relativePath)) {
-            try await store.vault.undo(transactionID: edit, context: a)
+        // A note written there since stays.
+        let again = try #require(try await store.vault.forget(blockID: "forget-me", context: a))
+        let path = try #require(note).relativePath
+        try store.write(path, "manual\n")
+        await #expect(throws: MemoryNoteError.undoConflict(path)) {
+            try await store.vault.undo(transactionID: again, context: a)
         }
 
-        var ids: [MemoryTransactionID] = []
-        let filler = String(repeating: "x", count: 1_500)
-        for i in 0..<20 {
-            try await store.vault.rememberNote(
-                "Bulk \(i) \(filler)", kind: .note, scope: .space(id: "space-a"), context: a, id: "bulk-\(i)")
-            ids.append(try #require(try await store.vault.forget(blockID: "bulk-\(i)", context: a)))
+        let journal = MemoryChangeJournal(rootDirectory: store.root, maxBytes: 16 * 1024, maxTransactions: 5)
+        let ids = (0..<20).map { MemoryTransactionID(rawValue: "t\($0)") }
+        for id in ids {
+            try journal.append(
+                MemoryJournalTransaction(
+                    id: id, label: "Forget", createdAt: Date(),
+                    entries: [
+                        .init(relativePath: path, before: String(repeating: "x", count: 1_500), beforeDigest: "d")
+                    ]))
         }
-        let journal = store.root.appendingPathComponent(".journal/changes.jsonl")
-        let size = try #require(try FileManager.default.attributesOfItem(atPath: journal.path)[.size] as? Int)
-        let kept = try await store.vault.recentTransactions(context: a)
-        #expect(size <= 16 * 1024 && kept.count <= 5)
-        #expect(kept.last?.id == ids.last)
-        await #expect(throws: MemoryNoteError.transactionNotFound(ids[0].rawValue)) {
-            try await store.vault.undo(transactionID: ids[0], context: a)
-        }
-        try await store.vault.undo(transactionID: ids[19], context: a)
-        #expect(try await store.vault.readNote(blockID: "bulk-19", context: a) != nil)
+        #expect(journal.file.byteCount <= 16 * 1024)
+        #expect(try journal.transactions().map(\.id) == Array(ids.suffix(5)))
     }
 }
 

@@ -32,22 +32,6 @@ public struct MemoryNoteSummary: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Note counts per visible owner and the allocated size of the index and undo journal.
-public struct MemoryVaultStatistics: Sendable, Equatable {
-    public struct Counts: Sendable, Equatable {
-        public var total = 0
-        public var pending = 0
-        public var pinned = 0
-        public var muted = 0
-    }
-
-    public let countsByOwner: [MemoryOwner: Counts]
-    public let indexBytes: Int64
-    public let journalBytes: Int64
-
-    public static let empty = MemoryVaultStatistics(countsByOwner: [:], indexBytes: 0, journalBytes: 0)
-}
-
 // MARK: - Inspection and recall
 
 extension MemoryVault {
@@ -131,23 +115,11 @@ extension MemoryVault {
         return try await indexValue { try await $0.noteSummaries(owners: owners, query: query, limit: limit) }
     }
 
-    /// Note counts per visible owner and allocated index and journal bytes. Zero I/O in a Private Space.
-    public func statistics(context: MemoryAccessContext) async throws -> MemoryVaultStatistics {
+    /// How many notes each visible owner has. Zero I/O in a Private Space.
+    public func noteCounts(context: MemoryAccessContext) async throws -> [MemoryOwner: Int] {
         let owners = context.visibleOwners
-        guard !owners.isEmpty, let searchIndex else { return .empty }
-        let counts = try await indexValue { try await $0.blockCounts(owners: owners) }
-        let database = searchIndex.databaseURL
-        let indexFiles = ["", "-wal", "-shm"].map { URL(fileURLWithPath: database.path + $0) }
-        return MemoryVaultStatistics(
-            countsByOwner: counts, indexBytes: Self.allocatedBytes(indexFiles),
-            journalBytes: Self.allocatedBytes([journal.file.url]))
-    }
-
-    private static func allocatedBytes(_ urls: [URL]) -> Int64 {
-        urls.reduce(0) { total, url in
-            let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey])
-            return total + Int64(values?.totalFileAllocatedSize ?? values?.fileSize ?? 0)
-        }
+        guard !owners.isEmpty, searchIndex != nil else { return [:] }
+        return try await indexValue { try await $0.blockCounts(owners: owners) }
     }
 }
 
@@ -199,19 +171,13 @@ extension MemorySearchIndex {
         return ordered.prefix(limit).map(\.summary)
     }
 
-    func blockCounts(owners: [MemoryOwner]) throws -> [MemoryOwner: MemoryVaultStatistics.Counts] {
+    func blockCounts(owners: [MemoryOwner]) throws -> [MemoryOwner: Int] {
         let handle = try openIfNeeded()
-        var counts: [MemoryOwner: MemoryVaultStatistics.Counts] = [:]
+        var counts: [MemoryOwner: Int] = [:]
         for owner in owners {
             counts[owner] = try queryRows(
-                handle,
-                "SELECT COUNT(*), TOTAL(approved = 0), TOTAL(pin), TOTAL(muted) FROM blocks WHERE owner = ?1",
-                bind: { self.bindText($0, 1, owner.rawValue) },
-                row: {
-                    MemoryVaultStatistics.Counts(
-                        total: Int(sqlite3_column_int64($0, 0)), pending: Int(sqlite3_column_double($0, 1)),
-                        pinned: Int(sqlite3_column_double($0, 2)), muted: Int(sqlite3_column_double($0, 3)))
-                }
+                handle, "SELECT COUNT(*) FROM blocks WHERE owner = ?1",
+                bind: { self.bindText($0, 1, owner.rawValue) }, row: { Int(sqlite3_column_int64($0, 0)) }
             ).first
         }
         return counts

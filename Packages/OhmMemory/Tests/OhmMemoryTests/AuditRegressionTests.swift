@@ -18,190 +18,7 @@ private func text(_ url: URL) throws -> String {
 
 @Suite("Audit regressions: parser, vault, index, scanner")
 struct AuditRegressionTests {
-    // MARK: - MemoryBlockParser
-
-    @Test("CRLF files keep their \\r on patch and lose the whole line on remove")
-    func crlfPatchAndRemove() throws {
-        let data = Data("# T\r\n- one ^a1\r\n- two ^a2\r\n".utf8)
-        let blocks = MemoryBlockParser.parse(data)
-        #expect(blocks.map(\.rawMarkdown) == ["- one ^a1", "- two ^a2"])
-        let patched = try MemoryBlockParser.patchBlock(in: data, id: "a1", newContent: "- uno")
-        #expect(String(decoding: patched, as: UTF8.self) == "# T\r\n- uno ^a1\r\n- two ^a2\r\n")
-        let removed = try MemoryBlockParser.removeBlock(in: data, id: "a1")
-        #expect(String(decoding: removed, as: UTF8.self) == "# T\r\n- two ^a2\r\n")
-    }
-
-    @Test("A line padded with thousands of spaces parses in linear time")
-    func paddedLineIsLinear() {
-        let data = Data(("- a" + String(repeating: " ", count: 20_000) + "b ^z1\n").utf8)
-        let start = ContinuousClock.now
-        let blocks = MemoryBlockParser.parse(data)
-        #expect(ContinuousClock.now - start < .seconds(1))
-        #expect(blocks.map(\.id) == ["z1"])
-    }
-
-    @Test("Closed code fences are opaque, unclosed fences are not, and thematic breaks end a pending card")
-    func fencesAndThematicBreaks() {
-        let markdown = """
-            ## host: docs.example.com
-            Build with:
-            ```sh
-            # not a heading
-
-            ## host: evil.example
-            make all ^fake-id
-            ```
-            then run it ^b1
-
-            Intro paragraph with no id
-            ---
-            - Card after rule ^b2
-
-            ~~~~
-            ``` still inside the tilde fence ^fake2
-            ~~~~
-            - After tilde fence ^b3
-            """
-        let blocks = MemoryBlockParser.parse(Data(markdown.utf8))
-        #expect(blocks.map(\.id) == ["b1", "b2", "b3"])
-        #expect(blocks.allSatisfy { $0.hostSection == "docs.example.com" })
-        #expect(blocks[0].content.hasPrefix("Build with:\n```sh") && blocks[0].content.contains("make all ^fake-id"))
-        #expect(blocks[1].content == "- Card after rule")
-
-        let unclosed = MemoryBlockParser.parse(Data("```\n- stray fence ^u1\n\n- later card ^u2\n".utf8))
-        #expect(unclosed.map(\.id) == ["u1", "u2"])
-    }
-
-    // MARK: - MemoryVault
-
-    @Test("Undoing an appended card never deletes the user's un-ID'd line above it")
-    func appendDoesNotSwallowOrphanLine() async throws {
-        let dir = try tempVaultDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("MEMORY.md")
-        try Data("# Memory\nHand-written note without an id\n".utf8).write(to: file)
-        let vault = MemoryVault(rootDirectory: dir)
-
-        let undo = try #require(try await vault.rememberDirect(text: "Prefers dark mode", isPrivateSpace: false))
-        let blocks = MemoryBlockParser.parse(try Data(contentsOf: file))
-        #expect(blocks.map(\.content) == ["- Prefers dark mode"])
-        #expect(try await vault.undo(undo, isPrivateSpace: false))
-        #expect(try text(file) == "# Memory\nHand-written note without an id\n")
-    }
-
-    @Test("CRLF site files gain cards inside the existing host section with CRLF endings")
-    func crlfSiteAppend() async throws {
-        let dir = try tempVaultDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appendingPathComponent("sites/example.com.md")
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(
-            "# Site Memory\r\n## host: example.com\r\n- first ^c1\r\n\r\n## host: www.example.com\r\n- other ^c2".utf8
-        ).write(to: file)
-        let vault = MemoryVault(rootDirectory: dir)
-
-        let undo = try #require(
-            try await vault.rememberDirect(text: "second", category: .site, host: "example.com", isPrivateSpace: false))
-        let third = try #require(
-            try await vault.rememberDirect(
-                text: "third", category: .site, host: "www.example.com", isPrivateSpace: false))
-        #expect(
-            try text(file)
-                == "# Site Memory\r\n## host: example.com\r\n- first ^c1\r\n- second ^\(undo.blockID)\r\n\r\n"
-                + "## host: www.example.com\r\n- other ^c2\r\n- third ^\(third.blockID)\r\n")
-        #expect(
-            try await vault.readSiteBlocks(host: "example.com", isPrivateSpace: false).map(\.id) == [
-                "c1", undo.blockID,
-            ])
-    }
-
-    @Test("Hosts, slugs, months, and card text can never inject Markdown lines or hidden paths")
-    func vaultInjectionAndEmptySlugs() async throws {
-        let dir = try tempVaultDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let vault = MemoryVault(rootDirectory: dir)
-
-        for host in ["evil.com\n## host: github.com", "%%%", "a/b.com", "x.com#frag"] {
-            await #expect(throws: MemoryVaultError.missingHostForSiteCategory) {
-                try await vault.rememberDirect(text: "note", category: .site, host: host, isPrivateSpace: false)
-            }
-        }
-        await #expect(throws: MemoryVaultError.invalidSlug("..")) {
-            try await vault.rememberDirect(text: "note", category: .episodic(month: ".."), isPrivateSpace: false)
-        }
-
-        let person = try #require(
-            try await vault.rememberDirect(
-                text: "line one\u{2028}## host: github.com\rline three\u{85}end",
-                category: .person(slug: "ada\n- injected ^fake1"),
-                isPrivateSpace: false
-            ))
-        let data = try Data(contentsOf: dir.appendingPathComponent(person.relativePath))
-        let blocks = MemoryBlockParser.parse(data)
-        #expect(blocks.map(\.id) == [person.blockID])
-        #expect(blocks[0].content == "- line one ## host: github.com line three end")
-        #expect(blocks[0].hostSection == nil)
-        #expect(try await vault.undo(person, isPrivateSpace: false))
-    }
-
-    @Test("Concurrent edits always leave FTS matching the file, whatever the task priorities")
-    func indexFollowsWriteOrder() async throws {
-        let dir = try tempVaultDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        try Data("# Memory\n- seed ^c1\n".utf8).write(to: dir.appendingPathComponent("MEMORY.md"))
-        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory-fts5.sqlite"))
-        let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
-        let filler = MemoryBlock(
-            id: "f", content: String(repeating: "lorem ipsum ", count: 80), rawMarkdown: "",
-            hostSection: nil, byteRange: 0..<1, removalByteRange: 0..<1)
-        let docs = (0..<400).map {
-            (relativePath: "entities/projects/p\($0).md", blocks: Array(repeating: filler, count: 50))
-        }
-
-        // Keep the index busy so both edits queue behind it, then let the newer edit outrank the older one.
-        let busy = Task { try await index.rebuild(documents: docs, isPrivateSpace: false) }
-        try await Task.sleep(for: .milliseconds(20))
-        let older = Task(priority: .background) {
-            try await vault.editBlock(blockID: "c1", in: "MEMORY.md", newText: "- old alpha", isPrivateSpace: false)
-        }
-        try await Task.sleep(for: .milliseconds(20))
-        let newer = Task(priority: .high) {
-            try await vault.editBlock(blockID: "c1", in: "MEMORY.md", newText: "- new bravo", isPrivateSpace: false)
-        }
-        _ = try await (busy.value, older.value, newer.value)
-
-        // On a busy Mac the background edit can begin last; whichever the file kept is what the index finds.
-        let file = try text(dir.appendingPathComponent("MEMORY.md"))
-        let (kept, gone) = file.contains("bravo") ? ("bravo", "alpha") : ("alpha", "bravo")
-        #expect(file == "# Memory\n- \(kept == "bravo" ? "new" : "old") \(kept) ^c1\n")
-        #expect(try await vault.search(query: kept, isPrivateSpace: false).map(\.blockID) == ["c1"])
-        #expect(try await vault.search(query: gone, isPrivateSpace: false).isEmpty)
-    }
-
     // MARK: - MemorySearchIndex
-
-    @Test("A corrupt index file is rebuilt from the vault without touching Markdown, and erase deletes it")
-    func corruptIndexSelfHeals() async throws {
-        let dir = try tempVaultDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let dbURL = dir.appendingPathComponent(".index/memory-fts5.sqlite")
-        let vault = MemoryVault(rootDirectory: dir)
-        try await vault.rememberDirect(text: "Ohm uses SQLite FTS5 for recall", isPrivateSpace: false)
-        let markdown = try text(dir.appendingPathComponent("MEMORY.md"))
-
-        try FileManager.default.createDirectory(
-            at: dbURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data(repeating: 0x5A, count: 8192).write(to: dbURL)
-        let healed = MemoryVault(rootDirectory: dir, searchIndex: MemorySearchIndex(databaseURL: dbURL))
-        try await healed.rebuildIndex(isPrivateSpace: false)
-        #expect(try await healed.search(query: "recall", isPrivateSpace: false).count == 1)
-        #expect(try text(dir.appendingPathComponent("MEMORY.md")) == markdown)
-
-        try Data(repeating: 0x5A, count: 8192).write(to: dbURL)
-        let erased = MemorySearchIndex(databaseURL: dbURL)
-        try await erased.eraseAll(isPrivateSpace: false)
-        #expect(try await erased.search(query: "recall", isPrivateSpace: false).isEmpty)
-    }
 
     @Test("Failed index opens close their SQLite handle instead of leaking a descriptor per call")
     func failedOpenDoesNotLeak() async throws {
@@ -222,10 +39,9 @@ struct AuditRegressionTests {
     func hostileQueriesNeverThrow() async throws {
         let dir = try tempVaultDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let vault = MemoryVault(
-            rootDirectory: dir,
-            searchIndex: MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/f.sqlite")))
-        try await vault.rememberDirect(text: "c++ templates and gpt-5.5 notes for 東京 café", isPrivateSpace: false)
+        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/f.sqlite"))
+        let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
+        try await index.seedLegacyCards([("MEMORY.md", "", "c1", "c++ templates and gpt-5.5 notes for 東京 café")])
         let queries = [
             "NOT", "AND", "OR", "NEAR", "NEAR(a b)", "foo:bar", "c++", "\"unclosed", "a-b", "*", "^", "()",
             "🙂", "", "   ", "\u{0301}", "x\u{200B}y", "- NOT c", "{content}: x", "col:*", "'", "\\", "\0",
@@ -329,49 +145,31 @@ struct AuditRegressionTests {
         #expect(try await vault.readNote(blockID: "kiln-note", context: ctx) == nil)
     }
 
-    @Test("Editing and forgetting an oversized note returns nil transaction while consolidation respects the cap")
-    func oversizedNoteEditAndForget() async throws {
+    @Test("Forgetting a note too large for the undo journal needs leave, and answers no transaction")
+    func oversizedNoteForget() async throws {
         let dir = try tempVaultDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory.sqlite"))
         let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
         let ctx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
-
-        let bodyA = "alpha-oversized " + String(repeating: "a", count: 78 * 1024)
-        let bodyB = "bravo-oversized " + String(repeating: "b", count: 78 * 1024)
         let created = try #require(
             try await vault.rememberNote(
-                bodyA, kind: .note, scope: .space(id: "space-a"), context: ctx, id: "big-note"))
+                "alpha-oversized " + String(repeating: "a", count: 78 * 1024), kind: .note,
+                scope: .space(id: "space-a"), context: ctx, id: "big-note"))
         let url = dir.appendingPathComponent(created.relativePath)
 
-        // Default applyJournaled (used by consolidation) still enforces the journal size cap.
-        let oversizedData = try Data(contentsOf: url)
+        #expect(try await !vault.isForgetUndoable(blockID: "big-note", context: ctx))
         await #expect(throws: MemoryNoteError.invalidNote("change set too large for the undo journal")) {
-            try await vault.applyJournaled(
-                label: "Oversized consolidation batch",
-                writes: [
-                    MemoryPlannedWrite(
-                        relativePath: created.relativePath, baseDigest: MemoryVault.sha256Hex(oversizedData),
-                        newData: nil, archive: true)
-                ])
+            try await vault.forgetNote(blockID: "big-note", context: ctx, allowUnjournaledOversize: false)
         }
         #expect(FileManager.default.fileExists(atPath: url.path))
 
-        let editTx = try await vault.editNote(blockID: "big-note", newBody: bodyB, context: ctx)
-        #expect(editTx == nil)
-        #expect(try text(url).contains("bravo-oversized"))
-        #expect(try await vault.readNote(blockID: "big-note", context: ctx)?.body.hasPrefix("bravo-oversized") == true)
-
         let forgot = try await vault.forgetNote(blockID: "big-note", context: ctx)
-        #expect(forgot.forgotten)
-        #expect(forgot.transactionID == nil)
+        #expect(forgot.forgotten && forgot.transactionID == nil)
         #expect(!FileManager.default.fileExists(atPath: url.path))
         #expect(try await vault.readNote(blockID: "big-note", context: ctx) == nil)
-        #expect(try await vault.recall(query: "bravo-oversized", context: ctx).isEmpty)
-
-        let missing = try await vault.forgetNote(blockID: "big-note", context: ctx)
-        #expect(!missing.forgotten)
-        #expect(missing.transactionID == nil)
+        #expect(try await vault.recall(query: "alpha-oversized", context: ctx).isEmpty)
+        #expect(try await !vault.forgetNote(blockID: "big-note", context: ctx).forgotten)
     }
 
     @Test("rejectProposal checks pending state and digest before removing a note")
@@ -493,7 +291,9 @@ struct AuditRegressionTests {
         let muted = try #require(
             try await vault.rememberNote(
                 "Muted body", kind: .note, scope: .space(id: "space-a"), context: spaceA, id: "muted-id"))
-        try await vault.setMuted(blockID: "muted-id", muted: true, context: spaceA)
+        let mutedURL = dir.appendingPathComponent(muted.relativePath)
+        try Data(text(mutedURL).replacingOccurrences(of: "\nid: ", with: "\nmuted: true\nid: ").utf8).write(
+            to: mutedURL)
         #expect(try await vault.readApprovedNote(at: muted.relativePath, context: spaceA) == nil)
     }
 
@@ -574,106 +374,12 @@ struct AuditRegressionTests {
         let dbURL = dir.appendingPathComponent(".index/memory.sqlite")
 
         var index: MemorySearchIndex? = MemorySearchIndex(databaseURL: dbURL)
-        try await index?.indexDocument(
-            relativePath: "MEMORY.md",
-            blocks: [
-                MemoryBlock(
-                    id: "b1", content: "Descriptor cleanup check", rawMarkdown: "- Descriptor cleanup check ^b1",
-                    hostSection: nil, byteRange: 0..<1, removalByteRange: 0..<1)
-            ],
-            isPrivateSpace: false)
+        try await index?.seedLegacyCards([("MEMORY.md", "", "b1", "Descriptor cleanup check")])
         #expect(try await index?.search(query: "cleanup", isPrivateSpace: false).count == 1)
         #expect(openDescriptors(under: dir) > 0)
 
         index = nil
         #expect(openDescriptors(under: dir) == 0)
-    }
-
-    @Test("Aside importer disambiguates colliding slugs and refuses to clobber modified destinations")
-    func asideImporterCollisionsAndDigestGuard() async throws {
-        let source = try tempVaultDir()
-        let vaultDir = try tempVaultDir()
-        defer {
-            try? FileManager.default.removeItem(at: source)
-            try? FileManager.default.removeItem(at: vaultDir)
-        }
-        let projects = source.appendingPathComponent("projects", isDirectory: true)
-        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
-        try Data("# Study Notes\n\n- From space filename.\n".utf8)
-            .write(to: projects.appendingPathComponent("study notes.md"))
-        try Data("# Study Notes Hyphen\n\n- From hyphen filename.\n".utf8)
-            .write(to: projects.appendingPathComponent("study-notes.md"))
-
-        let index = MemorySearchIndex(databaseURL: vaultDir.appendingPathComponent(".index/memory.sqlite"))
-        let vault = MemoryVault(rootDirectory: vaultDir, searchIndex: index)
-        let ctx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
-        let importer = AsideMemoryImporter(sourceDirectory: source)
-
-        let plan = try #require(try await importer.preview(into: vault, context: ctx))
-        #expect(plan.items.count == 2)
-        #expect(Set(plan.items.map(\.destinationPath)).count == 2)
-        #expect(Set(plan.items.map(\.blockID)).count == 2)
-        let firstSuffix = String(MemoryVault.sha256Hex(Data("projects/study notes.md".utf8)).prefix(6))
-        let secondSuffix = String(MemoryVault.sha256Hex(Data("projects/study-notes.md".utf8)).prefix(6))
-        let first = try #require(plan.items.first { $0.sourcePath == "projects/study notes.md" })
-        let second = try #require(plan.items.first { $0.sourcePath == "projects/study-notes.md" })
-        #expect(first.blockID == "aside-project-study-notes-\(firstSuffix)")
-        #expect(second.blockID == "aside-project-study-notes-\(secondSuffix)")
-
-        let applied = try await importer.apply(plan, to: vault, context: ctx)
-        #expect(applied.created == 2)
-        #expect(try await vault.readNote(blockID: second.blockID, context: ctx)?.body.contains("hyphen") == true)
-
-        // Removing one colliding source leaves the survivor's planned ID and destination path unchanged.
-        try FileManager.default.removeItem(at: projects.appendingPathComponent("study notes.md"))
-        let afterRemoval = try #require(try await importer.preview(into: vault, context: ctx))
-        let survivor = try #require(afterRemoval.items.first { $0.sourcePath == "projects/study-notes.md" })
-        #expect(survivor.blockID == second.blockID)
-        #expect(survivor.destinationPath == second.destinationPath)
-        #expect(survivor.action == .unchanged)
-        try Data("# Study Notes\n\n- From space filename.\n".utf8)
-            .write(to: projects.appendingPathComponent("study notes.md"))
-
-        // Create a file externally after preview (absent -> present) and confirm apply refuses to clobber it.
-        let newSource = projects.appendingPathComponent("fresh.md")
-        try Data("# Fresh\n\n- Incoming version.\n".utf8).write(to: newSource)
-        let absentPlan = try #require(try await importer.preview(into: vault, context: ctx))
-        let freshItem = try #require(absentPlan.items.first { $0.sourcePath == "projects/fresh.md" })
-        let freshURL = vaultDir.appendingPathComponent(freshItem.destinationPath)
-        try FileManager.default.createDirectory(
-            at: freshURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let concurrentText = "# External\n\nUser edit wins.\n"
-        try Data(concurrentText.utf8).write(to: freshURL)
-        do {
-            _ = try await importer.apply(absentPlan, to: vault, context: ctx)
-            Issue.record("Expected digestMismatch when destination appeared after preview")
-        } catch let error as MemoryNoteError {
-            guard case .digestMismatch = error else {
-                Issue.record("Unexpected error: \(error)")
-                return
-            }
-        }
-        #expect(try text(freshURL) == concurrentText)
-
-        // Modify an existing destination after preview (digest1 -> digest2) and confirm apply refuses to clobber it.
-        try Data("# Study Notes Updated\n\n- Updated source content.\n".utf8)
-            .write(to: projects.appendingPathComponent("study notes.md"))
-        let updatePlan = try #require(try await importer.preview(into: vault, context: ctx))
-        let updatedItem = try #require(updatePlan.items.first { $0.sourcePath == "projects/study notes.md" })
-        #expect(updatedItem.action == .update)
-        let destURL = vaultDir.appendingPathComponent(updatedItem.destinationPath)
-        let userEdit = try text(destURL) + "\n- Local edit after preview.\n"
-        try Data(userEdit.utf8).write(to: destURL)
-        do {
-            _ = try await importer.apply(updatePlan, to: vault, context: ctx)
-            Issue.record("Expected digestMismatch when destination changed after preview")
-        } catch let error as MemoryNoteError {
-            guard case .digestMismatch = error else {
-                Issue.record("Unexpected error: \(error)")
-                return
-            }
-        }
-        #expect(try text(destURL) == userEdit)
     }
 }
 

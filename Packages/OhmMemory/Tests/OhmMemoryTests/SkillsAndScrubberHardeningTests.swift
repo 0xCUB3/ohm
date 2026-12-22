@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import OhmMemory
 
 /// Synthetic fixtures only: every token is assembled from a prefix plus repeated filler so no real credential
@@ -9,37 +10,43 @@ private func fill(_ unit: String, _ count: Int) -> String { String(repeating: un
 @Suite("Site skill boundaries and secret scrubber hardening")
 struct SkillsAndScrubberHardeningTests {
     private static let newSkills: Set<String> = [
-        "stripe-docs", "hugging-face", "npm", "pypi", "crates", "wolfram-alpha", "cambridge-dictionary"
+        "stripe-docs", "hugging-face", "npm", "pypi", "crates", "wolfram-alpha", "cambridge-dictionary",
     ]
 
     @Test("Every skill matches its domain and subdomains but never spoofed look-alike hosts")
     func everySkillDomainBoundary() {
         for skill in SkillsCatalog.list() {
             let domain = skill.domain
-            #expect(SkillsCatalog.matching(host: domain)?.name == skill.name, "\(domain)")
-            #expect(SkillsCatalog.matching(host: "a.b." + domain)?.name == skill.name, "subdomain of \(domain)")
-            #expect(SkillsCatalog.matching(host: domain.uppercased() + ".")?.name == skill.name, "case/trailing dot \(domain)")
-            for spoof in ["not" + domain, "evil-" + domain, domain + ".evil.org", domain + "evil.com", domain.replacingOccurrences(of: ".", with: "-")] {
-                #expect(SkillsCatalog.matching(host: spoof) == nil, "\(spoof) must not match \(skill.name)")
+            #expect(SkillsCatalog.site(for: domain)?.name == skill.name, "\(domain)")
+            #expect(SkillsCatalog.site(for: "a.b." + domain)?.name == skill.name, "subdomain of \(domain)")
+            #expect(
+                SkillsCatalog.site(for: domain.uppercased() + ".")?.name == skill.name, "case/trailing dot \(domain)")
+            for spoof in [
+                "not" + domain, "evil-" + domain, domain + ".evil.org", domain + "evil.com",
+                domain.replacingOccurrences(of: ".", with: "-"),
+            ] {
+                #expect(SkillsCatalog.site(for: spoof) == nil, "\(spoof) must not match \(skill.name)")
             }
         }
-        for spoof in ["evilgithub.com", "notgithub.com", "github.com.evil.org", "evilyoutu.be", "twitter.com.evil.org",
-                      "notdocs.rs", "myhf.co", "notion.so.evil.org", "huggingface.co.evil.org", "github.io", "foo.github.io"] {
-            #expect(SkillsCatalog.matching(host: spoof) == nil, "\(spoof)")
+        for spoof in [
+            "evilgithub.com", "notgithub.com", "github.com.evil.org", "evilyoutu.be", "twitter.com.evil.org",
+            "notdocs.rs", "myhf.co", "notion.so.evil.org", "huggingface.co.evil.org", "github.io", "foo.github.io",
+        ] {
+            #expect(SkillsCatalog.site(for: spoof) == nil, "\(spoof)")
         }
         for host in [nil, "", "   ", ".", ".."] as [String?] {
-            #expect(SkillsCatalog.matching(host: host) == nil)
+            #expect(SkillsCatalog.site(for: host) == nil)
         }
-        #expect(SkillsCatalog.matching(host: "gist.github.com")?.name == "github")
-        #expect(SkillsCatalog.matching(host: "hf.co")?.name == "hugging-face")
-        #expect(SkillsCatalog.matching(host: "www.npmjs.com")?.name == "npm")
-        #expect(SkillsCatalog.matching(host: "docs.rs")?.name == "crates")
-        #expect(SkillsCatalog.matching(host: "www.notion.com")?.name == "notion")
-        #expect(SkillsCatalog.matching(host: "maps.google.com") == nil)
-        #expect(SkillsCatalog.matching(host: "stripe.com") == nil)
-        #expect(SkillsCatalog.matching(host: "www.wolframalpha.com")?.name == "wolfram-alpha")
-        #expect(SkillsCatalog.matching(host: "dictionary.cambridge.org")?.name == "cambridge-dictionary")
-        #expect(SkillsCatalog.matching(host: "cambridge.org") == nil)
+        #expect(SkillsCatalog.site(for: "gist.github.com")?.name == "github")
+        #expect(SkillsCatalog.site(for: "hf.co")?.name == "hugging-face")
+        #expect(SkillsCatalog.site(for: "www.npmjs.com")?.name == "npm")
+        #expect(SkillsCatalog.site(for: "docs.rs")?.name == "crates")
+        #expect(SkillsCatalog.site(for: "www.notion.com")?.name == "notion")
+        #expect(SkillsCatalog.site(for: "maps.google.com") == nil)
+        #expect(SkillsCatalog.site(for: "stripe.com") == nil)
+        #expect(SkillsCatalog.site(for: "www.wolframalpha.com")?.name == "wolfram-alpha")
+        #expect(SkillsCatalog.site(for: "dictionary.cambridge.org")?.name == "cambridge-dictionary")
+        #expect(SkillsCatalog.site(for: "cambridge.org") == nil)
     }
 
     @Test("Skills stay within word budgets, use current probe tools, and carry no stale selectors")
@@ -64,12 +71,16 @@ struct SkillsAndScrubberHardeningTests {
         // `/api/payment_intents/object.md` waits on a checkout approval in hands-free turns).
         for name in ["stripe-docs", "npm"] {
             let markdown = try #require(SkillsCatalog.show(name: name)).markdown
-            #expect(markdown.contains("`browser_read` ") && !markdown.contains("Append `.md` to any") && !markdown.contains("Fast facts"), "\(name)")
+            #expect(
+                markdown.contains("`browser_read` ") && !markdown.contains("Append `.md` to any")
+                    && !markdown.contains("Fast facts"), "\(name)")
         }
         let arxiv = try #require(SkillsCatalog.show(name: "arxiv")).markdown
         #expect(arxiv.contains("/search/advanced") && arxiv.contains("journal_ref") && arxiv.contains("2023-11-01"))
         let github = try #require(SkillsCatalog.show(name: "github")).markdown
-        #expect(github.contains("api.github.com/repos/<owner>/<repo>/commits") && github.contains("sort:created-asc") && github.contains("/releases/latest") && github.contains("/tags"))
+        #expect(
+            github.contains("api.github.com/repos/<owner>/<repo>/commits") && github.contains("sort:created-asc")
+                && github.contains("/releases/latest") && github.contains("/tags"))
         let hf = try #require(SkillsCatalog.show(name: "hugging-face")).markdown
         #expect(hf.contains("license=license:apache-2.0") && hf.contains("datasets-server.huggingface.co/first-rows"))
         let wolfram = try #require(SkillsCatalog.show(name: "wolfram-alpha")).markdown
@@ -102,14 +113,23 @@ struct SkillsAndScrubberHardeningTests {
             ("session \(jwt) end", "jwt", fill("zdWI", 4)),
             ("send Bearer \(fill("tok3n.", 4)) now", "auth_header", fill("tok3n.", 4)),
             ("Authorization: Basic dXNlcjpwYXNz", "auth_header", "dXNlcjpwYXNz"),
-            ("-----BEGIN RSA PRIVATE KEY-----\n\(fill("MIIBOgIBAAJBAK", 3))\n-----END RSA PRIVATE KEY-----", "private_key", "MIIBOgIBAAJBAK"),
-            ("-----BEGIN PRIVATE KEY-----\n\(fill("MIIEvQIBADANBg", 3))\n\(fill("kqhkiG9w0BAQEF", 3))", "private_key", "kqhkiG9w0BAQEF"),
-            ("-----BEGIN PGP PRIVATE KEY BLOCK-----\n\(fill("lQOYBGP", 4))\n-----END PGP PRIVATE KEY BLOCK-----", "private_key", "lQOYBGP"),
+            (
+                "-----BEGIN RSA PRIVATE KEY-----\n\(fill("MIIBOgIBAAJBAK", 3))\n-----END RSA PRIVATE KEY-----",
+                "private_key", "MIIBOgIBAAJBAK"
+            ),
+            (
+                "-----BEGIN PRIVATE KEY-----\n\(fill("MIIEvQIBADANBg", 3))\n\(fill("kqhkiG9w0BAQEF", 3))",
+                "private_key", "kqhkiG9w0BAQEF"
+            ),
+            (
+                "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\(fill("lQOYBGP", 4))\n-----END PGP PRIVATE KEY BLOCK-----",
+                "private_key", "lQOYBGP"
+            ),
             ("otpauth://totp/Acme:alice?secret=\(fill("JBSW", 4))&issuer=Acme", "otpauth_uri", fill("JBSW", 4)),
             ("clone https://alice:hunter2@git.example.com/repo.git", "url_credentials", "hunter2"),
             ("postgres://admin:pa55w0rd@db.internal:5432/app", "url_credentials", "pa55w0rd"),
             (#"{"password": "correct horse"}"#, "assigned_secret", "correct horse"),
-            ("access_token=\(fill("abcXYZ", 3))&page=2", "assigned_secret", fill("abcXYZ", 3))
+            ("access_token=\(fill("abcXYZ", 3))&page=2", "assigned_secret", fill("abcXYZ", 3)),
         ]
         for (input, kind, secret) in cases {
             let (scrubbed, kinds) = MemoryRiskScanner.scrubSecrets(input)
@@ -118,10 +138,15 @@ struct SkillsAndScrubberHardeningTests {
             #expect(scrubbed.contains("[REDACTED:"))
         }
         // Readability: hosts, keywords, and neighbouring prose survive.
-        #expect(MemoryRiskScanner.scrubSecrets("clone https://alice:hunter2@git.example.com/repo.git").scrubbed
-            == "clone https://[REDACTED:credentials]@git.example.com/repo.git")
-        #expect(MemoryRiskScanner.scrubSecrets("send Bearer \(fill("tok3n.", 4)) now").scrubbed == "send Bearer [REDACTED:token] now")
-        #expect(MemoryRiskScanner.scrubSecrets("access_token=\(fill("abcXYZ", 3))&page=2").scrubbed == "access_token= [REDACTED:secret]&page=2")
+        #expect(
+            MemoryRiskScanner.scrubSecrets("clone https://alice:hunter2@git.example.com/repo.git").scrubbed
+                == "clone https://[REDACTED:credentials]@git.example.com/repo.git")
+        #expect(
+            MemoryRiskScanner.scrubSecrets("send Bearer \(fill("tok3n.", 4)) now").scrubbed
+                == "send Bearer [REDACTED:token] now")
+        #expect(
+            MemoryRiskScanner.scrubSecrets("access_token=\(fill("abcXYZ", 3))&page=2").scrubbed
+                == "access_token= [REDACTED:secret]&page=2")
         #expect(MemoryRiskScanner.scrubSecrets("Authorization: Bearer \(jwt)").detectedKinds == ["jwt"])
     }
 
@@ -138,7 +163,7 @@ struct SkillsAndScrubberHardeningTests {
             "apiKey = process.env.API_KEY",
             "-----BEGIN PUBLIC KEY----- is safe to share.",
             "The Authorization header is required for AKIA-style keys.",
-            "User prefers 2-space indentation in Swift files."
+            "User prefers 2-space indentation in Swift files.",
         ]
         for text in untouched {
             let (scrubbed, kinds) = MemoryRiskScanner.scrubSecrets(text)
@@ -149,7 +174,8 @@ struct SkillsAndScrubberHardeningTests {
 
     @Test("Scrubbing a large note stays fast with no catastrophic backtracking")
     func scrubberPerformance() {
-        let line = "Prose about bearer tokens, api docs, sk-learn, -----BEGIN PRIVATE KEY----- \(fill("A", 400)) and password: hunter2.\n"
+        let line =
+            "Prose about bearer tokens, api docs, sk-learn, -----BEGIN PRIVATE KEY----- \(fill("A", 400)) and password: hunter2.\n"
         let big = fill(line, 400)
         let start = ContinuousClock.now
         let (scrubbed, kinds) = MemoryRiskScanner.scrubSecrets(big)
@@ -163,13 +189,15 @@ struct SkillsAndScrubberHardeningTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let vault = MemoryVault(rootDirectory: dir)
-        let source = try #require(URL(string: "https://alice:hunter2@docs.example.com/cb?access_token=abc123xyz&page=2#top"))
-        let proposal = try #require(await vault.proposeFromWeb(
-            text: "Settings live under the header menu",
-            sourceURL: source,
-            taskID: "task-url",
-            isPrivateSpace: false
-        ))
+        let source = try #require(
+            URL(string: "https://alice:hunter2@docs.example.com/cb?access_token=abc123xyz&page=2#top"))
+        let proposal = try #require(
+            await vault.proposeFromWeb(
+                text: "Settings live under the header menu",
+                sourceURL: source,
+                taskID: "task-url",
+                isPrivateSpace: false
+            ))
         let stored = proposal.sourceURL.absoluteString
         #expect(stored == "https://docs.example.com/cb?access_token=REDACTED&page=2#top")
         #expect(proposal.host == "docs.example.com")

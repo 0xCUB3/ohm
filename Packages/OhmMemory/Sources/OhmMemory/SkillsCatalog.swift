@@ -18,13 +18,6 @@ public struct SiteSkill: Sendable, Equatable, Codable {
     public let domain: String
     public let summary: String
     public let markdown: String
-
-    public init(name: String, domain: String, summary: String, markdown: String) {
-        self.name = name
-        self.domain = domain
-        self.summary = summary
-        self.markdown = markdown
-    }
 }
 
 /// The site playbooks agents read, and the sites each is for. The Ask pack
@@ -37,7 +30,9 @@ public enum SkillsCatalog {
 
     public static func show(name: String, in pack: AskPack = .current) -> SiteSkill? {
         let key = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return sites.first { $0.name == key }.map { skill($0, in: pack) }
+        guard let site = sites.first(where: { $0.name == key }) else { return nil }
+        let playbook = pack.playbook(site.name)
+        return SiteSkill(name: site.name, domain: site.domain, summary: playbook.summary, markdown: playbook.markdown)
     }
 
     /// The Ohm skill as the `SKILL.md` a coding agent loads from its own skills folder. Catalog skills carry no front
@@ -47,11 +42,6 @@ public enum SkillsCatalog {
         return pack[.agentSkill].replacingOccurrences(of: "{{playbook}}", with: pack.playbook("ohm").markdown) + "\n"
     }
 
-    /// Returns the skill whose domain or alias equals `host` or is a dot-bounded suffix of it; the longest domain wins.
-    public static func matching(host: String?, in pack: AskPack = .current) -> SiteSkill? {
-        site(for: host).map { skill($0, in: pack) }
-    }
-
     /// Every domain the matching skill covers (its own domain plus aliases), so a note saved for `x.com` also routes
     /// on `twitter.com`. Empty when no skill matches.
     public static func aliasDomains(forHost host: String?) -> [String] {
@@ -59,12 +49,8 @@ public enum SkillsCatalog {
         return [site.domain] + (aliases[site.name] ?? [])
     }
 
-    private static func skill(_ site: Site, in pack: AskPack) -> SiteSkill {
-        let playbook = pack.playbook(site.name)
-        return SiteSkill(name: site.name, domain: site.domain, summary: playbook.summary, markdown: playbook.markdown)
-    }
-
-    private static func site(for host: String?) -> Site? {
+    /// The skill whose domain or alias equals `host` or is a dot-bounded suffix of it; the longest domain wins.
+    static func site(for host: String?) -> Site? {
         guard
             let host = host?.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
                 .lowercased(),
@@ -95,7 +81,7 @@ public enum SkillsCatalog {
         "crates": ["docs.rs"],
     ]
 
-    private typealias Site = (name: String, domain: String)
+    typealias Site = (name: String, domain: String)
 
     private static let domainIndex: [(domain: String, site: Site)] = sites.flatMap { site in
         ([site.domain] + (aliases[site.name] ?? [])).map { (domain: $0, site: site) }

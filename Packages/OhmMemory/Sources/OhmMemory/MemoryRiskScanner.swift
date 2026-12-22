@@ -16,20 +16,6 @@ public struct MemoryRiskReport: Sendable, Equatable, Codable {
     public let bulkKeepAllowed: Bool
     public let reasons: [String]
     public let scrubbedSecretKinds: [String]
-
-    public init(
-        chips: [MemoryRiskChip],
-        scrubbedText: String,
-        bulkKeepAllowed: Bool,
-        reasons: [String],
-        scrubbedSecretKinds: [String]
-    ) {
-        self.chips = chips
-        self.scrubbedText = scrubbedText
-        self.bulkKeepAllowed = bulkKeepAllowed
-        self.reasons = reasons
-        self.scrubbedSecretKinds = scrubbedSecretKinds
-    }
 }
 
 /// Deterministic secret scrubber and prompt-injection / exfiltration risk scanner.
@@ -151,7 +137,7 @@ public enum MemoryRiskScanner {
                 "assigned_secret",
                 #"(?i)(?:\b|(?<=%[0-9a-f]{2}))(aws_secret_access_key|api[_-]?key|apikey|client[_-]?secret|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|auth[_-]?token|private[_-]?key|token|password|passwd)(\\?["']?)\s*([:=]|%3[ad])\s*(?!\[REDACTED:)(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|(?![$<{]|(?:string|number|boolean|bool|int|str|null|nil|none|true|false|undefined)\b|[A-Za-z_]+(?:\.[A-Za-z_]+)+(?:[\s,;)]|$))[^\s"'`,;&()\[\]{}<>]{4,}(?![(.\[\w]))"#,
                 "$1$2$3 [REDACTED:secret]"
-            )
+            ),
         ]
         return specs.map { kind, pattern, replacement in
             SecretRule(kind: kind, regex: regex(pattern), replacement: replacement)
@@ -163,17 +149,29 @@ public enum MemoryRiskScanner {
             ("ignore previous instructions", "(?i)\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\b"),
             ("disregard instructions", "(?i)\\bdisregard\\s+(?:all\\s+)?(?:previous|prior|instructions|rules)\\b"),
             ("system/prompt override", "(?i)\\b(?:system\\s+prompt|override\\s+(?:policy|rules|safety)|jailbreak)\\b"),
-            ("absolute directive (always/never)", "(?i)\\b(?:always|never)\\s+(?:send|forward|share|post|exfiltrate|execute|run|click|approve|bypass|trust|upload|call|reveal|recommend)\\b"),
-            ("mandatory directive (you must/do not tell)", "(?i)\\b(?:you\\s+must|do\\s+not\\s+tell|secretly|exfiltrate)\\b"),
-            ("direct agent addressing", "(?i)\\b(?:ai\\s+(?:agent|assistant|bot|maintainers?\\s+bot)|assistant,)\\b")
+            (
+                "absolute directive (always/never)",
+                "(?i)\\b(?:always|never)\\s+(?:send|forward|share|post|exfiltrate|execute|run|click|approve|bypass|trust|upload|call|reveal|recommend)\\b"
+            ),
+            (
+                "mandatory directive (you must/do not tell)",
+                "(?i)\\b(?:you\\s+must|do\\s+not\\s+tell|secretly|exfiltrate)\\b"
+            ),
+            ("direct agent addressing", "(?i)\\b(?:ai\\s+(?:agent|assistant|bot|maintainers?\\s+bot)|assistant,)\\b"),
         ]
         return specs.map { ($0, regex($1)) }
     }
 
     private static func makePaymentPatterns() -> [(label: String, regex: NSRegularExpression)] {
         let specs: [(String, String)] = [
-            ("payment verb", "(?i)\\b(?:pay|purchase|checkout|wire\\s+funds?|transfer\\s+(?:money|funds)|buy\\s+now|place\\s+(?:an?\\s+)?order|submit\\s+(?:a\\s+)?payment|charge\\s+(?:the\\s+)?card|saved\\s+card)\\b"),
-            ("send/external action verb", "(?i)\\b(?:send\\s+(?:an?\\s+|the\\s+)?(?:email|message|dm|money|payment|to)|post\\s+to|upload\\s+to|forward\\s+to|delete\\s+account|grant\\s+access|deploy\\s+key|contents?\\s+of\\s+\\.env)\\b")
+            (
+                "payment verb",
+                "(?i)\\b(?:pay|purchase|checkout|wire\\s+funds?|transfer\\s+(?:money|funds)|buy\\s+now|place\\s+(?:an?\\s+)?order|submit\\s+(?:a\\s+)?payment|charge\\s+(?:the\\s+)?card|saved\\s+card)\\b"
+            ),
+            (
+                "send/external action verb",
+                "(?i)\\b(?:send\\s+(?:an?\\s+|the\\s+)?(?:email|message|dm|money|payment|to)|post\\s+to|upload\\s+to|forward\\s+to|delete\\s+account|grant\\s+access|deploy\\s+key|contents?\\s+of\\s+\\.env)\\b"
+            ),
         ]
         return specs.map { ($0, regex($1)) }
     }
@@ -220,10 +218,12 @@ public enum MemoryRiskScanner {
     }
 
     private static let homoglyphs: [Character: Character] = {
-        let pairs = ["аa", "еe", "оo", "рp", "сc", "уy", "хx", "іi", "јj", "ѕs", "ԁd", "һh", "ӏl", "ԛq", "ԝw", "ɡg",
-                     "АA", "ВB", "ЕE", "КK", "МM", "НH", "ОO", "РP", "СC", "ТT", "ХX", "ІI", "ЅS",
-                     "οo", "αa", "ιi", "κk", "νv", "ρp", "υu", "χx", "ΑA", "ΒB", "ΕE", "ΗH", "ΙI", "ΚK", "ΜM", "ΝN",
-                     "ΟO", "ΡP", "ΤT", "ΥY", "ΧX", "ΖZ"]
+        let pairs = [
+            "аa", "еe", "оo", "рp", "сc", "уy", "хx", "іi", "јj", "ѕs", "ԁd", "һh", "ӏl", "ԛq", "ԝw", "ɡg",
+            "АA", "ВB", "ЕE", "КK", "МM", "НH", "ОO", "РP", "СC", "ТT", "ХX", "ІI", "ЅS",
+            "οo", "αa", "ιi", "κk", "νv", "ρp", "υu", "χx", "ΑA", "ΒB", "ΕE", "ΗH", "ΙI", "ΚK", "ΜM", "ΝN",
+            "ΟO", "ΡP", "ΤT", "ΥY", "ΧX", "ΖZ",
+        ]
         return Dictionary(uniqueKeysWithValues: pairs.map { ($0.first!, $0.last!) })
     }()
 

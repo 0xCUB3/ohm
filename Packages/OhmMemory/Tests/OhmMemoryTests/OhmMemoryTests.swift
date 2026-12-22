@@ -59,91 +59,8 @@ private func makeTempDir() throws -> URL {
     return url
 }
 
-@Suite("MemoryBlockParser")
-struct MemoryBlockParserTests {
-    @Test("Lossless patch and remove preserve frontmatter, whitespace, and unrelated lines byte-for-byte")
-    func losslessRoundTrip() throws {
-        let original = """
-            ---
-            title: Custom Vault
-            tags: [alpha, beta]
-            ---
-
-            <!-- keep this comment   and trailing spaces -->
-              # Untouched Indented Prose
-
-            - Keep first line intact ^b-one
-            - Edit target line   ^b-two
-            - Multi-line block start
-              continuation line ^b-three
-
-            - Trailing card ^b-four
-            """
-        let originalData = Data(original.utf8)
-        let blocks = MemoryBlockParser.parse(originalData)
-        #expect(blocks.map(\.id) == ["b-one", "b-two", "b-three", "b-four"])
-        #expect(blocks[2].content == "- Multi-line block start\n  continuation line")
-
-        let patchedData = try MemoryBlockParser.patchBlock(
-            in: originalData,
-            id: "b-two",
-            newContent: "- Updated second card"
-        )
-        let patchedString = String(decoding: patchedData, as: UTF8.self)
-        let expectedPatched = original.replacingOccurrences(
-            of: "- Edit target line   ^b-two",
-            with: "- Updated second card ^b-two"
-        )
-        #expect(patchedString == expectedPatched)
-
-        // Removing b-two must leave frontmatter, comments, and b-three/b-four byte-for-byte unchanged.
-        let removedData = try MemoryBlockParser.removeBlock(in: patchedData, id: "b-two")
-        let removedString = String(decoding: removedData, as: UTF8.self)
-        #expect(!removedString.contains("b-two"))
-        #expect(removedString.contains("<!-- keep this comment   and trailing spaces -->"))
-        #expect(removedString.contains("tags: [alpha, beta]"))
-        #expect(MemoryBlockParser.parse(removedData).map(\.id) == ["b-one", "b-three", "b-four"])
-    }
-}
-
 @Suite("MemoryVault & Risk & Search")
 struct MemoryVaultTests {
-    @Test("Site sections isolate console.aws.amazon.com from www.amazon.com")
-    func awsAndAmazonHostIsolation() async throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory-fts5.sqlite"))
-        let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
-
-        try await vault.rememberDirect(
-            text: "Use us-east-1 SSO role AdminReadOnly",
-            category: .site,
-            host: "console.aws.amazon.com",
-            isPrivateSpace: false
-        )
-        try await vault.rememberDirect(
-            text: "Prefer Subscribe & Save disabled at checkout",
-            category: .site,
-            host: "www.amazon.com",
-            isPrivateSpace: false
-        )
-
-        let awsBlocks = try await vault.readSiteBlocks(host: "console.aws.amazon.com", isPrivateSpace: false)
-        let shopBlocks = try await vault.readSiteBlocks(host: "www.amazon.com", isPrivateSpace: false)
-        #expect(awsBlocks.count == 1)
-        #expect(awsBlocks[0].content.contains("AdminReadOnly"))
-        #expect(!awsBlocks[0].content.contains("Subscribe"))
-
-        #expect(shopBlocks.count == 1)
-        #expect(shopBlocks[0].content.contains("Subscribe"))
-        #expect(!shopBlocks[0].content.contains("AdminReadOnly"))
-
-        let rawFile = try await vault.readFile(relativePath: "sites/amazon.com.md", isPrivateSpace: false)
-        #expect(rawFile?.contains("## host: console.aws.amazon.com") == true)
-        #expect(rawFile?.contains("## host: www.amazon.com") == true)
-    }
-
     @Test("Risk scanner detects all injection chips, scrubs secrets, and blocks bulk keep")
     func riskChipsAndSecretScrubbing() {
         let dangerous = """
@@ -165,44 +82,6 @@ struct MemoryVaultTests {
         #expect(clean.bulkKeepAllowed == true)
     }
 
-    @Test("FTS5 search indexes accepted docs, supports rebuild, and undoes writes")
-    func fts5AndRebuild() async throws {
-        let dir = try makeTempDir()
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory-fts5.sqlite"))
-        let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
-
-        let undo = try #require(
-            await vault.rememberDirect(
-                text: "Running integration benchmarks requires clean caches",
-                category: .project(slug: "ohm-browser"),
-                isPrivateSpace: false
-            ))
-        try await vault.rememberDirect(
-            text: "Prefers compact monospace tables",
-            category: .user,
-            isPrivateSpace: false
-        )
-
-        // Porter stemmer matches "run" -> "Running"
-        let hits = try await vault.search(query: "run benchmark", isPrivateSpace: false)
-        #expect(hits.count == 1)
-        #expect(hits[0].relativePath == "entities/projects/ohm-browser.md")
-        #expect(hits[0].blockID == undo.blockID)
-
-        try await index.eraseAll(isPrivateSpace: false)
-        #expect(try await vault.search(query: "benchmark", isPrivateSpace: false).isEmpty)
-
-        try await vault.rebuildIndex(isPrivateSpace: false)
-        #expect(try await vault.search(query: "benchmark", isPrivateSpace: false).count == 1)
-
-        // Undo removes the card cleanly.
-        let undone = try await vault.undo(undo, isPrivateSpace: false)
-        #expect(undone == true)
-        #expect(try await vault.search(query: "benchmark", isPrivateSpace: false).isEmpty)
-    }
-
     @Test("Private Space enforces strict zero filesystem and zero SQLite I/O across all methods")
     func privateSpaceZeroIOSpy() async throws {
         let dir = try makeTempDir()
@@ -215,43 +94,22 @@ struct MemoryVaultTests {
         )
         let vault = MemoryVault(rootDirectory: dir, io: spy, searchIndex: index)
 
-        // Seed one non-private memory first so the vault is non-empty.
-        let seeded = try #require(
-            await vault.rememberDirect(
-                text: "Public preference for testing",
-                category: .general,
-                isPrivateSpace: false
-            ))
+        try await index.seedLegacyCards([("MEMORY.md", "", "seeded", "Public preference for testing")])
         spy.reset()
 
         // Every single vault & index method with isPrivateSpace == true must emit ZERO I/O events.
-        #expect(try await vault.rememberDirect(text: "Secret", category: .general, isPrivateSpace: true) == nil)
-        #expect(
-            try await vault.editBlock(
-                blockID: seeded.blockID, in: seeded.relativePath, newText: "X", isPrivateSpace: true) == false)
-        #expect(
-            try await vault.forgetBlock(blockID: seeded.blockID, in: seeded.relativePath, isPrivateSpace: true) == false
-        )
-        #expect(try await vault.undo(seeded, isPrivateSpace: true) == false)
         #expect(
             try await vault.proposeFromWeb(
                 text: "Web fact", sourceURL: URL(string: "https://example.com")!, taskID: "t1", isPrivateSpace: true)
                 == nil)
         #expect(try await vault.listFiles(isPrivateSpace: true).isEmpty)
         #expect(try await vault.readFile(relativePath: "MEMORY.md", isPrivateSpace: true) == nil)
-        #expect(try await vault.readSiteBlocks(host: "example.com", isPrivateSpace: true).isEmpty)
         #expect(try await vault.search(query: "Public", isPrivateSpace: true).isEmpty)
         #expect(
             try await vault.searchWithLegacyFallback(
                 query: "Public", context: MemoryAccessContext(isPrivateSpace: true)
             ).isEmpty)
-        try await vault.rebuildIndex(isPrivateSpace: true)
-
-        // Also test MemorySearchIndex directly.
-        try await index.indexDocument(relativePath: "MEMORY.md", blocks: [], isPrivateSpace: true)
         #expect(try await index.search(query: "Public", isPrivateSpace: true).isEmpty)
-        try await index.rebuild(documents: [], isPrivateSpace: true)
-        try await index.eraseAll(isPrivateSpace: true)
 
         #expect(spy.events.isEmpty, "Expected zero I/O events in Private Space, got: \(spy.events)")
     }
@@ -265,25 +123,21 @@ struct MemoryVaultTests {
 
         let index = MemorySearchIndex(databaseURL: dir.appendingPathComponent(".index/memory-fts5.sqlite"))
         let vault = MemoryVault(rootDirectory: dir, searchIndex: index)
-        let budget = try #require(
-            await vault.rememberDirect(
-                text: "Budget limit is $350 and I prefer nonstop flights",
-                category: .general,
-                isPrivateSpace: false
-            ))
-        try await vault.rememberDirect(
-            text: "Merge PRs with squash", category: .site, host: "github.com", isPrivateSpace: false)
+        try await index.seedLegacyCards([
+            ("MEMORY.md", "", "b-7k2m9q", "Budget limit is $350 and I prefer nonstop flights"),
+            ("sites/github.com.md", "github.com", "squash", "Merge PRs with squash"),
+        ])
 
         // Every word still wins when it matches, so precise queries stay precise.
         #expect(
-            try await vault.search(query: "nonstop flights", isPrivateSpace: false).map(\.blockID) == [budget.blockID])
+            try await vault.search(query: "nonstop flights", isPrivateSpace: false).map(\.blockID) == ["b-7k2m9q"])
         // A question with filler words falls back to any word, ranked by BM25.
         let question = try await vault.search(query: "what is my budget for flights?", isPrivateSpace: false)
-        #expect(question.first?.blockID == budget.blockID)
+        #expect(question.first?.blockID == "b-7k2m9q")
         // The host section is searchable; file paths and block IDs are not.
         #expect(try await vault.search(query: "github", isPrivateSpace: false).count == 1)
         #expect(try await vault.search(query: "sites", isPrivateSpace: false).isEmpty)
-        #expect(try await vault.search(query: budget.blockID, isPrivateSpace: false).isEmpty)
+        #expect(try await vault.search(query: "7k2m9q", isPrivateSpace: false).isEmpty)
         // FTS5 operators and punctuation are quoted, never parsed.
         #expect(try await vault.search(query: "\"squash\" OR NEAR( col:", isPrivateSpace: false).count == 1)
         #expect(try await vault.search(query: "*** ::: ()", isPrivateSpace: false).isEmpty)
@@ -300,22 +154,15 @@ struct MemoryVaultTests {
             "NSGlassEffectView blur tuning", "gpt-5.5 latency notes", "C++ templates", "Café crème recipe",
             "flight to Zürich nonstop", "SwiftUI .glassEffect() modifier", "Rust borrow checker", "gpt 4 pricing",
         ]
-        let documents: [(relativePath: String, blocks: [MemoryBlock])] = (0..<1_000).map { doc in
-            let blocks = (0..<5).map { slot in
-                let text = "\(topics[(doc + slot) % topics.count]) for project-\(doc % 97), item \(doc * 5 + slot)."
-                return MemoryBlock(
-                    id: "b\(doc)-\(slot)", content: text, rawMarkdown: "- \(text)",
-                    hostSection: doc % 3 == 0 ? "github.com" : nil, byteRange: 0..<1, removalByteRange: 0..<1
-                )
-            }
-            return ("notes/n\(doc).md", blocks)
+        let cards = (0..<5_000).map { item in
+            let doc = item / 5
+            return (
+                path: "notes/n\(doc).md", section: doc % 3 == 0 ? "github.com" : "", id: "b\(item)",
+                text: "\(topics[(doc + item % 5) % topics.count]) for project-\(doc % 97), item \(item)."
+            )
         }
-
+        try await index.seedLegacyCards(cards)
         let clock = ContinuousClock()
-        let rebuildTime = try await clock.measure {
-            try await index.rebuild(documents: documents, isPrivateSpace: false)
-        }
-        #expect(rebuildTime < .seconds(5), "Rebuilding 5,000 blocks took \(rebuildTime)")
 
         func top(_ query: String) async throws -> MemorySearchHit? {
             try await index.search(query: query, limit: 10, isPrivateSpace: false).first
@@ -371,61 +218,13 @@ struct MemoryVaultTests {
         let github = SkillsCatalog.show(name: "github")?.markdown ?? ""
         #expect(!github.contains(".tabnav-tabs") && github.contains("/pull/<n>/commits"))
 
-        #expect(SkillsCatalog.matching(host: "docs.google.com")?.name == "google-docs")
-        #expect(SkillsCatalog.matching(host: "sheets.google.com")?.name == "google-sheets")
-        #expect(SkillsCatalog.matching(host: "calendar.google.com")?.name == "calendar")
-        #expect(SkillsCatalog.matching(host: "mail.google.com")?.name == "gmail")
-        // Google Search is `www.google.com` only, so Drive, Maps, and Cloud never get the search playbook.
-        #expect(SkillsCatalog.matching(host: "google.com") == nil)
-        #expect(SkillsCatalog.matching(host: "drive.google.com") == nil)
-        #expect(SkillsCatalog.matching(host: "www.google.com")?.name == "google-search")
-        #expect(SkillsCatalog.matching(host: "linkedin.com")?.name == "linkedin")
-        #expect(SkillsCatalog.matching(host: "www.linkedin.com")?.name == "linkedin")
-        #expect(SkillsCatalog.matching(host: "www.youtube.com")?.name == "youtube")
-        #expect(SkillsCatalog.matching(host: "github.com")?.name == "github")
-        #expect(SkillsCatalog.matching(host: "app.slack.com")?.name == "slack")
-        #expect(SkillsCatalog.matching(host: "www.notion.so")?.name == "notion")
-        #expect(SkillsCatalog.matching(host: "linear.app")?.name == "linear")
-        #expect(SkillsCatalog.matching(host: "news.ycombinator.com")?.name == "hacker-news")
-        #expect(SkillsCatalog.matching(host: "ycombinator.com") == nil)
-        #expect(SkillsCatalog.matching(host: "ohm.local")?.name == "ohm")
-        #expect(SkillsCatalog.matching(host: "unmatched.example.org") == nil)
-
-        // New daily-site skills and their aliases.
-        #expect(SkillsCatalog.matching(host: "x.com")?.name == "x")
-        #expect(SkillsCatalog.matching(host: "mobile.twitter.com")?.name == "x")
-        #expect(SkillsCatalog.matching(host: "old.reddit.com")?.name == "reddit")
-        #expect(SkillsCatalog.matching(host: "www.reddit.com")?.name == "reddit")
-        #expect(SkillsCatalog.matching(host: "www.amazon.com")?.name == "amazon")
-        #expect(SkillsCatalog.matching(host: "www.amazon.co.uk")?.name == "amazon")
-        #expect(SkillsCatalog.matching(host: "console.aws.amazon.com") == nil)
-        #expect(SkillsCatalog.matching(host: "en.wikipedia.org")?.name == "wikipedia")
-        #expect(SkillsCatalog.matching(host: "stackoverflow.com")?.name == "stackoverflow")
-        #expect(SkillsCatalog.matching(host: "unix.stackexchange.com")?.name == "stackoverflow")
-        #expect(SkillsCatalog.matching(host: "superuser.com")?.name == "stackoverflow")
-        #expect(SkillsCatalog.matching(host: "youtu.be")?.name == "youtube")
-        #expect(SkillsCatalog.matching(host: "acme.notion.site")?.name == "notion")
-        #expect(SkillsCatalog.matching(host: "notreddit.com") == nil)
-        #expect(SkillsCatalog.matching(host: "arxiv.org")?.name == "arxiv")
-        #expect(SkillsCatalog.matching(host: "export.arxiv.org")?.name == "arxiv")
-        #expect(SkillsCatalog.matching(host: "developer.apple.com")?.name == "apple-developer")
-        #expect(SkillsCatalog.matching(host: "www.apple.com") == nil)
-        #expect(SkillsCatalog.matching(host: "developer.mozilla.org")?.name == "mdn")
-        #expect(SkillsCatalog.matching(host: "www.mozilla.org") == nil)
-        #expect(SkillsCatalog.matching(host: "stratechery.substack.com")?.name == "substack")
-        #expect(SkillsCatalog.matching(host: "datatracker.ietf.org")?.name == "ietf")
-        #expect(SkillsCatalog.matching(host: "www.rfc-editor.org")?.name == "ietf")
-        #expect(SkillsCatalog.matching(host: "www.wolframalpha.com")?.name == "wolfram-alpha")
-        #expect(SkillsCatalog.matching(host: "dictionary.cambridge.org")?.name == "cambridge-dictionary")
-        #expect(SkillsCatalog.matching(host: "www.cambridge.org") == nil)
-        // Pure Markdown only: no script tags or code fences, and every skill stays compact.
         for skill in names.compactMap({ SkillsCatalog.show(name: $0) }) {
             #expect(!skill.markdown.contains("<script") && !skill.markdown.contains("```"))
             #expect(skill.markdown.count < 900, "\(skill.name) skill should stay token-lean")
         }
     }
 
-    @Test("Path canonicalization, NUL/symlink rejection, secret scrubber, and atomic FTS5 transactions")
+    @Test("Path canonicalization, NUL/symlink rejection, and secret scrubber")
     func securityAndTransactionHardening() async throws {
         let dir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -476,17 +275,5 @@ struct MemoryVaultTests {
         #expect(!scrubbed.contains("k!@#45"))
         #expect(!scrubbed.contains("t_0k#n$1"))
         #expect(!scrubbed.contains("cs!99"))
-
-        // 3. SQLite FTS5 indexDocument and rebuild run inside explicit transactions (rollback on error preserves prior rows).
-        let seededBlock = MemoryBlock(
-            id: "b-keep",
-            content: "Keep atomic baseline entry",
-            rawMarkdown: "- Keep atomic baseline entry ^b-keep",
-            hostSection: nil,
-            byteRange: 0..<36,
-            removalByteRange: 0..<36
-        )
-        try await index.indexDocument(relativePath: "MEMORY.md", blocks: [seededBlock], isPrivateSpace: false)
-        #expect(try await index.search(query: "baseline", isPrivateSpace: false).count == 1)
     }
 }
