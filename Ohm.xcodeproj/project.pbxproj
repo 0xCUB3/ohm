@@ -6945,11 +6945,10 @@
 		00CA2879C9C87E4F89AC35C0 /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
 			files = (
-				360EE0F53180296394EEB081 /* OhmDockTilePlugin.bundle in Embed Dependencies */,
-				171CB83F29006A58FD471168 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
+				D6F51E2BC614A144E47D00F2 /* OhmBrowserHelper in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -6981,10 +6980,11 @@
 		C142B889E6C537B7CF019144 /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = Contents/Helpers;
-			dstSubfolderSpec = 1;
+			dstPath = "";
+			dstSubfolderSpec = 13;
 			files = (
-				D6F51E2BC614A144E47D00F2 /* OhmBrowserHelper in Embed Dependencies */,
+				360EE0F53180296394EEB081 /* OhmDockTilePlugin.bundle in Embed Dependencies */,
+				171CB83F29006A58FD471168 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -12822,6 +12822,7 @@
 				D3FC2BD215CA2B597BB735AD /* Sources */,
 				B498D72D35B05B82FF17E5EA /* Resources */,
 				C11E400FA96DFA049665B5C4 /* Frameworks */,
+				BD1280A5CDA37964E7A56287 /* Embed ohm command line tool */,
 			);
 			buildRules = (
 			);
@@ -13547,6 +13548,27 @@
 			shellScript = "set -eu\nmkdir -p \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH\"\ncp \"$OHM_CORE_LIBRARY_DIR/OhmKernel.Native.dylib\" \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernel.Native.dylib\"\ncodesign --force --sign \"${EXPANDED_CODE_SIGN_IDENTITY:--}\" \"$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernel.Native.dylib\"\n";
 		};
 		9A7CD140C6B9AC4280229711 /* Embed ohm command line tool */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Embed ohm command line tool";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/ohm",
+				"$(BUILT_PRODUCTS_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/ohmd",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nCONFIG=$([ \"$CONFIGURATION\" = \"Debug\" ] && echo debug || echo release)\nARCH_FLAGS=()\nfor arch in $ARCHS; do ARCH_FLAGS+=(--arch \"$arch\"); done\nPKG=\"$SRCROOT/Packages/OhmDeviceLink\"\nSWIFT_BUILD=(\n  env -i HOME=\"$HOME\" PATH=\"/usr/bin:/bin:/usr/sbin:/sbin\" DEVELOPER_DIR=\"$DEVELOPER_DIR\"\n  xcrun swift build --package-path \"$PKG\" -c \"$CONFIG\" \"${ARCH_FLAGS[@]}\"\n)\nDEST_DIR=\"$BUILT_PRODUCTS_DIR/$CONTENTS_FOLDER_PATH/Helpers\"\nmkdir -p \"$DEST_DIR\"\nBIN_DIR=\"$(\"${SWIFT_BUILD[@]}\" --show-bin-path)\"\nfor product in ohm ohmd; do\n  \"${SWIFT_BUILD[@]}\" --product \"$product\"\n  built=\"$BIN_DIR/$product\"\n  dest=\"$DEST_DIR/$product\"\n  if [ ! -f \"$dest\" ] || [ \"$built\" -nt \"$dest\" ]; then\n    ditto \"$built\" \"$dest\"\n    IDENTITY=\"${EXPANDED_CODE_SIGN_IDENTITY:-}\"\n    if [ \"${CODE_SIGNING_ALLOWED:-NO}\" = \"YES\" ] && [ -n \"$IDENTITY\" ] && [ \"$IDENTITY\" != \"-\" ]; then\n      codesign --force --options runtime --sign \"$IDENTITY\" \"$dest\"\n    else\n      codesign --force --sign - \"$dest\"\n    fi\n  fi\ndone\n";
+		};
+		BD1280A5CDA37964E7A56287 /* Embed ohm command line tool */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
 			buildActionMask = 2147483647;

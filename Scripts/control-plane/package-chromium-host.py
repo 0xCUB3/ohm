@@ -158,6 +158,20 @@ def strip_local_symbols(output):
             subprocess.run(["strip", "-S", "-x", str(path)], check=True, stderr=subprocess.DEVNULL)
 
 
+def thin_interface(framework):
+    """Leave the interface framework what it runs with. Its resources are the
+    app's own by then, and its modules and headers only serve a compiler."""
+    for name in ("Modules", "Headers", "PrivateHeaders", "Helpers"):
+        for path in (framework / name, *framework.glob(f"Versions/*/{name}")):
+            if path.is_symlink():
+                path.unlink()
+            elif path.is_dir():
+                shutil.rmtree(path)
+    for resource in (framework / "Resources").resolve().iterdir():
+        if resource.name != "Info.plist":
+            shutil.rmtree(resource) if resource.is_dir() else resource.unlink()
+
+
 def remove_engine_alerts_helper(frameworks):
     """Chromium posts alert-style notifications from an alerts helper app, one
     per helper flavor, with its own bundle identifier, which Notification
@@ -456,6 +470,21 @@ def main():
         helpers = output / "Contents/Helpers"
         helpers.mkdir(exist_ok=True)
         shutil.copy2(agent_helper, helpers / agent_helper.name)
+        # Ask's agents reach the browser through `ohm`, and other Macs through
+        # `ohmd`. The framework target builds both as the app target does.
+        if args.product:
+            for name in ("ohm", "ohmd"):
+                tool = ui / "Versions/A/Helpers" / name
+                if not tool.is_file():
+                    parser.error(f"The native UI build must supply {name}")
+                shutil.copy2(tool, helpers / name)
+        # A package's resources, such as the fonts of formulas, whose absence
+        # ends the app when it first needs them.
+        packages = sorted(ui.parent.glob("*_*.bundle"))
+        if not packages:
+            parser.error("The native UI build must supply its packages' resource bundles")
+        for package in packages:
+            subprocess.run(["ditto", str(package), str(resources / package.name)], check=True)
         # Chromium's native menus also resolve its legacy app.icns resource.
         shutil.copy2(icon, resources / "app.icns")
     if args.product:
@@ -532,6 +561,7 @@ def main():
     if args.product:
         if args.languages:
             keep_languages(frameworks, args.languages.split(","))
+        thin_interface(frameworks / ui.name)
         strip_local_symbols(output)
     if cloud_entitlements:
         shutil.copy2(args.provisioning_profile, output / "Contents/embedded.provisionprofile")

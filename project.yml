@@ -247,6 +247,7 @@ targets:
   OhmChromiumUIProduct:
     templates:
       - ChromiumHostFramework
+      - OhmCommandLineTool
     templateAttributes:
       hostCompilationConditions: "$(inherited) OHM_CHROMIUM_HOST"
     sources:

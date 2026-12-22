@@ -270,8 +270,7 @@ final class OrbitAskVisualDocument: NSObject {
     }
 
     static func resource(_ name: String, _ type: String) -> String {
-        // The app keeps them in its own bundle, the Chromium build in its framework's.
-        guard let url = Bundle(for: OrbitAskVisualDocument.self).url(forResource: name, withExtension: type),
+        guard let url = Bundle.main.url(forResource: name, withExtension: type),
             let text = try? String(contentsOf: url, encoding: .utf8)
         else { preconditionFailure("Ohm ships \(name).\(type) for Ask visuals.") }
         return text
