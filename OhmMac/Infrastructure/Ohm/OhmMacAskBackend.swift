@@ -440,6 +440,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpNonce: mcpNonce,
             resumeSessionID: savedID,
             personWait: host.dispatcher.personWait,
+            pack: host.dispatcher.pack,
             server: host.server)
         await active.transport.prewarm(request: harnessRequest)
         if !hasActiveTurn(for: threadID) {
@@ -699,6 +700,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpNonce: mcpNonce,
             resumeSessionID: savedID,
             personWait: host.dispatcher.personWait,
+            pack: host.dispatcher.pack,
             server: host.server)
         let readPage: BrowserAskReadPage? =
             contextIsPrivate
@@ -784,6 +786,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         mcpNonce: String,
         resumeSessionID: String?,
         personWait: AgentToolDispatcher.PersonWait,
+        pack: AskPack,
         server: OhmUnixMCPServer
     ) -> HarnessRequest {
         HarnessRequest(
@@ -800,6 +803,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpNonce: mcpNonce,
             resumeSessionID: resumeSessionID,
             persistSession: true,
+            pack: pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
     }
@@ -1087,7 +1091,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let hand = browser.hand(for: threadID)
             let dispatcher = AgentToolDispatcher(
                 bridge: hand, memoryVault: memory.vault,
-                artifactsDirectory: directory.appending(path: "artifacts", directoryHint: .isDirectory))
+                artifactsDirectory: directory.appending(path: "artifacts", directoryHint: .isDirectory),
+                pack: .latest())
             let server = OhmUnixMCPServer(
                 socketURL: directory.appending(path: "ohm.sock"), dispatcher: dispatcher, requireNonceHandshake: true,
                 policyContextProvider: { [weak self] in

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import OhmMemory
 import Synchronization
 
@@ -148,20 +149,6 @@ public enum OhmMCPProtocol {
     public static let serverName = "ohm"
     public static let serverVersion = "1.0.0"
 
-    public static let instructions = """
-        Ohm is the user's Mac browser. Verify live facts rather than answering from memory. Answer from \
-        `<active_page_excerpt>` when sufficient. `browser_read`, `browser_transcript`, `browser_snapshot` and \
-        `browser_screenshot` leave the user's tab exactly as it is. `browser_show`, `browser_act`, `browser_batch`, \
-        `browser_navigate` (`goto`/`back`/`forward`/`reload`) and `browser_focus` change what they are looking at, so use \
-        them there only when that is the result they want. When you need clicks, scrolling or another page just to find \
-        something out, work in a hidden `browser_copy`. `browser_open` leaves a new tab they keep. `tabID` defaults to the \
-        attached/active tab. Background tabs work fully: call `browser_focus` only when the user asks to be shown a page. \
-        When a page needs the user to sign in, call `browser_wait_for_sign_in` instead of ending your turn. \
-        Public URLs/APIs: `browser_fetch`. Multi-step JS: `browser_repl`. Localhost debug: \
-        `browser_console`/`browser_network`. Private Space tabs are off-limits. On `kind: "stopped_by_user"`, stop \
-        immediately.
-        """
-
     public static let stoppedByUserKind = "stopped_by_user"
     public static let accessOffMessage =
         "Ohm external agent access is turned off. Open Ohm Settings -> AI Apps -> Other Apps and enable 'Let other AI apps use Ohm'."
@@ -171,7 +158,7 @@ public enum OhmMCPProtocol {
         return requested
     }
 
-    public static func initializeResult(params: [String: Any]?) -> [String: Any] {
+    public static func initializeResult(params: [String: Any]?, pack: AskPack = .current) -> [String: Any] {
         [
             "protocolVersion": negotiateProtocolVersion(params?["protocolVersion"] as? String),
             "serverInfo": ["name": serverName, "version": serverVersion],
@@ -179,18 +166,18 @@ public enum OhmMCPProtocol {
                 "tools": ["listChanged": false],
                 "resources": ["listChanged": false, "subscribe": false],
             ],
-            "instructions": instructions,
+            "instructions": pack[.mcp],
         ]
     }
 
     /// `includeWorkspaceTools` adds the `workspace_*` tools that only Ohm's own Ask harnesses may call.
-    public static func toolsListResult(includeWorkspaceTools: Bool = false) -> [String: Any] {
+    public static func toolsListResult(includeWorkspaceTools: Bool = false, pack: AskPack = .current) -> [String: Any] {
         let catalog = includeWorkspaceTools ? AgentToolCatalog.askMCPTools : AgentToolCatalog.mcpTools
         let tools: [[String: Any]] = catalog.map { def in
             let schema = (try? JSONSerialization.jsonObject(with: Data(def.inputSchemaJSON.utf8))) ?? ["type": "object"]
             return [
                 "name": def.name,
-                "description": def.description,
+                "description": pack.description(ofTool: def.name),
                 "inputSchema": schema,
                 "annotations": [
                     "readOnlyHint": def.isReadOnly,
@@ -203,7 +190,7 @@ public enum OhmMCPProtocol {
         return ["tools": tools]
     }
 
-    public static func resourcesListResult() -> [String: Any] {
+    public static func resourcesListResult(pack: AskPack = .current) -> [String: Any] {
         var resources: [[String: Any]] = [
             [
                 "uri": "ohm://tabs", "name": "Open tabs", "mimeType": "application/json",
@@ -214,7 +201,7 @@ public enum OhmMCPProtocol {
                 "description": "Non-private Spaces and their tab counts.",
             ],
         ]
-        for skill in SkillsCatalog.list() {
+        for skill in SkillsCatalog.list(in: pack) {
             resources.append([
                 "uri": "ohm://skills/\(skill.name)", "name": "Skill: \(skill.name)", "mimeType": "text/markdown",
                 "description": skill.summary,

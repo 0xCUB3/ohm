@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 import OhmMemory
 
 /// User-attached page element, file, snippet, URL, or image descriptor layered into a harness turn.
@@ -106,13 +107,10 @@ public struct OhmContextLayer: Sendable {
         permissionMode: HarnessPermissionMode = .guardMode,
         workingDirectory: URL? = nil
     ) -> String {
-        var parts = ["You are running inside Ohm Browser as a wrapped metaharness."]
+        let pack = AskPack.current
+        var parts = [pack[.exec]]
         if isPrivateSpace {
-            parts.append(
-                """
-                ## Privacy
-                Private Space is active. Browser tab context, page reads, and Sovereign Memory are strictly disabled.
-                """)
+            parts.append(pack[.execPrivateSpace])
         }
         parts.append(
             contentsOf: staticTailSections(
@@ -132,41 +130,12 @@ public struct OhmContextLayer: Sendable {
     ) -> [String] {
         var tail: [String] = []
         if includeMCPToolGuidance {
-            if isPrivateSpace {
-                tail.append(
-                    """
-                    ## Ohm Tools
-                    Private Space is active; do not read tabs or query/propose Sovereign Memory.
-                    """)
-            } else {
-                tail.append(
-                    """
-                    ## Ohm Browser Tools
-                    Use the attached `ohm` tools directly and in minimal turns:
-                    - You are running inside Ohm (the user's browser). Never launch external browsers (`playwright`, `puppeteer`, `chromium`, `open`); reply directly using Ohm's tools.
-                    - Format math with Markdown `$...$` (inline) and `$$...$$` (display).
-                    - Show trends, comparisons and diagrams as a visual (`ohm-chart`, `mermaid` or `ohm-visual` fence), never ASCII art or a local server.
-                    - Reading and acting are different tools. `browser_read`, `browser_transcript`, `browser_snapshot` and `browser_screenshot` leave the person's tab exactly as they have it, so answer, summarize, compare and draft from those. `browser_show`, `browser_act`, `browser_batch`, `browser_navigate` and `browser_focus` change what they are looking at, so use them in their tab only when the result they want is something happening there.
-                    - When you need clicks, scrolling or another page just to find something out, do it in a hidden `browser_copy` and leave their tab alone.
-                    - When an answer mentions a place in a page, such as a time in a video, a heading or a passage, make it a Markdown link the way the read's `cite` shows. Clicking it takes them there.
-                    - Check the active tab URL and snapshot in this prompt first, and don't repeat a `browser_snapshot` whose refs you already have.
-                    - To reload, go back/forward, or navigate the current/attached tab in place, call `browser_navigate` (`action`: `reload`, `goto`, `back`, or `forward`; `tabID` defaults to the attached/active tab). Use `browser_open` only to open a new tab. Tabs you open stay in the background and work fully there; call `browser_focus` only when the user asks to be shown a page.
-                    - For public web facts, docs, sitemaps, or APIs, call `browser_search` or `browser_fetch(urls: [...])` first (0 tabs). For signed-in or JS pages, use `browser_open(urls: [...], returnRead: true)`, `browser_snapshot` -> `browser_act` / `browser_batch`, or `browser_repl` for multi-step JS. `browser_open` leaves tabs the person keeps; for a look only you need, use `browser_copy`.
-                    - For localhost debugging, use `browser_console` and `browser_network`.
-                    - Private Space tabs and Sovereign Memory in Private Spaces are strictly off-limits.
-                    - Use `memory_recall` / `memory_remember` for Sovereign Memory, and `skills_show` for Markdown site playbooks.
-                    - Skip `workspace_*` tools for browser questions. For coding tasks, locate/read/write/run within the bound workspace folder.
-                    - Never invent element refs; always use refs from the latest snapshot or diff.
-                    """)
-            }
+            tail.append(AskPack.current[isPrivateSpace ? .execPrivateSpaceTools : .execTools])
         }
 
         if permissionMode == .fullAccess, !isPrivateSpace, let workingDirectory {
             tail.append(
-                """
-                ## Workspace Access (Full Access)
-                Full workspace mode is enabled for `\(workingDirectory.path)`. You have full workspace file read, edit, build, and test access in `\(workingDirectory.path)` alongside Ohm's browser tools.
-                """)
+                AskPack.current[.execWorkspace].replacingOccurrences(of: "{{workspace}}", with: workingDirectory.path))
         }
         return tail
     }
@@ -220,15 +189,12 @@ public struct OhmContextLayer: Sendable {
 
         let matchedSkill = (effectivePrivate || compactContext) ? nil : matchingSkill(for: URL(string: activeURLString))
 
-        let intro = "You are running inside Ohm Browser as a wrapped metaharness."
+        let pack = AskPack.current
+        let intro = pack[.exec]
         var dynamicSections: [String] = []
 
         if effectivePrivate {
-            dynamicSections.append(
-                """
-                ## Privacy
-                Private Space is active. Browser tab context, page reads, and Sovereign Memory are strictly disabled.
-                """)
+            dynamicSections.append(pack[.execPrivateSpace])
         } else if resolvedActiveTab != nil || !visibleTabs.isEmpty {
             var tabLines: [String] = ["## Browser Context"]
             if let tab = resolvedActiveTab {

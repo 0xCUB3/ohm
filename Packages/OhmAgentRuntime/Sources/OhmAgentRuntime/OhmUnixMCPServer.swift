@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OhmCore
 import Security
 import Synchronization
 
@@ -780,17 +781,18 @@ public actor OhmUnixMCPServer {
         let params = (try? JSONSerialization.jsonObject(with: paramsData)) as? [String: Any]
         switch method {
         case "initialize":
-            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.initializeResult(params: params))
+            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.initializeResult(params: params, pack: context.pack))
 
         case "notifications/initialized", "initialized", "ping":
             return OhmMCPProtocol.result(id: id, [String: Any]())
 
         case "tools/list":
             return OhmMCPProtocol.result(
-                id: id, OhmMCPProtocol.toolsListResult(includeWorkspaceTools: context.allowWorkspaceTools))
+                id: id,
+                OhmMCPProtocol.toolsListResult(includeWorkspaceTools: context.allowWorkspaceTools, pack: context.pack))
 
         case "resources/list":
-            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult())
+            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult(pack: context.pack))
 
         case "resources/templates/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourceTemplatesListResult())
@@ -895,6 +897,14 @@ private struct ServeContext: Sendable {
     let targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?
     let clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?
     let onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?
+
+    /// What this socket says its tools do: a chat's own pack, or the current one for other apps.
+    var pack: AskPack {
+        switch dispatcherSource {
+        case .shared(let dispatcher): dispatcher.pack
+        case .factory: .current
+        }
+    }
 
     /// The tools this socket lists and accepts.
     var toolNames: Set<String> {

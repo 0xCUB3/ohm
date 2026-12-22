@@ -1062,6 +1062,8 @@ public struct HarnessRequest: Sendable {
     /// Whether the turn only writes text: the agent runs with its own tools
     /// off, no MCP server, and none of the person's instruction files.
     public let forbidsTools: Bool
+    /// What Ohm tells the agent. A chat's turns share the pack it began with.
+    public let pack: AskPack
     public let isToolCallBusy: (@Sendable () -> Bool)?
     /// Whether one of the turn's tool calls waits for the person, which never counts as an agent that stopped.
     public let isWaitingForPerson: (@Sendable () -> Bool)?
@@ -1121,50 +1123,14 @@ public struct HarnessRequest: Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
-    private static let guardShellPolicy = """
-        Never use shell/terminal commands (`curl`, `wget`, `bash`, `python`, `run_command`) to browse or fetch websites; \
-        local shell execution is blocked in Guard Mode. Use Ohm's MCP browser tools instead.
-        """
+    private var browserGuide: String { "\(pack[.math]) \(pack[.visuals]) \(pack[.web])" }
 
-    private static let browserVisualsAndToolsGuidance = """
-        Math: use `$...$` / `$$...$$`, never fenced latex blocks. \
-        \(OhmVisualGuide.text) \
-        Web: verify live rather than answering from memory. Answer directly from `<active_page_excerpt>` when sufficient; \
-        call `browser_read` only if truncated or more detail is needed, and `browser_snapshot` only to inspect \
-        interactive elements or act. \
-        Reading and acting are different tools. `browser_read`, `browser_transcript`, `browser_snapshot` and `browser_screenshot` \
-        leave the person's tab exactly as they have it, so answer, summarize, compare and draft from those. `browser_show`, \
-        `browser_act`, `browser_batch`, `browser_navigate` and `browser_focus` change what they are looking at, so use them in \
-        their tab only when the result they want is something happening there. When you need clicks, scrolling or another page \
-        just to find something out, do it in a `browser_copy`. When an answer mentions a place in a page, such as a time in a \
-        video, a heading or a passage, make it a Markdown link the way the read's `cite` shows; clicking it takes them there. Reload or navigate the current/attached tab in place with `browser_navigate` \
-        (`action`: `reload`, `goto`, `back`, or `forward`; `tabID` defaults to the attached/active tab), and use \
-        `browser_open` only for a new tab. Tabs you open stay in the background and work fully there: never call \
-        `browser_focus` for your own work, only when the user asks to be shown a page. A call that waits for the \
-        user's approval takes as long as they take: never repeat it. Unknown URL: `browser_search` \
-        (auto-fetches top hits). Known public URLs: `browser_fetch`. JS- or cookie-heavy pages: \
-        `browser_open(returnRead: true)`. Multi-step forms: `browser_batch`. When a page needs the user to sign in, or to pass \
-        a CAPTCHA/bot check, call `browser_wait_for_sign_in` and go on afterwards instead of ending your turn.
-        """
-
-    private static let browserAgentPreamble = """
-        You are Ohm's browser agent. Finish the task with Ohm's MCP tools and reply concisely. \
-        \(guardShellPolicy) \(browserVisualsAndToolsGuidance)
-        """
-
-    private static let fullAccessAgentPreamble = """
-        You are running inside Ohm Browser with Ohm's MCP tools attached. \
-        \(browserVisualsAndToolsGuidance)
-        """
-
-    private static let workspacePreamble = """
-        For coding tasks use `workspace_create` (new project) or `workspace_locate` (existing project); skip them for browser or general questions.
-        """
+    private var fullAccessPreamble: String { "\(pack[.fullAccessAgent]) \(browserGuide)" }
 
     /// The role preamble; Private Space never mentions local project folders.
     private var preamble: String {
-        guard !policyContext.isPrivateSpace else { return Self.browserAgentPreamble }
-        return "\(Self.browserAgentPreamble) \(Self.workspacePreamble)"
+        let agent = "\(pack[.browserAgent]) \(pack[.guardShell]) \(browserGuide)"
+        return policyContext.isPrivateSpace ? agent : "\(agent) \(pack[.codingTask])"
     }
 
     /// Complete system prompt for a Guard browser turn: a concise role preamble plus Ohm's prompt.
@@ -1175,8 +1141,8 @@ public struct HarnessRequest: Sendable {
 
     /// System prompt for a Full Access turn with Ohm MCP attached: Ohm visuals and browser tools without the Guard shell ban.
     var fullAccessBrowserInstructions: String {
-        guard let combined = combinedSystemPrompt else { return Self.fullAccessAgentPreamble }
-        return "\(Self.fullAccessAgentPreamble)\n\n\(combined)"
+        guard let combined = combinedSystemPrompt else { return fullAccessPreamble }
+        return "\(fullAccessPreamble)\n\n\(combined)"
     }
 
     /// Static system instructions for a pre-warmed persistent Guard turn (without `dynamicContextPrompt`).
@@ -1190,9 +1156,9 @@ public struct HarnessRequest: Sendable {
     /// Static system instructions for a persistent Full Access turn with Ohm MCP attached (without `dynamicContextPrompt`).
     var staticFullAccessBrowserInstructions: String {
         guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
-            return Self.fullAccessAgentPreamble
+            return fullAccessPreamble
         }
-        return "\(Self.fullAccessAgentPreamble)\n\n\(sys)"
+        return "\(fullAccessPreamble)\n\n\(sys)"
     }
 
     /// Unified system instructions for cold or single-shot turns across Claude, Codex, and ACP.
@@ -1245,6 +1211,7 @@ public struct HarnessRequest: Sendable {
             resumeSessionID: resumeSessionID,
             persistSession: persistSession,
             forbidsTools: forbidsTools,
+            pack: pack,
             isToolCallBusy: isToolCallBusy,
             isWaitingForPerson: isWaitingForPerson
         )
@@ -1268,6 +1235,7 @@ public struct HarnessRequest: Sendable {
         resumeSessionID: String? = nil,
         persistSession: Bool = false,
         forbidsTools: Bool = false,
+        pack: AskPack = .current,
         isToolCallBusy: (@Sendable () -> Bool)? = nil,
         isWaitingForPerson: (@Sendable () -> Bool)? = nil
     ) {
@@ -1288,6 +1256,7 @@ public struct HarnessRequest: Sendable {
         self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
         self.persistSession = policyContext.isPrivateSpace ? false : persistSession
         self.forbidsTools = forbidsTools
+        self.pack = pack
         self.isToolCallBusy = isToolCallBusy
         self.isWaitingForPerson = isWaitingForPerson
     }

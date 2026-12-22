@@ -58,9 +58,9 @@ public struct AgentResourceContent: Sendable, Equatable {
     }
 }
 
+/// What a tool is called, takes and is. What it says it does is in the Ask pack.
 public struct AgentToolDefinition: Sendable, Codable, Hashable {
     public let name: String
-    public let description: String
     public let inputSchemaJSON: String
     public let isReadOnly: Bool
     public let isDestructive: Bool
@@ -68,14 +68,12 @@ public struct AgentToolDefinition: Sendable, Codable, Hashable {
 
     public init(
         name: String,
-        description: String,
         inputSchemaJSON: String,
         isReadOnly: Bool = false,
         isDestructive: Bool = false,
         isIdempotent: Bool = false
     ) {
         self.name = name
-        self.description = description
         self.inputSchemaJSON = inputSchemaJSON
         self.isReadOnly = isReadOnly
         self.isDestructive = isDestructive
@@ -93,8 +91,8 @@ public struct AgentToolDefinition: Sendable, Codable, Hashable {
                 of: #"^\{"type":"object","properties":\{(?!"intent"|\})"#,
                 with: #"{"type":"object","properties":{\#(intent),"#, options: .regularExpression)
         return AgentToolDefinition(
-            name: name, description: description, inputSchemaJSON: schema, isReadOnly: isReadOnly,
-            isDestructive: isDestructive, isIdempotent: isIdempotent)
+            name: name, inputSchemaJSON: schema, isReadOnly: isReadOnly, isDestructive: isDestructive,
+            isIdempotent: isIdempotent)
     }
 }
 
@@ -418,158 +416,121 @@ public enum AgentToolCatalog {
     private static let definitions: [AgentToolDefinition] = [
         AgentToolDefinition(
             name: "browser_tabs",
-            description: "List open non-private browser tabs (id, title, url, isActive, space).",
             inputSchemaJSON: #"{"type":"object","properties":{},"additionalProperties":false}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_open",
-            description:
-                "Open new tabs the person keeps: one URL (`url`) or up to 8 at once in the background (`urls`), optionally returning snapshot or readable text. They stay in their tab list and history; to look something up without leaving tabs behind, use `browser_copy` or `browser_fetch`.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"background":{"type":"boolean","default":true,"description":"false only when the user asked to see the page"},"returnSnapshot":{"type":"boolean","default":true},"returnRead":{"type":"boolean","default":false}}}"#
         ),
         AgentToolDefinition(
             name: "browser_close",
-            description: "Close a non-private tab by `tabID` (defaults to attached/active tab).",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"}},"additionalProperties":false}"#,
             isDestructive: true
         ),
         AgentToolDefinition(
             name: "browser_focus",
-            description:
-                "Show a tab to the user, only when they asked to see it. Every other tool works in a background tab just as in a shown one, so never call this for your own work.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"}},"required":["tabID"],"additionalProperties":false}"#,
             isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_wait_for_sign_in",
-            description:
-                "When a page needs the user to sign in, enter a code or pass a check you can't do yourself (try `vault_fill` first), call this instead of ending your turn. It asks them, waits as long as they take, notices when they're in and returns the page they land on, so you go straight on.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"}},"additionalProperties":false}"#
         ),
         AgentToolDefinition(
             name: "browser_navigate",
-            description:
-                "Reload or navigate a tab in place (`tabID` defaults to the attached/active tab), replacing what the person is looking at there; use it when they want that tab to go somewhere. `action` is goto (requires `url`), back, forward, or reload (optional `engine`: compatibility or default). Use `browser_open` only for a new tab.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"action":{"type":"string","enum":["goto","back","forward","reload"],"default":"goto"},"url":{"type":"string"},"engine":{"type":"string","enum":["compatibility","default"]}}}"#
         ),
         AgentToolDefinition(
             name: "browser_snapshot",
-            description:
-                "List a page's controls and structure with refs (`e1`, `e2`, ...), on screen or not. Reads only: nothing on the page moves.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"interactiveOnly":{"type":"boolean","default":true},"showHidden":{"type":"boolean","default":false},"selector":{"type":"string"},"ref":{"type":"string"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_read",
-            description:
-                "Read the text, tables, links, media and details of one tab (`tabID`) or several (`tabIDs`), all of the page and not only what is on screen. Reads only: it never scrolls, clicks or opens anything, so the person's view stays as it is. Read on with `offset` from `nextOffset`; `hidden` adds text the page holds in closed sections, tabs and panels; `fromTop` ignores the address's #fragment. `cite` shows how to link a passage so the person can jump to it.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"tabIDs":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":1000,"maximum":40000},"hidden":{"type":"boolean","default":false},"fromTop":{"type":"boolean","default":false}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_transcript",
-            description:
-                "Read what is said in a page's video or audio, with times, from the captions the page offers. Reads only: playback, captions and panels stay as they are. `language` is a code such as en; read on with `offset` from `nextOffset`. `cite` shows how to link a time so the person can jump to it.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"language":{"type":"string"},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":1000,"maximum":60000}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_copy",
-            description:
-                "Open a hidden, silent copy of a tab (`tabID`, default the attached tab) or of `url`, to find out what reading alone can't: click, expand, scroll or navigate in it with every other tool, passing its `id` as `tabID`, while the person's own tab stays as it is. It has their sign-ins but starts fresh, without what they typed, opened or scrolled to. What it does on a site is still real, so act there only as you would in their tab. It closes with `browser_close` or when you finish.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"url":{"type":"string"},"returnSnapshot":{"type":"boolean","default":true},"returnRead":{"type":"boolean","default":false}}}"#
         ),
         AgentToolDefinition(
             name: "browser_show",
-            description:
-                "Take the person to a place in their tab: the page scrolls there smoothly, or its video or audio jumps there, in front of them. For when they want to be taken somewhere. To point at a place in an answer, link it instead and let them choose. Give one of `place` (`#t=1501`, `#:~:text=first%20words` or `#element-id`), `ref` from a snapshot, or `to`.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"place":{"type":"string"},"ref":{"type":"string"},"to":{"type":"string","enum":["top","bottom"]}}}"#,
             isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_act",
-            description:
-                "Operate a page by snapshot ref: click, fill, type, press, select, hover, focus, scroll, or upload. In the person's tab they watch it happen, and it waits or stops while they are using the page; in a `browser_copy` nobody sees it. Returns updated diff/tree.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"ref":{"type":"string"},"action":{"type":"string","enum":["click","fill","type","press","select","hover","focus","scroll","upload"]},"text":{"type":"string"},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"contentBase64":{"type":"string"},"path":{"type":"string"},"returnSnapshot":{"type":"boolean","default":true}},"required":["ref","action"]}"#
         ),
         AgentToolDefinition(
             name: "browser_batch",
-            description:
-                "Run up to 24 sequential `browser_act` steps on one tab in a single call, as visible there as `browser_act`; returns final diff and snapshot.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"actions":{"type":"array","items":{"type":"object","properties":{"ref":{"type":"string"},"action":{"type":"string"},"text":{"type":"string"},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"contentBase64":{"type":"string"},"path":{"type":"string"}},"required":["ref","action"]}}},"required":["actions"]}"#
         ),
         AgentToolDefinition(
             name: "browser_screenshot",
-            description:
-                "Picture what a tab shows now (JPEG/PNG), optionally annotated with element ref boxes. Reads only: it never scrolls to show more.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"annotated":{"type":"boolean","default":false},"format":{"type":"string","enum":["jpeg","png"],"default":"jpeg"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_evaluate",
-            description:
-                "Evaluate a safe preset `query` (title, url, selection, headings, status_text, visible_text, links_count) or JS `expression` in a tab.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"query":{"type":"string"},"expression":{"type":"string"}}}"#
         ),
         AgentToolDefinition(
             name: "browser_repl",
-            description:
-                "Run sandboxed Playwright-style JS against Ohm tabs (`page`, `tabs`, `withTab`, `withTabs`, `snapshot`, `click`, `fill`, `fs`).",
             inputSchemaJSON: #"{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}"#
         ),
         AgentToolDefinition(
             name: "browser_fetch",
-            description: "Fast parallel headless HTTP/PDF fetch for up to 10 public URLs (0 tabs, optional `grep`).",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"grep":{"type":"string"},"maxChars":{"type":"integer"},"maxLinks":{"type":"integer"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_search",
-            description: "Fast web search returning hits and auto-fetched excerpts from top results (optional `grep`).",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"query":{"type":"string"},"queries":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":8},"fetchTop":{"type":"integer"},"grep":{"type":"string"},"maxChars":{"type":"integer"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_console",
-            description: "Read console log/warn/error entries from a tab (for localhost and web debugging).",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"level":{"type":"string"},"limit":{"type":"integer","default":50}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_network",
-            description: "Read recent network requests/responses from a tab.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"urlContains":{"type":"string"},"status":{"type":"integer"},"limit":{"type":"integer","default":50}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_spaces",
-            description: "List non-private Ohm Spaces and their tab counts.",
             inputSchemaJSON: #"{"type":"object","properties":{},"additionalProperties":false}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "computer",
-            description:
-                "Use the other apps on this Mac, when a task needs one. `apps` and `windows` list what is open; `tree` outlines an app's controls with refs, and after the first read only what changed: `+` new, `~` different, `-` gone (`full` true for all of it); `click` takes a `ref` (preferred) or screen `x` and `y`; `type` and `key` send input; `open` launches an app; `screenshot` saves an image of one window and returns its path, for what the tree can't say. `steps` runs up to 20 clicks, types, keys and trees in one call and stops at the first that fails; prefer it when you know what comes next, and end with a `tree` to see the result. Apps stay in the background; pass `front` true only when an answer says to. Every action but `apps` and `windows` needs `app` or `bundleId`. The user is asked once for each app, and for every payment. If they say no, say so once and go on without it. Use browser_* tools for web pages.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000},"front":{"type":"boolean","description":"Bring the app forward first."},"full":{"type":"boolean"},"picture":{"type":"boolean","description":"For `screenshot`: what matters is only in the picture."},"steps":{"type":"array","maxItems":20,"description":"For `steps`: objects with `action` and that action's own arguments. The app is named once, outside.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","tree"]},"ref":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string"}},"front":{"type":"boolean"}},"required":["action"]}}},"required":["action"]}"#,
             isReadOnly: false,
@@ -578,8 +539,6 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "vault_list",
-            description:
-                "List safe metadata (id, origin/rpId, username, hasPassword, hasTOTP, hasPasskey, policy) for credentials in Ohm Vault. Never returns secret values. Blocked in Private Spaces.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"origin":{"type":"string","description":"Optional URL or origin to filter matching credentials."}}}"#,
             isReadOnly: true,
@@ -588,8 +547,6 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "vault_fill",
-            description:
-                "Blindly inject a saved login (username and password) from Ohm Vault into a tab's login form after verifying the tab's eTLD+1 origin and the credential's Agent Access Policy. Never returns password text.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Credential UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
             isReadOnly: false,
@@ -598,8 +555,6 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "vault_totp",
-            description:
-                "Blindly compute and inject a live TOTP verification code from Ohm Vault into a tab's OTP field after verifying the tab's eTLD+1 origin and the credential's Agent Access Policy. Never returns the code.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Credential UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
             isReadOnly: false,
@@ -608,8 +563,6 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "vault_passkey",
-            description:
-                "Authorize an Ohm Vault WebAuthn P-256 passkey assertion for a tab's verified rpId under the credential's Agent Access Policy. Never exposes private key material.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Passkey UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
             isReadOnly: false,
@@ -618,8 +571,6 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "vault_new_password",
-            description:
-                "Make a strong password for the sign-up or change-password form in a tab, save it in Ohm Vault, and fill the form's new password fields. Never returns the password. Fill the current password first with vault_fill, and tell the person that a new one was made and saved.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the password is for, if the form doesn't show it."}}}"#,
             isReadOnly: false,
@@ -628,84 +579,71 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "memory_recall",
-            description: "Recall relevant facts across Sovereign Memory, Space history, and prior Ask turns.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"query":{"type":"string"},"sources":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","default":10}},"required":["query"]}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "memory_search",
-            description: "Search Sovereign Memory notes by query.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","default":10}},"required":["query"]}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "memory_read",
-            description: "Read an approved Sovereign Memory note by `id` or `path`.",
             inputSchemaJSON: #"{"type":"object","properties":{"id":{"type":"string"},"path":{"type":"string"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "memory_remember",
-            description: "Propose a note for the user's Sovereign Memory review.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"text":{"type":"string"},"host":{"type":"string"},"kind":{"type":"string"},"sourceURL":{"type":"string"}},"required":["text"]}"#
         ),
         AgentToolDefinition(
             name: "memory_forget",
-            description: "Forget a Sovereign Memory note by `id` (requires approval).",
             inputSchemaJSON: #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
             isDestructive: true
         ),
         AgentToolDefinition(
             name: "skills_list",
-            description: "List built-in Markdown site playbooks.",
             inputSchemaJSON: #"{"type":"object","properties":{},"additionalProperties":false}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "skills_show",
-            description: "Read a built-in Markdown site playbook by `name`.",
             inputSchemaJSON: #"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#,
             isReadOnly: true, isIdempotent: true
         ),
         // Ask-only host-confined project folder tools
         AgentToolDefinition(
             name: "workspace_create",
-            description: "Create a new project folder for a coding task.",
             inputSchemaJSON: #"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#
         ),
         AgentToolDefinition(
             name: "workspace_locate",
-            description: "Locate an existing local project folder.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"query":{"type":"string"},"explicitPath":{"type":"string"},"gitRemote":{"type":"string"},"branch":{"type":"string"},"filename":{"type":"string"},"chooseFolderIfMissing":{"type":"boolean"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "workspace_list",
-            description: "List files in the bound workspace folder.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"path":{"type":"string"},"candidatePath":{"type":"string"},"maxEntries":{"type":"integer"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "workspace_read",
-            description: "Read a file inside the bound workspace folder.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"path":{"type":"string"},"candidatePath":{"type":"string"},"startLine":{"type":"integer"},"endLine":{"type":"integer"}},"required":["path"]}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "workspace_write",
-            description: "Write or patch a file inside the bound workspace folder.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"oldText":{"type":"string"},"newText":{"type":"string"},"candidatePath":{"type":"string"},"expectedSha256":{"type":"string"}},"required":["path"]}"#
         ),
         AgentToolDefinition(
             name: "workspace_run",
-            description: "Run a shell command inside the bound workspace folder.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"command":{"type":"string"},"candidatePath":{"type":"string"},"timeoutSeconds":{"type":"number"}},"required":["command"]}"#,
             isDestructive: true
@@ -777,6 +715,9 @@ public actor AgentToolDispatcher {
     public let spendLedger: SpendLedger
     public let artifactsDirectory: URL
     public let workspaceService: OhmWorkspaceService
+    /// What Ohm tells this dispatcher's agent, or nil for the current pack.
+    private let ownPack: AskPack?
+    public nonisolated var pack: AskPack { ownPack ?? .current }
     public private(set) var allowedToolNames: Set<String>?
     public private(set) var attachedTabID: UUID?
     public private(set) var attachedTabIDs: Set<UUID> = []
@@ -827,7 +768,8 @@ public actor AgentToolDispatcher {
             "ohm-artifacts", isDirectory: true),
         workspaceService: OhmWorkspaceService? = nil,
         allowedToolNames: Set<String>? = nil,
-        loopThreshold: Int = 3
+        loopThreshold: Int = 3,
+        pack: AskPack? = nil
     ) {
         self.bridge = bridge
         self.memoryVault = memoryVault
@@ -836,6 +778,7 @@ public actor AgentToolDispatcher {
         self.workspaceService = workspaceService ?? OhmWorkspaceService()
         self.allowedToolNames = allowedToolNames
         self.loopThreshold = max(2, loopThreshold)
+        self.ownPack = pack
     }
 
     public func restrictTools(to allowed: Set<String>?) {
@@ -1331,13 +1274,13 @@ public actor AgentToolDispatcher {
             return try await executeMemoryForget(args: args, context: context)
 
         case "skills_list":
-            return try encodeCodable(SkillsCatalog.list())
+            return try encodeCodable(SkillsCatalog.list(in: pack))
 
         case "skills_show":
             guard let skillName = args["name"] as? String else {
                 throw AgentDispatchError.invalidArguments("Missing 'name'")
             }
-            guard let skill = SkillsCatalog.show(name: skillName) else {
+            guard let skill = SkillsCatalog.show(name: skillName, in: pack) else {
                 throw AgentDispatchError.invalidArguments("Unknown skill: \(skillName)")
             }
             return try encodeCodable(skill)
@@ -2277,7 +2220,7 @@ public actor AgentToolDispatcher {
             return AgentResourceContent(uri: uri, mimeType: json, text: text)
         }
         if let skillName = uri.hasPrefix("ohm://skills/") ? String(uri.dropFirst("ohm://skills/".count)) : nil {
-            guard let skill = SkillsCatalog.show(name: skillName.removingPercentEncoding ?? skillName) else {
+            guard let skill = SkillsCatalog.show(name: skillName.removingPercentEncoding ?? skillName, in: pack) else {
                 throw AgentDispatchError.invalidArguments("Unknown skill: \(skillName)")
             }
             return AgentResourceContent(uri: uri, mimeType: "text/markdown", text: skill.markdown)

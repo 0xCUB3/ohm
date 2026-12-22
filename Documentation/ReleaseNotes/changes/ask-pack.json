@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "ask-pack",
+      "category": "internal",
+      "message": "Ask's prompts, tool descriptions, playbooks, model names and visuals live in one signed pack that can be replaced without an app build.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}
