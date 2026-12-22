@@ -113,7 +113,8 @@ struct OrbitAskLiveView: View {
         } label: {
             OrbitAskPagePicture(
                 model: model, entry: (entry.tab, entry.space), isLive: thread.isRunning, isCompact: isCompact,
-                maximumHeight: isCompact ? 240 : 420
+                maximumHeight: isCompact ? 240 : 420,
+                finishedSteps: thread.runningTurn?.steps.count { $0.isFinished } ?? 0
             )
             .id(entry.id)
         }
@@ -179,6 +180,8 @@ struct OrbitAskPagePicture: View {
     /// Little room, so the picture shows the part of the page in use rather than all of it too small to read.
     let isCompact: Bool
     let maximumHeight: CGFloat
+    /// What a step did shows as soon as it is done, not at the next look.
+    var finishedSteps = 0
 
     private static let compactColumns = 640.0
 
@@ -203,16 +206,22 @@ struct OrbitAskPagePicture: View {
         .frame(maxWidth: .infinity)
         .task(id: isLive) {
             repeat {
-                if let page = page(), !model.spaceAccess.isLocked(entry.space) {
-                    let image = await page.coveredPicture(
-                        width: isCompact ? 760 : 1200, columns: isCompact ? Self.compactColumns : nil)
-                    guard !Task.isCancelled, !model.spaceAccess.isLocked(entry.space) else { return }
-                    if let image { picture = image }
-                }
+                await look()
                 if isLive { try? await Task.sleep(for: .milliseconds(1_200)) }
             } while isLive && !Task.isCancelled
         }
+        .task(id: finishedSteps) {
+            if isLive, finishedSteps > 0 { await look() }
+        }
         .onChange(of: model.spaceAccess.isLocked(entry.space)) { _, isLocked in if isLocked { picture = nil } }
+    }
+
+    private func look() async {
+        guard let page = page(), !model.spaceAccess.isLocked(entry.space) else { return }
+        let image = await page.coveredPicture(
+            width: isCompact ? 760 : 1200, columns: isCompact ? Self.compactColumns : nil)
+        guard !Task.isCancelled, !model.spaceAccess.isLocked(entry.space) else { return }
+        if let image { picture = image }
     }
 
     private func page() -> BrowserPage? {
