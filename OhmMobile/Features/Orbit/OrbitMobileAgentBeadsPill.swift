@@ -62,8 +62,7 @@ struct OrbitMobileAgentBeadsPill: View {
         guard !isBlocked, let ask = ohm?.intelligence?.ask else { return [] }
         let locked = spaceAccess.lockedSpaceIDs
         return ask.visibleThreads(
-            isSpaceLocked: { locked.contains($0) },
-            spaceIDForTab: { core.state.spaceID(forTab: $0) }
+            within: AskScope(isSpaceLocked: locked.contains, spaceIDForTab: { core.state.spaceID(forTab: $0) })
         )
         .filter { $0.pendingApproval != nil || $0.isRunning }
         .sorted { lhs, rhs in

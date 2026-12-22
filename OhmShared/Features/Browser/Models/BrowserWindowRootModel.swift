@@ -59,6 +59,13 @@ extension BrowserWindowRootModel {
     }
 
     var lockedSpaceIDs: Set<UUID> { spaceAccess.lockedSpaceIDs }
+
+    /// The chats this window may show.
+    var askScope: AskScope {
+        AskScope(
+            isSpaceLocked: lockedSpaceIDs.contains,
+            spaceIDForTab: { [browser] in browser.core.state.spaceID(forTab: $0) })
+    }
 }
 
 // MARK: - Actions - Split Layout

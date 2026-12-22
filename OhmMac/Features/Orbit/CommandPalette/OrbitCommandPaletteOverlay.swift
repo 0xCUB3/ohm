@@ -1093,10 +1093,7 @@ struct OrbitCommandPaletteOverlay: View {
         guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = model.browser.shownSpace,
             !model.spaceAccess.isLocked(space)
         else { return [] }
-        let locked = model.lockedSpaceIDs
-        let chats = ask.chats(
-            in: space.id, isSpaceLocked: locked.contains,
-            spaceIDForTab: { model.browser.core.state.spaceID(forTab: $0) })
+        let chats = ask.chats(in: space.id, within: model.askScope)
         guard !text.isEmpty else { return chats }
         return chats.filter {
             $0.title.localizedCaseInsensitiveContains(text)

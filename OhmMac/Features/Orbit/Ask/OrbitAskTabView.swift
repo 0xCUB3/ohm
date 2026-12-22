@@ -44,14 +44,6 @@ extension BrowserRootModel {
         else { return nil }
         return pages.residentPage(matching: .init(tabID: id, spaceID: space.id, profileID: space.profileID))
     }
-
-    func askSource(_ id: UUID) -> BrowserAskPageContext.Source? {
-        guard let page = askPage(id), let url = page.linkToCopy?.url,
-            url.user == nil, url.password == nil, ["http", "https"].contains(url.scheme?.lowercased())
-        else { return nil }
-        let title = page.live.title.isEmpty ? url.host() ?? url.absoluteString : String(page.live.title.prefix(160))
-        return .init(id: id, address: url.absoluteString, title: title, spaceID: page.spaceID)
-    }
 }
 
 extension BrowserAskPageContext {
@@ -161,38 +153,16 @@ private struct OrbitAskTabContent: View {
     }
 
     private var isDrawer: Bool { onCloseDrawer != nil }
-    private var lockedSpaceIDs: Set<UUID> {
-        model?.lockedSpaceIDs ?? []
-    }
-    private var isSpaceLocked: (UUID) -> Bool {
-        let locked = lockedSpaceIDs
-        return { locked.contains($0) }
-    }
-    private var spaceIDForTab: (UUID) -> UUID? {
-        guard let browser = model?.browser else { return { _ in nil } }
-        return { tabID in browser.core.state.spaceID(forTab: tabID) }
-    }
+    private var scope: AskScope { model?.askScope ?? AskScope(isSpaceLocked: { _ in false }) }
     private var activeThreadID: UUID? {
-        let candidate: UUID? =
-            if let boundThreadID {
-                boundThreadID.wrappedValue
-            } else {
-                ask.selectedThreadID
-            }
-        guard let candidate else { return nil }
-        return ask.visibleThread(id: candidate, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)?.id
+        thread?.id
     }
     private var visibleThreadID: UUID? {
         guard !header.showsThreadList, !isDrawer || isDrawerPresented else { return nil }
         return activeThreadID
     }
     private var thread: BrowserAskThread? {
-        if let id = activeThreadID {
-            return ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-        }
-        return boundThreadID == nil
-            ? ask.visibleSelectedThread(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-            : nil
+        (boundThreadID.map(\.wrappedValue) ?? ask.selectedThreadID).flatMap { ask.visibleThread(id: $0, within: scope) }
     }
 
     private var visualTabs: OrbitAskVisualTabs {
@@ -263,23 +233,22 @@ private struct OrbitAskTabContent: View {
             }
             lastObservedTurnState = next
         }
-        .onChange(of: lockedSpaceIDs) { _, locked in
-            let lockedCheck: (UUID) -> Bool = { locked.contains($0) }
-            let tabSpaceLookup = spaceIDForTab
+        .onChange(of: model?.lockedSpaceIDs) {
+            let scope = scope
             if let boundID = boundThreadID?.wrappedValue,
-                ask.visibleThread(id: boundID, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) == nil
+                ask.visibleThread(id: boundID, within: scope) == nil
             {
                 boundThreadID?.wrappedValue = nil
                 header.showsThreadList = false
             }
             if let settledID = header.recentlySettledID,
-                ask.visibleThread(id: settledID, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) == nil
+                ask.visibleThread(id: settledID, within: scope) == nil
             {
                 undoClearTask?.cancel()
                 header.recentlySettledID = nil
             }
             if let pending = threadPendingDeletion,
-                !ask.isThreadVisible(pending, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
+                !ask.isThreadVisible(pending, within: scope)
             {
                 threadPendingDeletion = nil
             }
@@ -316,7 +285,7 @@ private struct OrbitAskTabContent: View {
             presenting: threadPendingDeletion
         ) { thread in
             Button("Delete", role: .destructive) {
-                if ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
+                if ask.isThreadVisible(thread, within: scope) {
                     ask.deleteThread(thread.id)
                     if activeThreadID == thread.id {
                         header.showsThreadList = false
@@ -339,9 +308,7 @@ private struct OrbitAskTabContent: View {
         focusRequest &+= 1
     }
 
-    private func composerBar(
-        presentsCommandListBelow: Bool = false
-    ) -> some View {
+    private func composerBar(presentsCommandListBelow: Bool = false) -> some View {
         let targetThread = thread
         return OrbitAskComposerView(
             ask: ask,
@@ -357,10 +324,7 @@ private struct OrbitAskTabContent: View {
             onOpenSettings: onOpenSettings,
             onCloseDrawer: onCloseDrawer,
             currentThreadID: { activeThreadID },
-            ensureActiveThread: {
-                if let current = targetThread { return current }
-                return startFreshThread()
-            }
+            ensureActiveThread: { targetThread ?? startFreshThread() }
         )
     }
 
@@ -531,12 +495,11 @@ private struct OrbitAskTabContent: View {
                 selectThread(id)
                 requestComposerFocus()
             },
-            onSettle: { settleWithUndo($0) },
-            onUndoSettle: { undoSettle() },
+            onSettle: settleWithUndo,
+            onUndoSettle: undoSettle,
             onRequestDelete: { threadPendingDeletion = $0 },
-            isSpaceLocked: isSpaceLocked,
-            spaceIDForTab: spaceIDForTab,
-            onNewThread: inline ? { newThread() } : nil,
+            scope: scope,
+            onNewThread: inline ? newThread : nil,
             onExitSearch: {
                 header.showsThreadList = false
                 requestComposerFocus()
@@ -557,82 +520,49 @@ private struct OrbitAskTabContent: View {
         Group {
             if let thread {
                 if thread.canSettle || thread.isSettled {
-                    Button {
-                        toggleSettle(thread)
-                    } label: {
-                        Label(
-                            thread.isSettled ? "Reopen" : "Settle",
-                            systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                        )
-                    }
+                    Button(
+                        thread.isSettled ? "Reopen" : "Settle",
+                        systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                    ) { toggleSettle(thread) }
                 }
-                Button {
+                Button(thread.isPinned ? "Unpin" : "Pin", systemImage: thread.isPinned ? "pin.slash" : "pin") {
                     ask.togglePin(thread.id)
-                } label: {
-                    Label(thread.isPinned ? "Unpin" : "Pin", systemImage: thread.isPinned ? "pin.slash" : "pin")
                 }
                 if thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
-                    Button {
+                    Button(
+                        thread.leaseHeldByUser ? "Resume" : "Take Over",
+                        systemImage: thread.leaseHeldByUser ? "play.circle" : "hand.raised"
+                    ) {
                         if thread.leaseHeldByUser { ask.handBack(thread.id) } else { ask.takeOver(thread.id) }
-                    } label: {
-                        Label(
-                            thread.leaseHeldByUser ? "Resume" : "Take Over",
-                            systemImage: thread.leaseHeldByUser ? "play.circle" : "hand.raised"
-                        )
                     }
                 }
                 if !thread.turns.isEmpty {
-                    Button {
-                        copyTranscript(thread)
-                    } label: {
-                        Label("Copy Transcript", systemImage: "doc.on.doc")
-                    }
+                    Button("Copy Transcript", systemImage: "doc.on.doc") { copyTranscript(thread) }
                 }
                 if let workspacePath = thread.workspacePath {
                     Divider()
                     if thread.hostDeviceID == nil {
-                        Button {
+                        Button("Change Project Folder…", systemImage: "folder.badge.plus") {
                             OrbitAskComposerView.chooseWorkspaceFolder(
-                                currentPath: workspacePath,
-                                originThreadID: thread.id,
-                                originHostDeviceID: thread.hostDeviceID,
-                                ask: ask,
-                                currentThreadID: { activeThreadID },
-                                ensureThread: ensureActiveThread
-                            )
-                        } label: {
-                            Label("Change Project Folder…", systemImage: "folder.badge.plus")
+                                for: thread, ask: ask, currentThreadID: { activeThreadID },
+                                ensureThread: ensureActiveThread)
                         }
                         .disabled(thread.isRunning)
-                        Button {
+                        Button("Reveal in Finder", systemImage: "arrow.up.forward.square") {
                             NSWorkspace.shared.activateFileViewerSelecting([
                                 URL(fileURLWithPath: workspacePath, isDirectory: true)
                             ])
-                        } label: {
-                            Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
                         }
                     }
-                    Button(role: .destructive) {
+                    Button("Clear Project Folder", systemImage: "xmark.circle", role: .destructive) {
                         ask.setWorkspace(nil, for: thread.id)
-                    } label: {
-                        Label("Clear Project Folder", systemImage: "xmark.circle")
                     }
                     .disabled(thread.isRunning)
                 }
                 Divider()
-                Button(role: .destructive) {
-                    threadPendingDeletion = thread
-                } label: {
-                    Label("Delete Chat", systemImage: "trash")
-                }
+                Button("Delete Chat", systemImage: "trash", role: .destructive) { threadPendingDeletion = thread }
             } else {
-                Button {
-                    let created = ask.startThread(select: boundThreadID == nil)
-                    selectThread(created.id)
-                    requestComposerFocus()
-                } label: {
-                    Label("New Chat", systemImage: "square.and.pencil")
-                }
+                Button("New Chat", systemImage: "square.and.pencil", action: newThread)
             }
         }
         .labelStyle(.titleAndIcon)
@@ -651,31 +581,29 @@ private struct OrbitAskTabContent: View {
     }
 
     private func selectThread(_ id: UUID?) {
-        let lockedCheck = isSpaceLocked
-        let tabSpaceLookup = spaceIDForTab
         guard let id else {
             if let boundThreadID {
                 boundThreadID.wrappedValue = nil
             } else {
-                ask.selectThread(nil, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
+                ask.selectThread(nil, within: scope)
             }
             header.showsThreadList = false
             return
         }
-        guard ask.visibleThread(id: id, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) != nil else {
+        guard ask.visibleThread(id: id, within: scope) != nil else {
             return
         }
         if let boundThreadID {
             boundThreadID.wrappedValue = id
             ask.markRead(id)
         } else {
-            ask.selectThread(id, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
+            ask.selectThread(id, within: scope)
         }
         header.showsThreadList = false
     }
 
     private func toggleSettle(_ thread: BrowserAskThread) {
-        guard ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) else { return }
+        guard ask.isThreadVisible(thread, within: scope) else { return }
         if thread.isSettled {
             ask.unsettleThread(thread.id)
         } else {
@@ -684,7 +612,7 @@ private struct OrbitAskTabContent: View {
     }
 
     private func settleWithUndo(_ id: UUID) {
-        guard ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) != nil else {
+        guard ask.visibleThread(id: id, within: scope) != nil else {
             return
         }
         let wasSelected = activeThreadID == id
@@ -692,8 +620,7 @@ private struct OrbitAskTabContent: View {
         if wasSelected {
             let buckets = ask.triageBuckets(
                 workingShelfEnabled: workingShelfEnabled,
-                isSpaceLocked: isSpaceLocked,
-                spaceIDForTab: spaceIDForTab
+                within: scope
             )
             if isDrawer {
                 selectThread(nil)
@@ -713,7 +640,7 @@ private struct OrbitAskTabContent: View {
 
     private func undoSettle() {
         guard let id = header.recentlySettledID,
-            ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) != nil
+            ask.visibleThread(id: id, within: scope) != nil
         else { return }
         undoClearTask?.cancel()
         ask.unsettleThread(id)
@@ -722,8 +649,7 @@ private struct OrbitAskTabContent: View {
     }
 
     private func ensureActiveThread() -> BrowserAskThread {
-        if let thread { return thread }
-        return startFreshThread()
+        thread ?? startFreshThread()
     }
 
     // MARK: - Actions - Transcript

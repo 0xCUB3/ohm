@@ -12,6 +12,12 @@ private struct AskMacModels: Codable, Sendable {
     let effortID: String?
 }
 
+/// Which chats a window may show: the Spaces it can't, and the Space of each tab a chat names.
+struct AskScope {
+    let isSpaceLocked: (UUID) -> Bool
+    var spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+}
+
 /// Ohm's Ask: its threads and their turns, the agents and models it can ask,
 /// and the Macs that run it. A thread runs on this Mac's agents or, over
 /// Device Link, on a paired Mac, in the project folder the thread names. The
@@ -616,24 +622,22 @@ final class AskSessionStore {
         threads.first { $0.id == id }
     }
 
-    /// Returns whether `thread` may be surfaced under `isSpaceLocked`.
+    /// Returns whether `thread` may be surfaced within `scope`.
     /// Threads referencing any locked Space (owning Space, turn Space, bound tab,
     /// or attached page tab/source) are hidden.
     func isThreadVisible(
         _ thread: BrowserAskThread,
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+        within scope: AskScope
     ) -> Bool {
-        thread.referencedSpaceIDs(spaceIDForTab: spaceIDForTab).allSatisfy { !isSpaceLocked($0) }
+        thread.referencedSpaceIDs(spaceIDForTab: scope.spaceIDForTab).allSatisfy { !scope.isSpaceLocked($0) }
     }
 
     /// Returns all non-archived threads that do not reference a locked Space.
     func visibleThreads(
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+        within scope: AskScope
     ) -> [BrowserAskThread] {
         threads.filter {
-            !$0.isArchived && isThreadVisible($0, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
+            !$0.isArchived && isThreadVisible($0, within: scope)
         }
     }
 
@@ -642,11 +646,10 @@ final class AskSessionStore {
     /// unknown, so one Space never lists another's work.
     func chats(
         in spaceID: UUID,
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+        within scope: AskScope
     ) -> [BrowserAskThread] {
-        visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab).filter {
-            let ownership = $0.spaceOwnership(spaceIDForTab: spaceIDForTab)
+        visibleThreads(within: scope).filter {
+            let ownership = $0.spaceOwnership(spaceIDForTab: scope.spaceIDForTab)
             return !$0.turns.isEmpty && !ownership.hasUnresolvedReference && ownership.spaceIDs == [spaceID]
         }.sorted { $0.updatedAt > $1.updatedAt }
     }
@@ -654,23 +657,12 @@ final class AskSessionStore {
     /// Returns thread `id` only when it does not reference a locked Space.
     func visibleThread(
         id: UUID,
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+        within scope: AskScope
     ) -> BrowserAskThread? {
         guard let candidate = thread(id),
-            isThreadVisible(candidate, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
+            isThreadVisible(candidate, within: scope)
         else { return nil }
         return candidate
-    }
-
-    /// Returns the currently selected thread only when it does not reference a locked Space.
-    func visibleSelectedThread(
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
-    ) -> BrowserAskThread? {
-        selectedThreadID.flatMap {
-            visibleThread(id: $0, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-        }
     }
 
     /// Starts a chat with what thread `id` holds up to its turn `turnID`, and
@@ -759,7 +751,8 @@ final class AskSessionStore {
         if let targetThread {
             guard targetThread.hostDeviceID == nil, !targetThread.isRunning else { return }
             if let hook = self.isSpaceLocked,
-                !isThreadVisible(targetThread, isSpaceLocked: hook, spaceIDForTab: spaceIDForTab ?? { _ in nil })
+                !isThreadVisible(
+                    targetThread, within: AskScope(isSpaceLocked: hook, spaceIDForTab: spaceIDForTab ?? { _ in nil }))
             {
                 return
             }
@@ -924,14 +917,13 @@ final class AskSessionStore {
     /// Selects thread `id` and clears any unread badge on it, ignoring threads referencing locked Spaces.
     func selectThread(
         _ id: UUID?,
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+        within scope: AskScope
     ) {
         guard let id else {
             selectedThreadID = nil
             return
         }
-        guard visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) != nil else { return }
+        guard visibleThread(id: id, within: scope) != nil else { return }
         selectedThreadID = id
         markRead(id)
     }
@@ -951,15 +943,14 @@ final class AskSessionStore {
     func triageBuckets(
         workingShelfEnabled: Bool,
         query: String = "",
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+        within scope: AskScope
     ) -> TriageBuckets {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hostNamesByID: [UUID?: String] = Dictionary(
             hosts.map { ($0.id, $0.name.lowercased()) },
             uniquingKeysWith: { first, _ in first }
         )
-        let visible = visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab).filter { thread in
+        let visible = visibleThreads(within: scope).filter { thread in
             guard !trimmed.isEmpty else { return true }
             if thread.title.lowercased().contains(trimmed) { return true }
             if let context = thread.contextLabel?.lowercased(), context.contains(trimmed) { return true }
@@ -1042,13 +1033,12 @@ final class AskSessionStore {
     /// (`needsInput`, `working`, `failed`, or `unreadDone` — never settled or empty drafts).
     func shellStatusThreads(
         in spaceID: UUID? = nil,
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+        within scope: AskScope
     ) -> [BrowserAskThread] {
         threads
             .filter { thread in
                 guard thread.surfacesInShellStatus else { return false }
-                guard isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) else {
+                guard isThreadVisible(thread, within: scope) else {
                     return false
                 }
                 guard spaceID == nil || thread.spaceID == nil || thread.spaceID == spaceID else { return false }
@@ -1988,12 +1978,11 @@ final class AskSessionStore {
     /// The thread whose hand works in tab `tabID`, most recent first.
     func thread(
         boundToTab tabID: UUID,
-        isSpaceLocked: (UUID) -> Bool,
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+        within scope: AskScope
     ) -> BrowserAskThread? {
         threads.first {
             $0.boundTabID == tabID
-                && isThreadVisible($0, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
+                && isThreadVisible($0, within: scope)
         }
     }
 

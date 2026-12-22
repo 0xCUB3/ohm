@@ -76,8 +76,9 @@ final class OhmAskNotifier {
         content.threadIdentifier = Self.identifierPrefix + id.uuidString
         content.sound = .default
         let isHidden =
-            ask.isSpaceLocked.map { ask.visibleThread(id: id, isSpaceLocked: $0, spaceIDForTab: spaceID) == nil }
-            ?? false
+            ask.isSpaceLocked.map {
+                ask.visibleThread(id: id, within: AskScope(isSpaceLocked: $0, spaceIDForTab: spaceID)) == nil
+            } ?? false
         content.title = isHidden ? String(localized: "Ask") : OrbitAgentBeadsController.taskTag(for: thread)
         content.body =
             switch state {
@@ -106,7 +107,8 @@ final class OhmAskNotifier {
             let context = windows.contextBringingBrowserWindowForward()
         else { return }
         NSApp.activate()
-        ask.selectThread(id, isSpaceLocked: ask.isSpaceLocked ?? { _ in false }, spaceIDForTab: spaceID)
+        ask.selectThread(
+            id, within: AskScope(isSpaceLocked: ask.isSpaceLocked ?? { _ in false }, spaceIDForTab: spaceID))
         guard ask.selectedThreadID == id else { return }
         application.openAsk(in: context.browser)
         context.pages.select()

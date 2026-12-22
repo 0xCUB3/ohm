@@ -12,9 +12,7 @@ struct OrbitAskThreadSidebar: View {
     let onSettle: (UUID) -> Void
     let onUndoSettle: () -> Void
     let onRequestDelete: (BrowserAskThread) -> Void
-    let isSpaceLocked: (UUID) -> Bool
-    var spaceIDForTab: (UUID) -> UUID? = { _ in nil }
-
+    let scope: AskScope
     let onNewThread: (() -> Void)?
     let onExitSearch: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -37,8 +35,7 @@ struct OrbitAskThreadSidebar: View {
         let currentBuckets = ask.triageBuckets(
             workingShelfEnabled: workingShelfEnabled,
             query: searchText,
-            isSpaceLocked: isSpaceLocked,
-            spaceIDForTab: spaceIDForTab
+            within: scope
         )
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -132,7 +129,7 @@ struct OrbitAskThreadSidebar: View {
     // MARK: - Actions - Rows
 
     private func toggleSettle(for item: BrowserAskThread) {
-        guard ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) else { return }
+        guard ask.isThreadVisible(item, within: scope) else { return }
         if item.isSettled {
             ask.unsettleThread(item.id)
         } else {
@@ -218,7 +215,7 @@ struct OrbitAskThreadSidebar: View {
     }
 
     private func commitRename(for item: BrowserAskThread) {
-        if ask.isThreadVisible(item, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
+        if ask.isThreadVisible(item, within: scope) {
             ask.renameThread(item.id, to: renameDraft)
         }
         cancelRename()

@@ -115,47 +115,25 @@ struct OrbitMacShellView: View {
                 if let mode {
                     let sameTab = editingTabID == model.browser.shownTab?.id
                     editingTabID = model.browser.shownTab?.id
+                    let hasPage = model.pages.activePage != nil
                     switch mode {
                     case .history:
                         paletteController.open(mode: .search, canUseAsk: canUseAsk)
                     case .newTab:
-                        paletteController.open(
-                            mode: nil,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: true
-                        )
+                        paletteController.open(canUseAsk: canUseAsk, opensInNewTab: true)
                     case .commandBar:
-                        paletteController.open(
-                            mode: nil,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: false,
-                            attachPage: model.pages.activePage != nil
-                        )
+                        paletteController.open(canUseAsk: canUseAsk, attachPage: hasPage)
                     case .search(let opensInNewTab):
                         paletteController.open(
-                            mode: .search,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: opensInNewTab,
-                            attachPage: model.pages.activePage != nil
-                        )
+                            mode: .search, canUseAsk: canUseAsk, opensInNewTab: opensInNewTab, attachPage: hasPage)
                     case .editLocation(let text):
                         if sameTab, paletteController.isPresented, paletteController.mode == .search {
                             paletteController.reselectLocation()
                             return
                         }
-                        paletteController.open(
-                            mode: .search,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: false,
-                            initialQuery: text
-                        )
+                        paletteController.open(mode: .search, canUseAsk: canUseAsk, initialQuery: text)
                     case .ask(let attachingPage):
-                        paletteController.open(
-                            mode: .ask,
-                            canUseAsk: canUseAsk,
-                            opensInNewTab: false,
-                            attachPage: attachingPage
-                        )
+                        paletteController.open(mode: .ask, canUseAsk: canUseAsk, attachPage: attachingPage)
                     }
                 } else if paletteController.isPresented {
                     paletteController.dismiss()
@@ -191,32 +169,24 @@ struct OrbitMacShellView: View {
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 quickSwitcher.cancel()
                 if isLocked {
-                    deferredDownloadsTask?.cancel()
-                    deferredDownloadsTask = nil
-                    model.chrome.isDownloadsPresented = false
+                    putAwayDownloads()
+                    agentBeads.close()
                     model.chrome.downloadPreviewURL = nil
                     model.chrome.dismissCommandPalette()
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
                 }
             }
             .onChange(of: isContentFullscreen) { _, fullscreen in
-                if fullscreen {
-                    deferredDownloadsTask?.cancel()
-                    deferredDownloadsTask = nil
-                    model.chrome.isDownloadsPresented = false
-                }
+                if fullscreen { putAwayDownloads() }
             }
             .onChange(of: model.chrome.isDownloadsPresented) { _, isPresented in
                 guard isPresented else { return }
                 guard !model.selectedSpaceIsLocked, !isContentFullscreen else {
-                    deferredDownloadsTask?.cancel()
-                    deferredDownloadsTask = nil
-                    model.chrome.isDownloadsPresented = false
+                    putAwayDownloads()
                     return
                 }
                 if isReaderFocusMode {
-                    deferredDownloadsTask?.cancel()
-                    model.chrome.isDownloadsPresented = false
+                    putAwayDownloads()
                     setReaderFocusMode(false)
                     let targetSpaceID = model.browser.shownSpace?.id
                     deferredDownloadsTask = Task { @MainActor in
@@ -232,23 +202,11 @@ struct OrbitMacShellView: View {
                     }
                 }
             }
-            .onChange(of: model.lockedSpaceIDs, initial: true) { _, lockedIDs in
-                agentBeads.lockedSpaceIDs = lockedIDs
-                agentBeads.spaceIDForTab = spaceIDForTab
-                if let activeSpaceID = model.browser.shownSpace?.id, lockedIDs.contains(activeSpaceID) {
-                    quickSwitcher.cancel()
-                    model.chrome.dismissCommandPalette()
-                    if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
-                    agentBeads.closeCard()
-                    agentBeads.dismissUrgentPopover()
-                }
+            .onChange(of: model.lockedSpaceIDs, initial: true) {
+                agentBeads.scope = model.askScope
                 if let drawerID = drawerSelectedThreadID,
                     let ask = ohm?.intelligence?.ask,
-                    ask.visibleThread(
-                        id: drawerID,
-                        isSpaceLocked: { lockedIDs.contains($0) },
-                        spaceIDForTab: spaceIDForTab
-                    ) == nil
+                    ask.visibleThread(id: drawerID, within: model.askScope) == nil
                 {
                     drawerSelectedThreadID = nil
                     if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
@@ -388,7 +346,7 @@ struct OrbitMacShellView: View {
                 if paletteController.isPresented {
                     paletteController.dismiss()
                 } else {
-                    openCommandPalette(mode: .ask)
+                    openAskField()
                 }
             }
             .onChange(of: model.chrome.askDrawerToggleRequest) { _, _ in
@@ -417,15 +375,9 @@ struct OrbitMacShellView: View {
                 }
             }
             .onAppear {
-                agentBeads.onSelectThread = { threadID in
-                    handleStatusThreadClick(threadID: threadID)
-                }
-                agentBeads.onOpenInDrawer = { threadID in
-                    openAskInDrawer(threadID: threadID)
-                }
-                agentBeads.onOpenInTab = { threadID in
-                    openAskInTab(threadID: threadID)
-                }
+                agentBeads.onSelectThread = handleStatusThreadClick
+                agentBeads.onOpenInDrawer = openAskInDrawer
+                agentBeads.onOpenInTab = openAskInTab
             }
             // Remember the last drawer thread per web tab cleanly.
             .onChange(of: activeDrawerThreadID) { _, newID in
@@ -436,7 +388,7 @@ struct OrbitMacShellView: View {
             // An agent's tab comes with the chat that works in it, so the person sees both at once.
             .onChange(of: model.browser.shownTab?.id) { _, _ in
                 guard let owner = model.browser.shownTab?.agentID, activeDrawerThreadID != owner else { return }
-                openAskInDrawer(threadID: owner)
+                openAskInDrawer(owner)
             }
             // The full Ask tab owns its conversation while it is selected.
             .onChange(of: model.isShowingAskSurface) { _, showingAsk in
@@ -535,8 +487,8 @@ struct OrbitMacShellView: View {
         OrbitCommandPaletteOverlay(
             model: model,
             controller: paletteController,
-            onOpenInTab: { threadID in openAskInTab(threadID: threadID) },
-            onOpenInDrawer: { threadID in openAskInDrawer(threadID: threadID) },
+            onOpenInTab: openAskInTab,
+            onOpenInDrawer: openAskInDrawer,
             onRunInBackground: {
                 model.chrome.showNotice(
                     BrowserNotice(
@@ -545,8 +497,9 @@ struct OrbitMacShellView: View {
                     )
                 )
             },
-            onToggleSidebar: { toggleSidebarLayout() },
-            onOpenSettings: { destination in openSettingsDestination(destination) }, fieldOnly: fieldOnly,
+            onToggleSidebar: toggleSidebarLayout,
+            onOpenSettings: openSettingsDestination,
+            fieldOnly: fieldOnly,
             usesToolbar: usesToolbar,
             verticalPage: layout.showsSidebar && !isContentFullscreen ? detailFrame : nil
         )
@@ -673,10 +626,8 @@ struct OrbitMacShellView: View {
                     isCommandPalettePresented: paletteController.isPresented,
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
-                    onOpenSettings: { destination in openSettingsDestination(destination) },
-                    onDockAskToSidebar: eligibleDockWebTab != nil
-                        ? { threadID in dockAskTabToSidebar(threadID: threadID) }
-                        : nil
+                    onOpenSettings: openSettingsDestination,
+                    onDockAskToSidebar: eligibleDockWebTab != nil ? dockAskTabToSidebar : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -738,13 +689,10 @@ struct OrbitMacShellView: View {
     private func setReaderFocusMode(_ isOn: Bool) {
         guard isOn != isReaderFocusMode else { return }
         if isOn {
-            deferredDownloadsTask?.cancel()
-            deferredDownloadsTask = nil
+            putAwayDownloads()
             paletteController.dismiss()
             model.chrome.dismissCommandPalette()
-            model.chrome.isDownloadsPresented = false
-            agentBeads.closeCard()
-            agentBeads.dismissUrgentPopover()
+            agentBeads.close()
         }
         withAnimation(paneAnimation) {
             isReaderFocusMode = isOn
@@ -758,22 +706,20 @@ struct OrbitMacShellView: View {
         }
     }
 
-    private func openCommandPalette(mode: OrbitCommandBarMode?, opensInNewTab: Bool = false) {
+    /// The address field asking Ask, or searching where Ask isn't there to answer.
+    private func openAskField() {
         guard !model.selectedSpaceIsLocked else { return }
-        let resolved = mode ?? BrowserDeviceAppearanceStore.shared.defaultCommandBarMode
-        if resolved == .ask && canUseAsk {
+        if canUseAsk {
             model.chrome.openAsk(attachingPage: model.pages.activePage != nil)
-        } else if mode == .search {
-            model.chrome.openSearch(opensInNewTab: opensInNewTab)
-        } else if opensInNewTab {
-            model.chrome.presentCommandPalette()
         } else {
             model.chrome.toggleCommandBar()
         }
     }
 
-    private func spaceIDForTab(_ tabID: UUID) -> UUID? {
-        model.browser.core.state.spaceID(forTab: tabID)
+    private func putAwayDownloads() {
+        deferredDownloadsTask?.cancel()
+        deferredDownloadsTask = nil
+        model.chrome.isDownloadsPresented = false
     }
 
     /// Opens or closes the drawer beside a page that is laid out once for it.
@@ -810,19 +756,14 @@ struct OrbitMacShellView: View {
             closeAskDrawer()
         } else {
             let ask = ohm?.activate().ask
-            let lockedIDs = model.lockedSpaceIDs
-            let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
             // Reopen the conversation previously associated with this web tab,
             // or open a clean draft (`nil`) without inserting a phantom "New Chat" into the sidebar.
             if let tabID = model.browser.shownTab?.id {
                 if let remembered = lastDrawerThreadByTabID[tabID],
-                    ask?.visibleThread(
-                        id: remembered, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
-                    ) != nil
+                    ask?.visibleThread(id: remembered, within: model.askScope) != nil
                 {
                     drawerSelectedThreadID = remembered
-                } else if let bound = ask?.thread(
-                    boundToTab: tabID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab),
+                } else if let bound = ask?.thread(boundToTab: tabID, within: model.askScope),
                     !bound.turns.isEmpty
                 {
                     drawerSelectedThreadID = bound.id
@@ -837,44 +778,33 @@ struct OrbitMacShellView: View {
         }
     }
 
-    private func handleStatusThreadClick(threadID: UUID) {
-        let lockedIDs = model.lockedSpaceIDs
-        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
+    private func handleStatusThreadClick(_ threadID: UUID) {
         guard !model.browser.isPrivateBrowsing,
             !model.selectedSpaceIsLocked,
-            ohm?.intelligence?.ask.visibleThread(
-                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
-            ) != nil
+            ohm?.intelligence?.ask.visibleThread(id: threadID, within: model.askScope) != nil
         else { return }
         if model.isShowingAskSurface {
-            ohm?.activate().ask.selectThread(
-                threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
-            agentBeads.closeCard()
-            agentBeads.dismissUrgentPopover()
+            ohm?.activate().ask.selectThread(threadID, within: model.askScope)
+            agentBeads.close()
             return
         }
         if activeDrawerThreadID == threadID {
             closeAskDrawer()
             return
         }
-        openAskInDrawer(threadID: threadID)
+        openAskInDrawer(threadID)
     }
 
-    private func openAskInDrawer(threadID: UUID) {
-        let lockedIDs = model.lockedSpaceIDs
-        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
+    private func openAskInDrawer(_ threadID: UUID) {
         guard canShowAskDrawer,
-            ohm?.intelligence?.ask.visibleThread(
-                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
-            ) != nil
+            ohm?.intelligence?.ask.visibleThread(id: threadID, within: model.askScope) != nil
         else { return }
         if isReaderFocusMode { setReaderFocusMode(false) }
         _ = ohm?.activate()
         model.chrome.dismissCommandPalette()
         drawerSelectedThreadID = threadID
         moveAskDrawer(toShown: true)
-        agentBeads.closeCard()
-        agentBeads.dismissUrgentPopover()
+        agentBeads.close()
     }
 
     private func isResponderInsideAskDrawer(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
@@ -941,34 +871,28 @@ struct OrbitMacShellView: View {
         let targetID = drawerSelectedThreadID
         closeAskDrawer(restorePageFocus: false)
         if let targetID {
-            openAskInTab(threadID: targetID)
+            openAskInTab(targetID)
         } else {
             guard canUseAsk else { return }
-            let locked = model.lockedSpaceIDs
-            ohm?.activate().ask.selectThread(nil, isSpaceLocked: { locked.contains($0) }, spaceIDForTab: spaceIDForTab)
+            ohm?.activate().ask.selectThread(nil, within: model.askScope)
             model.browser.openAsk()
             model.pages.select()
         }
     }
 
-    private func dockAskTabToSidebar(threadID: UUID) {
+    private func dockAskTabToSidebar(_ threadID: UUID) {
         guard let webTab = eligibleDockWebTab else { return }
         model.browser.selectTab(webTab.id)
         model.pages.select()
-        openAskInDrawer(threadID: threadID)
+        openAskInDrawer(threadID)
     }
 
-    private func openAskInTab(threadID: UUID) {
-        let lockedIDs = model.lockedSpaceIDs
-        let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
+    private func openAskInTab(_ threadID: UUID) {
         guard canUseAsk,
-            ohm?.intelligence?.ask.visibleThread(
-                id: threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
-            ) != nil
+            ohm?.intelligence?.ask.visibleThread(id: threadID, within: model.askScope) != nil
         else { return }
         if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
-        ohm?.activate().ask.selectThread(
-            threadID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)
+        ohm?.activate().ask.selectThread(threadID, within: model.askScope)
         if !model.isShowingAskSurface {
             model.browser.openAsk()
             model.pages.select()

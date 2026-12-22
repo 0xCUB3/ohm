@@ -351,91 +351,61 @@ struct OrbitAskComposerView: View {
 
     // MARK: - Actions - Workspace & Context
 
-    static func pickLocalFolder(
-        startingAt currentPath: String? = nil,
-        completion: @escaping (String) -> Void
-    ) {
+    private static func folderPanel(startingAt path: String?) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.title = String(localized: "Choose Project Folder")
         panel.prompt = String(localized: "Select Folder")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
         panel.canCreateDirectories = true
-        if let currentPath, !currentPath.isEmpty {
-            panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true)
-        }
-        let handler: (NSApplication.ModalResponse) -> Void = { response in
-            guard response == .OK, let url = panel.url else { return }
-            completion(url.path)
-        }
+        if let path, !path.isEmpty { panel.directoryURL = URL(fileURLWithPath: path, isDirectory: true) }
+        return panel
+    }
+
+    private static func present(_ panel: NSOpenPanel, onOK: @escaping ([URL]) -> Void) {
+        let handler: (NSApplication.ModalResponse) -> Void = { if $0 == .OK { onOK(panel.urls) } }
         if let window = NSApp.keyWindow {
             panel.beginSheetModal(for: window, completionHandler: handler)
         } else {
             panel.begin(completionHandler: handler)
+        }
+    }
+
+    static func pickLocalFolder(startingAt currentPath: String?, completion: @escaping (String) -> Void) {
+        present(folderPanel(startingAt: currentPath)) { urls in
+            if let url = urls.first { completion(url.path) }
         }
     }
 
     static func chooseWorkspaceFolder(
-        currentPath: String?,
-        originThreadID: UUID?,
-        originHostDeviceID: UUID?,
+        for thread: BrowserAskThread?,
         ask: AskSessionStore,
         currentThreadID: @escaping () -> UUID?,
         ensureThread: @escaping () -> BrowserAskThread
     ) {
-        let panel = NSOpenPanel()
-        panel.title = String(localized: "Choose Project Folder")
-        panel.prompt = String(localized: "Select Folder")
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = true
-        if let currentPath { panel.directoryURL = URL(fileURLWithPath: currentPath, isDirectory: true) }
-        presentOpenPanel(
-            panel, originThreadID: originThreadID, originHostDeviceID: originHostDeviceID,
-            ask: ask, currentThreadID: currentThreadID
-        ) { urls, isOriginCurrent in
+        let isOriginCurrent = originCheck(for: thread, ask: ask, currentThreadID: currentThreadID)
+        present(folderPanel(startingAt: thread?.workspacePath)) { urls in
             guard let selectedPath = urls.first?.path else { return }
             Task {
-                guard await MainActor.run(body: isOriginCurrent) else { return }
-                let approved = await OhmWorkspaceService().approveUserSelectedFolder(selectedPath)
-                await MainActor.run {
-                    guard let approved, isOriginCurrent() else { return }
-                    let targetID: UUID
-                    if let originThreadID {
-                        targetID = originThreadID
-                    } else {
-                        let created = ensureThread()
-                        guard created.hostDeviceID == nil else { return }
-                        targetID = created.id
-                    }
-                    ask.setWorkspace(approved, for: targetID)
-                }
+                guard isOriginCurrent(),
+                    let approved = await OhmWorkspaceService().approveUserSelectedFolder(selectedPath),
+                    isOriginCurrent()
+                else { return }
+                let target = thread ?? ensureThread()
+                guard target.hostDeviceID == nil || thread != nil else { return }
+                ask.setWorkspace(approved, for: target.id)
             }
         }
     }
 
-    private static func presentOpenPanel(
-        _ panel: NSOpenPanel,
-        originThreadID: UUID?,
-        originHostDeviceID: UUID?,
-        ask: AskSessionStore,
-        currentThreadID: @escaping () -> UUID?,
-        onOK: @escaping ([URL], @escaping @MainActor () -> Bool) -> Void
-    ) {
-        let isOriginCurrent: @MainActor () -> Bool = {
-            guard let originThreadID else { return originHostDeviceID == nil && currentThreadID() == nil }
-            guard let liveThread = ask.thread(originThreadID) else { return false }
-            return currentThreadID() == originThreadID && liveThread.hostDeviceID == originHostDeviceID
-        }
-        let handler: (NSApplication.ModalResponse) -> Void = { response in
-            if response == .OK { onOK(panel.urls, isOriginCurrent) }
-        }
-        if let window = NSApp.keyWindow {
-            panel.beginSheetModal(for: window, completionHandler: handler)
-        } else {
-            panel.begin(completionHandler: handler)
+    /// Whether the chat a panel opened for is still the one shown, on the same Mac.
+    private static func originCheck(
+        for thread: BrowserAskThread?, ask: AskSessionStore, currentThreadID: @escaping () -> UUID?
+    ) -> () -> Bool {
+        {
+            guard let thread else { return currentThreadID() == nil }
+            guard let liveThread = ask.thread(thread.id) else { return false }
+            return currentThreadID() == thread.id && liveThread.hostDeviceID == thread.hostDeviceID
         }
     }
 
@@ -460,69 +430,47 @@ struct OrbitAskComposerView: View {
         return Menu {
             Group {
                 if isLocal {
-                    Button(action: chooseAttachments) { Label("Attach Files…", systemImage: "paperclip") }
-                    Button {
+                    Button("Attach Files…", systemImage: "paperclip", action: chooseAttachments)
+                    Button(
+                        thread?.workspaceName == nil ? "Choose Project Folder…" : "Change Project Folder…",
+                        systemImage: "folder.badge.plus"
+                    ) {
                         Self.chooseWorkspaceFolder(
-                            currentPath: thread?.workspacePath,
-                            originThreadID: thread?.id,
-                            originHostDeviceID: thread?.hostDeviceID,
-                            ask: ask,
-                            currentThreadID: currentThreadID,
-                            ensureThread: ensureActiveThread
-                        )
-                    } label: {
-                        Label(
-                            thread?.workspaceName == nil ? "Choose Project Folder…" : "Change Project Folder…",
-                            systemImage: "folder.badge.plus")
+                            for: thread, ask: ask, currentThreadID: currentThreadID, ensureThread: ensureActiveThread)
                     }
                     .disabled(thread?.isRunning == true)
                     if let path = thread?.workspacePath {
-                        Button {
+                        Button("Reveal Folder in Finder", systemImage: "arrow.up.forward.square") {
                             NSWorkspace.shared.activateFileViewerSelecting([
                                 URL(fileURLWithPath: path, isDirectory: true)
                             ])
-                        } label: {
-                            Label("Reveal Folder in Finder", systemImage: "arrow.up.forward.square")
                         }
-                        Button(role: .destructive) {
-                            if let id = thread?.id { ask.setWorkspace(nil, for: id) }
-                        } label: {
-                            Label("Clear Project Folder", systemImage: "xmark.circle")
-                        }
-                        .disabled(thread?.isRunning == true)
+                        clearFolderButton
                     }
                     if let shownWebTab {
                         let isAttached = (attached?.tabID ?? pageTab?.id) == shownWebTab.id
                         Divider()
-                        Button {
+                        Button(
+                            isAttached ? "Detach Current Page" : "Attach Current Page",
+                            systemImage: isAttached ? "xmark.circle" : "doc.text"
+                        ) {
                             if isAttached { removePage() } else { attachPage(of: shownWebTab) }
-                        } label: {
-                            Label(
-                                isAttached ? "Detach Current Page" : "Attach Current Page",
-                                systemImage: isAttached ? "xmark.circle" : "doc.text")
                         }
                     }
                     let tabs = attachableTabs
                     if !tabs.isEmpty {
                         let attachedTabs = ask.attachedTabs(for: thread?.id)
-                        Menu {
+                        Menu("Attach Tab", systemImage: "square.on.square") {
                             ForEach(tabs, id: \.id) { tab in
                                 Button(
                                     tab.displayTitle, systemImage: attachedTabs.contains(tab.id) ? "checkmark" : "globe"
                                 ) { toggleTab(tab.id) }
                             }
                             .labelStyle(.titleAndIcon)
-                        } label: {
-                            Label("Attach Tab", systemImage: "square.on.square")
                         }
                     }
                 } else if thread?.workspacePath != nil {
-                    Button(role: .destructive) {
-                        if let id = thread?.id { ask.setWorkspace(nil, for: id) }
-                    } label: {
-                        Label("Clear Project Folder", systemImage: "xmark.circle")
-                    }
-                    .disabled(thread?.isRunning == true)
+                    clearFolderButton
                 }
             }
             .labelStyle(.titleAndIcon)
@@ -535,6 +483,13 @@ struct OrbitAskComposerView: View {
         .fixedSize()
         .accessibilityLabel("Add Context")
         .help("Attach files, folder, or current page")
+    }
+
+    private var clearFolderButton: some View {
+        Button("Clear Project Folder", systemImage: "xmark.circle", role: .destructive) {
+            if let id = thread?.id { ask.setWorkspace(nil, for: id) }
+        }
+        .disabled(thread?.isRunning == true)
     }
 
     /// Everything the next prompt goes with, in the order the arrows go through it.
@@ -656,18 +611,14 @@ struct OrbitAskComposerView: View {
 
     private func chooseAttachments() {
         let originThreadID = thread?.id
+        let isOriginCurrent = Self.originCheck(for: thread, ask: ask, currentThreadID: currentThreadID)
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
         panel.prompt = String(localized: "Attach")
-        Self.presentOpenPanel(
-            panel, originThreadID: originThreadID, originHostDeviceID: thread?.hostDeviceID,
-            ask: ask, currentThreadID: currentThreadID
-        ) { urls, isOriginCurrent in
-            Task { @MainActor in
-                if isOriginCurrent() { attach(urls, to: originThreadID) }
-            }
+        Self.present(panel) { urls in
+            if isOriginCurrent() { attach(urls, to: originThreadID) }
         }
     }
 
@@ -830,11 +781,9 @@ struct OrbitAskComposerView: View {
     private var earlierPrompts: [String] {
         var turns = thread?.turns ?? []
         if turns.isEmpty, let model, let spaceID = model.browser.shownSpace?.id {
-            turns = ask.chats(
-                in: spaceID, isSpaceLocked: model.lockedSpaceIDs.contains,
-                spaceIDForTab: ask.spaceIDForTab ?? { _ in nil }
-            )
-            .flatMap(\.turns).sorted { $0.startedAt < $1.startedAt }
+            turns = ask.chats(in: spaceID, within: model.askScope).flatMap(\.turns).sorted {
+                $0.startedAt < $1.startedAt
+            }
         }
         var seen = Set<String>()
         return turns.reversed().map(\.displayPrompt).filter { !$0.isEmpty && seen.insert($0).inserted }

@@ -84,7 +84,7 @@ extension MobileBrowserRootModel {
         guard let spaceID = browser.shownSpace?.id, !selectedSpaceIsLocked, !browser.isPrivateBrowsing else {
             return false
         }
-        let ownership = thread.spaceOwnership(spaceIDForTab: { browser.core.state.spaceID(forTab: $0) })
+        let ownership = thread.spaceOwnership(spaceIDForTab: askScope.spaceIDForTab)
         return !ownership.hasUnresolvedReference && ownership.spaceIDs.isSubset(of: [spaceID])
     }
 
@@ -93,8 +93,8 @@ extension MobileBrowserRootModel {
         guard let askStore, let spaceID = browser.shownSpace?.id, !selectedSpaceIsLocked, !browser.isPrivateBrowsing
         else { return .init() }
         var buckets = askStore.triageBuckets(
-            workingShelfEnabled: shelvesWorking, query: query, isSpaceLocked: { $0 != spaceID },
-            spaceIDForTab: { self.browser.core.state.spaceID(forTab: $0) })
+            workingShelfEnabled: shelvesWorking, query: query,
+            within: AskScope(isSpaceLocked: { $0 != spaceID }, spaceIDForTab: askScope.spaceIDForTab))
         buckets.pinned.removeAll { !offers($0) }
         buckets.active.removeAll { !offers($0) }
         buckets.working.removeAll { !offers($0) }
@@ -112,7 +112,7 @@ extension MobileBrowserRootModel {
         guard offers(thread) else { return }
         send(.openThread(.init(id: thread.id, spaceIDs: thread.referencedSpaceIDs())))
         send(.attachPage(attachesPageByDefault))
-        askStore?.selectThread(thread.id, isSpaceLocked: spaceAccess.lockedSpaceIDs.contains)
+        askStore?.selectThread(thread.id, within: askScope)
     }
 
     /// Leaves the chat on screen for a new one, which has the page unless the person prefers otherwise.
@@ -187,7 +187,7 @@ extension MobileBrowserRootModel {
             return
         }
         send(.accepted(prompt.id, threadID: thread.id))
-        askStore.selectThread(thread.id, isSpaceLocked: spaceAccess.lockedSpaceIDs.contains)
+        askStore.selectThread(thread.id, within: askScope)
     }
 
     func stopReply() {

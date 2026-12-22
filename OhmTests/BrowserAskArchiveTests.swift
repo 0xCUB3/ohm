@@ -591,7 +591,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             archive: archive)
 
         let noLockedSpaces: (UUID) -> Bool = { _ in false }
-        let initial = store.triageBuckets(workingShelfEnabled: true, isSpaceLocked: noLockedSpaces)
+        let initial = store.triageBuckets(workingShelfEnabled: true, within: noLockedSpaces)
         XCTAssertEqual(initial.pinned.map(\.id), [pinnedThread.id])
         XCTAssertEqual(initial.active.map(\.id), [activeThread.id])
         XCTAssertEqual(initial.settled.map(\.id), [settledThread.id])
@@ -599,14 +599,14 @@ final class BrowserAskArchiveTests: XCTestCase {
         // Settling moves an active thread into the Settled shelf.
         XCTAssertTrue(store.settleThread(activeThread.id))
         XCTAssertTrue(store.thread(activeThread.id)?.isSettled == true)
-        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true, isSpaceLocked: noLockedSpaces).active.count, 0)
-        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true, isSpaceLocked: noLockedSpaces).settled.count, 2)
+        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true, within: noLockedSpaces).active.count, 0)
+        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true, within: noLockedSpaces).settled.count, 2)
 
         // Marking unread wakes a settled thread back into Active; selecting clears unread.
         store.markUnread(activeThread.id)
         XCTAssertTrue(store.thread(activeThread.id)?.hasUnread == true)
         XCTAssertFalse(store.thread(activeThread.id)?.isSettled == true)
-        store.selectThread(activeThread.id, isSpaceLocked: noLockedSpaces)
+        store.selectThread(activeThread.id, within: noLockedSpaces)
         XCTAssertFalse(store.thread(activeThread.id)?.hasUnread == true)
 
         // Un-settling brings a settled thread back to Active.
@@ -620,11 +620,11 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         store.markUnread(activeThread.id)
         XCTAssertEqual(store.thread(activeThread.id)?.lifecycleState, .unreadDone)
-        XCTAssertEqual(store.shellStatusThreads(isSpaceLocked: noLockedSpaces).map(\.id), [activeThread.id])
+        XCTAssertEqual(store.shellStatusThreads(within: noLockedSpaces).map(\.id), [activeThread.id])
 
         XCTAssertTrue(store.settleThread(activeThread.id))
         XCTAssertEqual(store.thread(activeThread.id)?.lifecycleState, .settled)
-        XCTAssertTrue(store.shellStatusThreads(isSpaceLocked: noLockedSpaces).isEmpty)
+        XCTAssertTrue(store.shellStatusThreads(within: noLockedSpaces).isEmpty)
     }
 
     @MainActor
@@ -654,44 +654,46 @@ final class BrowserAskArchiveTests: XCTestCase {
         let isSpaceLocked: (UUID) -> Bool = { lockedSpaces.contains($0) }
 
         XCTAssertEqual(
-            Set(store.visibleThreads(isSpaceLocked: isSpaceLocked).map(\.id)),
+            Set(store.visibleThreads(within: scope).map(\.id)),
             [openThread.id, globalThread.id])
         // A Space's own chats leave out other Spaces' and unscoped ones, and a chat with a tab in another Space.
-        XCTAssertEqual(store.chats(in: openSpaceID, isSpaceLocked: isSpaceLocked).map(\.id), [openThread.id])
-        XCTAssertTrue(store.chats(in: lockedSpaceID, isSpaceLocked: isSpaceLocked).isEmpty)
+        XCTAssertEqual(store.chats(in: openSpaceID, within: scope).map(\.id), [openThread.id])
+        XCTAssertTrue(store.chats(in: lockedSpaceID, within: scope).isEmpty)
         XCTAssertEqual(
-            store.chats(in: lockedSpaceID, isSpaceLocked: { _ in false }).map(\.id), [lockedThread.id])
+            store.chats(in: lockedSpaceID, within: AskScope(isSpaceLocked: { _ in false })).map(\.id), [lockedThread.id]
+        )
         XCTAssertTrue(
-            store.chats(in: lockedSpaceID, isSpaceLocked: { _ in false }, spaceIDForTab: { _ in openSpaceID })
-                .isEmpty)
-        XCTAssertNil(store.visibleThread(id: lockedThread.id, isSpaceLocked: isSpaceLocked))
-        XCTAssertNil(store.thread(boundToTab: lockedTabID, isSpaceLocked: isSpaceLocked))
-        XCTAssertTrue(store.shellStatusThreads(isSpaceLocked: isSpaceLocked).isEmpty)
+            store.chats(
+                in: lockedSpaceID, within: AskScope(isSpaceLocked: { _ in false }, spaceIDForTab: { _ in openSpaceID })
+            )
+            .isEmpty)
+        XCTAssertNil(store.visibleThread(id: lockedThread.id, within: scope))
+        XCTAssertNil(store.thread(boundToTab: lockedTabID, within: scope))
+        XCTAssertTrue(store.shellStatusThreads(within: scope).isEmpty)
         XCTAssertEqual(
-            Set(store.triageBuckets(workingShelfEnabled: true, isSpaceLocked: isSpaceLocked).active.map(\.id)),
+            Set(store.triageBuckets(workingShelfEnabled: true, within: scope).active.map(\.id)),
             [openThread.id, globalThread.id])
 
         // Locked threads cannot be selected or marked read while locked.
-        store.selectThread(lockedThread.id, isSpaceLocked: isSpaceLocked)
+        store.selectThread(lockedThread.id, within: scope)
         XCTAssertNil(store.selectedThreadID)
         XCTAssertTrue(store.thread(lockedThread.id)?.hasUnread == true)
 
         // Unlocking reveals the thread again everywhere (including unread shell status).
         lockedSpaces.remove(lockedSpaceID)
-        XCTAssertEqual(store.visibleThread(id: lockedThread.id, isSpaceLocked: isSpaceLocked)?.id, lockedThread.id)
-        XCTAssertEqual(store.thread(boundToTab: lockedTabID, isSpaceLocked: isSpaceLocked)?.id, lockedThread.id)
-        XCTAssertEqual(store.shellStatusThreads(isSpaceLocked: isSpaceLocked).map(\.id), [lockedThread.id])
+        XCTAssertEqual(store.visibleThread(id: lockedThread.id, within: scope)?.id, lockedThread.id)
+        XCTAssertEqual(store.thread(boundToTab: lockedTabID, within: scope)?.id, lockedThread.id)
+        XCTAssertEqual(store.shellStatusThreads(within: scope).map(\.id), [lockedThread.id])
         XCTAssertTrue(
-            store.triageBuckets(workingShelfEnabled: true, isSpaceLocked: isSpaceLocked).active.contains {
+            store.triageBuckets(workingShelfEnabled: true, within: scope).active.contains {
                 $0.id == lockedThread.id
             })
 
         // Selecting while unlocked succeeds; relocking hides the selected thread immediately.
-        store.selectThread(lockedThread.id, isSpaceLocked: isSpaceLocked)
+        store.selectThread(lockedThread.id, within: scope)
         XCTAssertEqual(store.selectedThreadID, lockedThread.id)
-        XCTAssertEqual(store.visibleSelectedThread(isSpaceLocked: isSpaceLocked)?.id, lockedThread.id)
         lockedSpaces.insert(lockedSpaceID)
-        XCTAssertNil(store.visibleSelectedThread(isSpaceLocked: isSpaceLocked))
+        XCTAssertNil(store.visibleThread(id: lockedThread.id, within: scope))
     }
 
     @MainActor
@@ -763,40 +765,25 @@ final class BrowserAskArchiveTests: XCTestCase {
             archive: archive)
 
         let lockedSpaces: Set<UUID> = [lockedSpaceID]
-        let isSpaceLocked: (UUID) -> Bool = { lockedSpaces.contains($0) }
-
-        XCTAssertFalse(
-            store.isThreadVisible(
-                unscopedWithLockedTurn, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab))
-        XCTAssertFalse(
-            store.isThreadVisible(
-                unscopedWithLockedBoundTab, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab))
-        XCTAssertFalse(
-            store.isThreadVisible(
-                unscopedWithLockedAttachedPage, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab))
-        XCTAssertFalse(
-            store.isThreadVisible(
-                unscopedWithLockedSource, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab))
+        let scope = AskScope(isSpaceLocked: lockedSpaces.contains, spaceIDForTab: spaceIDForTab)
+        for hidden in [
+            unscopedWithLockedTurn, unscopedWithLockedBoundTab, unscopedWithLockedAttachedPage,
+            unscopedWithLockedSource,
+        ] {
+            XCTAssertFalse(store.isThreadVisible(hidden, within: scope))
+            XCTAssertNil(store.visibleThread(id: hidden.id, within: scope))
+        }
 
         XCTAssertEqual(
-            store.visibleThreads(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab).map(\.id),
+            store.visibleThreads(within: scope).map(\.id),
             [trulyGlobal.id])
         XCTAssertEqual(
             store.triageBuckets(
-                workingShelfEnabled: true, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab
+                workingShelfEnabled: true, within: scope
             ).active.map(\.id),
             [trulyGlobal.id])
         XCTAssertNil(
-            store.thread(boundToTab: lockedBoundTabID, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab))
-
-        // Even if selected while unlocked, visibleSelectedThread hides threads referencing a locked Space.
-        store.selectThread(unscopedWithLockedTurn.id, isSpaceLocked: { _ in false }, spaceIDForTab: spaceIDForTab)
-        XCTAssertEqual(store.selectedThreadID, unscopedWithLockedTurn.id)
-        XCTAssertNil(store.visibleSelectedThread(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab))
-
-        store.selectThread(unscopedWithLockedBoundTab.id, isSpaceLocked: { _ in false }, spaceIDForTab: spaceIDForTab)
-        XCTAssertEqual(store.selectedThreadID, unscopedWithLockedBoundTab.id)
-        XCTAssertNil(store.visibleSelectedThread(isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab))
+            store.thread(boundToTab: lockedBoundTabID, within: scope))
     }
 
     @MainActor

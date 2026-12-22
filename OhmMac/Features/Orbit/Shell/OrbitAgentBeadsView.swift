@@ -15,20 +15,10 @@ final class OrbitAgentBeadsController {
     @ObservationIgnored var onOpenInDrawer: ((UUID) -> Void)?
     @ObservationIgnored var onOpenInTab: ((UUID) -> Void)?
     var lastAutoPoppedApprovalID: UUID?
-    var lockedSpaceIDs: Set<UUID> = []
-    @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
+    var scope = AskScope(isSpaceLocked: { _ in false })
 
-    func statusThreads(
-        in ask: AskSessionStore?,
-        currentSpaceID: UUID? = nil
-    ) -> [BrowserAskThread] {
-        let locked = lockedSpaceIDs
-        let tabLookup = spaceIDForTab ?? { _ in nil }
-        return ask?.shellStatusThreads(
-            in: currentSpaceID,
-            isSpaceLocked: { locked.contains($0) },
-            spaceIDForTab: tabLookup
-        ) ?? []
+    func statusThreads(in ask: AskSessionStore?, currentSpaceID: UUID?) -> [BrowserAskThread] {
+        ask?.shellStatusThreads(in: currentSpaceID, within: scope) ?? []
     }
 
     func handlePillTap(threads: [BrowserAskThread]) {
@@ -47,6 +37,11 @@ final class OrbitAgentBeadsController {
 
     func closeCard() {
         isCardPresented = false
+    }
+
+    func close() {
+        closeCard()
+        dismissUrgentPopover()
     }
 
     /// Consistent thread title used uniformly across status popovers and approvals.
@@ -175,10 +170,7 @@ struct OrbitAgentBeadsButton: View {
             }
         }
         .onChange(of: isOnAskTab) { _, onAsk in
-            if onAsk {
-                controller.closeCard()
-                controller.dismissUrgentPopover()
-            }
+            if onAsk { controller.close() }
         }
     }
 
@@ -234,10 +226,7 @@ struct OrbitAgentBeadsButton: View {
             OrbitApprovalCard(
                 approval: approval, thread: thread, ask: ask, title: title, hasSurface: false,
                 accessibilityPrefix: accessibilityPrefix,
-                willPickFolder: {
-                    controller.closeCard()
-                    controller.dismissUrgentPopover()
-                }
+                willPickFolder: controller.close
             )
             .id(approval.id)
         }

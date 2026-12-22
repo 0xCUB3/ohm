@@ -49,7 +49,7 @@ struct BrowserStartPage<Favorites: View>: View {
     private var chats: [BrowserAskThread] {
         guard showsChats, !access.isLocked(space), let ask = ohm?.intelligence?.ask else { return [] }
         return ask.chats(
-            in: space.id, isSpaceLocked: access.lockedSpaceIDs.contains, spaceIDForTab: spaceForTab)
+            in: space.id, within: AskScope(isSpaceLocked: access.lockedSpaceIDs.contains, spaceIDForTab: spaceForTab))
     }
 
     // MARK: - Body
@@ -94,8 +94,10 @@ struct BrowserStartPage<Favorites: View>: View {
                                     } action: {
                                         guard chats.contains(where: { $0.id == thread.id }) else { return }
                                         ohm?.intelligence?.ask.selectThread(
-                                            thread.id, isSpaceLocked: access.lockedSpaceIDs.contains,
-                                            spaceIDForTab: spaceForTab)
+                                            thread.id,
+                                            within: AskScope(
+                                                isSpaceLocked: access.lockedSpaceIDs.contains,
+                                                spaceIDForTab: spaceForTab))
                                         openAsk()
                                     }
                                 }
