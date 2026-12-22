@@ -54,19 +54,41 @@
 
         // MARK: - Actions - Profiles
 
-        /// Whether Chromium may keep something on disk for the profile
-        /// `profileID`: it has a folder, `Ohm-` and its identity, in the
-        /// engine's user data folder, which a launch names with
-        /// `--user-data-dir` or which is Ohm's own in the home folder, or that
-        /// folder does not read.
-        private static func mayKeep(_ profileID: UUID) -> Bool {
+        /// The engine's user data folder, which a launch names with
+        /// `--user-data-dir` or which is Ohm's own in the home folder.
+        private static var profiles: String {
             let named = CommandLine.arguments.last { $0.hasPrefix("--user-data-dir=/") }
                 .map { String($0.dropFirst("--user-data-dir=".count)) }
             let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
-            let root = named ?? home + "/Library/Application Support/Ohm/Chromium"
+            return named ?? home + "/Library/Application Support/Ohm/Chromium"
+        }
+
+        /// Whether Chromium may keep something on disk for the profile
+        /// `profileID`: it has a folder, `Ohm-` and its identity, in the
+        /// engine's user data folder, or that folder does not read.
+        private static func mayKeep(_ profileID: UUID) -> Bool {
+            let root = profiles
             guard FileManager.default.fileExists(atPath: root) else { return false }
             guard let profiles = try? FileManager.default.contentsOfDirectory(atPath: root) else { return true }
             return profiles.contains { $0.caseInsensitiveCompare("Ohm-\(profileID.uuidString)") == .orderedSame }
+        }
+
+        /// What can be answered of `command` while Chromium isn't on this Mac.
+        /// A profile's data goes with its folder; part of it stays until the
+        /// person has Chromium again.
+        private func answerWithoutChromium(_ command: EngineCommand) -> (any EngineEvent)? {
+            switch command {
+            case .eraseProfileData(let erase):
+                let folder = Self.profiles + "/Ohm-\(erase.profileID.uuidString)"
+                try? FileManager.default.removeItem(atPath: folder)
+                return DataErased(
+                    erasureID: erase.erasureID, erased: !FileManager.default.fileExists(atPath: folder))
+            case .eraseSiteData(let erase): return DataErased(erasureID: erase.erasureID, erased: false)
+            case .eraseBrowsingData(let erase): return DataErased(erasureID: erase.erasureID, erased: false)
+            case .readSiteData(let read): return SiteDataRead(readingID: read.readingID, sites: [], read: false)
+            case .readSiteCookies(let read): return SiteCookiesRead(readingID: read.readingID, cookies: [])
+            default: return nil
+            }
         }
 
         /// What Chromium would answer `command` without having run: that it
@@ -94,10 +116,16 @@
 
         // MARK: - Actions - Runtime
 
-        /// Starts Chromium, once it is on this Mac.
-        func requestStart(retrying: Bool = false) {
-            guard binding == nil, !startRequested else { return }
-            store.prepare(retrying: retrying) { [weak self] in self?.start() }
+        /// Starts Chromium, once it is on this Mac. A page that finds it
+        /// missing asks the person whether to download it.
+        func requestStart() {
+            guard store.state == .ready else {
+                store.arrived = { [weak self] in
+                    if self?.engine.hasPages == true { self?.start() }
+                }
+                return store.update()
+            }
+            start()
         }
 
         /// Ends the native launch loop. The launcher then enters Chromium's
@@ -105,6 +133,7 @@
         private func start() {
             guard binding == nil, !startRequested else { return }
             startRequested = true
+            store.isRunning = true
             DispatchQueue.main.async {
                 NSApp.stop(nil)
                 if let event = NSEvent.otherEvent(
@@ -124,6 +153,7 @@
                 var reader = WireReader(bytes)
                 if !startRequested, let command = try? EngineCommand(from: &reader),
                     let answer = answerWithoutStarting(command)
+                        ?? (store.state == .ready ? nil : answerWithoutChromium(command))
                 {
                     var writer = WireWriter()
                     answer.encodeEngineEvent(into: &writer)
@@ -155,6 +185,7 @@
 
         func host(_ page: CorePage) -> any EngineHostedPage { engine.host(page) }
         func icon(of pageID: UUID) -> Data? { engine.icon(of: pageID) }
+        var download: (any EngineInstallation)? { store.package == nil ? nil : store }
     }
 
     private func attachDeferredChromium(

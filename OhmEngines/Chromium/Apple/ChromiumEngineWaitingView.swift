@@ -1,12 +1,12 @@
 #if OHM_CHROMIUM_HOST
     import SwiftUI
 
-    /// What a page shows while Chromium comes to this Mac for the first time.
+    /// What a page shows while Chromium isn't on this Mac: whether to download
+    /// it, how far that is, and the way to open the page without it.
     struct ChromiumEngineWaitingView: View {
         // MARK: - Variables
 
         let store: ChromiumEngineStore
-        let retry: () -> Void
         /// Opens the page with WebKit instead.
         let leave: () -> Void
 
@@ -15,21 +15,19 @@
         var body: some View {
             Group {
                 switch store.state {
+                case .missing:
+                    question(
+                        "This page opens in Chromium",
+                        String(
+                            localized:
+                                "Chromium isn’t on this Mac yet. It’s a \(store.size.formatted(.byteCount(style: .file))) download, and takes \(store.sizeOnDisk.formatted(.byteCount(style: .file))) once it’s here."
+                        ), action: "Download Chromium")
+                case .failed(let reason):
+                    question("Couldn’t Get Chromium", reason, action: "Try Again")
                 case .fetching(let part):
                     waiting("Getting Chromium", progress: part)
                 case .unpacking:
                     waiting("Installing Chromium", progress: nil)
-                case .failed(let reason):
-                    OrbitPageFailureCardView(
-                        title: String(localized: "Couldn't Get Chromium"), symbol: "arrow.down.circle",
-                        message: reason, onRetry: retry
-                    )
-                    .safeAreaInset(edge: .bottom) {
-                        Button("Open with WebKit", action: leave)
-                            .padding(.bottom, 40)
-                    }
-                case .missing:
-                    Button("Get Chromium", action: retry)
                 case .ready:
                     Color.clear
                 }
@@ -38,17 +36,28 @@
             .background(Color(nsColor: .windowBackgroundColor))
         }
 
+        private func question(
+            _ title: LocalizedStringKey, _ message: String, action: LocalizedStringKey
+        ) -> some View {
+            ContentUnavailableView {
+                Label(title, systemImage: "arrow.down.circle")
+            } description: {
+                Text(verbatim: message)
+            } actions: {
+                HStack {
+                    Button("Open with WebKit", action: leave)
+                    Button(action, action: store.download)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+
         private func waiting(_ title: LocalizedStringKey, progress: Double?) -> some View {
             VStack(spacing: 10) {
                 Text(title)
                     .font(.headline)
                 ProgressView(value: progress)
                     .frame(width: 220)
-                if let size = store.package?.size {
-                    Text("\(size.formatted(.byteCount(style: .file))), only this once")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
                 Button("Open with WebKit", action: leave)
                     .padding(.top, 6)
             }

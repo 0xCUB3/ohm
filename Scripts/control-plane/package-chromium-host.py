@@ -285,35 +285,50 @@ def sign_for_distribution(output, identity, app_entitlements):
     codesign(output, app_entitlements)
 
 
-def set_engine_apart(output, destination, identity, base_url, codesign_options):
+def set_engine_apart(output, destination, identity, base_url, codesign_options, key, archive=None):
     """Move the engine out of the app, into an archive the app fetches once a
     page first needs Chromium. The engine keeps its signature, in a bundle under
     the app's identifier, which its helpers read theirs from. The app names the
-    archive and its checksum, so it takes no other."""
+    archive and its checksum, so it takes no other. With `archive`, one made
+    before from the same engine, the app names that, and a person who has it
+    downloads nothing again."""
     framework = next((output / "Contents/Frameworks").glob("* Framework.framework"))
     binary = next((framework / "Versions").glob(f"[0-9]*/{framework.stem}"))
+    relative = Path("OhmChromium.bundle/Contents/Frameworks") / binary.relative_to(framework.parent)
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ohm-engine-", dir=destination) as temporary:
         bundle = Path(temporary) / "OhmChromium.bundle"
-        frameworks = bundle / "Contents/Frameworks"
-        frameworks.mkdir(parents=True)
-        with (bundle / "Contents/Info.plist").open("wb") as stream:
-            plistlib.dump({"CFBundleIdentifier": identity, "CFBundlePackageType": "BNDL",
-                           "CFBundleShortVersionString": binary.parent.name}, stream)
-        relative = Path(bundle.name) / "Contents/Frameworks" / binary.relative_to(framework.parent)
-        framework.rename(frameworks / framework.name)
-        subprocess.run(["codesign", "--force", *codesign_options, str(bundle)], check=True)
+        if archive:
+            shutil.rmtree(framework)
+            subprocess.run(["tar", "-xJf", str(archive), "-C", temporary], check=True)
+            with (bundle / "Contents/Info.plist").open("rb") as stream:
+                made = plistlib.load(stream)
+            if made.get("OhmChromiumEngineKey") != key or made.get("CFBundleIdentifier") != identity:
+                raise SystemExit(f"{archive.name} isn't this app's engine; it was made from {made}")
+        else:
+            (bundle / "Contents/Frameworks").mkdir(parents=True)
+            with (bundle / "Contents/Info.plist").open("wb") as stream:
+                plistlib.dump({"CFBundleIdentifier": identity, "CFBundlePackageType": "BNDL",
+                               "CFBundleShortVersionString": binary.parent.name, "OhmChromiumEngineKey": key}, stream)
+            framework.rename(bundle / "Contents/Frameworks" / framework.name)
+            subprocess.run(["codesign", "--force", *codesign_options, str(bundle)], check=True)
+            archive = Path(temporary) / "engine.tar.xz"
+            subprocess.run(["tar", "--options", "xz:threads=0", "-cJf", str(archive), "-C", temporary, bundle.name],
+                           check=True, env={**os.environ, "COPYFILE_DISABLE": "1"})
         subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
-        archive = Path(temporary) / "engine.tar.xz"
-        subprocess.run(["tar", "--options", "xz:threads=0", "-cJf", str(archive), "-C", temporary, bundle.name],
-                       check=True, env={**os.environ, "COPYFILE_DISABLE": "1"})
+        if not (Path(temporary) / relative).is_file():
+            raise SystemExit(f"{archive.name} holds another version of the engine")
         checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
         name = f"OhmChromium-{checksum[:20]}.tar.xz"
         package = {"id": checksum[:20], "version": binary.parent.name, "framework": relative.as_posix(),
-                   "sha256": checksum, "size": archive.stat().st_size}
+                   "sha256": checksum, "size": archive.stat().st_size,
+                   "sizeOnDisk": sum(path.lstat().st_size for path in bundle.rglob("*") if not path.is_symlink())}
         if base_url:
             package["url"] = f"{base_url.rstrip('/')}/{name}"
-        archive.rename(destination / name)
+        if archive.parent == Path(temporary):
+            archive.rename(destination / name)
+        elif archive.resolve() != (destination / name).resolve():
+            shutil.copy2(archive, destination / name)
     (output / "Contents/Resources/Ohm-Chromium-Engine.json").write_text(json.dumps(package, indent=2) + "\n")
     entitlements = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(output)],
                                   capture_output=True, check=True).stdout
@@ -369,6 +384,8 @@ def main():
                         help="Allow a distribution package with no update feed, for a person's own Macs")
     parser.add_argument("--engine-apart", type=Path, metavar="FOLDER",
                         help="Leave Chromium out of a distribution package and write it here, as the archive the app fetches")
+    parser.add_argument("--engine-archive", type=Path, metavar="FILE",
+                        help="An archive --engine-apart made before from this engine, published already, for the app to name")
     parser.add_argument("--engine-url", metavar="URL", help="Where the archive --engine-apart writes will be published")
     parser.add_argument("--languages", metavar="CODE,...",
                         help="Keep the engine's text only in English and these languages (default: every language)")
@@ -650,7 +667,8 @@ def main():
             raise SystemExit(str(error)) from None
     if args.engine_apart:
         set_engine_apart(output, args.engine_apart.resolve(), identity, args.engine_url,
-                         ["--timestamp", "--options", "runtime", "--sign", args.signing_identity])
+                         ["--timestamp", "--options", "runtime", "--sign", args.signing_identity],
+                         chromium_engine.engine_key(repo), args.engine_archive and args.engine_archive.resolve())
     if args.product:
         print(f"Packaged {output} as {identity}. It launches without switches and registers "
               "for HTTP, HTTPS and HTML documents once it is installed and its signature is accepted. "

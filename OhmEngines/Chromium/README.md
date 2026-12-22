@@ -674,11 +674,16 @@ Developer ID export built in the same run, over Chromium's device entitlements.
 
 With `--engine-apart FOLDER --engine-url URL` the package leaves Chromium out.
 It writes the signed engine to the folder as `OhmChromium-<id>.tar.xz`, to be
-published at that address, and the app names it with its checksum. The app
-fetches it the first time a page needs Chromium, keeps it in
-`~/Library/Application Support/Ohm/Engines/<id>`, and removes it after 30 days
-without a Chromium page. Without `--engine-apart` the app carries the engine.
-`Scripts/install-local-macos-release.sh` leaves it apart and puts it in place.
+published at that address, and the app names it with its checksum. The person
+downloads it from Advanced settings, or when a page first needs Chromium, and
+the app keeps it in `~/Library/Application Support/Ohm/Engines/<id>`.
+
+An engine's archive is published once, on the release its key names:
+`ohm-chromium-<key>`. Later packages with the same engine key pass that archive
+with `--engine-archive`, so an update of the app downloads no engine again; the
+script refuses one made from another engine. Without `--engine-apart` the app
+carries the engine. `Scripts/install-local-macos-release.sh` leaves it apart
+and puts it in place.
 The workflows then notarize the app and its disk image. The dual-engine
 Chromium build is the only desktop download; the WebKit export is not
 published. Each composition follows its own feed regardless of the engine

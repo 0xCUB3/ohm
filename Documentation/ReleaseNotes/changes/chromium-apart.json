@@ -3,7 +3,7 @@
     {
       "id": "mac-chromium-apart",
       "category": "improved",
-      "message": "Ohm is a much smaller download. Chromium comes to your Mac the first time a page needs it.",
+      "message": "Ohm is a much smaller download. Get Chromium in Advanced settings, or when a page first needs it.",
       "platforms": ["mac"]
     }
   ]

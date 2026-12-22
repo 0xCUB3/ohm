@@ -154,6 +154,9 @@
             hosted[pageID]?.page
         }
 
+        /// Whether a page still waits for the engine or shows it.
+        var hasPages: Bool { hosted.values.contains { $0.page?.disposed == false } }
+
         private func hold(_ native: ChromiumNativePage) {
             hosted = hosted.filter { $0.value.page != nil }
             hosted[native.pageID] = WeakNativePage(page: native)

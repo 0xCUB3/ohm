@@ -46,6 +46,11 @@ struct OrbitAdvancedSettingsPane: View {
             } else {
                 OrbitSettingsRow("Default engine") { Text(defaultEngine.title) }
             }
+            ForEach(availableEngines, id: \.self) { kind in
+                if let engine = browser.core.engines.natives[kind]?.download {
+                    OrbitEngineDownloadRow(title: String(localized: kind.title), engine: engine)
+                }
+            }
             if browser.core.state.enginePreferences.defaultEngine != nil {
                 Button("Use Recommended Engine") { selectDefaultEngine(nil) }
             }

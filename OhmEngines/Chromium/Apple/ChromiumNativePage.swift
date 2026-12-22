@@ -415,9 +415,8 @@
             guard waitingView == nil else { return }
             let view = NSHostingView(
                 rootView: ChromiumEngineWaitingView(
-                    store: store, retry: { ChromiumComposition.runtime?.requestStart(retrying: true) },
+                    store: store,
                     leave: { [weak self] in
-                        store.cancel()
                         _ = self?.page?.menuHost?.corePage.move(to: .webKit)
                     }))
             view.frame = bounds

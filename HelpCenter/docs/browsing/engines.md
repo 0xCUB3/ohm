@@ -7,13 +7,20 @@ keywords: [engine, Chromium, WebKit, privacy, default engine, website rules, pro
 
 # Chromium and WebKit on Mac
 
-Ohm for Mac includes two web engines. New pages open in WebKit, Apple's web engine, and you can open any page or website in Chromium when you want to. Ohm on iPhone and iPad uses WebKit.
+Ohm for Mac works with two web engines. New pages open in WebKit, Apple's web engine, and you can open any page or website in Chromium when you want to. Ohm on iPhone and iPad uses WebKit.
 
 Your Spaces, tabs, history, passwords and settings are the same whichever engine shows a page. Website data is not: each engine keeps its own cookies and storage for a Space. A page you move to the other engine takes its sign-in along; other pages keep the one their engine has.
 
 ## Chromium
 
 Ohm's Chromium engine is Chromium with Ohm's privacy changes. It sends Google none of your browsing, form or account data, and contacts Google only to keep certificate checks, download warnings and your extensions up to date. It runs [Chrome Web Store extensions](../extensions/install-chrome-web-store.md).
+
+Chromium is a separate download, about 106 MB, so Ohm stays small if you never use it. There are two ways to get it:
+
+- Open **Ohm Settings → Advanced** and select **Download…** beside **Chromium**.
+- Open a page in Chromium. Ohm asks before it downloads anything, and the page can open in WebKit instead.
+
+To remove it, open **Ohm Settings → Advanced** and select **Remove**. Your Chromium website data stays for when you download it again. If Chromium has run since you opened Ohm, quit Ohm and open it again first.
 
 Chromium starts the first time a page needs it. Until then it stays unloaded and uses no memory. Once started, it stays running until you quit Ohm.
 

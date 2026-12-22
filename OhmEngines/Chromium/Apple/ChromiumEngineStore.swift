@@ -5,20 +5,11 @@
 
     /// Where Chromium's framework is. An app that carries it has nothing to do
     /// here. One that doesn't names the archive it was packaged with, which
-    /// this fetches the first time a page needs Chromium and keeps in
-    /// Application Support, apart from the app.
+    /// this downloads once the person says so and keeps in Application
+    /// Support, apart from the app.
     @Observable @MainActor
-    final class ChromiumEngineStore {
+    final class ChromiumEngineStore: EngineInstallation {
         // MARK: - Types
-
-        enum State: Equatable {
-            case missing
-            /// How much has arrived, from 0 to 1.
-            case fetching(Double)
-            case unpacking
-            case failed(String)
-            case ready
-        }
 
         /// What the packaging script wrote about the engine it left out.
         nonisolated struct Package: Decodable, Sendable {
@@ -29,6 +20,7 @@
             let framework: String
             let sha256: String
             let size: Int64
+            let sizeOnDisk: Int64
             let url: URL?
         }
 
@@ -36,18 +28,20 @@
             let errorDescription: String?
         }
 
-        // MARK: - Static Variables
-
-        /// An engine no page used for this long goes, and comes back when one does.
-        private static let unusedLimit: TimeInterval = 30 * 24 * 60 * 60
-
         // MARK: - Variables
 
-        private(set) var state: State
+        private(set) var state = EngineInstallationState.missing
         /// Nil when the app carries the engine itself.
         let package: Package?
+        var isRunning = false
+        /// Called each time the engine has arrived.
+        @ObservationIgnored var arrived: () -> Void = {}
         private let root: URL
         @ObservationIgnored private var fetch: Task<Void, Never>?
+
+        var version: String { package?.version ?? "" }
+        var size: Int64 { package?.size ?? 0 }
+        var sizeOnDisk: Int64 { package?.sizeOnDisk ?? 0 }
 
         /// The framework to load, or nil for the one inside the app.
         var framework: URL? { package.map { folder(of: $0).appendingPathComponent($0.framework) } }
@@ -60,13 +54,11 @@
         ) {
             self.package = package
             self.root = root
-            state = .missing
             guard let framework else {
                 state = .ready
                 return
             }
             if FileManager.default.fileExists(atPath: framework.path) { state = .ready }
-            removeIfUnused()
         }
 
         private static var packaged: Package? {
@@ -77,22 +69,20 @@
 
         // MARK: - Actions
 
-        /// Calls `ready` once the engine is on this Mac. A failure stays in
-        /// `state` until the person tries again, whatever else asks for it.
-        func prepare(retrying: Bool = false, _ ready: @escaping @MainActor () -> Void) {
-            if case .failed = state, !retrying { return }
-            guard let package, state != .ready else {
-                markUsed()
-                return ready()
-            }
-            guard fetch == nil else { return }
+        /// Gets the engine a page waits for if the person already said yes:
+        /// they had an earlier one, which an update of the app replaces.
+        func update() {
+            if state == .missing, !otherEngines.isEmpty { download() }
+        }
+
+        func download() {
+            guard let package, state != .ready, fetch == nil else { return }
             state = .fetching(0)
             fetch = Task {
                 do {
                     try await install(package)
                     state = .ready
-                    markUsed()
-                    ready()
+                    arrived()
                 } catch where Task.isCancelled {
                     state = .missing
                 } catch {
@@ -103,8 +93,13 @@
             }
         }
 
-        /// Stops the download. The next page that needs Chromium begins it again.
         func cancel() { fetch?.cancel() }
+
+        func remove() {
+            guard let package, state == .ready, !isRunning else { return }
+            for folder in otherEngines + [folder(of: package)] { try? FileManager.default.removeItem(at: folder) }
+            state = .missing
+        }
 
         private func install(_ package: Package) async throws {
             guard let url = package.url else {
@@ -127,7 +122,7 @@
             let folder = folder(of: package)
             try? FileManager.default.removeItem(at: folder)
             try FileManager.default.moveItem(at: staging, to: folder)
-            removeOthers(than: package)
+            for folder in otherEngines { try? FileManager.default.removeItem(at: folder) }
         }
 
         /// Writes the archive and checks it is the one the app was packaged with.
@@ -187,33 +182,13 @@
 
         private func folder(of package: Package) -> URL { root.appending(path: package.id) }
 
-        private func markUsed() {
-            guard let package else { return }
-            try? FileManager.default.setAttributes(
-                [.modificationDate: Date.now], ofItemAtPath: folder(of: package).path)
-        }
-
-        /// Gives back the space of an engine that can be fetched again.
-        private func removeIfUnused() {
-            guard state == .ready, let package, package.url != nil else { return }
-            let folder = folder(of: package)
-            guard let used = try? folder.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                Date.now.timeIntervalSince(used) > Self.unusedLimit,
-                (try? FileManager.default.removeItem(at: folder)) != nil
-            else { return }
-            state = .missing
-        }
-
-        /// The engines earlier versions of the app used.
-        private func removeOthers(than package: Package) {
+        /// The engines earlier versions of the app used. An engine's folder is
+        /// named after its checksum; whatever else is here isn't ours.
+        private var otherEngines: [URL] {
             let folders =
                 (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-            // An engine's folder is named after its checksum. Whatever else is here isn't ours to remove.
-            for folder in folders
-            where folder.lastPathComponent != package.id
-                && folder.lastPathComponent.wholeMatch(of: /[0-9a-f]{20}/) != nil
-            {
-                try? FileManager.default.removeItem(at: folder)
+            return folders.filter {
+                $0.lastPathComponent != package?.id && $0.lastPathComponent.wholeMatch(of: /[0-9a-f]{20}/) != nil
             }
         }
     }
