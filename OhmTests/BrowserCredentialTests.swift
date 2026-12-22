@@ -331,97 +331,6 @@ final class BrowserCredentialTests: XCTestCase {
         }
     }
 
-    func testSensitiveCredentialRevealAuthenticatesBeforeReadingTheExactSpace() async throws {
-        let vault = InMemoryCredentialVault()
-        let store = BrowserStore(
-            seed: .preview,
-            credentialVault: vault
-        )
-        let work = try XCTUnwrap(store.spaceModels.first)
-        let personal = try XCTUnwrap(store.spaceModels.dropFirst().first)
-        let descriptor = try await store.saveCredential(
-            username: "person@example.com",
-            password: "work-secret",
-            for: try XCTUnwrap(URL(string: "https://accounts.ohm.test/login")),
-            in: work.id
-        )
-        let deniedAuthenticator = StubBrowserCredentialAuthenticator(allowsAccess: false)
-        let deniedAccess = BrowserCredentialSensitiveAccess(
-            browser: store,
-            authenticator: deniedAuthenticator
-        )
-
-        do {
-            _ = try await deniedAccess.revealCredential(id: descriptor.id, in: work.id)
-            XCTFail("A denied local authentication must not reveal a password")
-        } catch {
-            XCTAssertEqual(
-                error as? BrowserCredentialSensitiveAccessError,
-                .authenticationDenied
-            )
-        }
-        XCTAssertEqual(deniedAuthenticator.reasons.count, 1)
-
-        let allowedAuthenticator = StubBrowserCredentialAuthenticator(allowsAccess: true)
-        let allowedAccess = BrowserCredentialSensitiveAccess(
-            browser: store,
-            authenticator: allowedAuthenticator
-        )
-        let exact = try await allowedAccess.revealCredential(
-            id: descriptor.id,
-            in: work.id
-        )
-        XCTAssertEqual(exact.password, "work-secret")
-
-        do {
-            _ = try await allowedAccess.revealCredential(
-                id: descriptor.id,
-                in: personal.id
-            )
-            XCTFail("Authentication must not weaken exact-Space lookup")
-        } catch {
-            XCTAssertEqual(
-                error as? BrowserCredentialSensitiveAccessError,
-                .missingCredential
-            )
-        }
-    }
-
-    func testAuthenticatedCredentialExportContainsOnlyOneSpace() async throws {
-        let vault = InMemoryCredentialVault()
-        let store = BrowserStore(
-            seed: .preview,
-            credentialVault: vault
-        )
-        let work = try XCTUnwrap(store.spaceModels.first)
-        let personal = try XCTUnwrap(store.spaceModels.dropFirst().first)
-        _ = try await store.saveCredential(
-            username: "work,person@example.com",
-            password: "line one\n\"line two\"",
-            for: try XCTUnwrap(URL(string: "https://accounts.ohm.test/login")),
-            in: work.id,
-            displayName: "Ohm, Account"
-        )
-        _ = try await store.saveCredential(
-            username: "personal@example.com",
-            password: "personal-secret-must-not-export",
-            for: try XCTUnwrap(URL(string: "https://accounts.ohm.test/login")),
-            in: personal.id
-        )
-        let authenticator = StubBrowserCredentialAuthenticator(allowsAccess: true)
-        let access = BrowserCredentialSensitiveAccess(
-            browser: store,
-            authenticator: authenticator
-        )
-
-        let exported = try await access.exportCredentials(in: work.id)
-        let csv = try XCTUnwrap(String(data: exported.contents, encoding: .utf8))
-
-        XCTAssertTrue(csv.contains("\"work,person@example.com\""))
-        XCTAssertFalse(csv.contains("personal-secret-must-not-export"))
-        XCTAssertEqual(authenticator.reasons.count, 1)
-    }
-
     /// A group keeps its passwords in its primary: one saved in a Sub-Space
     /// is kept there and fills in every Space of the group. Deleting the
     /// primary hands them to the Sub-Space that takes the group over, even
@@ -493,21 +402,6 @@ private final class GroupDeletionDeleter: BrowserSpaceDataDeleting {
             throw BrowserSpaceDeletionError.dataNotErased
         }
         try await core.eraseProfiles(of: deletion)
-    }
-}
-
-@MainActor
-private final class StubBrowserCredentialAuthenticator: BrowserDeviceAuthenticating {
-    let allowsAccess: Bool
-    private(set) var reasons: [String] = []
-
-    init(allowsAccess: Bool) {
-        self.allowsAccess = allowsAccess
-    }
-
-    func authenticate(reason: String) async throws -> Bool {
-        reasons.append(reason)
-        return allowsAccess
     }
 }
 

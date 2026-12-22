@@ -1,5 +1,12 @@
 import Foundation
 
+/// What the save prompt asks the person, if anything.
+enum BrowserCredentialSavePromptPhase: Equatable, Sendable {
+    case create
+    case update
+    case alreadyStored
+}
+
 /// The core's save plan for one candidate, carrying the descriptor it names.
 /// Each plan commits the candidate its own way and says which prompt it asks
 /// the person.
