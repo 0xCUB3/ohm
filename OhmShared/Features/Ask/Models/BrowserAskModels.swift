@@ -712,6 +712,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     /// Whether a model may still name the thread, until it has been asked to
     /// once or the person typed a title.
     var awaitsTitle = false
+    /// Whether the person took the page out of the chat, so its prompts say nothing about it.
+    var omitsPage = false
 
     var isRunning: Bool { turns.last?.state.isRunning == true }
     var runningTurn: BrowserAskTurn? { turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
@@ -907,6 +909,7 @@ extension BrowserAskThread {
         hasUnread = try values.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
         leaseHeldByUser = try values.decodeIfPresent(Bool.self, forKey: .leaseHeldByUser) ?? false
         awaitsTitle = try values.decodeIfPresent(Bool.self, forKey: .awaitsTitle) ?? turns.isEmpty
+        omitsPage = try values.decodeIfPresent(Bool.self, forKey: .omitsPage) ?? false
     }
 }
 

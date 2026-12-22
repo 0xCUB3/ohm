@@ -93,9 +93,20 @@ struct OrbitAskComposerView: View {
             return (tab.id, ctx.displayTitle.isEmpty ? tab.displayTitle : ctx.displayTitle, ctx)
         }
     }
-    private var currentWebPageContext: BrowserAskPageContext? {
-        guard let model, let tabID = model.browser.shownTab?.id, let page = model.askPage(tabID) else { return nil }
-        return BrowserAskPageContext(page: page)
+    /// The tab whose page goes with the next prompt, always shown as a chip: the one the chat works in, or in the
+    /// panel, before a chat has one, the tab on screen.
+    private var pageTab: TabStateModel? {
+        guard let model, !ask.omitsPage(for: thread?.id), ask.attachedPagesByThreadID[thread?.id] == nil else {
+            return nil
+        }
+        if let thread, !thread.turns.isEmpty, let tab = thread.boundTabID.flatMap(model.askTab) { return tab }
+        // A chat of one Space never takes up another Space's page by itself.
+        guard thread?.spaceID == nil || thread?.spaceID == model.browser.shownSpace?.id else { return nil }
+        return shownWebTab
+    }
+    /// The page beside the panel. A full Ask tab has none.
+    private var shownWebTab: TabStateModel? {
+        isFullTab ? nil : model?.browser.shownTab.flatMap { model?.askTab($0.id) }
     }
     private var commandRows: [OrbitOmniboxRow] {
         guard isCommandQuery, let model else { return [] }
@@ -436,14 +447,15 @@ struct OrbitAskComposerView: View {
                         }
                         .disabled(thread?.isRunning == true)
                     }
-                    if let activePage = currentWebPageContext {
+                    if let shownWebTab {
+                        let isAttached = (attached?.tabID ?? pageTab?.id) == shownWebTab.id
                         Divider()
                         Button {
-                            ask.setAttachedPage(attached == nil ? activePage : nil, for: thread?.id)
+                            if isAttached { removePage() } else { attachPage(of: shownWebTab) }
                         } label: {
                             Label(
-                                attached == nil ? "Attach Current Page" : "Detach Current Page",
-                                systemImage: attached == nil ? "doc.text" : "xmark.circle")
+                                isAttached ? "Detach Current Page" : "Attach Current Page",
+                                systemImage: isAttached ? "xmark.circle" : "doc.text")
                         }
                     } else if !openAttachablePages.isEmpty {
                         Divider()
@@ -498,7 +510,8 @@ struct OrbitAskComposerView: View {
     private var mergedContextChipRow: some View {
         let attachedPage = ask.attachedPage(for: thread?.id)
         let workspaceName = thread?.workspaceName
-        if attachedPage != nil || workspaceName != nil || !attachments.isEmpty {
+        let pageTab = pageTab
+        if attachedPage != nil || pageTab != nil || workspaceName != nil || !attachments.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if let workspaceName {
@@ -510,7 +523,13 @@ struct OrbitAskComposerView: View {
                                 ? { if let id = thread?.id { ask.setWorkspace(nil, for: id) } } : nil
                         )
                     }
-                    if let attachedPage {
+                    if let pageTab {
+                        pageChip(pageTab, title: pageTab.displayTitle, onRemove: removePage)
+                    } else if let attachedPage, attachedPage.selection == nil,
+                        let tab = attachedPage.tabID.flatMap({ model?.askTab($0) })
+                    {
+                        pageChip(tab, title: attachedPage.displayTitle, onRemove: removePage)
+                    } else if let attachedPage {
                         contextChip(
                             title: attachedPage.selection.map {
                                 $0.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -536,16 +555,56 @@ struct OrbitAskComposerView: View {
         }
     }
 
+    /// A page Ask can see, by its icon, title and site.
+    @ViewBuilder
+    private func pageChip(_ tab: TabStateModel, title: String, onRemove: @escaping () -> Void) -> some View {
+        if let model {
+            let host = tab.address?.host() ?? ""
+            let site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            contextChip(title: title, detail: site == title ? "" : site, maxWidth: 180, onRemove: onRemove) {
+                OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 14, cornerRadius: 3)
+            }
+            .help("Ask can see this page")
+        }
+    }
+
+    /// Takes the page out of this chat, which then says nothing about it until it is attached again.
+    private func removePage() {
+        ask.setAttachedPage(nil, for: thread?.id)
+        ask.setOmitsPage(true, for: thread?.id)
+    }
+
+    private func attachPage(of tab: TabStateModel) {
+        ask.setAttachedPage(nil, for: thread?.id)
+        ask.setOmitsPage(false, for: thread?.id)
+        if pageTab?.id != tab.id { ask.setAttachedPage(model?.askPageContext(tab.id), for: thread?.id) }
+    }
+
     private func contextChip(
         title: String, symbol: String, maxWidth: CGFloat, truncation: Text.TruncationMode = .middle,
         onRemove: (() -> Void)?
     ) -> some View {
-        HStack(spacing: 4) {
+        contextChip(title: title, maxWidth: maxWidth, truncation: truncation, onRemove: onRemove) {
             Image(systemName: symbol)
-            Text(verbatim: title)
-                .lineLimit(1)
-                .truncationMode(truncation)
-                .frame(maxWidth: maxWidth)
+        }
+    }
+
+    private func contextChip(
+        title: String, detail: String = "", maxWidth: CGFloat, truncation: Text.TruncationMode = .middle,
+        onRemove: (() -> Void)?, @ViewBuilder icon: () -> some View
+    ) -> some View {
+        HStack(spacing: 4) {
+            icon().accessibilityHidden(true)
+            HStack(spacing: 4) {
+                Text(verbatim: title)
+                    .truncationMode(truncation)
+                    .foregroundStyle(detail.isEmpty ? .secondary : .primary)
+                if !detail.isEmpty { Text(verbatim: detail).layoutPriority(1) }
+            }
+            .lineLimit(1)
+            .frame(maxWidth: maxWidth + (detail.isEmpty ? 0 : 60))
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
             if let onRemove {
                 Button(action: onRemove) {
                     Image(systemName: "xmark.circle.fill")
@@ -891,11 +950,20 @@ struct OrbitAskComposerView: View {
         let pendingID = thread?.id
         let typedPrompt = trimmedPrompt
         let files = attachments
+        let pageTab = pageTab
         let active = ensureActiveThread()
         let prompt = typedPrompt.isEmpty ? String(localized: "What’s in the attached files?") : typedPrompt
-        let page = ask.attachedPage(for: active.id)
+        // The chat's own tab already goes with every prompt on this Mac. Any other page is named here, and in the
+        // panel becomes the chat's own.
+        let isOwnTab = !active.turns.isEmpty && pageTab?.id == active.boundTabID && active.hostDeviceID == nil
+        let page =
+            ask.attachedPage(for: active.id) ?? (isOwnTab ? nil : pageTab.flatMap { model?.askPageContext($0.id) })
+        let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
         let restoredQueued = steer && !ask.queuedFollowUps(in: active.id).isEmpty
-        if ask.submit(prompt: prompt, steer: steer, in: active.id, page: page, attachments: files) {
+        if ask.submit(
+            prompt: prompt, steer: steer, in: active.id, page: page, attachments: files, boundTabID: boundTabID,
+            spaceID: active.spaceID == nil ? page?.spaceID : nil)
+        {
             if !restoredQueued {
                 ask.setDraft("", for: active.id)
                 ask.setAttachments([], for: pendingID)

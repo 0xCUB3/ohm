@@ -167,7 +167,7 @@ private struct OrbitMobileAskChatHeader: View {
             HStack {
                 Text("Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 Spacer()
-                Button("New Chat", systemImage: "square.and.pencil") { model.send(.newThread) }
+                Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
                     .contentShape(.circle)
@@ -198,7 +198,7 @@ struct OrbitMobileAskChatSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("New Chat", systemImage: "square.and.pencil") { model.send(.newThread) }
+                        Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", systemImage: "checkmark") { model.send(.dismissed(.threads)) }

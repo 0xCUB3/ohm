@@ -784,10 +784,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             } else {
                 active?.shownSpace.flatMap { shown in spaces().first { $0.id == shown.id } }
             }
-        let tab =
-            (request.spaceID == nil || space?.id == active?.shownSpace?.id)
-            ? active?.shownTab.flatMap { $0.nativeView == nil ? $0.url : nil }
-            : nil
+        // Only a page the prompt goes with names a site: notes for any other would give that page away.
+        let tab = request.boundTabID.flatMap { tabMetadata(for: $0, in: space?.id).address }
         let page = (request.page?.address ?? tab).flatMap(URL.init(string:)).flatMap { $0.webScheme == nil ? nil : $0 }
         let folder = request.workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         return (

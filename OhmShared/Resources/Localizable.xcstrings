@@ -110,6 +110,12 @@
     "Archive Tabs" : {
 
     },
+    "Ask can see this page" : {
+
+    },
+    "Attach Current Page" : {
+
+    },
     "Blocking is off on this site" : {
 
     },
@@ -126,6 +132,9 @@
 
     },
     "Couldn’t hide that" : {
+
+    },
+    "Detach Current Page" : {
 
     },
     "Embedded Content" : {

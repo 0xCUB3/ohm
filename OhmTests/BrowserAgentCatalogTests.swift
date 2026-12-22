@@ -190,6 +190,17 @@ final class BrowserAgentCatalogTests: XCTestCase {
             fullAccess: false, hostDeviceID: nil, remoteSessionID: nil, page: nil,
             boundTabID: firstTabID, spaceID: space.id)
         XCTAssertEqual(OhmMacAskBackend.targetTabID(for: turnWithoutPage), firstTabID)
+
+        // A prompt without a page names no site, however the window looks, so no note for one goes with it.
+        model.browser.selectSpace(space.id)
+        model.browser.selectTab(videoTabID)
+        let turnWithoutAnyPage = BrowserAskTurnRequest(
+            threadID: UUID(), turnID: UUID(), prompt: "hello", steer: false,
+            providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
+            fullAccess: false, hostDeviceID: nil, remoteSessionID: nil, page: nil, spaceID: space.id)
+        XCTAssertNil(OhmMacAskBackend.targetTabID(for: turnWithoutAnyPage))
+        XCTAssertNil(bridge.memoryOrigin(for: turnWithoutAnyPage).access.origin)
+        XCTAssertNotNil(bridge.memoryOrigin(for: turnWithPage).access.origin)
     }
 
     func testAChatsTabsAreItsOwnAndTakeNothingFromThePerson() async throws {

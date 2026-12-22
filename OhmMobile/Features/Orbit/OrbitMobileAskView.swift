@@ -69,7 +69,7 @@ struct OrbitMobileAskView: View {
                 .frame(maxWidth: .infinity, alignment: showsChatsButton ? .center : .leading)
             HStack(spacing: 0) {
                 if showsChatsButton {
-                    Button("New Chat", systemImage: "square.and.pencil") { model.send(.newThread) }
+                    Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
                         .disabled(model.shownChat == nil)
                         .frame(width: 44, height: 44)
                         .contentShape(.rect)

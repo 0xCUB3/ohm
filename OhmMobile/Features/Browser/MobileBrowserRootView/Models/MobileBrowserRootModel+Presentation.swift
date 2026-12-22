@@ -47,7 +47,7 @@ extension MobileBrowserRootModel {
 
     /// Asks from the address field, about the page when there is one.
     func startAsking() {
-        send(.ask(attachingPage: askPageContext != nil && Self.prefersAttachingPage))
+        send(.ask(attachingPage: attachesPageByDefault))
     }
 
     /// Asks `question` from the address field. With another prompt left unsent

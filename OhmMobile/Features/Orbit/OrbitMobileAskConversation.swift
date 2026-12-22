@@ -138,7 +138,7 @@ struct OrbitMobileAskToolbar: ToolbarContent {
             }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("New Chat", systemImage: "square.and.pencil") { model.send(.newThread) }
+            Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
                 .disabled(model.shownChat == nil)
             if let expand {
                 Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)

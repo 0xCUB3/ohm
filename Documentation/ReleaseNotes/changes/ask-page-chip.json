@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-page-chip",
+      "category": "improved",
+      "message": "Ask in the side panel always shows the page it can see, with its icon, title and site. Remove it and Ask is told nothing about the page, and the chat remembers that on Mac, iPhone and iPad.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

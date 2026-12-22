@@ -62,6 +62,17 @@ extension MobileBrowserRootModel {
         }.compactMap { self.pageContext(for: $0, in: space) }.first
     }
 
+    /// Whether the page goes with prompts of the chat on screen until the person says otherwise.
+    var attachesPageByDefault: Bool {
+        askPageContext != nil && (shownChat.map { !$0.omitsPage } ?? Self.prefersAttachingPage)
+    }
+
+    /// Adds the page to the chat on screen or takes it out, which the chat remembers.
+    func setAttachesPage(_ attaches: Bool) {
+        send(.attachPage(attaches))
+        if let chat = shownChat { askStore?.setOmitsPage(!attaches, for: chat.id) }
+    }
+
     // MARK: - Actions - Chats
 
     /// Whether this Space may show `thread`: one that touches no other Space,
@@ -97,7 +108,14 @@ extension MobileBrowserRootModel {
         }
         guard offers(thread) else { return }
         send(.openThread(.init(id: thread.id, spaceIDs: thread.referencedSpaceIDs())))
+        send(.attachPage(attachesPageByDefault))
         askStore?.selectThread(thread.id, isSpaceLocked: spaceAccess.lockedSpaceIDs.contains)
+    }
+
+    /// Leaves the chat on screen for a new one, which has the page unless the person prefers otherwise.
+    func startNewChat() {
+        send(.newThread)
+        send(.attachPage(attachesPageByDefault))
     }
 
     /// Opens the Ask tab in the shown Space, on the chat picked elsewhere or
@@ -126,7 +144,7 @@ extension MobileBrowserRootModel {
         if thread.isSettled {
             askStore.unsettleThread(thread.id)
         } else if askStore.settleThread(thread.id), shownChat?.id == thread.id, presentation.sheet == nil {
-            send(.newThread)
+            startNewChat()
         }
     }
 
@@ -135,7 +153,7 @@ extension MobileBrowserRootModel {
     func reconcileChat() {
         guard let threadID = presentation.threadID, let askStore else { return }
         guard shownChat != nil else {
-            send(.newThread)
+            startNewChat()
             return
         }
         let returned = askStore.draft(for: threadID)
@@ -158,9 +176,11 @@ extension MobileBrowserRootModel {
         }
         let thread = shownChat ?? startChat(in: askStore, on: mac.id)
         let isAskTab = browser.shownTab?.nativeView == .ask
+        let page = askPageContext
+        if page != nil { askStore.setOmitsPage(!prompt.attachesPage, for: thread.id) }
         let isSubmitted = askStore.submit(
             prompt: prompt.text, steer: prompt.steers, in: thread.id,
-            page: prompt.attachesPage ? askPageContext : nil,
+            page: prompt.attachesPage ? page : nil,
             boundTabID: isAskTab ? nil : prompt.tabID, spaceID: prompt.spaceID)
         guard isSubmitted else {
             send(.refused(prompt.id))

@@ -30,6 +30,38 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(restored.attachedPage, page)
     }
 
+    @MainActor
+    func testAPageTakenOutOfAChatIsNeverSentAndStaysOut() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        let backend = Self.makeReadyEventStreamBackend()
+        func makeStore() -> AskSessionStore {
+            AskSessionStore(
+                local: backend, remote: StubRemoteAskBackend(receipts: [:]),
+                deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil), archive: archive)
+        }
+        let store = makeStore()
+        let tabID = UUID()
+        store.setOmitsPage(true, for: nil)
+        let thread = store.startThread(select: false, adoptsUnsavedComposer: true)
+        XCTAssertFalse(store.omitsPage(for: nil), "The next chat starts with the page again.")
+        store.bindThread(thread.id, toTab: tabID, spaceID: nil)
+        store.send("Hello", in: thread.id)
+        await backend.waitForRun()
+        XCTAssertNil(backend.requests.last?.page)
+        XCTAssertNil(backend.requests.last?.boundTabID)
+        store.stop(thread.id)
+
+        let reopened = makeStore()
+        XCTAssertTrue(reopened.omitsPage(for: thread.id))
+        reopened.setOmitsPage(false, for: thread.id)
+        reopened.send("Read it now", in: thread.id)
+        await backend.waitForRun()
+        XCTAssertEqual(backend.requests.last?.boundTabID, tabID)
+        reopened.stop(thread.id)
+    }
+
     func testLegacyPageDoesNotChangeTheQuestion() throws {
         let data = Data(#"{"title":"Existing page","address":"https://example.org"}"#.utf8)
         let page = try JSONDecoder().decode(BrowserAskPageContext.self, from: data)
@@ -2154,6 +2186,7 @@ private final class DeviceLinkTestAuthenticator: BrowserDeviceAuthenticating {
 private final class StubEventStreamBackend: BrowserAskBackend {
     let providersList: [BrowserAskProvider]
     private var continuations: [UUID: AsyncStream<BrowserAskEvent>.Continuation] = [:]
+    private(set) var requests: [BrowserAskTurnRequest] = []
     private var lastTurnID: UUID?
     private var runCount = 0
     private var consumedRuns = 0
@@ -2182,6 +2215,7 @@ private final class StubEventStreamBackend: BrowserAskBackend {
     func run(_ request: BrowserAskTurnRequest) -> AsyncStream<BrowserAskEvent> {
         AsyncStream { continuation in
             self.continuations[request.turnID] = continuation
+            self.requests.append(request)
             self.lastTurnID = request.turnID
             self.runCount += 1
             if let waiter = self.runWaiter {

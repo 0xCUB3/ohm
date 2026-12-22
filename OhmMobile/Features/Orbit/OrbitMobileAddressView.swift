@@ -327,7 +327,7 @@ struct OrbitMobileAddressView: View {
                     OrbitMobilePromptOptions(model: model)
                     Menu {
                         Button("Chats", systemImage: "list.bullet") { model.send(.present(.threads)) }
-                        Button("New Chat", systemImage: "square.and.pencil") { model.send(.newThread) }
+                        Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
                             .disabled(model.shownChat == nil)
                         Divider()
                         Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right") { model.openAskTab() }

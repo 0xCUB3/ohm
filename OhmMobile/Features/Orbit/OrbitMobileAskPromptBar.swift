@@ -152,7 +152,7 @@ struct OrbitMobilePromptOptions: View {
         let attaches = model.presentation.conversation?.attachesPage == true
         let title = page.displayTitle.isEmpty ? String(localized: "This Page") : page.displayTitle
         return Button {
-            model.send(.attachPage(!attaches))
+            model.setAttachesPage(!attaches)
         } label: {
             Label {
                 Text(verbatim: title).frame(maxWidth: 140).fixedSize(horizontal: true, vertical: false)

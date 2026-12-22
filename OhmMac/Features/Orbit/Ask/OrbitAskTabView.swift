@@ -3,6 +3,30 @@ import OhmMemory
 import SwiftUI
 
 extension BrowserRootModel {
+    /// Tab `id` when Ask may name its page: a web page, and never a private or locked Space's.
+    func askTab(_ id: UUID) -> TabStateModel? {
+        guard !browser.isPrivateBrowsing, let space = askSpace(ofTab: id), let tab = space.shownTab(id),
+            tab.nativeView == nil, !tab.isStartPage, tab.address?.webScheme != nil
+        else { return nil }
+        return tab
+    }
+
+    /// Tab `id`'s page as a prompt carries it, loaded or not.
+    func askPageContext(_ id: UUID) -> BrowserAskPageContext? {
+        guard let tab = askTab(id), let space = askSpace(ofTab: id) else { return nil }
+        if let context = BrowserAskPageContext(page: askPage(id)) { return context }
+        guard let link = tab.address.map(browser.core.linkToCopy), link.url != nil else { return nil }
+        return BrowserAskPageContext(link: link, title: tab.displayTitle, tabID: id, spaceID: space.id)
+    }
+
+    private func askSpace(ofTab id: UUID) -> SpaceModel? {
+        let shown = browser.shownSpace.flatMap { $0.shownTab(id) == nil ? nil : $0 }
+        guard let space = shown ?? browser.spaceModels.first(where: { $0.shownTab(id) != nil }),
+            !lockedSpaceIDs.contains(space.id)
+        else { return nil }
+        return space
+    }
+
     func askPage(_ id: UUID) -> BrowserPage? {
         guard !browser.isPrivateBrowsing, !selectedSpaceIsLocked, let space = browser.shownSpace,
             space.tabs.models.contains(where: { $0.id == id && !$0.isStartPage })
