@@ -23,7 +23,6 @@ struct OrbitWebContentSurface: View {
     @State private var liveSplitFractions: [CGFloat]?
     @State private var activeDragStartFractions: [CGFloat]?
     @State private var activeSplitDropEdge: HorizontalEdge?
-    @State private var activeSplitDropContext: OrbitSplitDropTargetContext?
 
     private var activeSpace: SpaceModel? {
         model.browser.shownSpace
@@ -69,16 +68,10 @@ struct OrbitWebContentSurface: View {
 
             if canAcceptSplitDrop {
                 OrbitSplitEdgeDropOverlay(
-                    isEnabled: canAcceptSplitDrop,
                     activeEdge: $activeSplitDropEdge,
                     captureContext: { currentSplitDropContext },
-                    activeContext: $activeSplitDropContext,
-                    canJoin: { item in
-                        canJoinDroppedTab(item)
-                    },
-                    onDropTab: { item, context, edge in
-                        joinDroppedTab(item, target: context, at: edge)
-                    }
+                    canJoin: canJoinDroppedTab,
+                    onDropTab: { joinDroppedTab($0, target: $1, at: $2) }
                 )
                 .zIndex(25)
             }
@@ -114,10 +107,7 @@ struct OrbitWebContentSurface: View {
             reduceMotion ? nil : OrbitTokens.sidebarOpenSpring, value: shownCards.count > 1 ? shownCards.map(\.id) : []
         )
         .onChange(of: canAcceptSplitDrop) { _, allowed in
-            if !allowed {
-                activeSplitDropEdge = nil
-                activeSplitDropContext = nil
-            }
+            if !allowed { activeSplitDropEdge = nil }
         }
         .onChange(of: shownCards.count) { _, _ in
             activeDragStartFractions = nil
