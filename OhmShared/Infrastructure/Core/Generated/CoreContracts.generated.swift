@@ -4596,6 +4596,12 @@ struct BlockElement: Intent, Equatable, Sendable {
     let selector: String
 }
 
+struct BlockedElements: Query, Equatable, Sendable {
+    typealias Answer = [String]
+
+    let pageURL: String
+}
+
 struct BlockedHost: Equatable, Sendable {
     var host: String
     var count: Int
@@ -14336,6 +14342,11 @@ struct UnavailableFeatureNotice: Query, Equatable, Sendable {
     typealias Answer = ChosenNotice
 
     let feature: Int
+}
+
+struct UnblockElement: Intent, Equatable, Sendable {
+    let pageURL: String
+    let selector: String
 }
 
 struct UnblockElements: Intent, Equatable, Sendable {

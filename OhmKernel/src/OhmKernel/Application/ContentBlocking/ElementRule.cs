@@ -43,7 +43,13 @@ internal sealed record ElementRule(string Host, string Selector) {
 
     /// Whether `line` of the person's filters hides something on `host`.
     public static bool Hides(string line, string host) =>
-        line.Trim().StartsWith(host + "##", StringComparison.OrdinalIgnoreCase);
+        SelectorOn(line, host) is not null;
+
+    /// The selector `line` of the person's filters hides on `host`, or null
+    /// when it is no hiding rule for that host.
+    public static string? SelectorOn(string line, string host) =>
+        line.Trim() is var rule && rule.StartsWith(host + "##", StringComparison.OrdinalIgnoreCase)
+            ? rule[(host.Length + 2)..].Trim() : null;
 
     #endregion
 }

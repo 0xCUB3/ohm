@@ -121,6 +121,16 @@ struct OrbitMobileShellView: View {
             .accessibilityHidden(model.presentation.isComposing)
             .allowsHitTesting(!model.presentation.isComposing)
 
+            if !model.selectedSpaceIsLocked, !model.presentation.isComposing,
+                let picker = pages.activePage?.elementPicker, picker.isActive
+            {
+                BrowserElementPickerBar(picker: picker)
+                    .id(ObjectIdentifier(picker))
+                    .padding(.bottom, isCompact ? 64 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .zIndex(20)
+            }
+
             if model.presentation.isComposing {
                 OrbitMobileAddressView(
                     model: model,

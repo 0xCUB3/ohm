@@ -62,6 +62,12 @@ public sealed partial class BrowserContractsTests {
             Assert.Equal("||own-ads.example^\nnews.example##div.promo\nshop.example##.banner",
                 app.Query(new GetFilterLists()).CustomFilters);
             Assert.True(app.Query(new PageBlocksElements("https://news.example/")));
+            // Undoing one hide removes its rule alone.
+            app.Send(new BlockElement("https://news.example/", "#signup > div"));
+            Assert.Equal(["div.promo", "#signup > div"], app.Query(new BlockedElements("https://news.example/a")));
+            app.Send(new UnblockElement("https://news.example/", ".banner"));
+            app.Send(new UnblockElement("https://news.example/", "#signup > div"));
+            Assert.Equal(["div.promo"], app.Query(new BlockedElements("https://news.example/")));
             app.Send(new UnblockElements("https://news.example/"));
             Assert.False(app.Query(new PageBlocksElements("https://news.example/")));
             Assert.Equal("||own-ads.example^\nshop.example##.banner", app.Query(new GetFilterLists()).CustomFilters);

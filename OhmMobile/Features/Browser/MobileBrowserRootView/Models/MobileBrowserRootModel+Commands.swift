@@ -204,6 +204,7 @@ extension MobileBrowserRootModel {
                 guard let pageActions, let blockedElements else { return }
                 Task {
                     await blockedElements.show(
+                        in: pageActions.activePage?.cosmeticFilters,
                         refresh: { await pageActions.reloadContentBlocking() }, reload: { pageActions.reload() })
                 }
             },

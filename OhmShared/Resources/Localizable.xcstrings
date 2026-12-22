@@ -29,6 +29,28 @@
         }
       }
     },
+    "%lld items hidden" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld item hidden"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld items hidden"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld requests blocked" : {
       "localizations" : {
         "en" : {
@@ -91,6 +113,9 @@
     "Blocking is off on this site" : {
 
     },
+    "Click to hide. Drag to select more." : {
+
+    },
     "Collapses this group" : {
 
     },
@@ -98,6 +123,12 @@
 
     },
     "Convert to Group" : {
+
+    },
+    "Couldn’t hide that" : {
+
+    },
+    "Embedded Content" : {
 
     },
     "Expands this group" : {
@@ -119,6 +150,12 @@
 
     },
     "Groups" : {
+
+    },
+    "Hidden Items" : {
+
+    },
+    "Hide Elements" : {
 
     },
     "Ohm blocked %lld trackers in the last 30 days." : {
@@ -164,6 +201,9 @@
     "No trackers blocked yet" : {
 
     },
+    "Not on this page" : {
+
+    },
     "Number of trackers" : {
 
     },
@@ -182,13 +222,28 @@
     "Requests" : {
 
     },
+    "Section" : {
+
+    },
     "Seen on websites" : {
+
+    },
+    "Show %@" : {
+
+    },
+    "Show All Hidden Items" : {
+
+    },
+    "Show everything hidden just now again" : {
 
     },
     "Show group color borders" : {
 
     },
     "Show group tab counts" : {
+
+    },
+    "Tap to hide. Hold and drag to select more." : {
 
     },
     "This Space is locked" : {

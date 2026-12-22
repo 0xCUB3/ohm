@@ -954,7 +954,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         readerModeSession.invalidate()
         mediaSessionCoordinator?.prepareForNavigation()
         // The picker belongs to the document the page leaves.
-        elementPicker.cancel()
+        elementPicker.finish()
         beginBlockedPopupNavigation()
         synchronizePopupPermission(for: url)
         faviconSession.invalidate()

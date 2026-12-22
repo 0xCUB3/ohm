@@ -1279,7 +1279,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         linkDrag?.cancel()
         isRegionCapturePresented = false
         // The picker belongs to the document the page leaves.
-        elementPicker.cancel()
+        elementPicker.finish()
         // The site it goes to may have content blocking turned off, or on.
         if let url, let webKit = webKitAdapter {
             webKit.contentRuleSession.navigating(to: url, in: webKit.webView)

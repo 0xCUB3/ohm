@@ -22,6 +22,9 @@ struct BrowserBlockingPopover: View {
     let close: () -> Void
     @Environment(\.browserMacWindows) private var windows
     @State private var showsTrackers = true
+    @State private var showsHidden = false
+    /// What the page's document says each hidden item is, by selector.
+    @State private var descriptions: [String: BrowserHiddenElement] = [:]
     /// The report as it stood when the popover opened, so a page that loads
     /// changes nothing below its own count. None in a private window.
     @State private var report: PrivacyReport?
@@ -58,6 +61,9 @@ struct BrowserBlockingPopover: View {
             header(blocking, blocks: blocks)
             Divider()
             ScrollView {
+                if !model.browser.isPrivateBrowsing {
+                    hiddenItems(BrowserBlockedElements(core: core, pageURL: target.url))
+                }
                 BrowserBlockingGroup(
                     title: "Trackers on This Webpage", count: blocking.trackers.count, isExpanded: $showsTrackers
                 ) {
@@ -134,6 +140,42 @@ struct BrowserBlockingPopover: View {
         .frame(height: Self.headerHeight)
     }
 
+    /// What the person hid on the site with the zapper, each named by what it
+    /// shows, with a way to show it again.
+    @ViewBuilder
+    private func hiddenItems(_ hidden: BrowserBlockedElements) -> some View {
+        let selectors = hidden.selectors
+        if !selectors.isEmpty {
+            BrowserBlockingGroup(title: "Hidden Items", count: selectors.count, isExpanded: $showsHidden) {
+                ForEach(selectors, id: \.self) { selector in
+                    let item = descriptions[selector]
+                    let title = item?.title ?? String(localized: "Not on this page")
+                    HStack(spacing: 6) {
+                        Image(systemName: (item?.kind ?? .section).symbol)
+                            .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                            .accessibilityHidden(true)
+                        Text(verbatim: title)
+                            .foregroundStyle(item == nil ? .secondary : .primary)
+                            .lineLimit(1)
+                            .help(Text(verbatim: selector))
+                        Spacer()
+                        Button("Show") { show([selector], of: hidden) }
+                            .buttonStyle(.link)
+                            .accessibilityLabel(Text("Show \(title)"))
+                    }
+                }
+                if selectors.count > 1 {
+                    Button("Show All Hidden Items") { show(nil, of: hidden) }
+                        .buttonStyle(.link)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.top, 6)
+            .task(id: selectors) { descriptions = await page.cosmeticFilters?.describe(selectors) ?? [:] }
+        }
+    }
+
     private func controls(_ action: OrbitAdBlockAction?, blocks: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let report {
@@ -168,10 +210,6 @@ struct BrowserBlockingPopover: View {
                         .adBlocking, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
                 }
             }
-            let hidden = BrowserBlockedElements(core: core, pageURL: target.url)
-            if blocks, !model.browser.isPrivateBrowsing, hidden.exist {
-                Button("Show Hidden Elements") { show(hidden) }
-            }
         }
     }
 
@@ -187,7 +225,7 @@ struct BrowserBlockingPopover: View {
 
     private func toggle(_ action: OrbitAdBlockAction) {
         guard isCurrent, self.action?.siteSwitch == action.siteSwitch else { return }
-        page.elementPicker.cancel()
+        page.elementPicker.finish()
         failed = !action.perform(
             core: core, pages: model.pages, targetPage: page, stillCurrent: { isCurrent })
     }
@@ -198,7 +236,7 @@ struct BrowserBlockingPopover: View {
             guard isCurrent, action?.isBlocking == true else { return }
             let started = await page.pickElementToBlock()
             if !isCurrent || action?.isBlocking != true {
-                page.elementPicker.cancel()
+                page.elementPicker.finish()
             } else if !started {
                 model.chrome.showNotice(
                     BrowserNotice(
@@ -208,11 +246,13 @@ struct BrowserBlockingPopover: View {
         }
     }
 
-    private func show(_ hidden: BrowserBlockedElements) {
+    /// Shows `selectors`, or everything hidden on the site when nil, again.
+    private func show(_ selectors: [String]?, of hidden: BrowserBlockedElements) {
         Task {
-            guard isCurrent, hidden.exist else { return }
-            page.elementPicker.cancel()
+            guard isCurrent else { return }
+            page.elementPicker.finish()
             let shown = await hidden.show(
+                selectors, in: page.cosmeticFilters,
                 refresh: { await model.pages.reloadContentBlocking() },
                 reload: { if isCurrent { page.performReload(.standard) } })
             if isCurrent { failed = !shown }

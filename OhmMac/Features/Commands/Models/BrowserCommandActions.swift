@@ -382,8 +382,10 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     /// shows, reloading the page once the rules without it are in force.
     func showBlockedElements() {
         let elements = commandPageBlockedElements
+        let filters = commandPage?.cosmeticFilters
         Task {
-            await elements.show(refresh: { await pages.reloadContentBlocking() }, reload: { pages.reload(.standard) })
+            await elements.show(
+                in: filters, refresh: { await pages.reloadContentBlocking() }, reload: { pages.reload(.standard) })
         }
     }
 

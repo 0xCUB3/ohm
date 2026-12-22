@@ -46,30 +46,3 @@ struct OrbitAdBlockAction {
         return true
     }
 }
-
-struct BrowserElementPickerBar: View {
-    let picker: BrowserElementPicker
-
-    var body: some View {
-        HStack(spacing: 10) {
-            if picker.selector != nil {
-                Button("Select Parent", systemImage: "plus.magnifyingglass", action: picker.widen)
-                    .labelStyle(.iconOnly).disabled(!picker.canWiden)
-                Button("Select Child", systemImage: "minus.magnifyingglass", action: picker.narrow)
-                    .labelStyle(.iconOnly).disabled(!picker.canNarrow)
-                Divider().frame(height: 16)
-                Button("Zap", action: picker.zap).help("Hide until the page reloads")
-                Button("Block", action: picker.block).help("Always hide on this site")
-            } else {
-                Text("Select an element to hide")
-            }
-            Button("Cancel", action: picker.cancel)
-        }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .background(.regularMaterial, in: Capsule())
-        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
-        .padding(.bottom, 16)
-        .onDisappear { if picker.isActive { picker.cancel() } }
-    }
-}

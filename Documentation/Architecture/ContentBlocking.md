@@ -116,7 +116,7 @@ or removes Ohm's lists for the site it goes to before the page loads it, so a
 site's switch costs no compilation. A list update takes effect on each page's
 next navigation; the page whose site the person switched reloads. The lists
 carry the rules that block loads, and the person's own hiding rules, which
-Block Element writes. The filter lists' hiding, the sites' own included, is
+the element picker writes. The filter lists' hiding, the sites' own included, is
 left to the cosmetic bridge below: in a list, a site's hiding rule matches every
 address and is weighed on every load a page makes, which slowed pages that load
 as they go several times over. The person's few rules stay, because WebKit
@@ -275,29 +275,48 @@ stops. The compiled filter is built on every platform for this: with
 Chromium's `!#if` conditions on the Mac, where Chromium also checks requests
 against it, and with Safari's on iPhone and iPad.
 
-## Blocking an element
+## Hiding an element
 
 Block Element, in the page menu, the page's context menu on the Mac and the
-page actions on iPhone and iPad, starts the bridge's element picker in the
-page's top document. The picker outlines the item under the pointer, or starts
-from the one the person right-clicked, and reports what it holds to the page's
-`BrowserElementPicker`, which the app's own bar shows in Liquid Glass
-(`BrowserElementPickerBar`): the selector of the pick on a row of its own, and
-below it the controls that choose the element around it or inside it, cancel,
-and block it. The picker writes the shortest selector that matches the element
-alone, by its names where they are unique and otherwise by its place in the
-page, and offers no Block for an element it cannot single out. Only the
-person's own input picks and blocks: events the page makes up pass through, and
-the app keeps only the selector its bar shows. Blocking dissolves what it
-matches and the core adds it to My Filters as a rule for the page's host
-(`BlockElement`), so it applies from then on, on both engines, like any filter
-the person wrote. The core refuses a selector that could be more than a hiding
-rule for that host: one with a control character or line separator, one a list
-reads as a scriptlet or an HTML filter, another rule's separator, or one over
-1 KB. The picker ends when its document goes, into the back-forward cache, to
+page actions on iPhone and iPad, and Hide Element in the Mac's Ad Blocker
+popover start the bridge's element picker in the page's top document. It lays a
+pane over the page that takes the person's input, so nothing in the page, a
+frame included, selects text, drags or follows a link meanwhile.
+
+- **A click** hides the item under the pointer at once. The picker outlines it
+  first, as the pointer passes over it.
+- **A drag** away from where the press began takes in the blocks around the
+  item, one after the other, and dragging back lets them go; letting go of the
+  button hides what is outlined. A block no bigger than the one inside it is
+  passed over. On a touch screen a finger that holds still drags, and one that
+  moves sooner scrolls.
+- **The page itself is never taken in:** neither a click nor a drag picks the
+  page's main part or what holds it, most of the window, or, for a drag, most of
+  the page's words. What floats over the page, as a pop-up does, may cover it.
+- **Escape** takes a drag back to the item it began on, then lets it go, and
+  otherwise stops the picker.
+- **Undo and Redo** take each hide back and make it again, the rule with it.
+  Cancel takes back every hide since the picker started; Done keeps them.
+
+What is hidden dissolves, and the core adds it to My Filters as a rule for the
+page's host (`BlockElement`), so it applies from then on, on both engines, like
+any filter the person wrote; undoing it removes that rule alone
+(`UnblockElement`). My Filters is the only place it is kept. The picker writes
+the shortest selector that matches the element alone, by its names where they
+are unique and otherwise by its place in the page, and hides nothing it cannot
+single out. Only the person's own input picks: events the page makes up pass
+through. The core refuses a selector that could be more than a hiding rule for
+that host: one with a control character or line separator, one a list reads as a
+scriptlet or an HTML filter, another rule's separator, or one over 1 KB; what it
+refused shows again. The app's own bar (`BrowserElementPickerBar`) shows the
+buttons. The picker ends when its document goes, into the back-forward cache, to
 another history entry, or when the page navigates.
 
-Show Blocked Elements, offered where the page's host has such rules
-(`PageBlocksElements`), removes them (`UnblockElements`) and reloads the page
-once the core's rules without them are in force (`BrowserBlockedElements`), as
-Safari's Show Hidden Items does.
+The Mac's Ad Blocker popover lists what is hidden on the site (`BlockedElements`)
+and shows any of it again, one by one or all at once, as Safari's Show Hidden
+Items does (`BrowserBlockedElements`). The bridge names each by the words it
+shows or the kind of thing it is, read from the open document and kept nowhere.
+What was hidden since the document loaded shows at once. What the document
+loaded already hidden shows once the core's rules without it are in force and
+the page loads again. Show Blocked Elements, offered where the page's host has
+such rules (`PageBlocksElements`), does the same for all of them.

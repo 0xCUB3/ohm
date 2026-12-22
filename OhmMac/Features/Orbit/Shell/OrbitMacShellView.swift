@@ -329,7 +329,7 @@ struct OrbitMacShellView: View {
         } else if activePeekRequest != nil {
             dismissActivePeek()
         } else if let activePicker {
-            activePicker.cancel()
+            activePicker.escape()
         } else if canDismissAskDrawerOnEscape() {
             closeAskDrawer()
         } else if isReaderFocusMode {

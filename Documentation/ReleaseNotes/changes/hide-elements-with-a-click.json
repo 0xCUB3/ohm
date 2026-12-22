@@ -1,0 +1,30 @@
+{
+  "entries": [
+    {
+      "id": "hide-elements-with-a-click",
+      "category": "improved",
+      "message": "Hiding things on a page now takes one click each, with Undo and Redo. Press and drag to take in something bigger, and drag back to take in less.",
+      "platforms": [
+        "mac",
+        "windows",
+        "linux"
+      ]
+    },
+    {
+      "id": "hide-elements-bar-on-iphone",
+      "category": "fixed",
+      "message": "Block Element on iPhone and iPad now shows its controls. Tap things to hide them, or hold and drag to take in something bigger.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "mac-manage-hidden-items",
+      "category": "new",
+      "message": "The Ad Blocker popover lists what you've hidden on a site, so you can show any of it again.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

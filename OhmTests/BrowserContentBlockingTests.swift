@@ -288,34 +288,14 @@ final class BrowserContentBlockingTests: XCTestCase {
         XCTAssertEqual(Set(available), [kept, foreign])
     }
 
-    func testTemporaryAndSavedHidesRequireALiveSelection() {
-        let picker = BrowserElementPicker()
-        var commands: [BrowserElementPicker.Command] = []
-        picker.send = { commands.append($0) }
-        picker.apply(.init(active: true, selector: nil, canWiden: false, canNarrow: false))
-        picker.zap()
-        picker.block()
-        XCTAssertTrue(commands.isEmpty)
-
-        picker.apply(.init(active: true, selector: "#promo", canWiden: true, canNarrow: false))
-        picker.zap()
-        XCTAssertEqual(commands, [.zap])
-        picker.end()
-        picker.block()
-        picker.zap()
-        XCTAssertEqual(commands, [.zap])
-        picker.apply(.init(active: true, selector: "#promo", canWiden: true, canNarrow: false))
-        picker.block()
-        XCTAssertEqual(commands, [.zap, .block])
-    }
-
     func testCosmeticSessionReadsBridgeMessagesAndSkipsEmptyBatches() async {
         let picker = BrowserElementPicker()
         var answered: [ObjectIdentifier] = []
         let asked = expectation(description: "Answered every batch that asks")
         asked.expectedFulfillmentCount = 5
+        let core = OhmKernel()
         let session = BrowserCosmeticFilterSession(
-            core: OhmKernel(), spaceID: UUID(), picker: picker,
+            core: core, spaceID: UUID(), picker: picker,
             siteURL: { URL(string: "https://site.example/") },
             evaluate: { _, _, frame in
                 answered.append(ObjectIdentifier(frame.handle))
@@ -330,25 +310,22 @@ final class BrowserContentBlockingTests: XCTestCase {
 
         // The top document's picker reports update the bar and get no answer.
         let top = frame(main: true)
-        session.receive(
-            ["url": url, "picker": ["active": true, "selector": "#ad", "canWiden": true, "canNarrow": false]],
-            from: top)
+        session.receive(["url": url, "picker": ["active": true, "hidden": 1, "canRedo": true]], from: top)
         XCTAssertTrue(picker.isActive)
-        XCTAssertEqual(picker.selector, "#ad")
-        XCTAssertTrue(picker.canWiden)
-        XCTAssertFalse(picker.canNarrow)
+        XCTAssertEqual(picker.hiddenCount, 1)
+        XCTAssertTrue(picker.canRedo)
 
-        // A number where a boolean belongs rejects the report, as JSON decoding
-        // would; a null selector reads as none.
-        session.receive(["url": url, "picker": ["active": true, "selector": "#other", "canNarrow": 1]], from: top)
-        XCTAssertEqual(picker.selector, "#ad")
-        XCTAssertFalse(picker.canNarrow)
-        session.receive(
-            ["url": url, "picker": ["active": true, "selector": NSNull(), "canWiden": false, "canNarrow": true]],
-            from: top)
-        XCTAssertTrue(picker.isActive)
-        XCTAssertNil(picker.selector)
-        XCTAssertTrue(picker.canNarrow)
+        // A number where a boolean belongs rejects the report, as JSON decoding would.
+        session.receive(["url": url, "picker": ["active": true, "hidden": 2, "canRedo": 1]], from: top)
+        XCTAssertEqual(picker.hiddenCount, 1)
+
+        // What the person hides is kept as a rule for the site, and undoing it takes the rule back.
+        let hidden = BrowserBlockedElements(core: core, pageURL: URL(string: url))
+        session.receive(["url": url, "block": "#promo"], from: top)
+        session.receive(["url": url, "block": "#other"], from: top)
+        XCTAssertEqual(hidden.selectors, ["#promo", "#other"])
+        session.receive(["url": url, "unblock": "#other"], from: top)
+        XCTAssertEqual(hidden.selectors, ["#promo"])
 
         // A message with a field of the wrong type gets no answer.
         let image = ["kind": "image", "url": "https://ads.example/a.png"]

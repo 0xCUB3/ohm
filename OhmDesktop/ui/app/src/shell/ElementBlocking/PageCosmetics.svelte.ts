@@ -13,6 +13,7 @@ import {
     type PageResource,
     PageResourceKind,
     type PageViewClosed,
+    UnblockElement,
 } from "@ohm/contracts";
 import type { ShellTransport } from "@ohm/core-client";
 import { brandTheme } from "@ohm/design";
@@ -40,6 +41,7 @@ interface CosmeticMessage {
     readonly retry?: boolean;
     readonly picker?: ElementPickerReport;
     readonly block?: string;
+    readonly unblock?: string;
     readonly classes?: readonly string[];
     readonly ids?: readonly string[];
     readonly resources?: readonly ReportedResource[];
@@ -53,8 +55,8 @@ interface CosmeticMessage {
  * and as its elements appear, what it hides beyond what the engine blocks
  * (`DocumentCosmetics`), and the answer goes back to the document that
  * asked. It runs the element picker in a page's top document for the
- * picker's bar, and keeps what the person blocks with it as a rule of their
- * own filters (`BlockElement`). The engine installs the bridge in the page's
+ * picker's bar, and keeps what the person hides with it as a rule of their
+ * own filters (`BlockElement`) until they undo it (`UnblockElement`). The engine installs the bridge in the page's
  * documents when the window first shows it and in the documents it loads later.
  */
 export class PageCosmetics extends EnginePresentationResponder {
@@ -116,7 +118,7 @@ export class PageCosmetics extends EnginePresentationResponder {
             if (shell) untrack(() => this.follow(shown, opened));
         });
         $effect(() => () => {
-            for (const picker of this.pickers.values()) if (picker.active) picker.cancel();
+            for (const picker of this.pickers.values()) if (picker.active) picker.finish();
             for (const pageId of this.attached.keys()) this.forget(pageId);
             this.documentGenerations.clear();
             this.committedUrls.clear();
@@ -149,7 +151,7 @@ export class PageCosmetics extends EnginePresentationResponder {
         for (const pageId of this.attached.keys()) {
             if (!opened.has(pageId)) this.forget(pageId);
             const picker = this.pickers.get(pageId);
-            if (this.shown.has(pageId) && !shown.has(pageId) && picker?.active) picker.cancel();
+            if (this.shown.has(pageId) && !shown.has(pageId) && picker?.active) picker.finish();
         }
         this.shown = shown;
         for (const pageId of shown) {
@@ -280,13 +282,19 @@ export class PageCosmetics extends EnginePresentationResponder {
             }
             if (message.picker) {
                 picker.apply(message.picker, frame.id);
-                if (picker.active && !this.shown.has(page.id)) picker.cancel();
+                if (picker.active && !this.shown.has(page.id)) picker.finish();
                 return;
             }
             if (typeof message.block === "string") {
-                // Only what the running picker holds, as the bar shows it.
-                if (picker.active && message.block === picker.selector)
-                    void this.session.core.sendQuietly(BlockElement({ pageUrl: site, selector: message.block }));
+                if (picker.active)
+                    void this.session.core
+                        .send(BlockElement({ pageUrl: site, selector: message.block }))
+                        .catch(() => picker.refuse());
+                return;
+            }
+            if (typeof message.unblock === "string") {
+                if (picker.active)
+                    void this.session.core.sendQuietly(UnblockElement({ pageUrl: site, selector: message.unblock }));
                 return;
             }
         }

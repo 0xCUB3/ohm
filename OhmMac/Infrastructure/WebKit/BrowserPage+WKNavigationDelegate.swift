@@ -20,7 +20,7 @@ extension BrowserPage: WKNavigationDelegate {
         // WebKit starts any replacement navigation.
         mediaSessionCoordinator?.prepareForNavigation()
         pictureInPicture?.invalidate()
-        elementPicker.cancel()
+        elementPicker.finish()
         isAwaitingPopupNavigation = false
         beginBlockedPopupNavigation()
         beginGeolocationNavigation()
