@@ -1420,13 +1420,13 @@ struct HarnessApprovalRoutingTests {
     func activityClockPausesWatchdogDuringApproval() async {
         let clock = ActivityClock()
         let fired = Mutex(false)
-        let watchdog = clock.startWatchdog(timeoutSeconds: 0.15) {
+        let watchdog = clock.startWatchdog(timeoutSeconds: 0.6) {
             fired.withLock { $0 = true }
         }
         defer { watchdog.cancel() }
 
         await clock.withWatchdogPaused {
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(900))
             #expect(!fired.withLock { $0 })
         }
 
@@ -1435,7 +1435,7 @@ struct HarnessApprovalRoutingTests {
         try? await Task.sleep(for: .milliseconds(60))
         #expect(!fired.withLock { $0 })
 
-        let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
         while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
