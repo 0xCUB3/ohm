@@ -192,6 +192,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let app = try BrowserMacApplication()
         let space = try XCTUnwrap(app.browser.shownSpace)
         let tabID = try Self.openTab("https://out.ohm.test/", in: space, of: app.browser)
+        app.browser.selectTab(try Self.openTab("https://in.ohm.test/", in: space, of: app.browser))
         let bridge = OhmOhmBrowserBridge(application: app).hand(for: UUID())
         var takenOut: Set<UUID> = [tabID]
         bridge.takenOut = { takenOut }

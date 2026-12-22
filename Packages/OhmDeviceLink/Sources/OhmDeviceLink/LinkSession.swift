@@ -817,6 +817,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         providerID = try c.decodeIfPresent(String.self, forKey: .providerID)
         modelID = try c.decodeIfPresent(String.self, forKey: .modelID)
         effortID = try c.decodeIfPresent(String.self, forKey: .effortID)
+        takenOutPages = try c.decodeIfPresent([String].self, forKey: .takenOutPages)
     }
 }
 

@@ -1550,6 +1550,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     }
 
     private func locate(_ tabID: UUID) -> (SpaceModel, TabStateModel)? {
+        guard !takenOut().contains(tabID) else { return nil }
         for space in spaces() {
             if let tab = space.tabs.model(tabID), tab.nativeView == nil { return (space, tab) }
         }

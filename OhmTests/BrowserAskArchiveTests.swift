@@ -145,7 +145,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         let (first, second) = (UUID(), UUID())
         let address = "https://example.com/first"
         let page = BrowserAskPageContext(
-            link: BrowserCopiedLink(verbatim: try XCTUnwrap(URL(string: address))), title: "First", tabID: first)
+            link: nil, title: "First", tabID: first,
+            sources: [.init(id: first, address: address, title: "First")])
         store.setOmitsPage(true, tabID: first, address: address, for: nil)
         let id = store.startThread(select: false, adoptsUnsavedComposer: true).id
         XCTAssertEqual(store.takenOut(of: nil), .init(), "The next chat starts with every page.")

@@ -69,7 +69,8 @@ struct RemoteChatRelayTests {
         let req = RemoteChatSendRequest(
             sessionID: sessionID, prompt: "Summarize", steer: true, activeTabURL: "https://stripe.com",
             activeTabTitle: "Stripe", clearWorkspace: true,
-            providerID: "claude", modelID: "claude-opus-4-6", effortID: "high")
+            providerID: "claude", modelID: "claude-opus-4-6", effortID: "high",
+            takenOutPages: ["ab12"])
         let reply = try await client.sendChatMessage(req)
         #expect(reply.messages.first?.text == "iPhone: Summarize")
         #expect(reply.messages.last?.isStreaming == true)

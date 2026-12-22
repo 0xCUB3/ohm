@@ -101,6 +101,7 @@ struct ReadAndActToolTests {
         let dispatcher = AgentToolDispatcher(bridge: bridge)
         await dispatcher.resetScopeForNewRun(
             personWords: "read this page", personRequest: "read this page", attachedTabs: [await bridge.tabID])
+        await dispatcher.startDriving(attachedTabs: 1)
         let context = AgentPolicyContext(
             trustDialMode: .ask, approvalHandler: { _ in true },
             permissions: { AgentPermissions(mode: .handsFree, runsCommands: true) })
