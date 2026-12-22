@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-new-window-start-page",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "New Window opens on the Start Page, so the page you were on stays in its window."
+    }
+  ]
+}

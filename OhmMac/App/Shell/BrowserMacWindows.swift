@@ -266,6 +266,15 @@ final class BrowserMacWindows {
             })
     }
 
+    /// Opens a window beside `source` on the Start Page, as Safari does. A page is in one window at a time, so
+    /// showing the same tab would take it out of the window the person was using.
+    func openNewWindow(beside source: UUID?) {
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: source)
+        application.startPageWindowIDs = [request.id]
+        open(request, activation: .key)
+        application.startPageWindowIDs = []
+    }
+
     func openPrivateWindow() {
         guard !bringForwardOpenWindow(of: .private) else { return }
         let privatePages = application.privatePages

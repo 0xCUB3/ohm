@@ -190,7 +190,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     }
 
     func openNewWindow() {
-        windows?.open(.normal(sourceWindowID: targetWindowID), activation: .key)
+        windows?.openNewWindow(beside: targetWindowID)
     }
 
     func openBlankWindow() {

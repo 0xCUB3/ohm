@@ -13,7 +13,7 @@
       "message": "Buttons you drag out of the toolbar no longer come back."
     },
     {
-      "id": "mac-compact-toolbar-color",
+      "id": "mac-compact-toolbar-stray-color",
       "category": "fixed",
       "platforms": ["mac"],
       "message": "The compact toolbar no longer turns to a color the page doesn't show."
