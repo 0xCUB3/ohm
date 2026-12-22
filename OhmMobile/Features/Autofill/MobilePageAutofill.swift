@@ -12,6 +12,16 @@ import UIKit
 /// again when a login fills.
 @MainActor
 final class MobilePageAutofill: PageAutofilling {
+    // MARK: - Types
+
+    /// What the bar holds for the focused field.
+    enum Offer: Equatable {
+        /// The site's logins or codes, best first.
+        case accounts([AutofillAccount])
+        /// A password Ohm makes.
+        case newPassword
+    }
+
     // MARK: - Static Variables
 
     private static let margin: CGFloat = 8
@@ -39,10 +49,7 @@ final class MobilePageAutofill: PageAutofilling {
     var authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
     /// Answers whether to save a password in the person's place, in tests.
     var answersInPlace: ((SavePasswordQuestion, @escaping @MainActor (SavePasswordQuestion.Answer) -> Void) -> Void)?
-    /// The logins or codes offered for the focused field, best first.
-    private(set) var accounts: [AutofillAccount] = []
-    /// Whether the focused field takes a new password, which Ohm offers to make.
-    private(set) var suggestsPassword = false
+    private(set) var offer: Offer? { didSet { placeBar() } }
     var strongPassword: AutofillStrongPassword?
     private var requestID: UUID?
     private var candidateID: UUID?
@@ -84,14 +91,11 @@ final class MobilePageAutofill: PageAutofilling {
 
     private func offer(_ request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
         guard let page, let frame = page.credentialState.fillTarget(for: request.id)?.frame else { return hide() }
-        let isNew = takesNewPassword(request)
-        let found = isNew ? [] : await accounts(for: request, from: browser)
+        let found = await found(for: request, from: browser)
         let holdsFocus = await holdsFocus(in: frame, marks: true)
         guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
-        guard holdsFocus, isNew || !found.isEmpty else { return hide() }
-        accounts = found
-        suggestsPassword = isNew
-        show()
+        guard holdsFocus, let found else { return hide() }
+        offer = found
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.watchInterval)
             guard !Task.isCancelled, !isFilling else { continue }
@@ -104,12 +108,14 @@ final class MobilePageAutofill: PageAutofilling {
         }
     }
 
-    private func accounts(
-        for request: BrowserCredentialFillRequest, from browser: BrowserStore
-    ) async -> [AutofillAccount] {
-        if request.codeFields != nil { return await codeAccounts(for: request, from: browser) }
-        return AutofillAccount.ranked(
-            await logins(for: request, from: browser).map { AutofillAccount($0) }, for: request)
+    private func found(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async -> Offer? {
+        if takesNewPassword(request) { return .newPassword }
+        let accounts =
+            request.codeFields != nil
+            ? await codeAccounts(for: request, from: browser)
+            : AutofillAccount.ranked(
+                await logins(for: request, from: browser).map { AutofillAccount($0) }, for: request)
+        return accounts.isEmpty ? nil : .accounts(accounts)
     }
 
     /// Whether `request` asks for a password that is not made yet.
@@ -209,12 +215,13 @@ final class MobilePageAutofill: PageAutofilling {
 
     // MARK: - Actions - Bar
 
-    private func show() {
-        guard let webView = page?.webView else { return }
+    private func placeBar() {
         bar?.removeFromSuperview()
+        bar = nil
+        guard let offer, let webView = page?.webView else { return }
         let content = UIHostingConfiguration {
             MobileAutofillBar(
-                accounts: accounts, suggestsPassword: suggestsPassword,
+                offer: offer,
                 take: { [weak self] account in Task { await self?.take(account) } },
                 takeStrongPassword: { [weak self] in Task { await self?.takeStrongPassword() } })
         }
@@ -233,10 +240,7 @@ final class MobilePageAutofill: PageAutofilling {
 
     /// Takes the bar away.
     func hide() {
-        accounts = []
-        suggestsPassword = false
-        bar?.removeFromSuperview()
-        bar = nil
+        offer = nil
     }
 }
 
@@ -245,25 +249,26 @@ final class MobilePageAutofill: PageAutofilling {
 private struct MobileAutofillBar: View {
     // MARK: - Variables
 
-    let accounts: [AutofillAccount]
-    let suggestsPassword: Bool
+    let offer: MobilePageAutofill.Offer
     let take: (AutofillAccount) -> Void
     let takeStrongPassword: () -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                ForEach(accounts, id: \.id) { account in
-                    capsule(account.mark.symbol) {
-                        take(account)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(verbatim: account.title).font(.subheadline.weight(.medium))
-                            Text(verbatim: account.mark.name).font(.caption).foregroundStyle(.secondary)
+                switch offer {
+                case .accounts(let accounts):
+                    ForEach(accounts, id: \.id) { account in
+                        capsule(account.mark.symbol) {
+                            take(account)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(verbatim: account.title).font(.subheadline.weight(.medium))
+                                Text(verbatim: account.mark.name).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
-                }
-                if suggestsPassword {
+                case .newPassword:
                     capsule("key.fill", action: takeStrongPassword) {
                         Text("Suggest New Password").font(.subheadline.weight(.medium))
                     }

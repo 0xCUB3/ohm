@@ -82,8 +82,8 @@ final class MobilePageAutofillTests: XCTestCase {
         try await save("parent", at: "https://ohm.test/")
         try await save("elsewhere", in: otherSpaceID)
         try await focusField()
-        try await waitUntil("the logins") { !self.page.autofill.accounts.isEmpty }
-        let offered = page.autofill.accounts
+        try await waitUntil("the logins") { !self.offered.isEmpty }
+        let offered = self.offered
         XCTAssertEqual(offered.map(\.id), [mine.id])
 
         owner.approves = false
@@ -96,16 +96,16 @@ final class MobilePageAutofillTests: XCTestCase {
         values = try await fieldValues()
         XCTAssertEqual(values, ["mine", "mine-secret"])
         XCTAssertEqual(owner.asked, 2)
-        XCTAssertTrue(page.autofill.accounts.isEmpty)
+        XCTAssertTrue(offered.isEmpty)
     }
 
     func testASpaceThatLocksWhileTheOwnerIsAskedFillsNothing() async throws {
         try await save("mine")
         try await focusField()
-        try await waitUntil("the logins") { !self.page.autofill.accounts.isEmpty }
+        try await waitUntil("the logins") { !self.offered.isEmpty }
         owner.meanwhile = { self.access.lock(self.space.id) }
 
-        await page.autofill.take(try XCTUnwrap(page.autofill.accounts.first))
+        await page.autofill.take(try XCTUnwrap(offered.first))
 
         let values = try await fieldValues()
         XCTAssertEqual(values, ["", ""])
@@ -121,8 +121,8 @@ final class MobilePageAutofillTests: XCTestCase {
                 title: "", username: "mine", sites: [], password: nil,
                 extras: BrowserCredentialExtras(notes: "", codeLink: link)))
         try await focusField("<!doctype html><form><input id=\"code\" autocomplete=\"one-time-code\"></form>", "#code")
-        try await waitUntil("the code") { !self.page.autofill.accounts.isEmpty }
-        let offered = page.autofill.accounts
+        try await waitUntil("the code") { !self.offered.isEmpty }
+        let offered = self.offered
         XCTAssertEqual(offered.map(\.id), [mine.id])
         XCTAssertEqual(offered.map(\.mark), [.code])
 
@@ -204,15 +204,14 @@ final class MobilePageAutofillTests: XCTestCase {
     func testAStrongPasswordFillsANewPasswordFieldAndIsNotAskedAbout() async throws {
         page.autofill.answersInPlace = { _, _ in XCTFail("A password Ohm made is saved already") }
         try await focusField(Self.document.replacing("current-password", with: "new-password"), "#password")
-        try await waitUntil("the suggestion") { self.page.autofill.suggestsPassword }
-        XCTAssertTrue(page.autofill.accounts.isEmpty)
+        try await waitUntil("the suggestion") { self.page.autofill.offer == .newPassword }
 
         await page.autofill.takeStrongPassword()
 
         let made = try XCTUnwrap(page.autofill.strongPassword)
         let values = try await fieldValues()
         XCTAssertEqual(values, ["", made.password])
-        XCTAssertFalse(page.autofill.suggestsPassword)
+        XCTAssertNil(page.autofill.offer)
         await page.autofill.offerSaving(try candidate("newcomer", password: made.password))
     }
 
@@ -253,6 +252,10 @@ final class MobilePageAutofillTests: XCTestCase {
     }
 
     // MARK: - Mutators
+
+    private var offered: [AutofillAccount] {
+        if case .accounts(let accounts) = page.autofill.offer { accounts } else { [] }
+    }
 
     private func candidate(
         _ username: String, password: String = "secret", in top: String = "https://login.ohm.test/"
