@@ -36,8 +36,10 @@ final class BrowserToolbarState {
     var hasAsk = false
     var canShowAsk = false
     var activeDrawerThreadID: UUID?
-    /// How wide the page is, which the toolbar reads from the window's own splits.
-    var pageWidth: CGFloat = 0
+    /// Where the page is in the window, which the toolbar reads from the window's own splits.
+    var page: ClosedRange<CGFloat> = 0...0
+
+    private var pageWidth: CGFloat { page.upperBound - page.lowerBound }
 
     var isLocked: Bool { model.selectedSpaceIsLocked }
     var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
@@ -52,19 +54,13 @@ final class BrowserToolbarState {
             currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
     }
 
-    /// How wide the address field is, or in Compact the tabs around it, which take what the buttons leave.
-    var locationWidth: CGFloat {
+    /// How narrow and how wide the address field may be. In Compact the tabs around it have all the room between
+    /// the buttons beside them, whichever the person has there, and place themselves in it. The toolbar lays
+    /// nothing out as tabs come and go.
+    var locationWidths: ClosedRange<CGFloat> {
         let field = Self.fieldWidth(besidePageOf: pageWidth, besideSidebar: showsSidebar)
         let tabs = OrbitTopbarView(model: model, compact: true)
-        guard layout.inline && tabs.supportsInlineEditing else { return field }
-        let leading: CGFloat = model.browser.spaceModels.count > 1 && !showsSidebar ? 345 : 290
-        // Six buttons at most, then an icon for each extension.
-        let trailing = 24 + 37 * CGFloat(6 + extensions.items.count(where: \.isPinned))
-        let available = max(field, pageWidth - 2 * max(leading, trailing))
-        // Where the strip draws its own glass, the item never changes size, so the toolbar lays nothing
-        // out while tabs move.
-        if #available(macOS 26, *) { return available }
-        return max(field, min(available, tabs.compactWidth))
+        return field...(layout.inline && tabs.supportsInlineEditing ? max(field, pageWidth) : field)
     }
 
     // MARK: - Initializers
@@ -111,6 +107,17 @@ final class BrowserToolbarState {
     /// beside that menu would go there itself.
     nonisolated static func fieldWidth(besidePageOf width: CGFloat, besideSidebar: Bool = false) -> CGFloat {
         min(max(minimumFieldWidth, (width * 0.41).rounded(.up)), max(96, width - gutter(besideSidebar: besideSidebar)))
+    }
+
+    /// Where a strip of tabs goes in `room`: around `center` while it has a comfortable width there, else past it
+    /// on the side with room left. It is never wider than `most`.
+    nonisolated static func stripSpan(
+        in room: ClosedRange<CGFloat>, around center: CGFloat, comfortable: CGFloat, most: CGFloat
+    ) -> ClosedRange<CGFloat> {
+        let centered = 2 * min(center - room.lowerBound, room.upperBound - center)
+        let width = max(0, min(room.upperBound - room.lowerBound, most, max(centered, comfortable)))
+        let start = max(room.lowerBound, min(center - width / 2, room.upperBound - width))
+        return start...(start + width)
     }
 
     // MARK: - Mutators
@@ -242,7 +249,7 @@ struct BrowserToolbarLocation: View {
 
     var body: some View {
         let editor = state.isEditing ? state.actions?.editor() : nil
-        let tabs = OrbitTopbarView(model: state.model, compact: true, editor: editor)
+        let tabs = OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
         if state.layout.inline && tabs.supportsInlineEditing {
             tabs
         } else {
@@ -257,7 +264,7 @@ struct BrowserToolbarLocation: View {
     }
 }
 
-/// Holds the address field to the width the state gives it. Measuring what it shows instead would measure every
+/// Holds the address field to the widths the state gives it. Measuring what it shows instead would measure every
 /// tab, and lay the toolbar out, each time one of them changed.
 final class BrowserToolbarLocationHost: BrowserToolbarHost<
     ModifiedContent<BrowserToolbarLocation, BrowserToolbarContext>
@@ -265,7 +272,8 @@ final class BrowserToolbarLocationHost: BrowserToolbarHost<
 {
     // MARK: - Variables
 
-    private lazy var width = widthAnchor.constraint(equalToConstant: 0)
+    private lazy var narrowest = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
+    private lazy var widest = widthAnchor.constraint(lessThanOrEqualToConstant: 0)
 
     // MARK: - Initializers
 
@@ -274,14 +282,15 @@ final class BrowserToolbarLocationHost: BrowserToolbarHost<
             rootView: ModifiedContent(
                 content: BrowserToolbarLocation(state: state), modifier: BrowserToolbarContext(state: state)))
         sizingOptions = []
-        fit(state.locationWidth)
-        NSLayoutConstraint.activate([width, heightAnchor.constraint(equalToConstant: 36)])
+        fit(state.locationWidths)
+        NSLayoutConstraint.activate([narrowest, widest, heightAnchor.constraint(equalToConstant: 36)])
     }
 
     // MARK: - Mutators
 
-    func fit(_ width: CGFloat) {
-        if self.width.constant != width { self.width.constant = width }
+    func fit(_ widths: ClosedRange<CGFloat>) {
+        if narrowest.constant != widths.lowerBound { narrowest.constant = widths.lowerBound }
+        if widest.constant != widths.upperBound { widest.constant = widths.upperBound }
     }
 }
 

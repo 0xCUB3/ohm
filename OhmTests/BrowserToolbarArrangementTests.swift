@@ -122,6 +122,31 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         }
     }
 
+    /// Tabs stay around the page's middle while they are comfortable, then use the room on one side, and never
+    /// leave what the buttons left them. A small change of the room or of the tabs is a small change of the strip.
+    func testACompactStripLeavesTheMiddleOnlyForRoom() {
+        func span(_ room: ClosedRange<CGFloat>, _ center: CGFloat, _ comfortable: CGFloat) -> ClosedRange<CGFloat> {
+            BrowserToolbarState.stripSpan(in: room, around: center, comfortable: comfortable, most: 2000)
+        }
+        XCTAssertEqual(span(345...1270, 720, 500), 345...1095)
+        XCTAssertEqual(span(345...936, 530, 368), 345...715)
+        XCTAssertEqual(span(345...936, 530, 500), 345...845)
+        XCTAssertEqual(span(345...936, 530, 1500), 345...936)
+        XCTAssertEqual(span(100...700, 500, 500), 200...700)
+        XCTAssertEqual(
+            BrowserToolbarState.stripSpan(in: 345...1270, around: 720, comfortable: 260, most: 624), 408...1032)
+        // A room whose middle lies outside it, as beside a wide group of buttons.
+        XCTAssertEqual(span(600...800, 500, 300), 600...800)
+
+        var last = span(345...1270, 720, 700)
+        for step in 1...540 {
+            let next = span(345...(1270 - CGFloat(step)), 720 - CGFloat(step) / 2, 700)
+            XCTAssertLessThanOrEqual(abs(next.lowerBound - last.lowerBound), 1)
+            XCTAssertLessThanOrEqual(abs(next.upperBound - last.upperBound), 1)
+            last = next
+        }
+    }
+
     /// AppKit fills a new toolbar with the default items first, which must not replace what the person kept.
     /// Neither a launch nor a new window writes anything; only the person does.
     func testOnlyThePersonWritesTheArrangement() async throws {

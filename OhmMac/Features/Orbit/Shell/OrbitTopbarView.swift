@@ -10,6 +10,8 @@ struct OrbitTopbarView: View {
     let model: BrowserRootModel
     let compact: Bool
     var editor: OrbitCommandPaletteOverlay?
+    /// Where the page is in the window, for a strip in the toolbar to center on.
+    var page: ClosedRange<CGFloat> = 0...0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.layoutDirection) private var layoutDirection
     @State private var hoveredTabID: UUID?
@@ -26,10 +28,6 @@ struct OrbitTopbarView: View {
 
     private var selectedPin: TabStateModel? {
         pinnedTabs.first { $0.id == selectedTabID }
-    }
-
-    var compactWidth: CGFloat {
-        CGFloat(pinnedTabs.count) * 37 + CGFloat(horizontalEntries.count + (selectedPin == nil ? 0 : 1)) * 624
     }
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
@@ -126,14 +124,22 @@ struct OrbitTopbarView: View {
             let address = compact ? selectedPin.map { TopbarEntry(id: $0.id, tabs: [$0]) } : nil
             let entries = [address].compactMap { $0 } + horizontalEntries
             GeometryReader { proxy in
-                // In the toolbar the strip keeps all its room, and its contents grow and shrink within it.
-                let total = compact ? min(proxy.size.width, compactWidth) : proxy.size.width
+                // In the toolbar the strip has all the room between the buttons, and takes its place in it.
+                let room = proxy.frame(in: .global)
+                let span =
+                    compact
+                    ? span(of: entries.count, pins: pins.count, in: room.minX...room.maxX) : room.minX...room.maxX
+                let total = span.upperBound - span.lowerBound
                 strip(entries: entries, pins: pins, in: space, width: total)
                     .frame(width: total, height: compact ? 36 : OrbitTabTrack.height)
                     .clipShape(Capsule())
                     .modifier(OrbitTabStripSurface(isShown: compact))
                     .modifier(OrbitTabTrack(isShown: !compact))
-                    .frame(maxWidth: .infinity)
+                    .padding(
+                        .leading,
+                        layoutDirection == .rightToLeft ? room.maxX - span.upperBound : span.lowerBound - room.minX
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .onHover { inside in
                         isPointerInside = inside
                         if !inside { heldCount = nil }
@@ -156,6 +162,16 @@ struct OrbitTopbarView: View {
     }
 
     // MARK: - Actions - Strip
+
+    /// Where the strip goes in the toolbar. It leaves the middle before a tab has no room for its title, or the
+    /// address for itself.
+    private func span(of count: Int, pins: Int, in room: ClosedRange<CGFloat>) -> ClosedRange<CGFloat> {
+        let count = CGFloat(max(1, count, heldCount ?? 0))
+        let beside = CGFloat(pins) * 37 + (agentGroups.isEmpty ? 0 : OrbitAgentTabsButton.width)
+        return BrowserToolbarState.stripSpan(
+            in: room, around: (page.lowerBound + page.upperBound) / 2,
+            comfortable: beside + 260 + (count - 1) * 160, most: beside + count * 624)
+    }
 
     private func strip(
         entries: [TopbarEntry], pins: [TabStateModel], in space: SpaceModel, width total: CGFloat

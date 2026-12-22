@@ -50,10 +50,11 @@ final class BrowserWindowToolbar: NSObject {
         return pane.frame.width
     }
 
-    /// How wide the page is between the panes now.
-    private var pageWidth: CGFloat? {
+    /// Where the page is between the panes now.
+    private var page: ClosedRange<CGFloat>? {
         guard let split = sidebarSplit, split.window != nil, let pane = split.arrangedSubviews.first else { return nil }
-        return split.bounds.width - (pane.isHidden ? 0 : max(0, pane.frame.maxX)) - askWidth
+        let start = pane.isHidden ? 0 : max(0, pane.frame.maxX)
+        return start...max(start, split.bounds.width - askWidth)
     }
 
     /// Whether the sidebar has slid all the way in.
@@ -159,7 +160,7 @@ final class BrowserWindowToolbar: NSObject {
         guard let kind = BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state) else { return }
         let isHidden = !kind.isShown(state)
         if item.isHidden != isHidden { withoutAnimation { item.isHidden = isHidden } }
-        (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidth)
+        (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidths)
         guard item.view == nil else { return }
         let isEnabled = kind.isEnabled(state)
         if item.isEnabled != isEnabled { item.isEnabled = isEnabled }
@@ -220,9 +221,9 @@ final class BrowserWindowToolbar: NSObject {
     /// Keeps the address field to the page as a pane moves, in the same layout. A moment later it would be too
     /// wide for what is left, and go to the overflow menu and back.
     private func fitLocation() {
-        guard let pageWidth else { return }
-        state.set(\.pageWidth, pageWidth)
-        for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidth) }
+        guard let page else { return }
+        state.set(\.page, page)
+        for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidths) }
     }
 
     @objc private func paneMoved() {
