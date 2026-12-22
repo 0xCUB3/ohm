@@ -312,8 +312,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         // to finish parking its warm session without stopping it.
                         await prior.task.value
                     } else {
-                        // Mid-turn steer: attempt a graceful protocol interrupt first so warm
-                        // processes stay alive across steers; fall back to stopping on timeout.
+                        // Mid-turn steer: cut the step it is in, such as a slow page, then attempt a
+                        // graceful protocol interrupt so warm processes stay alive across steers;
+                        // fall back to stopping on timeout.
+                        await self.threadHosts[request.threadID]?.server.cancelAllInFlightRequests()
                         if let oldTransport = self.transports[request.threadID]?.transport {
                             let interrupted = await oldTransport.interrupt()
                             if !interrupted {
