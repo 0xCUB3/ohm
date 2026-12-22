@@ -231,6 +231,18 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         return ProtectedMediaService.Serving(origin) is not null ? engines.PlayingProtectedMedia(except: null) : null;
     }
 
+    /// The registered engine `page` should move to for `url`: the one chosen
+    /// for its site, unless the page is there already or keeps its own.
+    internal Engine? Destined(Page page, SpaceState space, string url) =>
+        !page.KeepsEngine(url) && Chosen(space, url) is { } chosen && !ReferenceEquals(chosen, page.Engine) ? chosen : null;
+
+    /// The registered engine `origin`'s pages open on in `spaceId` when nobody
+    /// chose one for it there.
+    internal Engine? Usual(Guid spaceId, SiteOrigin origin) =>
+        (device.InheritedEngine(spaceId, origin) is { } kind ? engines.Registered(kind) : null)
+            ?? (ProtectedMediaService.Serving(origin) is not null ? engines.PlayingProtectedMedia(except: null) : null)
+            ?? engines.Default;
+
     #endregion
 
     #region Actions - Workspaces

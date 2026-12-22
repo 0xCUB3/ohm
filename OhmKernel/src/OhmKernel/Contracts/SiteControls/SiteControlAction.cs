@@ -63,7 +63,7 @@ public sealed class SiteControlAction {
         keepsSiteControlsOpen: true);
     // Each platform names the engine the page would move to.
     public static readonly SiteControlAction OpenInOtherEngine = new(name: "openInOtherEngine", SiteControlActionGroup.Page,
-        title: "Open Page in Other Engine", shortTitle: "Other Engine", symbol: "arrow.triangle.swap",
+        title: "Reload in Other Engine", shortTitle: "Other Engine", symbol: "arrow.triangle.2.circlepath",
         supportedOn: platform => platform.SupportsMultipleEngines,
         perform: OpenShownPageInOtherEngine);
     public static readonly SiteControlAction ShowTranslationControls = new(name: "showTranslationControls",

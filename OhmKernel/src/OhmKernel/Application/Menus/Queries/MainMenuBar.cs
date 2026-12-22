@@ -47,12 +47,13 @@ public sealed record MainMenuBar(Guid? WindowId, Guid? PageId, CommandPageFacts?
 
     /// Adds the commands of `shortcuts` to `commands` in their groups, with
     /// the rows the menu bar keeps among them: Translate Page leads Page, and
-    /// a row for each engine the page may move to ends it.
+    /// the rows for the page's engine end it.
     internal static void AddCommands(MenuBuilder commands, ShortcutMenu shortcuts, MenuBarSubject subject) {
         if (shortcuts == ShortcutMenu.Page) commands.Add(AppMenuAction.TranslatePage.Row(subject));
         foreach (var group in shortcuts.Groups)
             commands.Separator().Add(group.Select(command => MenuCommandChoice.Row(subject.App, subject.Context, command)));
-        if (shortcuts == ShortcutMenu.Page) commands.Separator().Add(OpenInEngineChoice.Rows(subject));
+        if (shortcuts == ShortcutMenu.Page) commands.Separator()
+            .Add(subject.Commands.ShownPage is { } page ? PageEngineMenu.Rows(subject.App, page.Page) : []);
     }
 
     #endregion

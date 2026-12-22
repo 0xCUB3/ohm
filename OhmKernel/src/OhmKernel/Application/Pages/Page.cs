@@ -238,6 +238,11 @@ internal sealed class Page {
     /// Its engine holds the page, or is making it, so closing it closes that.
     public bool IsAtEngine => Phase.HoldsEnginePage && !AwaitsCreation;
 
+    /// The site the page stays on its engine for, whatever engine the site is
+    /// chosen for: the one the person moved it there on. Another site's own
+    /// choice still moves the page.
+    private SiteOrigin? keptSite;
+
     /// Why the page moved to another engine, each reason once.
     private readonly HashSet<RehostReason> movedFor = [];
 
@@ -316,8 +321,19 @@ internal sealed class Page {
     /// moved there for.
     public void LoadOnceCreated(string url) => (rehostedAddress, rehostedEntry, awaitedRestore) = (url, null, null);
 
+    /// The page stays on its engine while it stays on `site`.
+    public void KeepEngine(SiteOrigin? site) => keptSite = site;
+
+    /// Whether the page stays on its engine at `url`, a page of the site it
+    /// keeps the engine for.
+    public bool KeepsEngine(string url) => keptSite is not null && new WebAddress(url).Origin == keptSite;
+
     /// Opens the failed view again on the same engine, retaining its owner.
-    public void RetryCreation(string? address) => Arrive(Engine, address, load: address, entry: null);
+    public void RetryCreation(string? address) {
+        var site = keptSite;
+        Arrive(Engine, address, load: address, entry: null);
+        KeepEngine(site);
+    }
 
     /// The page opens anew on `engine`, heading to `address`, and loads
     /// `load` once created, as `entry` when it names one.
@@ -325,6 +341,7 @@ internal sealed class Page {
         Documents++;
         Engine = engine;
         Phase = PagePhase.Opening;
+        keptSite = null;
         rehostedAddress = load;
         rehostedEntry = entry;
         shown = PageSnapshot.Blank with { PendingUrl = address };

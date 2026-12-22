@@ -184,8 +184,15 @@ public sealed class MenuLabel {
         name: "gettingStartedWithOhm",
         text: "Getting Started with Ohm");
     public static readonly MenuLabel TranslatePage = new(name: "translatePage", text: "Translate Page");
-    public static readonly MenuLabel OpenPageIn = new(name: "openPageIn", text: "Open Page in %@");
+    public static readonly MenuLabel ReloadIn = new(name: "reloadIn", text: "Reload in %@",
+        textComment: "Reloads this page once in another browser engine, which the argument names.");
     public static readonly MenuLabel Help = new(name: "help", text: "Help");
+
+    public static readonly MenuLabel AlwaysUseEngine = new(name: "alwaysUseEngine", text: "Always Use %@ on %@",
+        textComment: "A checkable menu row. The first argument is a browser engine, the second a website.");
+    public static readonly MenuLabel UseEngineThisSession = new(name: "useEngineThisSession",
+        text: "Use %@ on %@ This Session",
+        textComment: "A checkable menu row in a private window. The first argument is a browser engine, the second a website.");
 
     // A page's context menu (BrowserPageContextMenuAction, BrowserPageContextMenu).
     public static readonly MenuLabel OpenLinkInPeek = new(name: "openLinkInPeek", text: "Open Link in Peek");
@@ -248,11 +255,12 @@ public sealed class MenuLabel {
         NoEarlierPages, NoLaterPages, ShowFullHistory,
         OpenSidePanel, ExtensionSettings, PinToToolbar, UnpinFromToolbar, DisableExtension, EnableExtension, ManageExtension,
         ManageExtensions, ViewOnChromeWebStore, RemoveExtension,
-        AboutOhm, CheckForUpdates, SettingsEllipsis, StopAllAgents, GettingStartedWithOhm, TranslatePage, OpenPageIn, Help,
+        AboutOhm, CheckForUpdates, SettingsEllipsis, StopAllAgents, GettingStartedWithOhm, TranslatePage, ReloadIn, Help,
         UnloadAllTabs,
         OpenLinkInPeek, OpenLinkInSplitView, OpenLinkIn, OpenLinkInNewQuickWindow, SearchWith, BlockElement,
         Edit, Undo, Redo, Cut, Copy, Paste, PasteAndMatchStyle, Delete, SelectAll, Find, FindEllipsis, EnterFullScreen,
-        ExitFullScreen, Window, Minimize, Maximize, Restore, BringAllToFront, QuitOhm, Spelling, CheckSpellingWhileTyping
+        ExitFullScreen, Window, Minimize, Maximize, Restore, BringAllToFront, QuitOhm, Spelling, CheckSpellingWhileTyping,
+        AlwaysUseEngine, UseEngineThisSession
     ];
 
     #endregion

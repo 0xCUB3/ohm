@@ -9,7 +9,9 @@ namespace OhmKernel.Contracts;
 /// that engine has created it, loads the address the page showed. The page
 /// keeps its identity, its owner, its window and its history, whose entries
 /// return to the engine that held them when the person goes back or forward
-/// to them; form state and the document stay behind. A page already on
+/// to them; form state and the document stay behind. Without `RemembersSite`
+/// the page stays on `Engine` while it stays on the site, even when the site
+/// is chosen for another. A page already on
 /// `Engine` stays. Refused when the page is not open, its Space is locked or
 /// being deleted, or this device did not register `Engine`.
 public sealed record RehostPage(Guid PageId, EngineKind Engine, bool RemembersSite = false) : PageIntent {
@@ -20,7 +22,8 @@ public sealed record RehostPage(Guid PageId, EngineKind Engine, bool RemembersSi
         pages.Hosting(pages.Device.Workspace(page.WorkspaceId), page.SpaceId);
         var engine = pages.Engines.Registered(Engine) ?? throw new Rejected(new UnregisteredEngine(Engine));
         if (!ReferenceEquals(engine, page.Engine))
-            turn.Closing.Move(page, engine, page.Live.Address, RehostReason.PersonAsked, RemembersSite, turn);
+            turn.Closing.Move(page, engine, page.Live.Address, RehostReason.PersonAsked, turn,
+                RemembersSite ? (spaceId, site) => pages.Device.Choose(spaceId, site, Engine) : null);
         else if (RemembersSite && page.Live.Address is { } address && new WebAddress(address).Origin is { } origin)
             pages.Device.Choose(page.SpaceId, origin, engine.Kind);
     }

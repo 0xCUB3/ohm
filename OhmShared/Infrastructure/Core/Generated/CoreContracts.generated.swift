@@ -2660,6 +2660,7 @@ extension DrawnFill {
 
 /// A `MenuChoice` value carried by the core.
 enum MenuChoice: Equatable, Sendable {
+    case alwaysUseEngineChoice(AlwaysUseEngineChoice)
     case appMenuChoice(AppMenuChoice)
     case clearHistoryMenuChoice(ClearHistoryMenuChoice)
     case developerCaptureChoice(DeveloperCaptureChoice)
@@ -2675,10 +2676,10 @@ enum MenuChoice: Equatable, Sendable {
     case historyEntryChoice(HistoryEntryChoice)
     case joinSpaceGroupChoice(JoinSpaceGroupChoice)
     case menuCommandChoice(MenuCommandChoice)
-    case openInEngineChoice(OpenInEngineChoice)
     case pageContentMenuChoice(PageContentMenuChoice)
     case pageLinkToSpaceChoice(PageLinkToSpaceChoice)
     case peekDestinationChoice(PeekDestinationChoice)
+    case reloadInEngineChoice(ReloadInEngineChoice)
     case selectionMenuChoice(SelectionMenuChoice)
     case selectionToFolderChoice(SelectionToFolderChoice)
     case selectionToSpaceChoice(SelectionToSpaceChoice)
@@ -4034,6 +4035,12 @@ struct AlreadyInSpace: Equatable, Sendable {
 
 struct AlreadyInSplit: Equatable, Sendable {
     let tabID: UUID
+}
+
+struct AlwaysUseEngineChoice: Equatable, Sendable {
+    let pageID: UUID
+    let engine: EngineKind
+    let always: Bool
 }
 
 struct AnchoredPermissionPrompt: Sendable {
@@ -7614,6 +7621,10 @@ struct ForgetEngineRule: Intent, Equatable, Sendable {
     let origin: SiteOrigin
 }
 
+struct ForgetPageEngine: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+}
+
 struct ForgetPalettePick: Intent, Equatable, Sendable {
     let origin: PaletteOrigin
     let destination: PaletteDestination?
@@ -9288,11 +9299,6 @@ struct OpenExtensionSidePanel: Equatable, Sendable {
 struct OpenGettingStarted: Equatable, Sendable {
 }
 
-struct OpenInEngineChoice: Equatable, Sendable {
-    let pageID: UUID
-    let engine: EngineKind
-}
-
 struct OpenInspector: PageRequest, Equatable, Sendable {
     typealias Answer = Bool
 
@@ -9528,6 +9534,12 @@ struct PageCreated: EngineEvent, PageEvent, Equatable, Sendable {
 }
 
 struct PageCreationFailed: EngineEvent, PageEvent, Equatable, Sendable {
+    let pageID: UUID
+}
+
+struct PageEngineMenu: Query, Equatable, Sendable {
+    typealias Answer = MenuAnswer
+
     let pageID: UUID
 }
 
@@ -10973,6 +10985,11 @@ struct ReloadHostPage: Equatable, Sendable {
 
 struct ReloadHostPageFromOrigin: Equatable, Sendable {
     let pageID: UUID
+}
+
+struct ReloadInEngineChoice: Equatable, Sendable {
+    let pageID: UUID
+    let engine: EngineKind
 }
 
 struct ReloadPage: PageRequest, Equatable, Sendable {
@@ -27600,7 +27617,11 @@ struct MenuLabel: Hashable, Sendable {
         name: "translatePage",
         text: LocalizedStringResource("Translate Page")
     )
-    static let openPageIn = MenuLabel(tag: 124, name: "openPageIn", text: LocalizedStringResource("Open Page in %@"))
+    static let reloadIn = MenuLabel(
+        tag: 124,
+        name: "reloadIn",
+        text: LocalizedStringResource("Reload in %@", comment: "Reloads this page once in another browser engine, which the argument names.")
+    )
     static let help = MenuLabel(tag: 125, name: "help", text: LocalizedStringResource("Help"))
     static let unloadAllTabs = MenuLabel(
         tag: 126,
@@ -27669,6 +27690,16 @@ struct MenuLabel: Hashable, Sendable {
         tag: 153,
         name: "checkSpellingWhileTyping",
         text: LocalizedStringResource("Check Spelling While Typing")
+    )
+    static let alwaysUseEngine = MenuLabel(
+        tag: 154,
+        name: "alwaysUseEngine",
+        text: LocalizedStringResource("Always Use %@ on %@", comment: "A checkable menu row. The first argument is a browser engine, the second a website.")
+    )
+    static let useEngineThisSession = MenuLabel(
+        tag: 155,
+        name: "useEngineThisSession",
+        text: LocalizedStringResource("Use %@ on %@ This Session", comment: "A checkable menu row in a private window. The first argument is a browser engine, the second a website.")
     )
 
     static let all: [MenuLabel] = [
@@ -27796,7 +27827,7 @@ struct MenuLabel: Hashable, Sendable {
         stopAllAgents,
         gettingStartedWithOhm,
         translatePage,
-        openPageIn,
+        reloadIn,
         help,
         unloadAllTabs,
         openLinkInPeek,
@@ -27825,7 +27856,9 @@ struct MenuLabel: Hashable, Sendable {
         bringAllToFront,
         quitOhm,
         spelling,
-        checkSpellingWhileTyping
+        checkSpellingWhileTyping,
+        alwaysUseEngine,
+        useEngineThisSession
     ]
 
     static func named(_ name: String?) -> MenuLabel? {
@@ -45453,11 +45486,11 @@ struct SiteControlAction: Hashable, Sendable {
         tag: 18,
         name: "openInOtherEngine",
         group: SiteControlActionGroup.page,
-        title: LocalizedStringResource("Open Page in Other Engine"),
+        title: LocalizedStringResource("Reload in Other Engine"),
         shortTitle: LocalizedStringResource("Other Engine"),
         onTitle: nil,
         onShortTitle: nil,
-        symbol: "arrow.triangle.swap",
+        symbol: "arrow.triangle.2.circlepath",
         onSymbol: nil,
         onWhileTabIs: nil,
         command: nil,

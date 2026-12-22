@@ -105,7 +105,7 @@ public sealed record MenuCountTitle(MenuLabel Label, int Count) : MenuTitle;
 public sealed record MenuNamedTitle(MenuLabel Label, string Argument) : MenuTitle;
 
 /// A title formatting a `MenuLabel` with another localized title, such as
-/// "Open Page in %@" with an engine's name.
+/// "Reload in %@" with an engine's name.
 public sealed record MenuComposedTitle(MenuLabel Label, MenuTitle Argument) : MenuTitle;
 
 /// A title formatting a two-part `MenuLabel` with a localized `First` and a

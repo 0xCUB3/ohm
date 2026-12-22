@@ -129,9 +129,11 @@ internal sealed class ClosePreparations(Device device, Pages pages, Prompts prom
     /// Moving engines discards the old document. Its normal before-unload
     /// decision must finish first, and a canceled or stale move changes no
     /// site preference. A page that moved, closed or lost access while the
-    /// question was open never moves from this answer.
-    internal void Move(Page page, Engine engine, string? address, RehostReason reason, bool remembersSite, PageTurn turn,
-        AddressResolution? fallback = null) {
+    /// question was open never moves from this answer. `edit` changes what the
+    /// site remembers once the move is accepted; a move the person asked for
+    /// without one keeps the page on `engine` while it stays on the site.
+    internal void Move(Page page, Engine engine, string? address, RehostReason reason, PageTurn turn,
+        Action<Guid, SiteOrigin>? edit = null, AddressResolution? fallback = null) {
         var previous = page.Engine;
         long document = page.Documents;
         var origin = address is null ? null : new WebAddress(address).Origin;
@@ -140,11 +142,12 @@ internal sealed class ClosePreparations(Device device, Pages pages, Prompts prom
             if (!allowed || !ReferenceEquals(pages.Hosted(page.Id), page) || !ReferenceEquals(page.Engine, previous)
                 || page.Documents != document || pages.Shown(page) is null)
                 return;
-            if (remembersSite && origin is not null) {
+            if (edit is not null && origin is not null) {
                 if (device.ChosenEngine(page.SpaceId, origin) != siteEngine) return;
-                device.Choose(page.SpaceId, origin, engine.Kind);
+                edit(page.SpaceId, origin);
             }
             pages.Rehost(page, engine, address, reason, new PageTurn(changes, turn.Issue, this));
+            if (edit is null && reason.KeepsSite) page.KeepEngine(origin);
             if (fallback is not null) page.FallBackToHttp(fallback);
         });
     }
