@@ -123,16 +123,6 @@ enum BrowserAskTurnState: Hashable, Sendable, Codable {
     /// Whether the turn ended before it finished, stopped or taken over.
     var endedEarly: Bool { self == .stopped || self == .redirected }
 
-    var symbol: String {
-        switch self {
-        case .running: "ellipsis.circle"
-        case .done: "checkmark.circle"
-        case .failed: "exclamationmark.triangle"
-        case .stopped: "stop.circle"
-        case .redirected: "arrow.uturn.right.circle"
-        }
-    }
-
     var title: String {
         switch self {
         case .running: String(localized: "Working")
@@ -142,19 +132,6 @@ enum BrowserAskTurnState: Hashable, Sendable, Codable {
         case .redirected: String(localized: "Redirected")
         }
     }
-
-    /// The tone the state draws in; nil for a turn that ended as the person
-    /// asked, which draws in calm secondary ink.
-    var tone: OhmStatusTone? {
-        switch self {
-        case .running: .info
-        case .done, .stopped, .redirected: nil
-        case .failed: .danger
-        }
-    }
-
-    /// Whether a thread's row and header mark the state.
-    var isShown: Bool { self != .done }
 }
 
 /// Canonical tool category attached to an Ask timeline step.
@@ -184,28 +161,9 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     /// When a reply preceded this tool, the portion from here to reasoningOffset
     /// is assistant Markdown. Older archives only record the end offset.
     var narrationStart: Int? = nil
+}
 
-    init(
-        id: String,
-        toolName: String,
-        detail: String? = nil,
-        kind: BrowserAskStepKind? = nil,
-        isFinished: Bool = false,
-        isError: Bool = false,
-        wasInterrupted: Bool? = nil,
-        reasoningOffset: Int? = nil, narrationStart: Int? = nil
-    ) {
-        self.id = id
-        self.toolName = toolName
-        self.detail = detail
-        self.kind = kind
-        self.isFinished = isFinished
-        self.isError = isError
-        self.wasInterrupted = wasInterrupted
-        self.reasoningOffset = reasoningOffset
-        self.narrationStart = narrationStart
-    }
-
+extension BrowserAskStep {
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(String.self, forKey: .id)
@@ -322,24 +280,12 @@ struct BrowserAskActionReceipt: Identifiable, Hashable, Sendable, Codable {
         case boundWorkspace
     }
 
-    let id: UUID
+    var id = UUID()
     let outcome: Outcome
     let summary: String
     var detail: String?
     var folderPath: String?
-    var timestamp: Date
-
-    init(
-        id: UUID = UUID(), outcome: Outcome, summary: String, detail: String? = nil,
-        folderPath: String? = nil, timestamp: Date = Date()
-    ) {
-        self.id = id
-        self.outcome = outcome
-        self.summary = summary
-        self.detail = detail
-        self.folderPath = folderPath
-        self.timestamp = timestamp
-    }
+    var timestamp = Date()
 }
 
 /// One note from the person's Ohm memory a turn's agent received before it
@@ -636,94 +582,32 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
     // MARK: - Static Variables
 
     static let needsInput = Self(
-        id: "needsInput",
-        title: String(localized: "Needs input"),
-        pluralSuffix: String(localized: "need input"),
-        symbol: "exclamationmark.circle.fill",
-        showsSpinner: false,
-        tone: .warning,
-        shellRank: 0,
-        canSettle: false,
-        isShelfWorking: false
-    )
+        id: "needsInput", title: String(localized: "Needs input"), pluralSuffix: String(localized: "need input"),
+        symbol: "exclamationmark.circle.fill", tone: .warning, shellRank: 0)
     static let working = Self(
-        id: "working",
-        title: String(localized: "Working"),
-        pluralSuffix: String(localized: "working"),
-        symbol: nil,
-        showsSpinner: true,
-        tone: .working,
-        shellRank: 1,
-        canSettle: false,
-        isShelfWorking: true
-    )
+        id: "working", title: String(localized: "Working"), pluralSuffix: String(localized: "working"),
+        tone: .working, shellRank: 1)
     static let failed = Self(
-        id: "failed",
-        title: String(localized: "Failed"),
-        pluralSuffix: String(localized: "failed"),
-        symbol: "exclamationmark.triangle.fill",
-        showsSpinner: false,
-        tone: .danger,
-        shellRank: 2,
-        canSettle: true,
-        isShelfWorking: false
-    )
+        id: "failed", title: String(localized: "Failed"), pluralSuffix: String(localized: "failed"),
+        symbol: "exclamationmark.triangle.fill", tone: .danger, shellRank: 2, canSettle: true)
     static let unreadDone = Self(
-        id: "unreadDone",
-        title: String(localized: "Done"),
-        pluralSuffix: String(localized: "done"),
-        symbol: "checkmark.circle.fill",
-        showsSpinner: false,
-        tone: .positive,
-        shellRank: 3,
-        canSettle: true,
-        isShelfWorking: false
-    )
-    static let active = Self(
-        id: "active",
-        title: "",
-        pluralSuffix: "",
-        symbol: nil,
-        showsSpinner: false,
-        tone: .neutral,
-        shellRank: nil,
-        canSettle: true,
-        isShelfWorking: false
-    )
-    static let settled = Self(
-        id: "settled",
-        title: String(localized: "Settled"),
-        pluralSuffix: "",
-        symbol: nil,
-        showsSpinner: false,
-        tone: .neutral,
-        shellRank: nil,
-        canSettle: false,
-        isShelfWorking: false
-    )
-    static let draft = Self(
-        id: "draft",
-        title: "",
-        pluralSuffix: "",
-        symbol: nil,
-        showsSpinner: false,
-        tone: .neutral,
-        shellRank: nil,
-        canSettle: false,
-        isShelfWorking: false
-    )
+        id: "unreadDone", title: String(localized: "Done"), pluralSuffix: String(localized: "done"),
+        symbol: "checkmark.circle.fill", tone: .positive, shellRank: 3, canSettle: true)
+    static let active = Self(id: "active", canSettle: true)
+    static let settled = Self(id: "settled", title: String(localized: "Settled"))
+    static let draft = Self(id: "draft")
 
     // MARK: - Variables
 
     let id: String
-    let title: String
-    let pluralSuffix: String
-    let symbol: String?
-    let showsSpinner: Bool
-    let tone: Tone
-    let shellRank: Int?
-    let canSettle: Bool
-    let isShelfWorking: Bool
+    var title = ""
+    var pluralSuffix = ""
+    var symbol: String?
+    var tone = Tone.neutral
+    var shellRank: Int?
+    var canSettle = false
+
+    var showsSpinner: Bool { self == .working }
 
     /// Whether this thread surfaces in the browser shell's compact status pill on web tabs.
     var surfacesInShellStatus: Bool { shellRank != nil }
@@ -792,7 +676,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { turns.last?.approval }
     /// Actively running in the background without waiting on human input.
-    var isWorkingForShelf: Bool { lifecycleState.isShelfWorking }
+    var isWorkingForShelf: Bool { lifecycleState == .working }
     /// Settled only when idle and not awaiting approval.
     var isSettled: Bool { lifecycleState == .settled }
     /// Whether the user can settle this thread right now.
@@ -835,29 +719,9 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         }
         for turn in turns {
             if let turnSpaceID = turn.spaceID { ids.insert(turnSpaceID) }
-            if let page = turn.attachedPage {
-                if let pageSpaceID = page.spaceID {
-                    ids.insert(pageSpaceID)
-                }
-                if let pageTabID = page.tabID {
-                    if let resolvedSpaceID = spaceIDForTab(pageTabID) {
-                        ids.insert(resolvedSpaceID)
-                    } else if page.spaceID == nil {
-                        hasUnresolvedReference = true
-                    }
-                }
-                if let sources = page.sources {
-                    for source in sources {
-                        if let sourceSpaceID = source.spaceID {
-                            ids.insert(sourceSpaceID)
-                        }
-                        if let resolvedSpaceID = spaceIDForTab(source.id) {
-                            ids.insert(resolvedSpaceID)
-                        } else if source.spaceID == nil {
-                            hasUnresolvedReference = true
-                        }
-                    }
-                }
+            if let page = turn.attachedPage?.spaceOwnership(spaceIDForTab: spaceIDForTab) {
+                ids.formUnion(page.spaceIDs)
+                hasUnresolvedReference = hasUnresolvedReference || page.hasUnresolvedReference
             }
         }
         return (ids, hasUnresolvedReference)
@@ -991,9 +855,6 @@ extension BrowserAskThread {
     }
 }
 
-/// The page a prompt is about: its address as Super Copy hands it out, and
-/// its title. Only a `BrowserCopiedLink` makes one; a saved turn keeps the
-/// cleaned address so Retry sends the same page.
 /// The pages a person took out of a chat, until they put them back.
 struct BrowserAskTakenOut: Hashable, Sendable, Codable {
     /// Their tabs on this device.
@@ -1002,21 +863,16 @@ struct BrowserAskTakenOut: Hashable, Sendable, Codable {
     var pages: Set<String> = []
 }
 
+/// The page a prompt is about: its address as Super Copy hands it out, and
+/// its title. Only a `BrowserCopiedLink` makes one; a saved turn keeps the
+/// cleaned address so Retry sends the same page.
 struct BrowserAskPageContext: Hashable, Sendable, Codable {
     struct Source: Hashable, Sendable, Codable, Identifiable {
         let id: UUID
         let address: String
         let title: String
         var excerpt = ""
-        let spaceID: UUID?
-
-        init(id: UUID, address: String, title: String, excerpt: String = "", spaceID: UUID? = nil) {
-            self.id = id
-            self.address = address
-            self.title = title
-            self.excerpt = excerpt
-            self.spaceID = spaceID
-        }
+        var spaceID: UUID?
     }
 
     let address: String?
@@ -1042,6 +898,17 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
     /// Names the page at `address` to a paired Mac that has it open too, and tells one that hasn't nothing.
     static func fingerprint(of address: String) -> String {
         SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Every Space the page and the tabs with it are in, and whether one has neither a Space of its own nor a tab
+    /// `spaceIDForTab` knows (for example after that tab was closed).
+    func spaceOwnership(spaceIDForTab: (UUID) -> UUID?) -> (spaceIDs: Set<UUID>, hasUnresolvedReference: Bool) {
+        let places = (sources ?? []).map { (tabID: $0.id, spaceID: $0.spaceID) } + (tabID.map { [($0, spaceID)] } ?? [])
+        let resolved = places.map { (spaceIDForTab($0.tabID), $0.spaceID) }
+        return (
+            Set(resolved.flatMap { [$0, $1].compactMap(\.self) } + [spaceID].compactMap(\.self)),
+            resolved.contains { $0 == nil && $1 == nil }
+        )
     }
 
     /// Tabs the person attached, which the agent reads itself.

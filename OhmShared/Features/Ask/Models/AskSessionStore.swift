@@ -1519,38 +1519,16 @@ final class AskSessionStore {
                 return false
             }
         }
-        if let page, !collectSpaceIDs(from: page, into: &spaceIDs) {
-            return false
+        if let page = page?.spaceOwnership(spaceIDForTab: tabLookup) {
+            guard !page.hasUnresolvedReference else { return false }
+            spaceIDs.formUnion(page.spaceIDs)
         }
         return areUnlocked(spaceIDs)
     }
 
-    private func collectSpaceIDs(from page: BrowserAskPageContext, into spaceIDs: inout Set<UUID>) -> Bool {
-        let tabLookup = spaceIDForTab ?? { _ in nil }
-        if let pageSpaceID = page.spaceID { spaceIDs.insert(pageSpaceID) }
-        if let pageTabID = page.tabID {
-            if let resolved = tabLookup(pageTabID) {
-                spaceIDs.insert(resolved)
-            } else if page.spaceID == nil {
-                return false
-            }
-        }
-        if let sources = page.sources {
-            for source in sources {
-                if let sourceSpaceID = source.spaceID { spaceIDs.insert(sourceSpaceID) }
-                if let resolved = tabLookup(source.id) {
-                    spaceIDs.insert(resolved)
-                } else if source.spaceID == nil {
-                    return false
-                }
-            }
-        }
-        return true
-    }
-
     private func hasAuthorizedPage(_ page: BrowserAskPageContext) -> Bool {
-        var spaceIDs: Set<UUID> = []
-        return collectSpaceIDs(from: page, into: &spaceIDs) && areUnlocked(spaceIDs)
+        let ownership = page.spaceOwnership(spaceIDForTab: spaceIDForTab ?? { _ in nil })
+        return !ownership.hasUnresolvedReference && areUnlocked(ownership.spaceIDs)
     }
 
     private func areUnlocked(_ spaceIDs: Set<UUID>) -> Bool {
