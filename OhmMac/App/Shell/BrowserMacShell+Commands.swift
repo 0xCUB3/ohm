@@ -203,6 +203,11 @@ extension BrowserMacShell {
         application?.openSettings(in: context.windowID)
     }
 
+    /// Opens the passwords of the Space the person is using.
+    func openPasswords() {
+        application?.openPasswords()
+    }
+
     /// Whether any agent is connected now.
     var hasConnectedAgents: Bool {
         application?.browser.core.state.agentSessions.isEmpty == false

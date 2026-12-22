@@ -76,7 +76,7 @@ Each Space's page has these tabs:
 - **Appearance**: Ohm Studio for the Space's ohm, colors, and sidebar background.
 - **Browsing**: **Search with** and **Search suggestions**, which follow your default search until you choose for the Space, archiving old tabs with **Archive current tabs** and **Archive Now**, downloads (whether to ask where to save, and the download folder), and **Delete Space**.
 - **Privacy**: **Require Touch ID or password**, how long to keep History, Archived Tabs, and Download Records, content blocking, and saved site permissions.
-- **Passwords**: **Use Ohm Passwords**, **Sync with iCloud Keychain**, and the Space's saved passwords, with **Import Passwords…** and **Export Passwords…**.
+- **Passwords**: **Use Ohm Passwords**, **Sync with iCloud Keychain**, and the Space's saved passwords behind **Open Passwords…**, with **Import Passwords…** and **Export Passwords…**.
 - **Extensions**: available when Chromium is. **Open Chrome Web Store**, **Chromium Extension Manager**, **Shortcuts…**, and the extensions installed in the Space.
 
 ### Add, arrange, and remove Spaces
@@ -105,4 +105,4 @@ Choose **Rerun onboarding** to return to Welcome and go through setup again. Com
 
 ## iPhone and iPad
 
-iPhone and iPad keep their own Settings navigation, with the same **Tabs** and **Appearance** pages for the whole device. **Spaces** is a page of its own: choose a Space from its picker to customize it and set its browsing and cleanup choices. **Privacy** also has a Space picker for data retention, content blocking, and site permissions. **Passwords** lists Ohm Passwords by Space; authenticate to reveal or export them, and choose whether eligible credentials sync with iCloud Keychain.
+iPhone and iPad keep their own Settings navigation, with the same **Tabs** and **Appearance** pages for the whole device. **Spaces** is a page of its own: choose a Space from its picker to customize it and set its browsing and cleanup choices. **Privacy** also has a Space picker for data retention, content blocking, and site permissions. **Passwords** lists Ohm Passwords by Space; authenticate to open or export them, and choose whether eligible credentials sync with iCloud Keychain.

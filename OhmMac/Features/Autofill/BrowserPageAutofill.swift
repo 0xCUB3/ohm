@@ -34,7 +34,7 @@ struct AutofillStrongPassword {
 final class BrowserPageAutofill {
     // MARK: - Static Variables
 
-    /// Opens Ohm's Passwords settings for a page's Space.
+    /// Opens Ohm's Passwords window on a page's Space.
     static var openPasswords: (@MainActor (BrowserPage) -> Void)?
 
     /// How long after a click, a key or a scroll the field is looked at

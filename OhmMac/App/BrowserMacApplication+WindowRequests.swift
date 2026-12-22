@@ -51,6 +51,11 @@ extension BrowserMacApplication {
         )
     }
 
+    /// Shows the passwords of `spaceID`, or of the Space the person is using, in the Passwords window.
+    func openPasswords(of spaceID: UUID? = nil) {
+        OrbitPasswordsWindowController.shared.show(application: self, spaceID: spaceID)
+    }
+
     func openPictureInPictureSettings(from source: BrowserPage?, in sourceWindow: NSWindow?) {
         let pools = [privatePages] + windowCoordinator.openWindowPages
         let sourceWindowID = sourceWindow.flatMap { window in

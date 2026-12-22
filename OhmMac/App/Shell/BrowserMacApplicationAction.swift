@@ -16,6 +16,9 @@ struct BrowserMacApplicationAction: Hashable {
     static let settings = BrowserMacApplicationAction(
         name: "settings", title: "Settings…", symbol: "gearshape", keyEquivalent: ","
     ) { $0.openSettings() }
+    static let passwords = BrowserMacApplicationAction(name: "passwords", title: "Passwords…", symbol: "key") {
+        $0.openPasswords()
+    }
     /// Ends every agent's connection and keeps agents out of the tabs they
     /// used until Ohm quits, while any agent is connected.
     static let stopAllAgents = BrowserMacApplicationAction(
@@ -31,7 +34,7 @@ struct BrowserMacApplicationAction: Hashable {
         isEnabled: { $0.pageActions?.canPerform(.toggleTranslationToolbar) == true },
         perform: { $0.pageActions?.translatePage() })
     static let all: [BrowserMacApplicationAction] = [
-        about, updates, settings, stopAllAgents, gettingStarted, translatePage,
+        about, updates, settings, passwords, stopAllAgents, gettingStarted, translatePage,
     ]
 
     // MARK: - Variables

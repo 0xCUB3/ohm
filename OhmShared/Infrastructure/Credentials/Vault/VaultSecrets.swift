@@ -19,7 +19,7 @@ struct VaultSecret: Sendable, CustomStringConvertible, CustomDebugStringConverti
 
 /// Shows and changes a Space's saved logins for the device owner. The first secret needs their approval,
 /// which lasts a few minutes, so copying several asks once. A locked or private Space gives none. Only
-/// Settings uses this: no agent or automation command reaches it.
+/// Passwords uses this: no agent or automation command reaches it.
 @MainActor
 final class VaultSecrets {
     // MARK: - Types
@@ -63,6 +63,12 @@ final class VaultSecrets {
     }
 
     // MARK: - Actions - Reading
+
+    /// Asks the device owner to open a Space's passwords, and answers until when their approval stands.
+    func unlock(_ spaceID: UUID, browser: BrowserStore) async throws -> Date {
+        try await approve(spaceID, browser: browser)
+        return (approvals[spaceID] ?? now()).addingTimeInterval(Self.approvalLifetime)
+    }
 
     /// The login `id`, once the device owner approves.
     func reveal(_ id: UUID, in spaceID: UUID, browser: BrowserStore) async throws -> VaultSecret {

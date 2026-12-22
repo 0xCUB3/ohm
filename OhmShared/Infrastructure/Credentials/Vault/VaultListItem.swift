@@ -1,43 +1,45 @@
 import Foundation
 import OhmCore
 
-/// A saved login or passkey as Settings lists it, without its secrets.
+/// A saved login or passkey as Passwords lists it, without its secrets.
 struct VaultListItem: Identifiable, Sendable {
     // MARK: - Variables
 
     let id: UUID
     let title: String
     let username: String
-    let sites: [String]
+    let sites: [CredentialOrigin]
     let isPasskey: Bool
     let hasCode: Bool
     let hasNotes: Bool
     /// When the password last changed, or the passkey was made. It tells two passwords for one
     /// account apart.
     let changedAt: Date
+    let createdAt: Date
     /// What a search looks in.
     private let searchText: String
-
-    var symbol: String { isPasskey ? "person.badge.key" : "key" }
 
     // MARK: - Initializers
 
     init(_ descriptor: CredentialDescriptor, extras: BrowserCredentialExtrasSummary?) {
         self.init(
             id: descriptor.id, title: descriptor.displayName ?? descriptor.origin.host, username: descriptor.username,
-            sites: descriptor.origins.map(\.description), isPasskey: false, hasCode: extras?.hasCode ?? false,
-            hasNotes: extras?.hasNotes ?? false, changedAt: descriptor.passwordChangedAt ?? descriptor.createdAt)
+            sites: descriptor.origins, isPasskey: false, hasCode: extras?.hasCode ?? false,
+            hasNotes: extras?.hasNotes ?? false, changedAt: descriptor.passwordChangedAt ?? descriptor.createdAt,
+            createdAt: descriptor.createdAt)
     }
 
     init(_ passkey: VaultPasskeyMetadata) {
         self.init(
-            id: passkey.id, title: passkey.rpId, username: passkey.userName, sites: ["https://\(passkey.rpId)"],
-            isPasskey: true, hasCode: false, hasNotes: false, changedAt: passkey.createdAt)
+            id: passkey.id, title: passkey.rpId, username: passkey.userName,
+            sites: [URL(string: "https://\(passkey.rpId)").flatMap(CredentialOrigin.init(url:))].compactMap { $0 },
+            isPasskey: true, hasCode: false, hasNotes: false, changedAt: passkey.createdAt,
+            createdAt: passkey.createdAt)
     }
 
     private init(
-        id: UUID, title: String, username: String, sites: [String], isPasskey: Bool, hasCode: Bool, hasNotes: Bool,
-        changedAt: Date
+        id: UUID, title: String, username: String, sites: [CredentialOrigin], isPasskey: Bool, hasCode: Bool,
+        hasNotes: Bool, changedAt: Date, createdAt: Date
     ) {
         self.id = id
         self.title = title
@@ -47,7 +49,8 @@ struct VaultListItem: Identifiable, Sendable {
         self.hasCode = hasCode
         self.hasNotes = hasNotes
         self.changedAt = changedAt
-        searchText = ([title, username] + sites).joined(separator: "\n")
+        self.createdAt = createdAt
+        searchText = ([title, username] + sites.map(\.description)).joined(separator: "\n")
     }
 
     // MARK: - Actions - Listing

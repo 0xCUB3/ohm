@@ -11,6 +11,10 @@ enum OrbitSettingsPlatform {
     static let underPageBackgroundColor = Color(nsColor: .underPageBackgroundColor)
     static let separatorColor = Color(nsColor: .separatorColor)
 
+    // MARK: - Actions - Images
+
+    static func image(_ data: Data) -> Image? { NSImage(data: data).map(Image.init(nsImage:)) }
+
     // MARK: - Actions - Pasteboard & System
 
     static func copyToPasteboard(_ value: String) {

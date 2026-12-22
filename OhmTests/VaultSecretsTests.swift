@@ -85,6 +85,26 @@ final class VaultSecretsTests: XCTestCase {
         XCTAssertEqual(fixture.authenticator.count, 2)
     }
 
+    /// The Passwords view stays open exactly as long as the approval it asked for.
+    func testUnlockingAsksOnceAndSaysWhenItRunsOut() async throws {
+        let fixture = try Fixture()
+        let id = try await fixture.add()
+
+        let until = try await fixture.secrets.unlock(fixture.spaceID, browser: fixture.browser)
+        XCTAssertEqual(until, fixture.now + VaultSecrets.approvalLifetime)
+        fixture.now += VaultSecrets.approvalLifetime - 1
+        _ = try await fixture.reveal(id)
+        let again = try await fixture.secrets.unlock(fixture.spaceID, browser: fixture.browser)
+        XCTAssertEqual(again, until, "Looking again doesn't make an approval last longer.")
+        XCTAssertEqual(fixture.authenticator.count, 1)
+
+        fixture.isLocked = true
+        do {
+            _ = try await fixture.secrets.unlock(fixture.spaceID, browser: fixture.browser)
+            XCTFail("Opened a locked Space's passwords")
+        } catch {}
+    }
+
     func testALockedSpaceShowsNothingAndForgetsTheApproval() async throws {
         let fixture = try Fixture()
         let id = try await fixture.add()
