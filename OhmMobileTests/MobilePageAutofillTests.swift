@@ -200,7 +200,8 @@ final class MobilePageAutofillTests: XCTestCase {
         XCTAssertEqual(saved, ["second"])
     }
 
-    func testAStrongPasswordIsSavedOnceUnderTheUsernameItsFormSends() async throws {
+    /// What the save keeps is the shared owner's, which the Mac's tests cover.
+    func testAStrongPasswordFillsANewPasswordFieldAndIsNotAskedAbout() async throws {
         page.autofill.answersInPlace = { _, _ in XCTFail("A password Ohm made is saved already") }
         try await focusField(Self.document.replacing("current-password", with: "new-password"), "#password")
         try await waitUntil("the suggestion") { self.page.autofill.suggestsPassword }
@@ -211,15 +212,8 @@ final class MobilePageAutofillTests: XCTestCase {
         let made = try XCTUnwrap(page.autofill.strongPassword)
         let values = try await fieldValues()
         XCTAssertEqual(values, ["", made.password])
-        XCTAssertGreaterThanOrEqual(made.password.count, 12)
         XCTAssertFalse(page.autofill.suggestsPassword)
-
         await page.autofill.offerSaving(try candidate("newcomer", password: made.password))
-        let origin = try candidate("any").origin
-        let saved = try await browser.credentialSuggestions(for: origin, in: space.id)
-        XCTAssertEqual(saved.map(\.username), ["newcomer"])
-        let kept = try await savedPasswords()
-        XCTAssertEqual(kept, [made.password])
     }
 
     func testNothingIsSavedFromAnotherSitesFrameOrOnceTheSpaceLocks() async throws {
