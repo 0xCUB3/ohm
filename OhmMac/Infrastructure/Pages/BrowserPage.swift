@@ -104,6 +104,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var sampledTopColor: NSColor?
     /// Whether the page's top was read, which says more than the color it declares even when it has no one color.
     var hasSampledTop = false
+    @ObservationIgnored private(set) lazy var topColor = BrowserTopColorSampler(page: self)
     /// Documents the page committed and finished.
     var committedNavigationCount = 0 {
         didSet {

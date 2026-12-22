@@ -1,12 +1,10 @@
 import AppKit
-import Combine
-import WebKit
 
 /// Reads the color along the top of a page as it is drawn, whatever draws it,
 /// so a compact toolbar can blend into it. A site shows its last color as
 /// soon as its page arrives, and the first paint corrects it.
 @MainActor
-final class WebKitTopColorSampler {
+final class BrowserTopColorSampler {
     // MARK: - Static Variables
 
     /// How many places across the page are compared.
@@ -21,27 +19,12 @@ final class WebKitTopColorSampler {
 
     // MARK: - Variables
 
-    private weak var webView: WKWebView?
-    private let receive: @MainActor (NSColor?) -> Void
-    private var changes: AnyCancellable?
+    private weak var page: BrowserPage?
     private var sampling: Task<Void, Never>?
-    /// Private pages leave no color behind.
-    private let remembers: Bool
 
     // MARK: - Initializers
 
-    init(_ webView: WKWebView, remembers: Bool, receive: @escaping @MainActor (NSColor?) -> Void) {
-        self.webView = webView
-        self.remembers = remembers
-        self.receive = receive
-        changes = webView.publisher(for: \.isLoading).combineLatest(webView.publisher(for: \.url))
-            .sink { [weak self] loading, url in
-                MainActor.assumeIsolated {
-                    guard !loading, url != nil else { return }
-                    self?.sample(after: Self.settling)
-                }
-            }
-    }
+    init(page: BrowserPage) { self.page = page }
 
     deinit { sampling?.cancel() }
 
@@ -49,12 +32,15 @@ final class WebKitTopColorSampler {
 
     /// A new document arrived, which has drawn nothing yet.
     func committed() {
-        guard remembers, let host = webView?.url?.host(), let color = Self.colors[host] else { return }
+        guard let site, let color = Self.colors[site] else { return }
         receive(color)
     }
 
     /// The document drew for the first time.
     func painted() { sample(after: .zero) }
+
+    /// The document finished loading, or moved within itself.
+    func settled() { sample(after: Self.settling) }
 
     // MARK: - Actions - Sampling
 
@@ -62,19 +48,30 @@ final class WebKitTopColorSampler {
         sampling?.cancel()
         sampling = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled, let self, let webView = self.webView, webView.bounds.width > 1 else { return }
-            let configuration = WKSnapshotConfiguration()
-            configuration.rect = CGRect(x: 0, y: 0, width: webView.bounds.width, height: 1)
-            guard let image = try? await webView.takeSnapshot(configuration: configuration), !Task.isCancelled else {
-                return
+            guard !Task.isCancelled, let self, let page = self.page, page.nativeView.bounds.width > 1 else { return }
+            let top = CGRect(x: 0, y: 0, width: page.nativeView.bounds.width, height: 1)
+            let picture = await withCheckedContinuation { done in
+                page.enginePage.capture(area: top) { done.resume(returning: $0) }
             }
+            guard !Task.isCancelled, let picture, let image = NSImage(data: picture) else { return }
             let color = Self.color(of: image)
-            if self.remembers, let host = webView.url?.host() {
+            if let site = self.site {
                 if Self.colors.count >= Self.maximumSites { Self.colors.removeAll() }
-                Self.colors[host] = color
+                Self.colors[site] = color
             }
             self.receive(color)
         }
+    }
+
+    /// The site whose color is remembered. Private pages leave none behind.
+    private var site: String? {
+        guard let page, !page.isPrivateBrowsing else { return nil }
+        return page.pageEngine.currentURL?.host()
+    }
+
+    private func receive(_ color: NSColor?) {
+        page?.sampledTopColor = color
+        page?.hasSampledTop = true
     }
 
     /// The color most of `image` shows from side to side, whatever small thing sits on it, or nil when

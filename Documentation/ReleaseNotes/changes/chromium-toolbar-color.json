@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-chromium-toolbar-color",
+      "category": "fixed",
+      "message": "In Compact, the toolbar also takes the page's color on pages Chromium shows.",
+      "platforms": ["mac"]
+    }
+  ]
+}

@@ -37,7 +37,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     private let recoverGeolocationSystemAuthorization: BrowserGeolocationCoordinator.RecoverSystemAuthorization?
     private weak var page: BrowserPage?
     private var observations: Set<AnyCancellable> = []
-    private(set) var topColor: WebKitTopColorSampler?
     private var credentialMessageProxy: BrowserScriptMessageProxy?
     private var webAuthnMessageProxy: BrowserScriptMessageProxy?
     private var linkContextMessageProxy: BrowserScriptMessageProxy?
@@ -255,7 +254,6 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         // WebKit's page closes too, once the core has kept its history.
         webKit.retire()
         observations.removeAll()
-        topColor = nil
         page.removeGeolocationRequests()
         defer { geolocationCoordinator = nil }
         guard ownsUserContentController else {
@@ -412,10 +410,14 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             }
         }
         .store(in: &observations)
-        topColor = WebKitTopColorSampler(webView, remembers: page?.isPrivateBrowsing == false) { [weak self] color in
-            self?.page?.sampledTopColor = color
-            self?.page?.hasSampledTop = true
+        webView.publisher(for: \.isLoading).combineLatest(webView.publisher(for: \.url)).sink {
+            [weak self] loading, url in
+            MainActor.assumeIsolated {
+                guard !loading, url != nil else { return }
+                self?.page?.topColor.settled()
+            }
         }
+        .store(in: &observations)
         webView.publisher(for: \.canGoBack, options: [.initial, .new]).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
         }

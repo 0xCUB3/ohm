@@ -44,7 +44,7 @@ extension BrowserPage: WKNavigationDelegate {
         }
         blockedRequests.send()
         if let url = webView.url { webKitAdapter?.reporter?.committed(url) }
-        webKitAdapter?.topColor?.committed()
+        topColor.committed()
         blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         linkHover?.didCommitNavigation()
