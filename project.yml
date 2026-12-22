@@ -416,6 +416,11 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OhmCredentialProviderExtension/Info.plist
         ENABLE_APP_SANDBOX: YES
+        # Empty by default: macOS kills a build that carries the AutoFill
+        # entitlement without a profile granting it.
+        OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS: ""
+        CODE_SIGN_ENTITLEMENTS: "$(OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS)"
+        PROVISIONING_PROFILE_SPECIFIER: "$(OHM_CREDENTIAL_PROVIDER_PROFILE_SPECIFIER)"
         OHM_MAC_BUNDLE_IDENTIFIER: app.ohm.browser
         PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MAC_BUNDLE_IDENTIFIER).credential-provider
         PRODUCT_MODULE_NAME: OhmCredentialProviderExtension

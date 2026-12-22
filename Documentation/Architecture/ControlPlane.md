@@ -886,6 +886,18 @@ identity, set `OHM_MAC_BUNDLE_IDENTIFIER` to a separate identifier and
 `OHM_MAC_ENTITLEMENTS` to compatible entitlements, then launch with
 `OHM_ISOLATED_SESSION=1` and a unique `OHM_ISOLATED_PERSISTENCE_ID`.
 
+Apple Passwords offers Ohm as an export destination only when the app and its
+credential provider extension both carry Apple's AutoFill Credential Provider
+entitlement. The entitlement is restricted: macOS refuses to launch a build
+that has it without a provisioning profile granting it, so ordinary builds
+leave it out. With the capability enabled on both App IDs, build the `Ohm`
+scheme with
+`OHM_MAC_ENTITLEMENTS=OhmMac/Configuration/OhmCredentialExchange.entitlements`
+and
+`OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS=OhmCredentialProviderExtension/CredentialExchange.entitlements`.
+Manual signing also needs `OHM_PROVISIONING_PROFILE_SPECIFIER` and
+`OHM_CREDENTIAL_PROVIDER_PROFILE_SPECIFIER`.
+
 For iOS, publish `OhmKernel.Native` for `ios-arm64` or `iossimulator-arm64`
 with `-p:PublishAotUsingRuntimePack=true`, package the dylib with
 `Scripts/control-plane/package-apple-core.py`, then build

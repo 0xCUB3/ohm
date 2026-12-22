@@ -1,8 +1,9 @@
 import AuthenticationServices
 
 /// Minimal Credential Provider Extension declaring Credential Exchange (FIDO CXF)
-/// support so Apple Passwords on macOS 26+ and iOS 26+ lists Ohm as a native
-/// "Export Data to Another App" destination.
+/// support. Apple Passwords on macOS 26+ and iOS 26+ lists Ohm as an "Export Data
+/// to Another App" destination only when this extension and its app are both signed
+/// with the AutoFill Credential Provider entitlement.
 final class OhmCredentialProviderViewController: ASCredentialProviderViewController {
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         extensionContext.cancelRequest(

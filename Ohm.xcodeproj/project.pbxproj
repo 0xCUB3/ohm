@@ -6642,6 +6642,7 @@
 		17F4FD736D142C1412ABB297 /* PageScriptEvaluated+EnginePage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PageScriptEvaluated+EnginePage.swift"; sourceTree = "<group>"; };
 		1821E03DBDA90F64F8AAF16A /* BrowserMacWindowActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserMacWindowActivity.swift; sourceTree = "<group>"; };
 		1855659DDE9885910904ECFF /* BrowserPageDeveloperPanelClosed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserPageDeveloperPanelClosed.swift; sourceTree = "<group>"; };
+		1857D19D1C40BEFD642E5E16 /* CredentialExchange.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = CredentialExchange.entitlements; sourceTree = "<group>"; };
 		1870FB1A7CE7D1A8D6F8D2D6 /* HasSidePanel+WebKitEnginePages.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "HasSidePanel+WebKitEnginePages.swift"; sourceTree = "<group>"; };
 		18C6A39FC56DC835DAFAACB0 /* MobileBackgroundTask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileBackgroundTask.swift; sourceTree = "<group>"; };
 		1919D5F685D9CF128A5E28FA /* SpaceHouse+Starting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SpaceHouse+Starting.swift"; sourceTree = "<group>"; };
@@ -7351,6 +7352,7 @@
 		9FD3D1CE5B94721D11686447 /* BrowserTransientPagePromotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTransientPagePromotion.swift; sourceTree = "<group>"; };
 		9FE78FB2957A935367F61669 /* OrbitWebViewScrollObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitWebViewScrollObserver.swift; sourceTree = "<group>"; };
 		A01B9B3A869A27CD2D8D4A78 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		A01FCFC6B4A38D99C5B54B6A /* OhmCredentialExchange.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = OhmCredentialExchange.entitlements; sourceTree = "<group>"; };
 		A037AE505AAFCEE0F230D562 /* BrowserMacWindowAttachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserMacWindowAttachment.swift; sourceTree = "<group>"; };
 		A057408B683BEEA237F62798 /* SearchProvider+Identity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "SearchProvider+Identity.swift"; sourceTree = "<group>"; };
 		A069E6C4B1B815050F5E6B90 /* BrowserPageZoomSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserPageZoomSession.swift; sourceTree = "<group>"; };
@@ -9622,6 +9624,7 @@
 		69C7B32FA2FDF7AF30DF37FF /* OhmCredentialProviderExtension */ = {
 			isa = PBXGroup;
 			children = (
+				1857D19D1C40BEFD642E5E16 /* CredentialExchange.entitlements */,
 				F5891E6AADBB8377734CD528 /* Info.plist */,
 				225DD20458856621C64E1E2F /* OhmCredentialProviderViewController.swift */,
 			);
@@ -10374,6 +10377,7 @@
 			children = (
 				534CA8DE97418C5E6F319AE0 /* Ohm-Info.plist */,
 				3F23E9DB25DAB7FB444625FB /* Ohm.entitlements */,
+				A01FCFC6B4A38D99C5B54B6A /* OhmCredentialExchange.entitlements */,
 			);
 			path = Configuration;
 			sourceTree = "<group>";
@@ -19410,6 +19414,7 @@
 		3C1A283F360BC2F061774ED7 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "$(OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS)";
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -19419,10 +19424,12 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
+				OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS = "";
 				OHM_MAC_BUNDLE_IDENTIFIER = app.ohm.browser;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OHM_MAC_BUNDLE_IDENTIFIER).credential-provider";
 				PRODUCT_MODULE_NAME = OhmCredentialProviderExtension;
 				PRODUCT_NAME = OhmCredentialProviderExtension;
+				PROVISIONING_PROFILE_SPECIFIER = "$(OHM_CREDENTIAL_PROVIDER_PROFILE_SPECIFIER)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
@@ -19613,6 +19620,7 @@
 		9CE3E34726B1AFDA0863EAAA /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = "$(OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS)";
 				COMBINE_HIDPI_IMAGES = YES;
 				ENABLE_APP_SANDBOX = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -19622,10 +19630,12 @@
 					"@executable_path/../Frameworks",
 					"@executable_path/../../../../Frameworks",
 				);
+				OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS = "";
 				OHM_MAC_BUNDLE_IDENTIFIER = app.ohm.browser;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OHM_MAC_BUNDLE_IDENTIFIER).credential-provider";
 				PRODUCT_MODULE_NAME = OhmCredentialProviderExtension;
 				PRODUCT_NAME = OhmCredentialProviderExtension;
+				PROVISIONING_PROFILE_SPECIFIER = "$(OHM_CREDENTIAL_PROVIDER_PROFILE_SPECIFIER)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
 				SWIFT_EMIT_LOC_STRINGS = NO;
