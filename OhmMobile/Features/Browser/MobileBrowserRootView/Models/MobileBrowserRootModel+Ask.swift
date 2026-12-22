@@ -1,4 +1,5 @@
 import Foundation
+import OhmCore
 
 // MARK: - Actions - Ask
 
@@ -207,6 +208,21 @@ extension MobileBrowserRootModel {
         let id = chat?.id ?? startChat(in: askStore, on: mac.id).id
         askStore.setModel(providerID: providerID, modelID: modelID, effortID: effortID, for: id)
         if chat == nil { send(.started(threadID: id)) }
+    }
+
+    /// Has `mac` let its agents go as far as `dial` says. Letting them do more
+    /// waits for a yes on the Mac itself, which the person has to know to give.
+    func setPermissions(_ dial: TrustDialMode, on mac: BrowserLinkedDevice) {
+        guard let askStore, let current = askStore.settingsSnapshot(for: mac.id)?.permissions, current.dial != dial
+        else { return }
+        if AskPermissions(dial: dial, editsFiles: current.editsFiles).exceeds(current) {
+            pages.notices.show(
+                BrowserNotice(message: String(localized: "Allow this on \(mac.name)"), systemImage: "desktopcomputer"))
+        }
+        let scope = OrbitAskMacScope(ask: askStore, macs: pairedMacs, scope: .linkedMac(mac.id), baseID: mac.id)
+        Task {
+            if let warning = await scope.send(.init(trustDial: dial)) { pages.notices.show(.failure(warning)) }
+        }
     }
 
     /// Starts a chat that belongs to this Space from the beginning.

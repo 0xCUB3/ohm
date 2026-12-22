@@ -15,6 +15,8 @@ struct OrbitMobileAskConversation: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var surfaceID = UUID()
+    /// The size of what is read, which follows the person's text size.
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
     private var ask: AskSessionStore? { ohm?.intelligence?.ask }
     private var margin: CGFloat { horizontalSizeClass == .regular ? 24 : 16 }
@@ -94,7 +96,7 @@ struct OrbitMobileAskConversation: View {
                             thread: chat,
                             ask: ask,
                             isCompact: horizontalSizeClass != .regular,
-                            bodyFontSize: 16,
+                            bodyFontSize: bodySize,
                             onEditAndResend: { model.send(.typedPrompt($0)) },
                             onOpenSettings: { model.openSettings(section: .devices) },
                             onOpenLink: { model.openLink($0, from: $1) },

@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 /// The words of the next prompt. It has the keyboard when the presentation
@@ -122,6 +123,9 @@ struct OrbitMobilePromptOptions: View {
             HStack(spacing: 8) {
                 if let page = model.askPageContext { pageToggle(page) }
                 if model.pairedMacs.count > 1 || model.askMac?.isReachable == false { macMenu }
+                if let mac = model.askMac, let permissions = ask?.settingsSnapshot(for: mac.id)?.permissions {
+                    permissionMenu(permissions, on: mac)
+                }
                 if let selection {
                     modelMenu(selection)
                     if let chosen = selection.model, chosen.efforts.count > 1 {
@@ -187,6 +191,30 @@ struct OrbitMobilePromptOptions: View {
                     ? "wifi.slash" : model.askMac?.symbol ?? "desktopcomputer")
         }
         .disabled(isRunning)
+    }
+
+    /// How far agents go on their own on the Mac that answers, which is that
+    /// Mac's own setting and holds for every chat it runs.
+    private func permissionMenu(_ permissions: AskPermissions, on mac: BrowserLinkedDevice) -> some View {
+        Menu {
+            Section(mac.name) {
+                Picker(
+                    "Agent permissions",
+                    selection: Binding(get: { permissions.dial }, set: { model.setPermissions($0, on: mac) })
+                ) {
+                    ForEach(TrustDialMode.allCases, id: \.self) { mode in
+                        Label(mode.title, systemImage: mode.symbolName).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        } label: {
+            Label(permissions.dial.title, systemImage: permissions.dial.symbolName)
+        }
+        .disabled(!mac.isReachable || ask?.silence(of: mac.id) != nil)
+        .accessibilityLabel(Text("Agent permissions"))
+        .accessibilityValue(Text(verbatim: permissions.dial.title))
     }
 
     private func modelMenu(
