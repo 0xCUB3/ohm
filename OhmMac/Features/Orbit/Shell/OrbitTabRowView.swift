@@ -401,13 +401,12 @@ struct OrbitTabRowView: View {
         )
         .background {
             if isActive || isPartOfActiveSplit {
-                if layoutMode == .topbar {
-                    OrbitSelectedTabPill()
-                        .transition(
-                            .asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
-                } else {
-                    OrbitSidebarActiveTabBackground()
+                // It shows and goes at once. Fading, it would stay behind as its row moves on.
+                Group {
+                    if layoutMode == .topbar { OrbitSelectedTabPill() } else { OrbitSidebarActiveTabBackground() }
                 }
+                .transition(
+                    .asymmetric(insertion: .identity, removal: .opacity.animation(.linear(duration: 0.01))))
             } else if layoutMode == .sidebar && isHovered {
                 OrbitSidebarMetrics.rowShape.fill(.primary.opacity(0.07))
             }

@@ -353,6 +353,16 @@ private struct OrbitFavoriteTile: View {
 
 // MARK: - Recursive Folder & Tab Rows
 
+extension AnyTransition {
+    /// A row leaves at once, and shows once the rows it parts have cleared its place. Fading with them, its title
+    /// would lie over theirs.
+    fileprivate static var sidebarRow: AnyTransition {
+        .asymmetric(
+            insertion: .opacity.animation(.easeOut(duration: 0.12).delay(0.08)),
+            removal: .opacity.animation(.linear(duration: 0.03)))
+    }
+}
+
 private struct OrbitSidebarRowList: View {
     // MARK: - Variables
 
@@ -366,35 +376,37 @@ private struct OrbitSidebarRowList: View {
 
     var body: some View {
         ForEach(rows) { row in
-            if row.kind == .folder, let folder = space.folders.model(row.id) {
-                OrbitSidebarFolderRow(
-                    folder: folder,
-                    space: space,
-                    model: model,
-                    selectedTabID: selectedTabID,
-                    activeSplitTabIDs: activeSplitTabIDs
-                )
-            } else if row.kind == .split {
-                let members = row.members.compactMap { space.shownTab($0) }
-                if !members.isEmpty {
-                    OrbitInlineSplitTabRowView(
-                        members: members,
+            Group {
+                if row.kind == .folder, let folder = space.folders.model(row.id) {
+                    OrbitSidebarFolderRow(
+                        folder: folder,
                         space: space,
                         model: model,
-                        selectedTabID: selectedTabID
+                        selectedTabID: selectedTabID,
+                        activeSplitTabIDs: activeSplitTabIDs
+                    )
+                } else if row.kind == .split {
+                    let members = row.members.compactMap { space.shownTab($0) }
+                    if !members.isEmpty {
+                        OrbitInlineSplitTabRowView(
+                            members: members,
+                            space: space,
+                            model: model,
+                            selectedTabID: selectedTabID
+                        )
+                    }
+                } else if let tab = space.shownTab(row.id) {
+                    OrbitTabRowView(
+                        tab: tab,
+                        space: space,
+                        model: model,
+                        layoutMode: .sidebar,
+                        isActive: tab.id == selectedTabID,
+                        isPartOfActiveSplit: activeSplitTabIDs.count > 1 && activeSplitTabIDs.contains(tab.id)
                     )
                 }
-            } else if let tab = space.shownTab(row.id) {
-                OrbitTabRowView(
-                    tab: tab,
-                    space: space,
-                    model: model,
-                    layoutMode: .sidebar,
-                    isActive: tab.id == selectedTabID,
-                    isPartOfActiveSplit: activeSplitTabIDs.count > 1 && activeSplitTabIDs.contains(tab.id)
-                )
-                .transition(.opacity)
             }
+            .transition(.sidebarRow)
         }
     }
 }
@@ -486,6 +498,7 @@ private struct OrbitSidebarFolderRow: View {
                     activeSplitTabIDs: activeSplitTabIDs
                 )
                 .padding(.leading, 14)
+                .transition(.sidebarRow)
             }
         }
         .confirmationDialog(
