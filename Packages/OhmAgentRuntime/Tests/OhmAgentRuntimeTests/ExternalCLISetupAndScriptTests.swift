@@ -18,6 +18,7 @@ private actor ScriptBridge: OhmBrowserBridge {
     private(set) var computerCalls: [(action: String, arguments: [String: JSONValue])] = []
     private let openDelay: Duration
     private let computerReply: String
+    private var onComputer: (@Sendable (String) async throws -> Void)?
 
     init(openDelay: Duration = .zero, computerReply: String = #"{"ok":true}"#) {
         self.openDelay = openDelay
@@ -72,8 +73,10 @@ private actor ScriptBridge: OhmBrowserBridge {
     }
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         computerCalls.append((action, arguments))
+        try await onComputer?(action)
         return computerReply
     }
+    func setOnComputer(_ action: @escaping @Sendable (String) async throws -> Void) { onComputer = action }
 }
 
 private func temporaryHome() throws -> URL {
@@ -453,6 +456,47 @@ struct ComputerToolGateTests {
         #expect(await bridge.computerCalls.isEmpty)
         let click = call(["action": "click", "app": "Notes", "ref": "e5"])
         #expect(await !dispatcher.dispatch(click, context: handsFree).isError)
+    }
+
+    @Test("Steps ask once and list every step, stay in their app, and end at a failure or a stop")
+    func steps() async throws {
+        let bridge = ScriptBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let asked = Mutex<[AgentApprovalRequest]>([])
+        let context = AgentPolicyContext(
+            computerUseEnabled: true,
+            approvalHandler: { request in
+                asked.withLock { $0.append(request) }
+                return true
+            })
+        func steps(_ list: [[String: Any]]) -> AgentToolCall {
+            call(["action": "steps", "app": "Notes", "steps": list])
+        }
+        let list: [[String: Any]] = [
+            ["action": "click", "ref": "c1", "bundleId": "com.apple.Terminal"], ["action": "type", "text": "hello"],
+            ["action": "tree"],
+        ]
+        #expect(await !dispatcher.dispatch(steps(list), context: context).isError)
+        #expect(await bridge.computerCalls.map(\.action) == ["click", "type", "tree"])
+        #expect(await bridge.computerCalls.allSatisfy { $0.arguments["app"] == .string("Notes") })
+        #expect(await bridge.computerCalls.allSatisfy { $0.arguments["bundleId"] == nil })
+        let requests = asked.withLock { $0 }
+        #expect(requests.count == 1)
+        #expect(requests.first?.detail?.contains("2. Type “hello”") == true)
+
+        for bad: [[String: Any]] in [[], [["action": "steps"]], [["action": "open"]], [["action": "click"]]] {
+            #expect(await dispatcher.dispatch(steps(bad), context: context).isError)
+        }
+        #expect(await bridge.computerCalls.count == 3)
+
+        await bridge.setOnComputer { if $0 == "type" { throw BrowserBridgeError.scriptError("gone") } }
+        let failed = await dispatcher.dispatch(steps(list + [["action": "key", "key": "Tab"]]), context: context)
+        #expect(failed.contentJSON.contains("Step 2 of 4"))
+        #expect(await bridge.computerCalls.count == 5)
+
+        await bridge.setOnComputer { _ in await dispatcher.hardwareKill() }
+        #expect(await dispatcher.dispatch(steps(Array(list.reversed())), context: context).isError)
+        #expect(await bridge.computerCalls.count == 6)
     }
 
     @Test("A screenshot is saved as a private file, and its image never enters the reply")

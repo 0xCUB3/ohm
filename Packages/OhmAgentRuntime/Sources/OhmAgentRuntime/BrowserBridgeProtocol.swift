@@ -418,13 +418,13 @@ public enum JSONValue: Sendable, Codable, Hashable {
 
 /// What the `computer` tool can do with apps outside Ohm.
 public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIterable {
-    case apps, windows, tree, click, type, key, open, screenshot
+    case apps, windows, tree, click, type, key, open, screenshot, steps
 
     /// Reads never change another app, so they run without asking once computer use is on.
     public var isReadOnly: Bool {
         switch self {
         case .apps, .windows, .tree, .screenshot: true
-        case .click, .type, .key, .open: false
+        case .click, .type, .key, .open, .steps: false
         }
     }
 
@@ -472,6 +472,11 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
                 })
         }
 
+        if let value = given["front"] {
+            guard let front = value.boolValue else { throw invalid("`front` must be true or false") }
+            out["front"] = .bool(front)
+        }
+
         if self != .apps, self != .windows, out["app"] == nil, out["bundleId"] == nil {
             throw invalid("needs `app` or `bundleId`")
         }
@@ -482,6 +487,9 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
             throw invalid("needs `text`")
         case .key where out["key"] == nil:
             throw invalid("needs `key`")
+        case .steps:
+            out["steps"] = .array(try Self.validatedSteps(given["steps"], of: out))
+            return out
         default:
             return out
         }
@@ -504,6 +512,8 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
             return "Press \((modifiers + [string("key") ?? ""]).joined(separator: "+")) in \(app)"
         case .open:
             return "Open \(app)"
+        case .steps:
+            return "Take \(arguments["steps"]?.arrayValue?.count ?? 0) steps in \(app)"
         case .apps, .windows, .tree, .screenshot:
             return "Read \(app.isEmpty ? "open apps" : app)"
         }

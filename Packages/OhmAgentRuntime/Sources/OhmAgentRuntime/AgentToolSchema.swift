@@ -565,9 +565,9 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "computer",
             description:
-                "Use Mac apps outside Ohm, when the user has turned on computer use. `apps` and `windows` list what is open; `tree` returns an app's accessibility tree with refs; `click` takes a `ref` (preferred) or screen `x` and `y`; `type` and `key` send input; `open` launches an app; `screenshot` saves an image and returns its path. Every action but `apps` and `windows` needs `app` or `bundleId`. Actions that change an app ask the user. Use browser_* tools for web pages.",
+                "Use Mac apps outside Ohm, when the user has turned on computer use. `apps` and `windows` list what is open; `tree` returns an app's accessibility tree with refs; `click` takes a `ref` (preferred) or screen `x` and `y`; `type` and `key` send input; `open` launches an app; `screenshot` saves an image and returns its path. `steps` runs up to 20 clicks, types, keys and trees in one call and stops at the first that fails; prefer it when you know what comes next, and end with a `tree` to see the result. Apps stay in the background; pass `front` true only when an answer says to. Every action but `apps` and `windows` needs `app` or `bundleId`. Actions that change an app ask the user. Use browser_* tools for web pages.",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000}},"required":["action"]}"#,
+                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000},"front":{"type":"boolean","description":"Bring the app forward first."},"steps":{"type":"array","maxItems":20,"description":"For `steps`: objects with `action` and that action's own arguments. The app is named once, outside.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","tree"]},"ref":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string"}},"front":{"type":"boolean"}},"required":["action"]}}},"required":["action"]}"#,
             isReadOnly: false,
             isDestructive: true,
             isIdempotent: false
@@ -2064,15 +2064,40 @@ public actor AgentToolDispatcher {
                 AgentApprovalRequest(
                     toolName: "computer", domain: "", actionSummary: action.approvalSummary(arguments),
                     reversibility: runsCommands ? .irreversible : .siteCanUndo,
+                    detail: action == .steps ? BrowserComputerAction.stepSummary(arguments) : nil,
                     kind: runsCommands ? .command : .submit, signedInTextSource: carried?.site,
                     isSwitchedOff: isSwitchedOff, reason: carried?.reason(to: app)),
                 tabID: nil, ref: nil, context: context)
         }
-        let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
+        let payload =
+            action == .steps
+            ? try await runComputerSteps(BrowserComputerAction.steps(in: arguments), bridge: bridge)
+            : try await bridge.computerAction(action: action.rawValue, arguments: arguments)
         if action != .apps { scopeTaintGate.markReadUntrusted() }
-        if action == .tree || action == .screenshot { scopeTaintGate.markReadCredentialed() }
+        if action == .tree || action == .screenshot || action == .steps { scopeTaintGate.markReadCredentialed() }
         if !action.isReadOnly { invalidatePendingGrantsOnMutation() }
         return action == .screenshot ? try saveComputerScreenshot(payload) : payload
+    }
+
+    /// Runs `steps` in order, up to the first that fails. A stop ends them before the next one.
+    private func runComputerSteps(
+        _ steps: [(action: BrowserComputerAction, arguments: [String: JSONValue])], bridge: any OhmBrowserBridge
+    ) async throws -> String {
+        var results: [Any] = []
+        for (index, step) in steps.enumerated() {
+            if drivingSession.killRevoked || Task.isCancelled { throw AgentDispatchError.sessionStopped }
+            do {
+                let payload = try await bridge.computerAction(action: step.action.rawValue, arguments: step.arguments)
+                results.append(OhmJSON.parseObject(payload) ?? ["reply": payload])
+            } catch {
+                return encodeJSON([
+                    "ok": false, "results": results,
+                    "failed":
+                        "Step \(index + 1) of \(steps.count), \(step.action.rawValue): \(error.localizedDescription) The steps after it did not run.",
+                ])
+            }
+        }
+        return encodeJSON(["ok": true, "results": results])
     }
 
     private func saveComputerScreenshot(_ payload: String) throws -> String {

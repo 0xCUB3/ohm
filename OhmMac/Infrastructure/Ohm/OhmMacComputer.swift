@@ -5,8 +5,8 @@ import OhmAgentRuntime
 @preconcurrency import ScreenCaptureKit
 
 /// Runs the `computer` tool on this Mac's other apps through public macOS
-/// APIs: Accessibility reads and presses controls, Core Graphics sends clicks
-/// and keys, and ScreenCaptureKit captures one window.
+/// APIs: a `ComputerHand` for each app reads and works its controls, and
+/// ScreenCaptureKit captures one window.
 ///
 /// The dispatcher has already checked that computer use is on and asked the
 /// person. This type checks the app it actually resolved: Ohm itself, password
@@ -17,7 +17,8 @@ import OhmAgentRuntime
 /// the app is what lies under it.
 ///
 /// Accessibility calls wait on the other app, so everything runs on a queue
-/// of its own, one action at a time, and never on the main thread.
+/// of its own, one action at a time, and never on the main thread. Nothing
+/// runs between actions, and what they leave behind goes after a while.
 actor OhmMacComputer {
     // MARK: - Types
 
@@ -35,66 +36,13 @@ actor OhmMacComputer {
         }
     }
 
-    /// A screen rectangle in points, from the top left of the main display,
-    /// as clicks take it.
-    private struct Bounds: Encodable {
-        let x, y, width, height: Int
-
-        init(_ rect: CGRect) {
-            x = Int(rect.minX.rounded())
-            y = Int(rect.minY.rounded())
-            width = Int(rect.width.rounded())
-            height = Int(rect.height.rounded())
-        }
-    }
-
-    private struct Window {
-        let id: CGWindowID
-        let pid: pid_t
-        let layer: Int
-        let bounds: CGRect
-        /// Only known once Ohm may record the screen.
-        let title: String?
-    }
-
     private struct WindowReport: Encodable {
         let windowId: CGWindowID
         let app: String
         let bundleId: String?
         let pid: pid_t
         let title: String?
-        let bounds: Bounds
-    }
-
-    private struct Node: Encodable {
-        let ref: String
-        let depth: Int
-        let role: String
-        let name: String?
-        let value: String?
-        /// Only given when false.
-        let enabled: Bool?
-        /// Only given when true.
-        let focused: Bool?
-        /// A password field, whose value is never read.
-        let secure: Bool?
-        let bounds: Bounds?
-    }
-
-    private struct TreeReport: Encodable {
-        let app: String
-        let pid: pid_t
-        let nodes: [Node]
-        let truncated: Bool
-        let refsExpireInSeconds: Int
-    }
-
-    private struct ActionReport: Encodable {
-        var ok = true
-        let app: String
-        let pid: pid_t
-        var method: String?
-        var detail: String?
+        let bounds: ComputerBounds
     }
 
     private struct ScreenshotReport: Encodable {
@@ -102,25 +50,15 @@ actor OhmMacComputer {
         let width: Int
         let height: Int
         let windowId: CGWindowID
-        let bounds: Bounds
+        let bounds: ComputerBounds
         /// Image pixels for each point of `bounds`.
         let pixelsPerPoint: Double
     }
 
-    private struct Ref {
-        let element: AXUIElement
-        let pid: pid_t
-        let expires: ContinuousClock.Instant
-    }
-
-    /// A tree being read, within its limits.
-    private struct Walk {
-        let maxDepth: Int
-        let maxNodes: Int
-        let deadline = ContinuousClock.now + .seconds(10)
-        var visited = 0
-        var nodes: [Node] = []
-        var truncated = false
+    /// The hand that works one app, kept for as long as its refs are good.
+    private struct Kept {
+        let hand: ComputerHand<OhmMacComputerScreen>
+        var lastUse: ContinuousClock.Instant
     }
 
     private typealias Arguments = [String: JSONValue]
@@ -133,9 +71,9 @@ actor OhmMacComputer {
     /// person turns it on.
     static let enabledKey = "ohm.cli.computerUseEnabled"
 
-    private static let refLifetime: Duration = .seconds(60)
+    /// How long an app's refs stay good after its last action.
+    private static let refLifetime: Duration = .seconds(300)
     private static let maximumImageSide: CGFloat = 2_400
-    private static let secureField = "AXSecureTextField"
 
     private static let keyCodes: [String: Int] = [
         "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape,
@@ -163,9 +101,10 @@ actor OhmMacComputer {
     private let queue = DispatchSerialQueue(label: "app.ohm.computer-use", qos: .userInitiated)
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    private var refs: [String: Ref] = [:]
+    private var hands: [pid_t: Kept] = [:]
     /// Never starts over, so an old ref can't come to mean another control.
     private var lastRef = 0
+    private var tidying: Task<Void, Never>?
 
     // MARK: - Initializers
 
@@ -201,7 +140,45 @@ actor OhmMacComputer {
             return try press(stroke, arguments)
         case .screenshot:
             return try await screenshot(arguments)
+        case .steps:
+            // The dispatcher runs each step as an action of its own.
+            throw BrowserBridgeError.unsupportedAction("computer(\(name))")
         }
+    }
+
+    /// The hand for `app`, with the refs it gave out before.
+    private func hand(for app: NSRunningApplication) -> ComputerHand<OhmMacComputerScreen> {
+        let pid = app.processIdentifier
+        let hand =
+            hands[pid]?.hand
+            ?? ComputerHand(screen: OhmMacComputerScreen(app), name: app.localizedName ?? "", pid: pid) {
+                [unowned self] in assumeIsolated { $0.newRef() }
+            }
+        hands[pid] = Kept(hand: hand, lastUse: .now)
+        tidyLater()
+        return hand
+    }
+
+    private func newRef() -> String {
+        lastRef += 1
+        return "c\(lastRef)"
+    }
+
+    /// Lets go of each app a while after its last action, and ends the extra work it was asked for.
+    private func tidyLater() {
+        tidying?.cancel()
+        tidying = Task { [weak self] in
+            guard (try? await Task.sleep(for: Self.refLifetime)) != nil else { return }
+            await self?.tidy()
+        }
+    }
+
+    private func tidy() {
+        for (pid, kept) in hands where kept.lastUse + Self.refLifetime <= .now {
+            if kept.hand.isDescribedFully { kept.hand.screen.describeBriefly() }
+            hands[pid] = nil
+        }
+        if !hands.isEmpty { tidyLater() }
     }
 
     // MARK: - Actions - Apps
@@ -281,7 +258,7 @@ actor OhmMacComputer {
         }
         try Self.allow(bundleID: bundle?.bundleIdentifier, names: names, arguments: arguments, changes: true)
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = true
+        configuration.activates = arguments["front"]?.boolValue ?? false
         do {
             return try Self.json(
                 App(await NSWorkspace.shared.openApplication(at: url, configuration: configuration)))
@@ -306,26 +283,6 @@ actor OhmMacComputer {
             .first { FileManager.default.fileExists(atPath: $0.path) }
     }
 
-    /// Brings `app` to the front and waits until macOS says it is there.
-    private func bringForward(_ app: NSRunningApplication, raising window: AXUIElement? = nil) throws {
-        if let window { AXUIElementPerformAction(window, kAXRaiseAction as CFString) }
-        let deadline = ContinuousClock.now + .seconds(1.5)
-        if !Self.isFrontmost(app) {
-            app.activate()
-            AXUIElementSetAttributeValue(
-                AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-        }
-        while !Self.isFrontmost(app), ContinuousClock.now < deadline { Thread.sleep(forTimeInterval: 0.02) }
-        guard Self.isFrontmost(app) else {
-            throw BrowserBridgeError.scriptError(
-                "\(app.localizedName ?? "The app") did not come to the front, so nothing was sent.")
-        }
-    }
-
-    private static func isFrontmost(_ app: NSRunningApplication) -> Bool {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
-    }
-
     // MARK: - Actions - Windows
 
     private func listWindows(_ arguments: Arguments) throws -> String {
@@ -333,7 +290,7 @@ actor OhmMacComputer {
         let pid = target.map { Int($0.processIdentifier) } ?? arguments["pid"]?.intValue
         var apps: [pid_t: NSRunningApplication] = [:]
         for app in NSWorkspace.shared.runningApplications { apps[app.processIdentifier] = app }
-        let reports = Self.windowsOnScreen().compactMap { window -> WindowReport? in
+        let reports = OhmMacComputerWindow.onScreen().compactMap { window -> WindowReport? in
             guard window.layer == 0, pid.map({ Int(window.pid) == $0 }) ?? true, let app = apps[window.pid],
                 // What a password manager or a private Ohm window is titled stays with the person.
                 (try? Self.allow(
@@ -342,31 +299,15 @@ actor OhmMacComputer {
             else { return nil }
             return WindowReport(
                 windowId: window.id, app: app.localizedName ?? "", bundleId: app.bundleIdentifier, pid: window.pid,
-                title: window.title, bounds: Bounds(window.bounds))
+                title: window.title, bounds: ComputerBounds(window.bounds))
         }
         return try Self.json(reports)
     }
 
-    /// Every visible window, frontmost first.
-    private static func windowsOnScreen() -> [Window] {
-        let listed = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        return (listed as? [[String: Any]] ?? []).compactMap { info in
-            guard let id = info[kCGWindowNumber as String] as? CGWindowID,
-                let pid = info[kCGWindowOwnerPID as String] as? pid_t,
-                let box = info[kCGWindowBounds as String] as? NSDictionary,
-                let bounds = CGRect(dictionaryRepresentation: box),
-                (info[kCGWindowAlpha as String] as? Double ?? 1) > 0
-            else { return nil }
-            return Window(
-                id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds,
-                title: info[kCGWindowName as String] as? String)
-        }
-    }
-
     /// The window `windowId` names, or nil when the arguments give none.
-    private func window(_ arguments: Arguments, of app: NSRunningApplication) throws -> Window? {
+    private func window(_ arguments: Arguments, of app: NSRunningApplication) throws -> OhmMacComputerWindow? {
         guard let id = arguments["windowId"]?.intValue else { return nil }
-        let found = Self.windowsOnScreen().first { Int($0.id) == id && $0.pid == app.processIdentifier }
+        let found = OhmMacComputerWindow.onScreen().first { Int($0.id) == id && $0.pid == app.processIdentifier }
         guard let found else {
             throw BrowserBridgeError.scriptError(
                 "windowId \(id) is not a window \(app.localizedName ?? "the app") shows now. Use computer windows.")
@@ -374,312 +315,87 @@ actor OhmMacComputer {
         return found
     }
 
-    /// The accessibility element of `window`. Accessibility gives no window
-    /// IDs, so it is the one with the same frame, and title where known.
-    private func element(of window: Window, in app: NSRunningApplication) throws -> AXUIElement {
-        let root = AXUIElementCreateApplication(app.processIdentifier)
-        let sameFrame = Self.elements(root, kAXWindowsAttribute).filter { element in
-            guard let frame = Self.frame(element) else { return false }
-            return abs(frame.minX - window.bounds.minX) < 2 && abs(frame.minY - window.bounds.minY) < 2
-                && abs(frame.width - window.bounds.width) < 2 && abs(frame.height - window.bounds.height) < 2
+    // MARK: - Actions - Controls
+
+    private func readTree(_ arguments: Arguments) throws -> String {
+        try Self.requireAccessibility()
+        let app = try resolve(arguments)
+        let hand = hand(for: app)
+        return try Self.json(
+            hand.read(
+                window: try window(arguments, of: app).map { try element(of: $0, in: hand) },
+                maxDepth: arguments["depth"]?.intValue ?? 12, maxNodes: arguments["maxNodes"]?.intValue ?? 400,
+                refsExpireInSeconds: Int(Self.refLifetime.components.seconds)))
+    }
+
+    private func click(_ arguments: Arguments) throws -> String {
+        try Self.requireAccessibility()
+        let app = try resolve(arguments, changes: true)
+        let hand = hand(for: app)
+        if let ref = arguments["ref"]?.stringValue { return try Self.json(hand.click(hand.element(ref))) }
+        guard let x = arguments["x"]?.doubleValue, let y = arguments["y"]?.doubleValue else {
+            throw BrowserBridgeError.scriptError("A click needs a ref, or x and y.")
         }
-        let titled = sameFrame.first { Self.string($0, kAXTitleAttribute) == window.title }
-        guard let element = titled ?? sameFrame.first else {
+        let point = CGPoint(x: x, y: y)
+        let window = try window(arguments, of: app)
+        let under = OhmMacComputerWindow.onScreen().first {
+            $0.pid == app.processIdentifier && $0.bounds.contains(point) && (window == nil || $0.id == window?.id)
+        }
+        guard under != nil else {
+            let place = "\(window == nil ? "a window" : "that window") of \(app.localizedName ?? "the app")"
+            throw BrowserBridgeError.scriptError("\(Int(x)), \(Int(y)) is not inside \(place).")
+        }
+        return try Self.json(hand.click(at: point))
+    }
+
+    private func type(_ arguments: Arguments) throws -> String {
+        let (hand, element) = try keyboard(arguments)
+        return try Self.json(
+            hand.type(
+                arguments["text"]?.stringValue ?? "", into: element, inFront: arguments["front"]?.boolValue ?? false))
+    }
+
+    private func press(_ stroke: ComputerStroke, _ arguments: Arguments) throws -> String {
+        let (hand, element) = try keyboard(arguments)
+        return try Self.json(
+            hand.press(stroke, on: element, inFront: arguments["front"]?.boolValue ?? false))
+    }
+
+    /// The hand and the control, or window, the keyboard is for.
+    private func keyboard(
+        _ arguments: Arguments
+    ) throws -> (ComputerHand<OhmMacComputerScreen>, OhmMacComputerScreen.Element?) {
+        try Self.requireAccessibility()
+        let app = try resolve(arguments, changes: true)
+        let hand = hand(for: app)
+        if let ref = arguments["ref"]?.stringValue { return (hand, try hand.element(ref)) }
+        if let window = try window(arguments, of: app) { hand.screen.makeMain(try element(of: window, in: hand)) }
+        return (hand, nil)
+    }
+
+    private func element(
+        of window: OhmMacComputerWindow, in hand: ComputerHand<OhmMacComputerScreen>
+    ) throws -> OhmMacComputerScreen.Element {
+        guard let element = hand.screen.window(filling: window.bounds, title: window.title) else {
             throw BrowserBridgeError.scriptError("windowId \(window.id) does not offer its controls.")
         }
         return element
     }
 
-    // MARK: - Actions - Tree
-
-    private func readTree(_ arguments: Arguments) throws -> String {
-        try Self.requireAccessibility()
-        let app = try resolve(arguments)
-        let pid = app.processIdentifier
-        let root = AXUIElementCreateApplication(pid)
-        // Electron apps build their tree only once asked.
-        AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-        var walk = Walk(
-            maxDepth: arguments["depth"]?.intValue ?? 12, maxNodes: arguments["maxNodes"]?.intValue ?? 400)
-        purgeRefs()
-        if let window = try window(arguments, of: app) {
-            visit(try element(of: window, in: app), depth: 0, level: 0, pid: pid, walk: &walk)
-        } else {
-            let children = Self.elements(root, kAXChildrenAttribute)
-            guard !children.isEmpty else {
-                throw BrowserBridgeError.scriptError("\(app.localizedName ?? "The app") offers no controls to read.")
-            }
-            // Windows matter most, so the menu bar comes after them.
-            let isMenuBar = children.map { Self.string($0, kAXRoleAttribute) == kAXMenuBarRole }
-            for wanted in [false, true] {
-                for (child, menuBar) in zip(children, isMenuBar) where menuBar == wanted {
-                    visit(child, depth: 0, level: 0, pid: pid, walk: &walk)
-                }
-            }
-        }
-        return try Self.json(
-            TreeReport(
-                app: app.localizedName ?? "", pid: pid, nodes: walk.nodes, truncated: walk.truncated,
-                refsExpireInSeconds: Int(Self.refLifetime.components.seconds)))
-    }
-
-    /// Adds `element` and what it holds to `walk`. A group that says nothing
-    /// of itself is passed through: `level` counts it, `depth` doesn't.
-    private func visit(_ element: AXUIElement, depth: Int, level: Int, pid: pid_t, walk: inout Walk) {
-        guard depth < walk.maxDepth, level < 80, walk.nodes.count < walk.maxNodes, walk.visited < walk.maxNodes * 5,
-            ContinuousClock.now < walk.deadline, !Task.isCancelled
-        else {
-            walk.truncated = true
-            return
-        }
-        walk.visited += 1
-        let names = [
-            kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXEnabledAttribute,
-            kAXFocusedAttribute, kAXSelectedAttribute, kAXChildrenAttribute,
-        ]
-        var copied: CFArray?
-        guard AXUIElementCopyMultipleAttributeValues(element, names as CFArray, [], &copied) == .success,
-            let values = copied as? [AnyObject], values.count == names.count, let role = values[0] as? String
-        else { return }
-        let secure = role == Self.secureField || values[1] as? String == Self.secureField
-        // A window's close button says only by its subrole what it is.
-        let name = [values[2], values[3], role == kAXButtonRole ? values[1] : nil].lazy.compactMap { $0 as? String }
-            .first { !$0.isEmpty }
-        // A password field's value is never asked for, not just left out.
-        let value = secure ? nil : Self.text(element, kAXValueAttribute)
-        let isSilentGroup = [kAXGroupRole, kAXUnknownRole].contains(role) && name == nil && value == nil
-        if !isSilentGroup {
-            lastRef += 1
-            let ref = "c\(lastRef)"
-            refs[ref] = Ref(element: element, pid: pid, expires: .now + Self.refLifetime)
-            walk.nodes.append(
-                Node(
-                    ref: ref, depth: depth, role: role, name: name.map { String($0.prefix(200)) },
-                    value: value.map { String($0.prefix(300)) }, enabled: values[4] as? Bool == false ? false : nil,
-                    focused: values[5] as? Bool == true ? true : nil, secure: secure ? true : nil,
-                    bounds: Self.frame(element).map(Bounds.init)))
-        }
-        // A closed menu holds hundreds of items nobody sees.
-        if role == kAXMenuBarItemRole, values[6] as? Bool != true { return }
-        for child in values[7] as? [AXUIElement] ?? [] {
-            visit(child, depth: isSilentGroup ? depth : depth + 1, level: level + 1, pid: pid, walk: &walk)
-        }
-    }
-
-    private func purgeRefs() {
-        refs = refs.filter { $0.value.expires > .now }
-    }
-
-    /// The element `ref` names in `app`, or nil when the arguments give none.
-    private func element(_ arguments: Arguments, in app: NSRunningApplication) throws -> AXUIElement? {
-        guard let ref = arguments["ref"]?.stringValue else { return nil }
-        purgeRefs()
-        guard let kept = refs[ref] else {
-            throw BrowserBridgeError.scriptError("Ref \(ref) is unknown or expired. Read the tree again for new refs.")
-        }
-        guard kept.pid == app.processIdentifier else {
-            throw BrowserBridgeError.scriptError("Ref \(ref) belongs to another app.")
-        }
-        guard Self.string(kept.element, kAXRoleAttribute) != nil else {
-            refs[ref] = nil
-            throw BrowserBridgeError.scriptError("Ref \(ref) is no longer on screen. Read the tree again for new refs.")
-        }
-        return kept.element
-    }
-
-    // MARK: - Actions - Click
-
-    private func click(_ arguments: Arguments) throws -> String {
-        try Self.requireAccessibility()
-        let app = try resolve(arguments, changes: true)
-        let window = try window(arguments, of: app)
-        if let element = try element(arguments, in: app) {
-            if Self.press(element) { return try report(app, method: "AXPress") }
-            try click(element, in: app)
-            return try report(app, method: "click")
-        }
-        guard let x = arguments["x"]?.doubleValue, let y = arguments["y"]?.doubleValue else {
-            throw BrowserBridgeError.scriptError("A click needs a ref, or x and y.")
-        }
-        let point = CGPoint(x: x, y: y)
-        let windowElement = try window.map { try element(of: $0, in: app) }
-        if let windowElement { AXUIElementPerformAction(windowElement, kAXRaiseAction as CFString) }
-        let under = Self.windowsOnScreen().first { $0.pid == app.processIdentifier && $0.bounds.contains(point) }
-        guard let under, window == nil || under.id == window?.id else {
-            let place = "\(window == nil ? "a window" : "that window") of \(app.localizedName ?? "the app")"
-            throw BrowserBridgeError.scriptError("\(Int(x)), \(Int(y)) is not inside \(place).")
-        }
-        var hit: AXUIElement?
-        let root = AXUIElementCreateApplication(app.processIdentifier)
-        if AXUIElementCopyElementAtPosition(root, Float(x), Float(y), &hit) == .success, let hit, Self.press(hit) {
-            return try report(app, method: "AXPress")
-        }
-        try bringForward(app, raising: windowElement)
-        try sendClick(at: point, to: app)
-        return try report(app, method: "click")
-    }
-
-    /// Presses `element` when it offers that. One that opens a dialog answers
-    /// only once the dialog closes, so running out of time is a press too:
-    /// clicking as well would press twice.
-    private static func press(_ element: AXUIElement) -> Bool {
-        var actions: CFArray?
-        guard AXUIElementCopyActionNames(element, &actions) == .success,
-            (actions as? [String])?.contains(kAXPressAction) == true
-        else { return false }
-        let result = AXUIElementPerformAction(element, kAXPressAction as CFString)
-        return result == .success || result == .cannotComplete
-    }
-
-    private func click(_ element: AXUIElement, in app: NSRunningApplication) throws {
-        let window: AXUIElement? = Self.attribute(element, kAXWindowAttribute).flatMap(Self.asElement)
-        try bringForward(app, raising: window)
-        guard let frame = Self.frame(element), !frame.isEmpty else {
-            throw BrowserBridgeError.scriptError("That control has no place on screen to click.")
-        }
-        try sendClick(at: CGPoint(x: frame.midX, y: frame.midY), to: app)
-    }
-
-    private func sendClick(at point: CGPoint, to app: NSRunningApplication) throws {
-        guard Self.isFrontmost(app), Self.lies(app, under: point) else {
-            throw BrowserBridgeError.scriptError(
-                "Something else covers that point of \(app.localizedName ?? "the app"), so nothing was clicked.")
-        }
-        let source = CGEventSource(stateID: .privateState)
-        for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-            let event = CGEvent(
-                mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-            event?.flags = []
-            if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: 1) }
-            event?.post(tap: .cghidEventTap)
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-    }
-
-    /// Whether a click at `point` reaches `app`, as Accessibility answers what
-    /// is there. Safari's pages belong to a WebKit process, and some apps
-    /// answer nothing; then the app must own the top window there.
-    private static func lies(_ app: NSRunningApplication, under point: CGPoint) -> Bool {
-        var hit: AXUIElement?
-        var pid: pid_t = 0
-        if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
-            == .success, let hit, AXUIElementGetPid(hit, &pid) == .success
-        {
-            if pid == app.processIdentifier { return true }
-            let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            guard owner.hasPrefix("com.apple.WebKit.") else { return false }
-        }
-        // The Dock and the window server keep clear windows over the whole screen.
-        let passed = Set(
-            NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").map(\.processIdentifier))
-        let top = windowsOnScreen().first {
-            $0.bounds.contains(point) && !passed.contains($0.pid)
-                && ($0.pid == app.processIdentifier || NSRunningApplication(processIdentifier: $0.pid) != nil)
-        }
-        return top?.pid == app.processIdentifier
-    }
-
     // MARK: - Actions - Keyboard
-
-    private struct Stroke: Sendable {
-        let keyCode: CGKeyCode
-        let flags: CGEventFlags
-    }
-
-    private func type(_ arguments: Arguments) throws -> String {
-        let text = arguments["text"]?.stringValue ?? ""
-        let app = try focus(arguments)
-        var chunk: [UInt16] = []
-        func flush() throws {
-            guard !chunk.isEmpty else { return }
-            try send(keyCode: 0, text: chunk, to: app)
-            chunk.removeAll()
-        }
-        for character in text {
-            let key = character.isNewline ? kVK_Return : character == "\t" ? kVK_Tab : nil
-            if let key {
-                try flush()
-                try send(keyCode: CGKeyCode(key), to: app)
-                // Return and Tab may move the focus, which the next chunk checks.
-                Thread.sleep(forTimeInterval: 0.05)
-            } else {
-                // An event carries at most 20 UTF-16 units.
-                if chunk.count + character.utf16.count > 20 { try flush() }
-                chunk.append(contentsOf: character.utf16)
-            }
-        }
-        try flush()
-        return try report(app, detail: "Typed \(text.count) characters.")
-    }
-
-    private func press(_ stroke: Stroke, _ arguments: Arguments) throws -> String {
-        let app = try focus(arguments)
-        try send(keyCode: stroke.keyCode, flags: stroke.flags, to: app)
-        return try report(app)
-    }
-
-    /// Brings the app, and the window or control the arguments name, to the
-    /// front for the keyboard.
-    private func focus(_ arguments: Arguments) throws -> NSRunningApplication {
-        try Self.requireAccessibility()
-        let app = try resolve(arguments, changes: true)
-        let window = try window(arguments, of: app).map { try element(of: $0, in: app) }
-        let element = try element(arguments, in: app)
-        if let element, Self.isSecure(element) { throw Self.secureFieldError }
-        try bringForward(app, raising: window)
-        if let element {
-            if AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue) != .success {
-                try click(element, in: app)
-            }
-            Thread.sleep(forTimeInterval: 0.05)
-        }
-        return app
-    }
-
-    /// Sends one key, or `text` in its place, to `app` alone, once it is sure
-    /// the app has the keyboard and no password field does.
-    private func send(
-        keyCode: CGKeyCode, flags: CGEventFlags = [], text: [UInt16] = [], to app: NSRunningApplication
-    ) throws {
-        try Task.checkCancellation()
-        guard Self.isFrontmost(app) else {
-            throw BrowserBridgeError.scriptError(
-                "\(app.localizedName ?? "The app") lost the keyboard, so Ohm stopped typing.")
-        }
-        let focused = Self.attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedUIElementAttribute)
-            .flatMap(Self.asElement)
-        guard !IsSecureEventInputEnabled(), focused.map(Self.isSecure) != true else { throw Self.secureFieldError }
-        let source = CGEventSource(stateID: .privateState)
-        for isDown in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: isDown) else {
-                throw BrowserBridgeError.scriptError("macOS refused the key.")
-            }
-            // Arrow and function keys arrive with flags of their own, which stay.
-            event.flags = event.flags.intersection([.maskNumericPad, .maskSecondaryFn]).union(flags)
-            if !text.isEmpty { event.keyboardSetUnicodeString(stringLength: text.count, unicodeString: text) }
-            event.postToPid(app.processIdentifier)
-        }
-        Thread.sleep(forTimeInterval: 0.01)
-    }
-
-    private static var secureFieldError: BrowserBridgeError {
-        .unsupportedAction("A password field has the keyboard. Computer use never types there; ask the user to.")
-    }
-
-    private static func isSecure(_ element: AXUIElement) -> Bool {
-        [kAXSubroleAttribute, kAXRoleAttribute].contains { string(element, $0) == secureField }
-    }
 
     /// The key the arguments name on the person's keyboard layout, which
     /// macOS answers only on the main thread.
     @MainActor
-    private static func stroke(_ arguments: [String: JSONValue]) throws -> Stroke {
+    private static func stroke(_ arguments: [String: JSONValue]) throws -> ComputerStroke {
         let name = arguments["key"]?.stringValue ?? ""
         var flags: CGEventFlags = []
         for modifier in arguments["modifiers"]?.arrayValue ?? [] {
             flags.formUnion(modifier.stringValue.flatMap { modifierFlags[$0] } ?? [])
         }
-        if let code = keyCodes[name.lowercased()] { return Stroke(keyCode: CGKeyCode(code), flags: flags) }
+        if let code = keyCodes[name.lowercased()] {
+            return ComputerStroke(keyCode: UInt16(code), flags: flags.rawValue)
+        }
         let isShortcut = !flags.isDisjoint(with: [.maskCommand, .maskControl])
         let wanted = isShortcut ? name.lowercased() : name
         if name.count == 1, let source = TISCopyCurrentASCIICapableKeyboardLayoutInputSource()?.takeRetainedValue(),
@@ -688,7 +404,9 @@ actor OhmMacComputer {
             let layout = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
             for shift in [false, true] {
                 for code in UInt16(0)..<128 where character(of: code, shift: shift, layout: layout) == wanted {
-                    return Stroke(keyCode: code, flags: shift ? flags.union(.maskShift) : flags)
+                    return ComputerStroke(
+                        keyCode: code, flags: (shift ? flags.union(.maskShift) : flags).rawValue,
+                        character: isShortcut ? wanted : nil)
                 }
             }
         }
@@ -718,7 +436,7 @@ actor OhmMacComputer {
             )
         }
         let app = try resolve(arguments)
-        let front = Self.windowsOnScreen().first {
+        let front = OhmMacComputerWindow.onScreen().first {
             $0.pid == app.processIdentifier && $0.layer == 0 && $0.bounds.width > 40 && $0.bounds.height > 40
         }
         guard let window = try window(arguments, of: app) ?? front else {
@@ -746,7 +464,7 @@ actor OhmMacComputer {
             return try Self.json(
                 ScreenshotReport(
                     base64PNG: png.base64EncodedString(), width: image.width, height: image.height,
-                    windowId: window.id, bounds: Bounds(shared.frame), pixelsPerPoint: Double(scale)))
+                    windowId: window.id, bounds: ComputerBounds(shared.frame), pixelsPerPoint: Double(scale)))
         } catch let error as BrowserBridgeError {
             throw error
         } catch {
@@ -764,47 +482,7 @@ actor OhmMacComputer {
         }
     }
 
-    private static func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
-    }
-
-    private static func asElement(_ value: CFTypeRef) -> AXUIElement? {
-        CFGetTypeID(value) == AXUIElementGetTypeID() ? (value as! AXUIElement) : nil
-    }
-
-    private static func elements(_ element: AXUIElement, _ name: String) -> [AXUIElement] {
-        attribute(element, name) as? [AXUIElement] ?? []
-    }
-
-    private static func string(_ element: AXUIElement, _ name: String) -> String? {
-        attribute(element, name) as? String
-    }
-
-    /// A value as a person reads it: text, or a number such as a checkbox's.
-    private static func text(_ element: AXUIElement, _ name: String) -> String? {
-        let value = attribute(element, name)
-        let text = value as? String ?? (value as? NSNumber)?.stringValue
-        return text?.isEmpty == false ? text : nil
-    }
-
-    private static func frame(_ element: AXUIElement) -> CGRect? {
-        var origin = CGPoint.zero
-        var size = CGSize.zero
-        guard let position = attribute(element, kAXPositionAttribute), CFGetTypeID(position) == AXValueGetTypeID(),
-            let extent = attribute(element, kAXSizeAttribute), CFGetTypeID(extent) == AXValueGetTypeID(),
-            AXValueGetValue(position as! AXValue, .cgPoint, &origin),
-            AXValueGetValue(extent as! AXValue, .cgSize, &size)
-        else { return nil }
-        return CGRect(origin: origin, size: size)
-    }
-
     // MARK: - Actions - Answers
-
-    private func report(_ app: NSRunningApplication, method: String? = nil, detail: String? = nil) throws -> String {
-        try Self.json(
-            ActionReport(app: app.localizedName ?? "", pid: app.processIdentifier, method: method, detail: detail))
-    }
 
     private static func json(_ value: some Encodable) throws -> String {
         let encoder = JSONEncoder()

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "computer-use-stays-behind",
+      "category": "improved",
+      "message": "Agents click and type in your other Mac apps without bringing them to the front, and take several steps at once.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

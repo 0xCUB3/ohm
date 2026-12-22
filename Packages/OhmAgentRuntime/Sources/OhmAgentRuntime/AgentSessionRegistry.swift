@@ -680,6 +680,13 @@ public enum OhmCLIArgParser {
             } else if flag == "--modifiers" {
                 arguments["modifiers"] = .array(
                     value.split(whereSeparator: { $0 == "," || $0 == "+" }).map { .string(String($0)) })
+            } else if flag == "--front" {
+                arguments["front"] = .bool(value == "true")
+            } else if flag == "--steps" {
+                guard let steps = try? JSONDecoder().decode(JSONValue.self, from: Data(value.utf8)) else {
+                    throw AgentSessionRegistryError.invalidInput("Invalid --steps (expected a JSON array)")
+                }
+                arguments["steps"] = steps
             } else {
                 throw AgentSessionRegistryError.invalidInput("Unknown option '\(flag)'")
             }
