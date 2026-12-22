@@ -39,6 +39,38 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "mac-website-permission-prompts",
+      "category": "fixed",
+      "message": "Websites can ask for your camera, microphone, location and notifications. They were refused without asking.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "mac-website-permissions-list",
+      "category": "new",
+      "message": "See, change and remove what each website may do in Privacy settings.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "mac-allow-blocked-popups",
+      "category": "fixed",
+      "message": "When a pop-up is blocked, you can allow that website’s pop-ups.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "mac-notice-actions",
+      "category": "fixed",
+      "message": "Notices show their buttons, such as Undo and Move Back.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

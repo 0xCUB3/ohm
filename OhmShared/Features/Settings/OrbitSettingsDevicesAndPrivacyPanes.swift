@@ -776,6 +776,7 @@ struct OrbitPrivacySettingsPane: View {
     @State private var pendingWebsiteDataRemoval: SettingsConfirmedCommit?
     #if os(macOS)
         @State private var showsWebsiteData = false
+        @State private var showsWebsitePermissions = false
         @State private var websiteQuery = ""
         @State private var selectedSites: Set<String> = []
     #endif
@@ -855,10 +856,16 @@ struct OrbitPrivacySettingsPane: View {
                             Button("Manage Website Data…") { showsWebsiteData = true }
                         }
                         .orbitSettingsGroup()
+                        OrbitSettingsRow("Website permissions") {
+                            Button("Manage Website Permissions…") { showsWebsitePermissions = true }
+                        }
                     }
                 }
             }
             .sheet(isPresented: $showsWebsiteData) { confirmingWebsiteDataRemoval(websiteDataSheet) }
+            .sheet(isPresented: $showsWebsitePermissions) {
+                if let space = selectedSpace { OrbitWebsitePermissionsSheet(core: browser.core, space: space) }
+            }
         }
 
         private var websiteDataSheet: some View {

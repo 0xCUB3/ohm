@@ -18,6 +18,7 @@ extension BrowserRootModel {
 
 struct OrbitNoticeToastView: View {
     let notice: BrowserNotice
+    let dismiss: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
@@ -28,6 +29,14 @@ struct OrbitNoticeToastView: View {
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
+            if let action = notice.action {
+                Button(action.title) {
+                    action.perform()
+                    dismiss()
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 12, weight: .semibold))
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)

@@ -35,6 +35,7 @@ struct BrowserQuickWindowView: View {
                 pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
             )
         )
+        .modifier(BrowserPagePermissionPrompts(page: page))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
             if page.live.isLoading, page.estimatedProgress > 0, page.estimatedProgress < 1 {

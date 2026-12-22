@@ -17,6 +17,7 @@ struct OrbitLiveWebPane: View {
                 isPageActive: isPageActive,
                 focusRestorationGate: focusRestorationGate
             )
+            .modifier(BrowserPagePermissionPrompts(page: page))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if page.showsFailure {

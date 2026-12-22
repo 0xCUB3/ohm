@@ -441,6 +441,7 @@ struct OrbitMacShellView: View {
                     focusRestorationGate: .suppressed
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
+                .modifier(BrowserPagePermissionPrompts(page: fullscreenPage))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black)
                 .ignoresSafeArea()
@@ -450,10 +451,10 @@ struct OrbitMacShellView: View {
 
             // Quiet transient toast notice tucked in top-trailing of the web canvas.
             if let notice = model.chrome.notices.shown, !isContentFullscreen {
-                OrbitNoticeToastView(notice: notice)
+                OrbitNoticeToastView(notice: notice) { model.chrome.notices.dismiss(notice) }
                     .padding(10)
+                    .allowsHitTesting(notice.action != nil)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .allowsHitTesting(false)
                     .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: .topTrailing))
                     .zIndex(50)
             }
