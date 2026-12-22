@@ -121,5 +121,7 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>OhmCloudKitContainerIdentifier</key>
+	<string>iCloud.app.ohm.browser</string>
 </dict>
 </plist>

@@ -1099,6 +1099,24 @@
         "mac",
         "ios"
       ]
+    },
+    {
+      "id": "icloud-sync-signed",
+      "category": "fixed",
+      "message": "iCloud sync works on Mac, iPhone and iPad.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-compact-single-field",
+      "category": "improved",
+      "message": "In Compact, one tab is one plain field, and the current tab among several sits evenly in the strip.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ios-page-color-behind-clock",
+      "category": "fixed",
+      "message": "The space behind the clock takes the page's own background, so a white page no longer has a black top.",
+      "platforms": ["ios"]
     }
   ]
 }

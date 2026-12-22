@@ -1,0 +1,108 @@
+DEFINE SCHEMA
+
+    RECORD TYPE OhmArchive (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        deviceID        STRING,
+        logicalClock    INT64,
+        payload         ENCRYPTED BYTES,
+        schemaVersion   INT64,
+        space           REFERENCE,
+        spaceID         STRING,
+        tombstone       ENCRYPTED BYTES,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE OhmFolder (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        deviceID        STRING,
+        logicalClock    INT64,
+        payload         ENCRYPTED BYTES,
+        schemaVersion   INT64,
+        space           REFERENCE,
+        spaceID         STRING,
+        tombstone       ENCRYPTED BYTES,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE OhmHistory (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        deviceID        STRING,
+        logicalClock    INT64,
+        payload         ENCRYPTED BYTES,
+        schemaVersion   INT64,
+        space           REFERENCE,
+        spaceID         STRING,
+        tombstone       ENCRYPTED BYTES,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE OhmSpace (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        deviceID        STRING,
+        logicalClock    INT64,
+        payload         ENCRYPTED BYTES,
+        schemaVersion   INT64,
+        space           REFERENCE,
+        spaceID         STRING,
+        tombstone       ENCRYPTED BYTES,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE OhmTab (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        deviceID        STRING,
+        logicalClock    INT64,
+        payload         ENCRYPTED BYTES,
+        schemaVersion   INT64,
+        space           REFERENCE,
+        spaceID         STRING,
+        tombstone       ENCRYPTED BYTES,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );
+
+    RECORD TYPE Users (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE,
+        roles           LIST<INT64>,
+        GRANT WRITE TO "_creator",
+        GRANT READ TO "_world"
+    );

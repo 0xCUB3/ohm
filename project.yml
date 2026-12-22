@@ -378,7 +378,9 @@ targets:
       - sdk: Security.framework
     settings:
       base:
-        CODE_SIGN_ENTITLEMENTS: OhmMobile/Configuration/OhmMobile.entitlements
+        # A team Ohm's iCloud container is closed to names its own here.
+        OHM_MOBILE_ENTITLEMENTS: OhmMobile/Configuration/OhmMobile.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(OHM_MOBILE_ENTITLEMENTS)"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OhmMobile/Configuration/OhmMobile-Info.plist
         IPHONEOS_DEPLOYMENT_TARGET: "26.1"

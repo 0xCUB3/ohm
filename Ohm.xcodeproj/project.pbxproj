@@ -15788,7 +15788,7 @@
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil";
 				ASSETCATALOG_COMPILER_APPICON_NAME = Ohm;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = OhmMobile/Configuration/OhmMobile.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(OHM_MOBILE_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(OHM_CORE_FRAMEWORK_DIR)";
@@ -15798,6 +15798,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				OHM_CORE_FRAMEWORK_DIR = "$(BUILT_PRODUCTS_DIR)/OhmKernel";
 				OHM_MOBILE_BUNDLE_IDENTIFIER = app.ohm.browser;
+				OHM_MOBILE_ENTITLEMENTS = OhmMobile/Configuration/OhmMobile.entitlements;
 				OTHER_LDFLAGS = "$(inherited) -framework OhmKernelABI";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OHM_MOBILE_BUNDLE_IDENTIFIER)";
 				PRODUCT_MODULE_NAME = OhmMobile;
@@ -15890,7 +15891,7 @@
 				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil";
 				ASSETCATALOG_COMPILER_APPICON_NAME = Ohm;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = OhmMobile/Configuration/OhmMobile.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "$(OHM_MOBILE_ENTITLEMENTS)";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				FRAMEWORK_SEARCH_PATHS = "$(inherited) $(OHM_CORE_FRAMEWORK_DIR)";
@@ -15900,6 +15901,7 @@
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				OHM_CORE_FRAMEWORK_DIR = "$(BUILT_PRODUCTS_DIR)/OhmKernel";
 				OHM_MOBILE_BUNDLE_IDENTIFIER = app.ohm.browser;
+				OHM_MOBILE_ENTITLEMENTS = OhmMobile/Configuration/OhmMobile.entitlements;
 				OTHER_LDFLAGS = "$(inherited) -framework OhmKernelABI";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(OHM_MOBILE_BUNDLE_IDENTIFIER)";
 				PRODUCT_MODULE_NAME = OhmMobile;
