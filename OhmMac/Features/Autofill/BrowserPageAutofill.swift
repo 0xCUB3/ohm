@@ -1,6 +1,5 @@
 import AppKit
 import OhmPageProbe
-import WebKit
 
 // MARK: - Types
 
@@ -275,9 +274,7 @@ final class BrowserPageAutofill {
         let scale = page.renderedPageZoom * max(number("scale", in: whole), 0.1)
         box = box.offsetBy(dx: -number("left", in: whole), dy: -number("top", in: whole))
         box = box.applying(CGAffineTransform(scaleX: scale, y: scale))
-        if #available(macOS 26.0, *), let webView = page.nativeView as? WKWebView {
-            box = box.offsetBy(dx: webView.obscuredContentInsets.left, dy: webView.obscuredContentInsets.top)
-        }
+        box = box.offsetBy(dx: page.contentOrigin.x, dy: page.contentOrigin.y)
         return AutofillField(
             rect: box, trailingInset: number("inset", in: field) * scale, isDark: field["dark"] as? Bool ?? false,
             zoom: scale, holdsButton: depth < 2)

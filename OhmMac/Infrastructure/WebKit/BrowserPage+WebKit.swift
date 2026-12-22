@@ -10,6 +10,11 @@ extension BrowserPage {
     /// engine hosts it.
     var webKitEnginePage: WebKitEnginePage? { webKitAdapter?.webKitPage }
     var webKitView: WKWebView? { webKitAdapter?.webView }
+    /// Where the page's own content starts in its view.
+    var contentOrigin: CGPoint {
+        guard #available(macOS 26.0, *), let insets = webKitView?.obscuredContentInsets else { return .zero }
+        return CGPoint(x: insets.left, y: insets.top)
+    }
 
     var activeNavigation: WKNavigation? {
         get { webKitAdapter?.activeNavigation }
