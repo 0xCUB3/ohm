@@ -127,13 +127,6 @@ public struct ManagedSkillTargetStatus: Sendable, Codable, Equatable, Identifiab
     public let agentName: String
     public let destinationPath: String
     public let state: State
-
-    public init(id: String, agentName: String, destinationPath: String, state: State) {
-        self.id = id
-        self.agentName = agentName
-        self.destinationPath = destinationPath
-        self.state = state
-    }
 }
 
 public enum ExternalAgentSetupError: LocalizedError, Sendable, Equatable {

@@ -962,7 +962,9 @@ public actor OhmWorkspaceService {
             let file = OpenDescriptor(fd)
             // A rewritten script stays executable.
             if let original { fchmod(fd, original.st_mode & 0o7777) }
-            try writeAll(data, to: file, raw: raw)
+            guard PrivateFile.writeAll(data, to: file.fd) else {
+                throw WorkspaceError.io("Could not write \(raw): \(errorText())")
+            }
             guard fsync(fd) == 0 else { throw WorkspaceError.io("Could not write \(raw): \(errorText())") }
             written = try file.status()
         }
@@ -984,19 +986,6 @@ public actor OhmWorkspaceService {
         }
         committed = true
         return written
-    }
-
-    private static func writeAll(_ data: Data, to file: OpenDescriptor, raw: String) throws {
-        try data.withUnsafeBytes { buffer in
-            guard let base = buffer.baseAddress else { return }
-            var offset = 0
-            while offset < buffer.count {
-                let count = Darwin.write(file.fd, base + offset, buffer.count - offset)
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { throw WorkspaceError.io("Could not write \(raw): \(errorText())") }
-                offset += count
-            }
-        }
     }
 
     static func errorText() -> String { String(cString: strerror(errno)) }

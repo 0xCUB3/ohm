@@ -145,11 +145,6 @@ public struct MCPConnectedClient: Sendable, Equatable, Identifiable {
     public var id: UUID { identity.connectionID }
     public let identity: MCPClientIdentity
     public let connectedAt: Date
-
-    public init(identity: MCPClientIdentity, connectedAt: Date) {
-        self.identity = identity
-        self.connectedAt = connectedAt
-    }
 }
 
 /// MCP protocol pieces shared by `OhmUnixMCPServer` and the `ohm mcp` stdio bridge, so the bridge can answer

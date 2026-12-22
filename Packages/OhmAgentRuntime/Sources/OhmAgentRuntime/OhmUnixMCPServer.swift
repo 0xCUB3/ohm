@@ -356,10 +356,8 @@ public actor OhmUnixMCPServer {
         guard serverFD < 0 else { return }
         try Self.ensurePrivateDirectory(socketURL.deletingLastPathComponent())
 
-        let pathBytes = Array(socketURL.path.utf8CString)
-        let maxLen = MemoryLayout.size(ofValue: sockaddr_un().sun_path)
-        guard pathBytes.count <= maxLen else {
-            throw OhmUnixMCPError.socketPathTooLong(pathBytes.count)
+        guard UnixSocket.fits(socketURL.path) else {
+            throw OhmUnixMCPError.socketPathTooLong(socketURL.path.utf8CString.count)
         }
 
         var existingSockStat = stat()
@@ -371,7 +369,7 @@ public actor OhmUnixMCPServer {
                 throw OhmUnixMCPError.bindFailed(EPERM)
             }
             let staleIdentity = (dev: existingSockStat.st_dev, ino: existingSockStat.st_ino)
-            if Self.isListeningSocket(at: pathBytes) {
+            if Self.isListeningSocket(at: socketURL.path) {
                 throw OhmUnixMCPError.bindFailed(EADDRINUSE)
             }
             _ = Self.unlinkIfMatching(path: socketURL.path, identity: staleIdentity)
@@ -382,20 +380,7 @@ public actor OhmUnixMCPServer {
             throw OhmUnixMCPError.socketCreationFailed(errno)
         }
 
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            for i in 0..<pathBytes.count {
-                buf[i] = UInt8(bitPattern: pathBytes[i])
-            }
-        }
-
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard bindResult == 0 else {
+        guard UnixSocket.bind(fd, to: socketURL.path) else {
             let err = errno
             close(fd)
             throw OhmUnixMCPError.bindFailed(err)
@@ -468,24 +453,12 @@ public actor OhmUnixMCPServer {
         return unlink(path) == 0
     }
 
-    private static func isListeningSocket(at pathBytes: [CChar]) -> Bool {
+    private static func isListeningSocket(at path: String) -> Bool {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return true }
         defer { close(fd) }
         _ = fcntl(fd, F_SETFL, O_NONBLOCK)
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            for i in 0..<pathBytes.count {
-                buf[i] = UInt8(bitPattern: pathBytes[i])
-            }
-        }
-        let result = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        if result == 0 { return true }
+        if UnixSocket.connect(fd, to: path) { return true }
         // Only treat ECONNREFUSED/ENOENT as a confirmed stale socket; any other error stays fail-closed.
         return errno != ECONNREFUSED && errno != ENOENT
     }
@@ -606,7 +579,7 @@ public actor OhmUnixMCPServer {
     }
 
     private static func serveClient(session: ClientSession, context: ServeContext) {
-        let clientFD = session.fd
+        let clientFD = session.socket.fd
         // Ensure blocking reads on accepted socket; a client that hangs up mid-reply must not SIGPIPE the app.
         let flags = fcntl(clientFD, F_GETFL, 0)
         if flags >= 0 {
@@ -949,18 +922,10 @@ private struct ServeContext: Sendable {
 /// dispatcher, and the tasks of its in-flight requests, so cancellation and Stop can settle each request exactly once.
 final class ClientSession: Sendable {
     let id = UUID()
-    let fd: Int32
+    let socket: SharedSocket
     let peerPID: pid_t
     let connectedAt = Date()
-    private let writeLock = Mutex<Void>(())
-    private let socketState = Mutex(SocketState())
     private let state = Mutex(State())
-
-    private struct SocketState: Sendable {
-        var closed = false
-        var shutdown = false
-        var activeOps = 0
-    }
 
     private struct InFlight: Sendable {
         let token: UUID
@@ -976,7 +941,7 @@ final class ClientSession: Sendable {
     }
 
     init(fd: Int32, peerPID: pid_t) {
-        self.fd = fd
+        socket = SharedSocket(fd: fd)
         self.peerPID = peerPID
         SubprocessLifecycle.configureBoundedSocket(fd: fd, sendTimeoutSeconds: 10)
     }
@@ -988,69 +953,12 @@ final class ClientSession: Sendable {
         state.withLock { $0.identity = identity }
     }
 
-    private func beginWrite() -> Int32? {
-        socketState.withLock { s in
-            guard !s.closed, !s.shutdown else { return nil }
-            s.activeOps += 1
-            return fd
-        }
-    }
-
-    private func endOp() {
-        let shouldClose = socketState.withLock { s -> Bool in
-            s.activeOps -= 1
-            return s.closed && s.activeOps == 0
-        }
-        if shouldClose {
-            _ = Darwin.close(fd)
-        }
-    }
-
     func send(_ object: [String: Any], useContentLength: Bool) {
         guard let body = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else {
             return
         }
         let frame = MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: useContentLength)
-        writeLock.withLock { _ in
-            guard let targetFD = beginWrite() else { return }
-            defer { endOp() }
-            if !OhmMCPStdioBridge.writeAll(fd: targetFD, data: frame) {
-                shutdownSocket()
-            }
-        }
-    }
-
-    func shutdownSocket() {
-        let targetFD = socketState.withLock { s -> Int32? in
-            guard !s.closed, !s.shutdown else { return nil }
-            s.shutdown = true
-            s.activeOps += 1
-            return fd
-        }
-        guard let targetFD else { return }
-        defer { endOp() }
-        _ = Darwin.shutdown(targetFD, SHUT_RDWR)
-    }
-
-    func closeSocket() {
-        let action = socketState.withLock { s -> (shouldShutdown: Bool, shouldClose: Bool)? in
-            guard !s.closed else { return nil }
-            s.closed = true
-            let shouldShutdown = !s.shutdown
-            s.shutdown = true
-            if shouldShutdown {
-                s.activeOps += 1
-                return (true, false)
-            }
-            return (false, s.activeOps == 0)
-        }
-        guard let action else { return }
-        if action.shouldShutdown {
-            defer { endOp() }
-            _ = Darwin.shutdown(fd, SHUT_RDWR)
-        } else if action.shouldClose {
-            _ = Darwin.close(fd)
-        }
+        socket.write(frame)
     }
 
     fileprivate func dispatcher(from source: DispatcherSource) async -> AgentToolDispatcher {
@@ -1130,7 +1038,7 @@ final class ClientSession: Sendable {
                     data: payload)
             send(reply, useContentLength: entry.useContentLength)
         }
-        shutdownSocket()
+        socket.shutdown()
     }
 }
 
@@ -1158,7 +1066,7 @@ private final class ClientRegistry: Sendable {
 
     func close(_ session: ClientSession) {
         state.withLock { _ = $0.sessions.removeValue(forKey: session.id) }
-        session.closeSocket()
+        session.socket.close()
     }
 
     /// Shuts live sessions down (a session's descriptor is closed only by `close`, so it can't be recycled under us);
@@ -1168,7 +1076,7 @@ private final class ClientRegistry: Sendable {
             s.generation &+= 1
             return Array(s.sessions.values)
         }
-        for session in sessions { session.shutdownSocket() }
+        for session in sessions { session.socket.shutdown() }
     }
 
     func stopKind(forPeer pid: pid_t) -> String? {

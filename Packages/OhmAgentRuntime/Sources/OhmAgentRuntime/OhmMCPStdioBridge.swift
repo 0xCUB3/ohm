@@ -309,24 +309,7 @@ public enum OhmMCPStdioBridge {
     public static func connectUnixSocket(path: String) -> Int32? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = Array(path.utf8CString)
-        guard pathBytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else {
-            Darwin.close(fd)
-            return nil
-        }
-        withUnsafeMutableBytes(of: &addr.sun_path) { buf in
-            for i in 0..<pathBytes.count {
-                buf[i] = UInt8(bitPattern: pathBytes[i])
-            }
-        }
-        let res = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard res == 0 else {
+        guard UnixSocket.connect(fd, to: path) else {
             Darwin.close(fd)
             return nil
         }
@@ -340,19 +323,7 @@ public enum OhmMCPStdioBridge {
         return fd
     }
 
-    public static func writeAll(fd: Int32, data: Data) -> Bool {
-        data.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return true }
-            var sent = 0
-            while sent < data.count {
-                let n = Darwin.write(fd, base.advanced(by: sent), data.count - sent)
-                if n < 0, errno == EINTR { continue }
-                if n <= 0 { return false }
-                sent += n
-            }
-            return true
-        }
-    }
+    public static func writeAll(fd: Int32, data: Data) -> Bool { PrivateFile.writeAll(data, to: fd) }
 
     public static func readLineFromFD(_ fd: Int32) -> String? {
         var data = Data()
@@ -375,106 +346,18 @@ public enum OhmMCPStdioBridge {
 
 /// One live socket to Ohm and the requests awaiting replies on it.
 private final class BridgeConnection: Sendable {
-    let fd: Int32
+    let socket: SharedSocket
     /// Left once the reader thread has relayed its last reply; safe to wait on any number of times.
     let readerDone = DispatchGroup()
-    private let writeLock = Mutex<Void>(())
-    private let socketState = Mutex(SocketState())
     private let state = Mutex<(dead: Bool, pending: [MCPRequestID: String])>((false, [:]))
 
-    private struct SocketState: Sendable {
-        var closed = false
-        var readShutdown = false
-        var writeShutdown = false
-        var activeOps = 0
-    }
-
     init(fd: Int32) {
-        self.fd = fd
+        socket = SharedSocket(fd: fd)
         readerDone.enter()
     }
 
     var isDead: Bool {
-        state.withLock { $0.dead }
-            || socketState.withLock { $0.closed || ($0.readShutdown && $0.writeShutdown) }
-    }
-
-    private func beginWrite() -> Int32? {
-        socketState.withLock { s in
-            guard !s.closed, !s.writeShutdown else { return nil }
-            s.activeOps += 1
-            return fd
-        }
-    }
-
-    private func endOp() {
-        let shouldClose = socketState.withLock { s -> Bool in
-            s.activeOps -= 1
-            return s.closed && s.activeOps == 0
-        }
-        if shouldClose {
-            _ = Darwin.close(fd)
-        }
-    }
-
-    func writeFrame(_ data: Data, beforeShutdownOnFailure: (() -> Void)? = nil) -> Bool {
-        writeLock.withLock { _ in
-            guard let targetFD = beginWrite() else { return false }
-            defer { endOp() }
-            if OhmMCPStdioBridge.writeAll(fd: targetFD, data: data) {
-                return true
-            }
-            beforeShutdownOnFailure?()
-            shutdownSocket()
-            return false
-        }
-    }
-
-    func shutdownWrite() {
-        let targetFD = socketState.withLock { s -> Int32? in
-            guard !s.closed, !s.writeShutdown else { return nil }
-            s.writeShutdown = true
-            s.activeOps += 1
-            return fd
-        }
-        guard let targetFD else { return }
-        defer { endOp() }
-        _ = Darwin.shutdown(targetFD, SHUT_WR)
-    }
-
-    func shutdownSocket() {
-        let targetFD = socketState.withLock { s -> Int32? in
-            guard !s.closed, !(s.readShutdown && s.writeShutdown) else { return nil }
-            s.readShutdown = true
-            s.writeShutdown = true
-            s.activeOps += 1
-            return fd
-        }
-        guard let targetFD else { return }
-        defer { endOp() }
-        _ = Darwin.shutdown(targetFD, SHUT_RDWR)
-    }
-
-    func closeSocket() {
-        let action = socketState.withLock { s -> (shouldShutdown: Bool, shouldClose: Bool)? in
-            guard !s.closed else { return nil }
-            s.closed = true
-            let shouldShutdown = !(s.readShutdown && s.writeShutdown)
-            s.readShutdown = true
-            s.writeShutdown = true
-            if shouldShutdown {
-                s.activeOps += 1
-                return (true, false)
-            }
-            return (false, s.activeOps == 0)
-        }
-        guard let action else { return }
-        if action.shouldShutdown {
-            defer { endOp() }
-            _ = Darwin.shutdown(fd, SHUT_RDWR)
-        } else if action.shouldClose {
-            _ = Darwin.close(fd)
-        }
+        state.withLock { $0.dead } || socket.isDown
     }
 
     /// False once the connection died, so the caller reconnects instead of waiting forever.
@@ -535,7 +418,7 @@ private final class StdioSession {
         guard let rawID = message["id"] else {
             if method == "notifications/cancelled", let live = liveConnection {
                 live.removePending(MCPRequestID(raw: params?["requestId"]))
-                if !live.writeFrame(encode(frame)) {
+                if !live.socket.write(encode(frame)) {
                     retire(live)
                 }
             } else if method != "notifications/initialized" {
@@ -579,17 +462,17 @@ private final class StdioSession {
     func finish() {
         guard let connection else { return }
         if !connection.isDead {
-            connection.shutdownWrite()
+            connection.socket.shutdownWrite()
         }
         connection.readerDone.wait()
-        connection.closeSocket()
+        connection.socket.close()
         self.connection = nil
     }
 
     private func retire(_ connection: BridgeConnection) {
-        connection.shutdownSocket()
+        connection.socket.shutdown()
         connection.readerDone.wait()
-        connection.closeSocket()
+        connection.socket.close()
         if self.connection === connection {
             self.connection = nil
         }
@@ -605,7 +488,7 @@ private final class StdioSession {
     }
 
     private func forwardIfLive(_ frame: MCPJSONRPCFraming.Frame) {
-        if let live = liveConnection, !live.writeFrame(encode(frame)) {
+        if let live = liveConnection, !live.socket.write(encode(frame)) {
             retire(live)
         }
     }
@@ -623,9 +506,9 @@ private final class StdioSession {
             }
             if live.addPending(id, method: method) {
                 var removedPendingBeforeShutdown = false
-                if live.writeFrame(
+                if live.socket.write(
                     encode(frame),
-                    beforeShutdownOnFailure: {
+                    beforeShutdown: {
                         removedPendingBeforeShutdown = live.removePending(id)
                     }
                 ) {
@@ -736,7 +619,7 @@ private final class StdioSession {
             var buffer = Data()
             var chunk = [UInt8](repeating: 0, count: 65_536)
             readLoop: while true {
-                let n = Darwin.read(connection.fd, &chunk, chunk.count)
+                let n = Darwin.read(connection.socket.fd, &chunk, chunk.count)
                 if n < 0, errno == EINTR { continue }
                 if n <= 0 { break }
                 buffer.append(contentsOf: chunk[0..<n])

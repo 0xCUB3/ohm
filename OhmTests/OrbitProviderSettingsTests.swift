@@ -387,7 +387,7 @@ final class OrbitProviderSettingsTests: XCTestCase {
         XCTAssertEqual(env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
 
         // Signing out removes the token and prevents silent re-seeding on the next prepareProfile.
-        AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
+        try AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
         XCTAssertFalse(FileManager.default.fileExists(atPath: localToken.path))
         _ = AntigravityProfileSupport.prepareProfile(
             instanceID: "antigravity",

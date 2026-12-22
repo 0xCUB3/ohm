@@ -35,7 +35,6 @@ public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable 
 
     public var isBlocked: Bool { self == .never }
     public var requiresConfirmation: Bool { self == .ask }
-    public var allowsAutonomousAccess: Bool { self == .whileUnlocked || self == .always }
 }
 
 /// Errors thrown by Ohm Vault operations, policy gates, and virtual passkey signing.
@@ -808,32 +807,7 @@ public actor VaultAuditLog {
             payload.append(line)
         }
 
-        let dir = fileURL.deletingLastPathComponent()
-        let tempURL = dir.appendingPathComponent(".\(fileURL.lastPathComponent).\(UUID().uuidString).tmp")
-        let fd = Darwin.open(tempURL.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { return }
-        var didRename = false
-        defer {
-            if !didRename {
-                _ = Darwin.unlink(tempURL.path)
-            }
-        }
-        var closed = false
-        defer {
-            if !closed {
-                _ = Darwin.close(fd)
-            }
-        }
-        guard Darwin.fchmod(fd, 0o600) == 0,
-            Self.writeAll(fd: fd, data: payload),
-            Darwin.fsync(fd) == 0
-        else {
-            return
-        }
-        closed = true
-        guard Darwin.close(fd) == 0 else { return }
-        guard Darwin.rename(tempURL.path, fileURL.path) == 0 else { return }
-        didRename = true
+        guard (try? PrivateFile.replace(fileURL, with: payload)) != nil else { return }
         diskEntryCount = encodedLines.count
         diskByteCount = totalBytes
     }
@@ -852,31 +826,12 @@ public actor VaultAuditLog {
             return false
         }
         guard Darwin.fchmod(fd, 0o600) == 0,
-            writeAll(fd: fd, data: line)
+            PrivateFile.writeAll(line, to: fd)
         else {
             return false
         }
         closed = true
         return Darwin.close(fd) == 0
-    }
-
-    private static func writeAll(fd: Int32, data: Data) -> Bool {
-        data.withUnsafeBytes { rawBuffer in
-            guard let baseAddress = rawBuffer.baseAddress else { return true }
-            var written = 0
-            while written < rawBuffer.count {
-                let count = Darwin.write(fd, baseAddress.advanced(by: written), rawBuffer.count - written)
-                if count < 0 {
-                    if errno == EINTR { continue }
-                    return false
-                }
-                if count == 0 {
-                    return false
-                }
-                written += count
-            }
-            return true
-        }
     }
 
     private static func makeEncoder() -> JSONEncoder {

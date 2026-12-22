@@ -525,7 +525,7 @@ struct AgentRuntimeHardeningTests {
         let peerFD = fds[1]
         defer {
             Darwin.close(peerFD)
-            session.closeSocket()
+            session.socket.close()
         }
 
         let messageCount = 24
@@ -553,7 +553,7 @@ struct AgentRuntimeHardeningTests {
                 }
             }
         }
-        session.shutdownSocket()
+        session.socket.shutdown()
         let raw = await readerTask.value
         let lines = raw.split(separator: 0x0A)
         #expect(lines.count == messageCount)
@@ -574,7 +574,7 @@ struct AgentRuntimeHardeningTests {
         let stuckPeerFD = stuckFDs[1]
         defer {
             Darwin.close(stuckPeerFD)
-            stuckSession.closeSocket()
+            stuckSession.socket.close()
         }
         var sndBuf: Int32 = 1024
         _ = setsockopt(stuckFDs[0], SOL_SOCKET, SO_SNDBUF, &sndBuf, socklen_t(MemoryLayout<Int32>.size))
@@ -610,7 +610,7 @@ struct AgentRuntimeHardeningTests {
         defer { Darwin.close(fds[1]) }
 
         let session = ClientSession(fd: fds[0], peerPID: getpid())
-        defer { session.closeSocket() }
+        defer { session.socket.close() }
 
         let gate = AsyncStream<Void>.makeStream()
         let requestID = MCPRequestID(raw: "req-1")

@@ -575,7 +575,7 @@ struct ACPAuthAndEnvironmentTests {
         #expect(result.status == .authenticated)
         #expect(!FileManager.default.fileExists(atPath: profileDir.path))
 
-        AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
+        try AntigravityProfileSupport.markSignedOut(profileDir: profileDir)
         let afterSignOut = AntigravityProfileSupport.probeAuth(profileDir: profileDir, userHomeDirectory: fakeHome)
         #expect(afterSignOut.status == .unauthenticated)
 
