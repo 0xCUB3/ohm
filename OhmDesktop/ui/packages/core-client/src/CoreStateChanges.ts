@@ -514,8 +514,6 @@ export class CoreStateChanges implements ChangePerformer<ChangeApplication> {
     // #region Actions - Unread
 
     /** Changes read only by prompts, unbuilt desktop features, or platform services. */
-    public agentPreferencesChanged(): void {}
-    public agentSessionsChanged(): void {}
     public closePageAsked(): void {}
     public closeReady(): void {}
     public cloudMergeBegan(): void {}

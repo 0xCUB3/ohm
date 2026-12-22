@@ -114,17 +114,6 @@ internal sealed class DevicePart {
         (records, other) => Equals(records.SearchCatalog, other.SearchCatalog),
         (store, records, _) => store.WriteSearchCatalog(records.SearchCatalog));
 
-    public static readonly DevicePart Agents = new(
-        [
-            "CREATE TABLE IF NOT EXISTS device_agents (id INTEGER PRIMARY KEY CHECK (id = 0), is_on INTEGER NOT NULL, "
-                + "runs_scripts INTEGER NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS device_agent_space (space TEXT PRIMARY KEY, position INTEGER NOT NULL)",
-            "CREATE TABLE IF NOT EXISTS device_agent (position INTEGER PRIMARY KEY, team TEXT, signing TEXT, path TEXT, "
-                + "client TEXT, name TEXT NOT NULL)"
-        ],
-        (records, other) => records.Agents.Equals(other.Agents),
-        (store, records, _) => store.WriteAgents(records.Agents));
-
     public static readonly DevicePart ReopeningPages = new(
         ["CREATE TABLE IF NOT EXISTS device_launch (id INTEGER PRIMARY KEY CHECK (id = 0), reopening_pages INTEGER NOT NULL)"],
         (records, other) => records.ReopeningPages == other.ReopeningPages,
@@ -230,7 +219,7 @@ internal sealed class DevicePart {
 
     public static IReadOnlyList<DevicePart> All { get; } = [
         Windows, Reopening, SitePermissions, SiteEngines, DefaultEngine, Shortcuts, Links, SetupDraft, SetupCompleted, Adoptions,
-        TabGroups, PaletteMemories, SearchCatalog, Agents, ReopeningPages, LaunchedRelease, ContentBlockingLevel, FilterListChoices,
+        TabGroups, PaletteMemories, SearchCatalog, ReopeningPages, LaunchedRelease, ContentBlockingLevel, FilterListChoices,
         BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, PrivacyReport,
         Extensions, Appearance
     ];

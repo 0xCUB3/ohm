@@ -20,14 +20,6 @@ public sealed class AppMenuAction {
     public static readonly AppMenuAction Settings = Requesting(name: "settings", MenuLabel.SettingsEllipsis, symbol: "gearshape",
         _ => new OpenSettings(), keys: new KeyCombination(",", IsSpecialKey: false, ShortcutModifiers.Command));
 
-    /// Ends every agent's connection and keeps agents out of the tabs they
-    /// used until Ohm quits, while any agent is connected, where agents may
-    /// use Ohm.
-    public static readonly AppMenuAction StopAllAgents = new(name: "stopAllAgents", MenuLabel.StopAllAgents, symbol: "stop.circle",
-        keys: null, offers: subject => subject.App.Device.Platform.OffersAgents,
-        allows: subject => subject.App.Device.HasConnectedAgents,
-        perform: (_, turn) => turn.Commit(new StopAllAgents()));
-
     public static readonly AppMenuAction GettingStarted = Requesting(name: "gettingStarted", MenuLabel.GettingStartedWithOhm,
         symbol: "graduationcap", _ => new OpenGettingStarted());
 
@@ -40,7 +32,7 @@ public sealed class AppMenuAction {
         perform: (subject, turn) => turn.Request(new TranslateHostPage(subject.Commands.ShownPage!.Id)));
 
     public static IReadOnlyList<AppMenuAction> All { get; } =
-        [About, CheckForUpdates, Settings, StopAllAgents, GettingStarted, TranslatePage];
+        [About, CheckForUpdates, Settings, GettingStarted, TranslatePage];
 
     #endregion
 

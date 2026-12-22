@@ -104,7 +104,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         app.addItem(.separator())
         applicationItem(.settings, in: app)
         applicationItem(.passwords, in: app)
-        applicationItem(.stopAllAgents, in: app)
         NSApp.servicesMenu = submenu(String(localized: "Services"), in: app)
         app.addItem(.separator())
         standard(String(localized: "Hide Ohm"), #selector(NSApplication.hide(_:)), key: "h", in: app, target: NSApp)

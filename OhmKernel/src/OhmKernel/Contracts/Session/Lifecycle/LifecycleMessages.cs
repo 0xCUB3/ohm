@@ -44,6 +44,18 @@ public sealed record ClearedTabsGone(Guid ClearId) : Rejection {
     #endregion
 }
 
+/// The tab is a person's, and only `OpenAgentTab` puts one in the agents'
+/// section.
+public sealed record AgentTabUnavailable(Guid TabId) : Rejection {
+    #region Variables
+
+    /// What the person is told.
+    [Localized]
+    public string Message => "That tab isn’t one agents may use.";
+
+    #endregion
+}
+
 /// The tab shows the Start Page and is its Space's only tab, so closing it
 /// leaves nothing but its window to close.
 public sealed record LastStartPage(Guid TabId) : Rejection;

@@ -557,9 +557,6 @@ extension WorkspaceAllowsProtectedExport {
     }
 }
 
-/// The members of `Intent` that derive from the core's `AgentIntent`.
-protocol AgentIntent: Intent {}
-
 /// The members of `Intent` that derive from the core's `CloseIntent`.
 protocol CloseIntent: Intent {}
 
@@ -649,8 +646,6 @@ protocol WorkspaceIntent: Intent {}
 
 /// Everything an intent can change. `CoreState.apply` keeps the read model current.
 enum Change: Sendable {
-    case agentPreferencesChanged(AgentPreferencesChanged)
-    case agentSessionsChanged(AgentSessionsChanged)
     case appPreferencesChanged(AppPreferencesChanged)
     case archiveChanged(ArchiveChanged)
     case authenticationAsked(AuthenticationAsked)
@@ -733,16 +728,6 @@ enum Change: Sendable {
     case workspaceChanged(WorkspaceChanged)
     case workspaceClosed(WorkspaceClosed)
     case workspaceOpened(WorkspaceOpened)
-
-    /// The `AgentPreferencesChanged` this change carries, or nil for another member.
-    var agentPreferencesChanged: AgentPreferencesChanged? {
-        if case .agentPreferencesChanged(let value) = self { value } else { nil }
-    }
-
-    /// The `AgentSessionsChanged` this change carries, or nil for another member.
-    var agentSessionsChanged: AgentSessionsChanged? {
-        if case .agentSessionsChanged(let value) = self { value } else { nil }
-    }
 
     /// The `AppPreferencesChanged` this change carries, or nil for another member.
     var appPreferencesChanged: AppPreferencesChanged? {
@@ -1157,14 +1142,7 @@ enum Change: Sendable {
 
 /// The rule that refused an intent or a query.
 enum Rejection: Equatable, Error, Sendable {
-    case agentNotApproved(AgentNotApproved)
-    case agentSessionsFull(AgentSessionsFull)
-    case agentSpaceUnavailable(AgentSpaceUnavailable)
-    case agentTabStopped(AgentTabStopped)
     case agentTabUnavailable(AgentTabUnavailable)
-    case agentsFull(AgentsFull)
-    case agentsOff(AgentsOff)
-    case agentsUnavailable(AgentsUnavailable)
     case alreadyInSpace(AlreadyInSpace)
     case alreadyInSplit(AlreadyInSplit)
     case archiveInvalid(ArchiveInvalid)
@@ -1212,7 +1190,6 @@ enum Rejection: Equatable, Error, Sendable {
     case groupHoldsOnlyTabs(GroupHoldsOnlyTabs)
     case guideSpaceLocked(GuideSpaceLocked)
     case incompleteSplit(IncompleteSplit)
-    case invalidAgent(InvalidAgent)
     case invalidAutofillRecord(InvalidAutofillRecord)
     case invalidBlockedPopup(InvalidBlockedPopup)
     case invalidCodeSetup(InvalidCodeSetup)
@@ -1333,7 +1310,6 @@ enum Rejection: Equatable, Error, Sendable {
     case tabWindowDropUnavailable(TabWindowDropUnavailable)
     case transientAlreadyCompleted(TransientAlreadyCompleted)
     case translationRuleLimitReached(TranslationRuleLimitReached)
-    case unknownAgentSession(UnknownAgentSession)
     case unknownArchivedTab(UnknownArchivedTab)
     case unknownCloudMerge(UnknownCloudMerge)
     case unknownExtension(UnknownExtension)
@@ -1359,44 +1335,9 @@ enum Rejection: Equatable, Error, Sendable {
     case workspaceBusy(WorkspaceBusy)
     case wrongDeletionOperation(WrongDeletionOperation)
 
-    /// The `AgentNotApproved` this rejection carries, or nil for another member.
-    var agentNotApproved: AgentNotApproved? {
-        if case .agentNotApproved(let value) = self { value } else { nil }
-    }
-
-    /// The `AgentSessionsFull` this rejection carries, or nil for another member.
-    var agentSessionsFull: AgentSessionsFull? {
-        if case .agentSessionsFull(let value) = self { value } else { nil }
-    }
-
-    /// The `AgentSpaceUnavailable` this rejection carries, or nil for another member.
-    var agentSpaceUnavailable: AgentSpaceUnavailable? {
-        if case .agentSpaceUnavailable(let value) = self { value } else { nil }
-    }
-
-    /// The `AgentTabStopped` this rejection carries, or nil for another member.
-    var agentTabStopped: AgentTabStopped? {
-        if case .agentTabStopped(let value) = self { value } else { nil }
-    }
-
     /// The `AgentTabUnavailable` this rejection carries, or nil for another member.
     var agentTabUnavailable: AgentTabUnavailable? {
         if case .agentTabUnavailable(let value) = self { value } else { nil }
-    }
-
-    /// The `AgentsFull` this rejection carries, or nil for another member.
-    var agentsFull: AgentsFull? {
-        if case .agentsFull(let value) = self { value } else { nil }
-    }
-
-    /// The `AgentsOff` this rejection carries, or nil for another member.
-    var agentsOff: AgentsOff? {
-        if case .agentsOff(let value) = self { value } else { nil }
-    }
-
-    /// The `AgentsUnavailable` this rejection carries, or nil for another member.
-    var agentsUnavailable: AgentsUnavailable? {
-        if case .agentsUnavailable(let value) = self { value } else { nil }
     }
 
     /// The `AlreadyInSpace` this rejection carries, or nil for another member.
@@ -1632,11 +1573,6 @@ enum Rejection: Equatable, Error, Sendable {
     /// The `IncompleteSplit` this rejection carries, or nil for another member.
     var incompleteSplit: IncompleteSplit? {
         if case .incompleteSplit(let value) = self { value } else { nil }
-    }
-
-    /// The `InvalidAgent` this rejection carries, or nil for another member.
-    var invalidAgent: InvalidAgent? {
-        if case .invalidAgent(let value) = self { value } else { nil }
     }
 
     /// The `InvalidAutofillRecord` this rejection carries, or nil for another member.
@@ -2239,11 +2175,6 @@ enum Rejection: Equatable, Error, Sendable {
         if case .translationRuleLimitReached(let value) = self { value } else { nil }
     }
 
-    /// The `UnknownAgentSession` this rejection carries, or nil for another member.
-    var unknownAgentSession: UnknownAgentSession? {
-        if case .unknownAgentSession(let value) = self { value } else { nil }
-    }
-
     /// The `UnknownArchivedTab` this rejection carries, or nil for another member.
     var unknownArchivedTab: UnknownArchivedTab? {
         if case .unknownArchivedTab(let value) = self { value } else { nil }
@@ -2366,14 +2297,7 @@ enum Rejection: Equatable, Error, Sendable {
 
     var message: LocalizedStringResource? {
         switch self {
-        case .agentNotApproved(let value): value.message
-        case .agentSessionsFull(let value): value.message
-        case .agentSpaceUnavailable(let value): value.message
-        case .agentTabStopped(let value): value.message
         case .agentTabUnavailable(let value): value.message
-        case .agentsFull(let value): value.message
-        case .agentsOff(let value): value.message
-        case .agentsUnavailable(let value): value.message
         case .archiveInvalid(let value): value.message
         case .archiveTooLarge(let value): value.message
         case .bookmarksHaveNoLinks(let value): value.message
@@ -2391,7 +2315,6 @@ enum Rejection: Equatable, Error, Sendable {
         case .fileUnreadable(let value): value.message
         case .guideSpaceLocked(let value): value.message
         case .incompleteSplit(let value): value.message
-        case .invalidAgent(let value): value.message
         case .invalidImport(let value): value.message
         case .invalidSearchShortcut(let value): value.message
         case .invalidSyncRecords(let value): value.message
@@ -2433,7 +2356,6 @@ enum Rejection: Equatable, Error, Sendable {
         case .spaceProfileChanged(let value): value.message
         case .splitLimitReached(let value): value.message
         case .splitNeedsTwoTabs(let value): value.message
-        case .unknownAgentSession(let value): value.message
         case .unknownCloudMerge(let value): value.message
         case .unknownExtension(let value): value.message
         case .unpreparedImport(let value): value.message
@@ -3422,8 +3344,6 @@ extension Change {
     /// Applies the change to the read model, as its own `apply(to:)` does.
     @MainActor func apply(to state: CoreState) {
         switch self {
-        case .agentPreferencesChanged(let change): change.apply(to: state)
-        case .agentSessionsChanged(let change): change.apply(to: state)
         case .appPreferencesChanged(let change): change.apply(to: state)
         case .archiveChanged(let change): change.apply(to: state)
         case .authenticationAsked(let change): change.apply(to: state)
@@ -3513,8 +3433,6 @@ extension Change {
     /// tells those who follow the batch, as its own `apply(to:in:)` does.
     @MainActor func apply(to core: OhmKernel, in batch: inout CoreChangeBatch) {
         switch self {
-        case .agentPreferencesChanged(let change): change.apply(to: core, in: &batch)
-        case .agentSessionsChanged(let change): change.apply(to: core, in: &batch)
         case .appPreferencesChanged(let change): change.apply(to: core, in: &batch)
         case .archiveChanged(let change): change.apply(to: core, in: &batch)
         case .authenticationAsked(let change): change.apply(to: core, in: &batch)
@@ -3604,8 +3522,6 @@ extension Change {
     /// it answers, as its own `note(in:)` does.
     func note(in receipts: inout CloudTransportReceipts) {
         switch self {
-        case .agentPreferencesChanged(let change): change.note(in: &receipts)
-        case .agentSessionsChanged(let change): change.note(in: &receipts)
         case .appPreferencesChanged(let change): change.note(in: &receipts)
         case .archiveChanged(let change): change.note(in: &receipts)
         case .authenticationAsked(let change): change.note(in: &receipts)
@@ -3861,141 +3777,12 @@ struct AdoptWindowRecords: Intent, WindowIntent, Equatable, Sendable {
     let records: Data?
 }
 
-struct AgentActivity: Equatable, Sendable {
-    let kind: AgentActivityKind
-    let subject: String
-    let at: Date
-}
-
-struct AgentIdentity: Equatable, Sendable {
-    static let maximumField: Int = 255
-    static let maximumPath: Int = 1024
-
-    var teamID: String?
-    var signingID: String?
-    var path: String?
-    var client: String?
-}
-
-struct AgentNotApproved: Equatable, Sendable {
-    var message: LocalizedStringResource {
-        LocalizedStringResource("The person hasn’t allowed this agent to use Ohm.")
-    }
-}
-
-struct AgentPreferences: Equatable, Sendable {
-    static let maximumAgents: Int = 32
-    static let maximumName: Int = 64
-
-    let isOn: Bool
-    let runsScripts: Bool
-    let spaceIDs: [UUID]
-    let agents: [ApprovedAgent]
-}
-
-struct AgentPreferencesChanged: CoreChange, Equatable, Sendable {
-    let preferences: AgentPreferences
-}
-
-struct AgentReach: Query, Equatable, Sendable {
-    typealias Answer = AgentReachList
-
-    let sessionID: UUID
-}
-
-struct AgentReachList: Equatable, Sendable {
-    let workspaceID: UUID?
-    let spaces: [AgentSpace]
-}
-
-struct AgentSessionState: Equatable, Sendable {
-    let sessionID: UUID
-    let identity: AgentIdentity
-    let name: String
-    let color: BrandColor?
-    let tabIDs: [UUID]
-    let opensWindows: Bool
-    let activity: [AgentActivity]
-}
-
-struct AgentSessionsChanged: CoreChange, Equatable, Sendable {
-    let sessions: [AgentSessionState]
-}
-
-struct AgentSessionsFull: Equatable, Sendable {
-    let maximum: Int
-
-    var message: LocalizedStringResource {
-        LocalizedStringResource("Too many agents are using Ohm right now.")
-    }
-}
-
-struct AgentSpace: Equatable, Sendable {
-    let spaceID: UUID
-    let name: String
-    let isLocked: Bool
-    let tabs: [AgentTab]
-}
-
-struct AgentSpaceUnavailable: Equatable, Sendable {
-    let spaceID: UUID
-
-    var message: LocalizedStringResource {
-        LocalizedStringResource("That Space isn’t one agents may use.")
-    }
-}
-
-struct AgentTab: Equatable, Sendable {
-    let tabID: UUID
-    let title: String
-    let url: String?
-    let placement: TabPlacement
-    let claimed: Bool
-}
-
-struct AgentTabStopped: Equatable, Sendable {
-    let tabID: UUID
-
-    var message: LocalizedStringResource {
-        LocalizedStringResource("The person stopped agents from using this tab.")
-    }
-}
-
 struct AgentTabUnavailable: Equatable, Sendable {
     let tabID: UUID
 
     var message: LocalizedStringResource {
         LocalizedStringResource("That tab isn’t one agents may use.")
     }
-}
-
-struct AgentsFull: Equatable, Sendable {
-    let maximum: Int
-
-    var message: LocalizedStringResource {
-        LocalizedStringResource("Too many agents are allowed. Forget one in Settings first.")
-    }
-}
-
-struct AgentsOff: Equatable, Sendable {
-    var message: LocalizedStringResource {
-        LocalizedStringResource("Agents are turned off in Ohm’s settings.")
-    }
-}
-
-struct AgentsUnavailable: Equatable, Sendable {
-    var message: LocalizedStringResource {
-        LocalizedStringResource("Agents can’t use Ohm on this device.")
-    }
-}
-
-struct AllowAgentSpace: Intent, AgentIntent, Equatable, Sendable {
-    let spaceID: UUID
-    let allowed: Bool
-}
-
-struct AllowAgentWindows: Intent, AgentIntent, Equatable, Sendable {
-    let sessionID: UUID
 }
 
 struct AllowPagePopups: Intent, SiteControlsIntent, Equatable, Sendable {
@@ -4237,19 +4024,10 @@ struct ApplyPageZoom: Equatable, Sendable {
     let percent: Int
 }
 
-struct ApproveAgent: Intent, AgentIntent, Equatable, Sendable {
-    let agent: ApprovedAgent
-}
-
 struct ApproveEngineDownload: Equatable, Sendable {
     let profileID: UUID
     let downloadID: String
     let approvalToken: String
-}
-
-struct ApprovedAgent: Equatable, Sendable {
-    var identity: AgentIdentity
-    var name: String
 }
 
 struct ArchiveChanged: CoreChange, Equatable, Sendable {
@@ -4458,12 +4236,6 @@ struct BannerRectRegion: Equatable, Sendable {
 struct BeforeUnloadAnswered: EngineEvent, Equatable, Sendable {
     let pageID: UUID
     let proceeds: Bool
-}
-
-struct BeginAgentSession: Intent, AgentIntent, Equatable, Sendable {
-    let sessionID: UUID
-    let identity: AgentIdentity
-    let name: String
 }
 
 struct BeginCloudMerge: Intent, CloudTransportIntent, Equatable, Sendable {
@@ -5069,11 +4841,6 @@ struct ChooseUtilitySurface: Equatable, Sendable {
 
 struct ChosenNotice: Equatable, Sendable {
     let notice: ToastNotice
-}
-
-struct ClaimAgentTab: Intent, AgentIntent, Equatable, Sendable {
-    let sessionID: UUID
-    let tabID: UUID
 }
 
 struct CleanUpCurrentTabs: Intent, SessionIntent, Equatable, Sendable {
@@ -6738,10 +6505,6 @@ struct ElementSelectorInvalid: Equatable, Sendable {
     let selector: String
 }
 
-struct EndAgentSession: Intent, AgentIntent, Equatable, Sendable {
-    let sessionID: UUID
-}
-
 struct EndExtensionInstall: Equatable, Sendable {
     let installID: UUID
 }
@@ -7592,10 +7355,6 @@ struct FoldersChanged: CoreChange, Equatable, Sendable {
 struct FollowSpaceColorsEdit: Equatable, Sendable {
 }
 
-struct ForgetAgent: Intent, AgentIntent, Equatable, Sendable {
-    let identity: AgentIdentity
-}
-
 struct ForgetCloudZone: Intent, CloudTransportIntent, Equatable, Sendable {
     let loss: CloudZoneLoss
 }
@@ -7647,11 +7406,6 @@ struct FormSubmission: Equatable, Sendable {
     var trigger: SubmitTrigger
     var inFormElement: Bool
     var controlLabel: String
-}
-
-struct GetAgentPreferences: Query, Equatable, Sendable {
-    typealias Answer = AgentPreferences
-
 }
 
 struct GetEnginePreferences: Query, Equatable, Sendable {
@@ -7823,12 +7577,6 @@ struct HttpAuthenticationSavePlan: Query, Equatable, Sendable {
     let isSecureOrigin: Bool
     let userRequestedSave: Bool
     let matchesRejectedAccount: Bool
-}
-
-struct IdentifyAgent: Intent, AgentIntent, Equatable, Sendable {
-    let sessionID: UUID
-    let name: String?
-    let color: BrandColor?
 }
 
 struct ImportAppPreferences: Intent, SessionIntent, Equatable, Sendable {
@@ -8085,14 +7833,6 @@ struct InternalLinkRoute: Equatable, Sendable {
     var windowID: UUID
     var sourceSpaceID: UUID
     var destinationSpaceID: UUID
-}
-
-struct InvalidAgent: Equatable, Sendable {
-    let maximumName: Int
-
-    var message: LocalizedStringResource {
-        LocalizedStringResource("Ohm couldn’t tell which program this agent is.")
-    }
 }
 
 struct InvalidAutofillRecord: Equatable, Sendable {
@@ -9035,12 +8775,6 @@ struct NotAnArchive: Equatable, Sendable {
 
 struct NotPrivateWorkspace: Equatable, Sendable {
     let workspaceID: UUID
-}
-
-struct NoteAgentActivity: Intent, AgentIntent, Equatable, Sendable {
-    let sessionID: UUID
-    let kind: AgentActivityKind
-    let subject: String
 }
 
 struct NoteLaunchRelease: Intent, WindowIntent, Equatable, Sendable {
@@ -11673,14 +11407,6 @@ struct SessionUnrecognized: Equatable, Sendable {
     }
 }
 
-struct SetAgentScripts: Intent, AgentIntent, Equatable, Sendable {
-    let runsScripts: Bool
-}
-
-struct SetAgents: Intent, AgentIntent, Equatable, Sendable {
-    let isOn: Bool
-}
-
 struct SetAppPreferenceSwitch: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let choice: AppPreferenceSwitch
@@ -13636,13 +13362,6 @@ struct StepSplitMember: Intent, SessionIntent, Equatable, Sendable {
     let offset: Int
 }
 
-struct StopAgentTab: Intent, AgentIntent, Equatable, Sendable {
-    let tabID: UUID
-}
-
-struct StopAllAgents: Intent, AgentIntent, Equatable, Sendable {
-}
-
 struct StopHostPage: Equatable, Sendable {
     let pageID: UUID
 }
@@ -14202,14 +13921,6 @@ struct UnblockElement: Intent, Equatable, Sendable {
 
 struct UnblockElements: Intent, Equatable, Sendable {
     let pageURL: String
-}
-
-struct UnknownAgentSession: Equatable, Sendable {
-    let sessionID: UUID
-
-    var message: LocalizedStringResource {
-        LocalizedStringResource("This agent is no longer connected to Ohm.")
-    }
 }
 
 struct UnknownArchivedTab: Equatable, Sendable {
@@ -15459,97 +15170,6 @@ struct AdjacentDirection: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `AgentActivityKind`. A member's wire tag is its index in `all`.
-struct AgentActivityKind: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    var symbol: String { facts.symbol }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, title: LocalizedStringResource, symbol: String) {
-        self.tag = tag
-        facts = Facts(name: name, title: title, symbol: symbol)
-    }
-
-    static let openedTab = AgentActivityKind(
-        tag: 0,
-        name: "openedTab",
-        title: LocalizedStringResource("Opened a tab"),
-        symbol: "plus.square"
-    )
-    static let loadedPage = AgentActivityKind(
-        tag: 1,
-        name: "loadedPage",
-        title: LocalizedStringResource("Loaded a page"),
-        symbol: "arrow.right.circle"
-    )
-    static let closedTab = AgentActivityKind(
-        tag: 2,
-        name: "closedTab",
-        title: LocalizedStringResource("Closed a tab"),
-        symbol: "xmark.square"
-    )
-    static let openedWindow = AgentActivityKind(
-        tag: 3,
-        name: "openedWindow",
-        title: LocalizedStringResource("Opened a window"),
-        symbol: "macwindow.badge.plus"
-    )
-    static let openedPrivateWindow = AgentActivityKind(
-        tag: 4,
-        name: "openedPrivateWindow",
-        title: LocalizedStringResource("Opened a private window"),
-        symbol: "eyeglasses"
-    )
-    static let deletedHistory = AgentActivityKind(
-        tag: 5,
-        name: "deletedHistory",
-        title: LocalizedStringResource("Deleted history"),
-        symbol: "clock.arrow.trianglehead.counterclockwise.rotate.90"
-    )
-    static let ranScript = AgentActivityKind(
-        tag: 6,
-        name: "ranScript",
-        title: LocalizedStringResource("Ran a script"),
-        symbol: "curlybraces"
-    )
-
-    static let all: [AgentActivityKind] = [
-        openedTab,
-        loadedPage,
-        closedTab,
-        openedWindow,
-        openedPrivateWindow,
-        deletedHistory,
-        ranScript
-    ]
-
-    static func named(_ name: String?) -> AgentActivityKind? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: AgentActivityKind, rhs: AgentActivityKind) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-        let symbol: String
-
-        init(name: String, title: LocalizedStringResource, symbol: String) {
-            self.name = name
-            self.title = title
-            self.symbol = symbol
-        }
-    }
-}
-
 /// The members of the core's `AppMenuAction`. A member's wire tag is its index in `all`.
 /// Core-only behavior, not emitted: `offers`, `allows`, `perform`.
 struct AppMenuAction: Hashable, Sendable {
@@ -15580,29 +15200,22 @@ struct AppMenuAction: Hashable, Sendable {
         symbol: "gearshape",
         keys: KeyCombination(key: ",", isSpecialKey: false, modifiers: [.command])
     )
-    static let stopAllAgents = AppMenuAction(
-        tag: 3,
-        name: "stopAllAgents",
-        label: MenuLabel.stopAllAgents,
-        symbol: "stop.circle",
-        keys: nil
-    )
     static let gettingStarted = AppMenuAction(
-        tag: 4,
+        tag: 3,
         name: "gettingStarted",
         label: MenuLabel.gettingStartedWithOhm,
         symbol: "graduationcap",
         keys: nil
     )
     static let translatePage = AppMenuAction(
-        tag: 5,
+        tag: 4,
         name: "translatePage",
         label: MenuLabel.translatePage,
         symbol: "translate",
         keys: nil
     )
 
-    static let all: [AppMenuAction] = [about, checkForUpdates, settings, stopAllAgents, gettingStarted, translatePage]
+    static let all: [AppMenuAction] = [about, checkForUpdates, settings, gettingStarted, translatePage]
 
     static func named(_ name: String?) -> AppMenuAction? {
         all.first { $0.name == name }
@@ -27541,102 +27154,97 @@ struct MenuLabel: Hashable, Sendable {
         name: "settingsEllipsis",
         text: LocalizedStringResource("Settings…")
     )
-    static let stopAllAgents = MenuLabel(
-        tag: 121,
-        name: "stopAllAgents",
-        text: LocalizedStringResource("Stop All Agents")
-    )
     static let gettingStartedWithOhm = MenuLabel(
-        tag: 122,
+        tag: 121,
         name: "gettingStartedWithOhm",
         text: LocalizedStringResource("Getting Started with Ohm")
     )
     static let translatePage = MenuLabel(
-        tag: 123,
+        tag: 122,
         name: "translatePage",
         text: LocalizedStringResource("Translate Page")
     )
     static let reloadIn = MenuLabel(
-        tag: 124,
+        tag: 123,
         name: "reloadIn",
         text: LocalizedStringResource("Reload in %@", comment: "Reloads this page once in another browser engine, which the argument names.")
     )
-    static let help = MenuLabel(tag: 125, name: "help", text: LocalizedStringResource("Help"))
+    static let help = MenuLabel(tag: 124, name: "help", text: LocalizedStringResource("Help"))
     static let unloadAllTabs = MenuLabel(
-        tag: 126,
+        tag: 125,
         name: "unloadAllTabs",
         text: LocalizedStringResource("Unload All Tabs")
     )
     static let openLinkInPeek = MenuLabel(
-        tag: 127,
+        tag: 126,
         name: "openLinkInPeek",
         text: LocalizedStringResource("Open Link in Peek")
     )
     static let openLinkInSplitView = MenuLabel(
-        tag: 128,
+        tag: 127,
         name: "openLinkInSplitView",
         text: LocalizedStringResource("Open Link in Split View")
     )
-    static let openLinkIn = MenuLabel(tag: 129, name: "openLinkIn", text: LocalizedStringResource("Open Link in"))
+    static let openLinkIn = MenuLabel(tag: 128, name: "openLinkIn", text: LocalizedStringResource("Open Link in"))
     static let openLinkInNewQuickWindow = MenuLabel(
-        tag: 130,
+        tag: 129,
         name: "openLinkInNewQuickWindow",
         text: LocalizedStringResource("Open Link in New Quick Window")
     )
     static let searchWith = MenuLabel(
-        tag: 131,
+        tag: 130,
         name: "searchWith",
         text: LocalizedStringResource("Search with %@", comment: "Searches for the selected text with the search engine the argument names.")
     )
-    static let blockElement = MenuLabel(tag: 132, name: "blockElement", text: LocalizedStringResource("Block Element"))
-    static let edit = MenuLabel(tag: 133, name: "edit", text: LocalizedStringResource("Edit"))
-    static let undo = MenuLabel(tag: 134, name: "undo", text: LocalizedStringResource("Undo"))
-    static let redo = MenuLabel(tag: 135, name: "redo", text: LocalizedStringResource("Redo"))
-    static let cut = MenuLabel(tag: 136, name: "cut", text: LocalizedStringResource("Cut"))
-    static let copy = MenuLabel(tag: 137, name: "copy", text: LocalizedStringResource("Copy"))
-    static let paste = MenuLabel(tag: 138, name: "paste", text: LocalizedStringResource("Paste"))
+    static let blockElement = MenuLabel(tag: 131, name: "blockElement", text: LocalizedStringResource("Block Element"))
+    static let edit = MenuLabel(tag: 132, name: "edit", text: LocalizedStringResource("Edit"))
+    static let undo = MenuLabel(tag: 133, name: "undo", text: LocalizedStringResource("Undo"))
+    static let redo = MenuLabel(tag: 134, name: "redo", text: LocalizedStringResource("Redo"))
+    static let cut = MenuLabel(tag: 135, name: "cut", text: LocalizedStringResource("Cut"))
+    static let copy = MenuLabel(tag: 136, name: "copy", text: LocalizedStringResource("Copy"))
+    static let paste = MenuLabel(tag: 137, name: "paste", text: LocalizedStringResource("Paste"))
     static let pasteAndMatchStyle = MenuLabel(
-        tag: 139,
+        tag: 138,
         name: "pasteAndMatchStyle",
         text: LocalizedStringResource("Paste and Match Style")
     )
-    static let delete = MenuLabel(tag: 140, name: "delete", text: LocalizedStringResource("Delete"))
-    static let selectAll = MenuLabel(tag: 141, name: "selectAll", text: LocalizedStringResource("Select All"))
-    static let find = MenuLabel(tag: 142, name: "find", text: LocalizedStringResource("Find"))
-    static let findEllipsis = MenuLabel(tag: 143, name: "findEllipsis", text: LocalizedStringResource("Find…"))
+    static let delete = MenuLabel(tag: 139, name: "delete", text: LocalizedStringResource("Delete"))
+    static let selectAll = MenuLabel(tag: 140, name: "selectAll", text: LocalizedStringResource("Select All"))
+    static let find = MenuLabel(tag: 141, name: "find", text: LocalizedStringResource("Find"))
+    static let findEllipsis = MenuLabel(tag: 142, name: "findEllipsis", text: LocalizedStringResource("Find…"))
     static let enterFullScreen = MenuLabel(
-        tag: 144,
+        tag: 143,
         name: "enterFullScreen",
         text: LocalizedStringResource("Enter Full Screen")
     )
     static let exitFullScreen = MenuLabel(
-        tag: 145,
+        tag: 144,
         name: "exitFullScreen",
         text: LocalizedStringResource("Exit Full Screen")
     )
-    static let window = MenuLabel(tag: 146, name: "window", text: LocalizedStringResource("Window"))
-    static let minimize = MenuLabel(tag: 147, name: "minimize", text: LocalizedStringResource("Minimize"))
-    static let maximize = MenuLabel(tag: 148, name: "maximize", text: LocalizedStringResource("Maximize"))
-    static let restore = MenuLabel(tag: 149, name: "restore", text: LocalizedStringResource("Restore"))
+    static let window = MenuLabel(tag: 145, name: "window", text: LocalizedStringResource("Window"))
+    static let minimize = MenuLabel(tag: 146, name: "minimize", text: LocalizedStringResource("Minimize"))
+    static let maximize = MenuLabel(tag: 147, name: "maximize", text: LocalizedStringResource("Maximize"))
+    static let restore = MenuLabel(tag: 148, name: "restore", text: LocalizedStringResource("Restore"))
     static let bringAllToFront = MenuLabel(
-        tag: 150,
+        tag: 149,
         name: "bringAllToFront",
         text: LocalizedStringResource("Bring All to Front")
     )
-    static let quitOhm = MenuLabel(tag: 151, name: "quitOhm", text: LocalizedStringResource("Quit Ohm"))
-    static let spelling = MenuLabel(tag: 152, name: "spelling", text: LocalizedStringResource("Spelling"))
+    static let quitOhm = MenuLabel(tag: 150, name: "quitOhm", text: LocalizedStringResource("Quit Ohm"))
+    static let spelling = MenuLabel(tag: 151, name: "spelling", text: LocalizedStringResource("Spelling"))
     static let checkSpellingWhileTyping = MenuLabel(
-        tag: 153,
+        tag: 152,
         name: "checkSpellingWhileTyping",
         text: LocalizedStringResource("Check Spelling While Typing")
     )
     static let alwaysUseEngine = MenuLabel(
-        tag: 154,
+        tag: 153,
         name: "alwaysUseEngine",
         text: LocalizedStringResource("Always Use %@ on %@", comment: "A checkable menu row. The first argument is a browser engine, the second a website.")
     )
     static let useEngineThisSession = MenuLabel(
-        tag: 155,
+        tag: 154,
         name: "useEngineThisSession",
         text: LocalizedStringResource("Use %@ on %@ This Session", comment: "A checkable menu row in a private window. The first argument is a browser engine, the second a website.")
     )
@@ -27763,7 +27371,6 @@ struct MenuLabel: Hashable, Sendable {
         aboutOhm,
         checkForUpdates,
         settingsEllipsis,
-        stopAllAgents,
         gettingStartedWithOhm,
         translatePage,
         reloadIn,

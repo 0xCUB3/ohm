@@ -61,21 +61,6 @@ final class CoreState {
         set { publish(newValue, into: \.enginePreferencesStorage, as: \.enginePreferences) }
     }
     @ObservationIgnored private var enginePreferencesStorage = EnginePreferences(defaultEngine: nil, rules: [])
-    /// Whether agents may use Ohm on this device, whether they may run
-    /// scripts in pages, the Spaces they may reach and the agents the person
-    /// allowed.
-    var agentPreferences: AgentPreferences {
-        get { observed(\.agentPreferencesStorage, as: \.agentPreferences) }
-        set { publish(newValue, into: \.agentPreferencesStorage, as: \.agentPreferences) }
-    }
-    @ObservationIgnored private var agentPreferencesStorage = AgentPreferences(
-        isOn: false, runsScripts: false, spaceIDs: [], agents: [])
-    /// The agents connected now, with the tabs each uses.
-    var agentSessions: [AgentSessionState] {
-        get { observed(\.agentSessionsStorage, as: \.agentSessions) }
-        set { publish(newValue, into: \.agentSessionsStorage, as: \.agentSessions) }
-    }
-    @ObservationIgnored private var agentSessionsStorage: [AgentSessionState] = []
     /// How this device shows pages: the zoom a page starts at, what a page
     /// out of sight keeps doing, and whether pages may draw faster than 60
     /// frames a second.

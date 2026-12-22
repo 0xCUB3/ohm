@@ -61,7 +61,6 @@ extension BrowserPage {
         if let agentDocument, committedNavigationCount <= agentDocument + 1 { return true }
         guard let tabID = navigationContext?.tabID else { return credentialSession.isAgentActing }
         return credentialSession.isAgentActing
-            || downloadCenter.core.state.agentSessions.contains { $0.tabIDs.contains(tabID) }
             || OhmAgentVaultController.active?.hasCustomEvaluationConflict(
                 forTab: tabID, documentToken: committedNavigationCount) == true
     }

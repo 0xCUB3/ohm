@@ -11,7 +11,7 @@ Open **Ohm → Settings** on Mac. On iPhone and iPad, open Settings from the bro
 
 On Mac and wider iPad windows, Settings opens as a browser tab and keeps your place when you switch away. In compact layouts, including iPhone, it opens as a dismissible sheet while your current page stays selected.
 
-On Mac, the Settings sidebar lists General, Tabs, Search, Appearance, Links, Engines, Shortcuts, Sync, and Privacy, then each of your Spaces by name and ohm, then Agents, Advanced and About. iPhone and iPad keep their own layout; see [iPhone and iPad](#iphone-and-ipad).
+On Mac, the Settings sidebar lists General, Tabs, Search, Appearance, Links, Engines, Shortcuts, Sync, and Privacy, then each of your Spaces by name and ohm, then Advanced and About. iPhone and iPad keep their own layout; see [iPhone and iPad](#iphone-and-ipad).
 
 ## General
 
@@ -87,13 +87,11 @@ Right-click a Space, or use the **…** menu on its page, for **Rename**, **Edit
 
 [Sub-Spaces](../spaces/sub-spaces.md) are indented under their primary, and a group's page shows the ohms of its Spaces, with **+** to add one. Drag a Space onto another, or among a group's Sub-Spaces, to add it to that group; drag it out to separate it. The Privacy and Passwords pages of a group say they are shared by its Sub-Spaces, and its Browsing page has **Separate Pinned Tabs**.
 
-## Agents
-
-On Mac, choose whether coding agents on your Mac may use Ohm, which Spaces they reach, and whether they may run scripts in pages; connect an agent, and see the agents connected now and the ones you allowed. See [Let coding agents use Ohm](../browsing/coding-agents.md).
-
 ## Advanced
 
 Import and export browser data, access runtime and diagnostic controls, and manage developer-facing behavior. Change advanced options deliberately; many of them exist to diagnose a specific browser or engine condition rather than improve everyday browsing.
+
+On Mac, choose whether the `ohm` command may reach Ohm and whether agents may use other apps, and install the skills that teach coding agents the command. See [Let coding agents use Ohm](../browsing/coding-agents.md).
 
 On Mac, the **Feature Flags** row opens Chromium's feature flags for the current Space. Use the back arrow to return to Advanced.
 

@@ -62,7 +62,7 @@ SHARED_METADATA = Area(
 )
 MAC_ONLY = Area(
     name="macOS only",
-    folders=("OhmMac/", "OhmEngines/", "OhmDockTilePlugin/", "OhmTests/", "OhmAgents/", "OhmAgentHelper/"))
+    folders=("OhmMac/", "OhmEngines/", "OhmDockTilePlugin/", "OhmTests/"))
 IOS_ONLY = Area(name="iOS only", folders=("OhmMobile/", "OhmMobileTests/"))
 DESKTOP_ONLY = Area(
     name="desktop only",
@@ -105,7 +105,7 @@ APPLE_ONLY = Area(
     name="Apple only",
     folders=(
         "OhmShared/", "OhmMac/", "OhmMobile/", "OhmMobileTests/", "OhmTests/", "OhmEngines/",
-        "OhmNative/", "OhmShareExtension/", "OhmDockTilePlugin/", "OhmAgents/", "OhmAgentHelper/",
+        "OhmNative/", "OhmShareExtension/", "OhmDockTilePlugin/",
         "Ohm.xcodeproj/", "Config/", "ci_scripts/",
         *APPLE_PACKAGES_AND_EXTENSIONS,
     ),
@@ -121,7 +121,7 @@ NOT_WINDOWS = Area(
     name="not Windows",
     folders=(
         "OhmShared/", "OhmMac/", "OhmMobile/", "OhmMobileTests/", "OhmTests/", "OhmNative/",
-        "OhmShareExtension/", "OhmDockTilePlugin/", "OhmAgents/", "OhmAgentHelper/", "Ohm.xcodeproj/",
+        "OhmShareExtension/", "OhmDockTilePlugin/", "Ohm.xcodeproj/",
         "Config/", "ci_scripts/", "OhmEngines/Chromium/Apple/", ".github/",
         *APPLE_PACKAGES_AND_EXTENSIONS,
     ),

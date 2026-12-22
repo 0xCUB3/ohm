@@ -19,7 +19,8 @@ final class BrowserMacShell {
         let menuBar: BrowserMacMenuBar
         let dockMenu: BrowserMacDockMenu
         let externalOpening: BrowserMacExternalOpening
-        let agents: BrowserMacAgents
+        /// Lets the `ohm` command, and the agents that run it, reach this app.
+        let commandLine: OhmMacExternalAgentHost
     }
 
     private struct PendingOpen {
@@ -87,7 +88,7 @@ final class BrowserMacShell {
             quit: BrowserMacQuit(application: application, windows: windows), menuBar: menuBar,
             dockMenu: BrowserMacDockMenu(application: application, windows: windows),
             externalOpening: BrowserMacExternalOpening(application: application, windows: windows),
-            agents: BrowserMacAgents(application: application, windows: windows))
+            commandLine: OhmMacExternalAgentHost(application: application))
         recovery?.close()
         recovery = nil
         guard application.presentsInstalledApplicationUI else { return }
@@ -112,7 +113,7 @@ final class BrowserMacShell {
             return handled ? nil : event
         }
         mouseButtons.start()
-        running?.agents.start()
+        running?.commandLine.start()
         application.ohm.resumeHostingIfChosen()
         application.filterLists.start()
         // Sync waits past the first frame, which it would otherwise contend with.
@@ -155,7 +156,7 @@ final class BrowserMacShell {
         return running.quit.request { allowed in
             // No agent reaches a Ohm that is going.
             if allowed {
-                running.agents.stop()
+                running.commandLine.stop()
                 running.application.stopOhm()
             }
             finish(allowed)

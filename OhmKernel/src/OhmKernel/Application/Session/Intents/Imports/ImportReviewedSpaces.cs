@@ -46,7 +46,6 @@ public sealed record ImportReviewedSpaces(Guid WorkspaceId, Guid WindowId) : Imp
             if (session.GroupOf(joined.Id) is not { } group) continue;
             app.Access.Changing(changes, authority => authority.Extend(new(group.Primary.Id, group.Primary.OwnProfileId),
                 new(joined.Id, joined.OwnProfileId)));
-            app.Device.ShareAgents(joined.Id, group.Primary.Id, changes);
             app.Device.ShareSitePermissions(joined.Id, changes);
         }
     }

@@ -442,8 +442,6 @@ public sealed unsafe partial class BrowserContractsTests {
         var (_, leavingPage) = LiveTab(app, engines.WebKit, workspace, window, leaving);
         app.Send(new DecideSitePermission(leaving, origin, SitePermission.Camera, null, SitePermissionDecision.DenyPersistently));
         app.Send(new AddLinkRoute(routeId, leaving));
-        app.Send(new SetAgents(true));
-        app.Send(new AllowAgentSpace(leaving, true));
         app.Send(new SetSpaceDownloads(new SpaceDownloadPreferences(leaving, AsksWhereToSave: true, Folder: null)));
         app.Send(new SetSiteContentBlocking(leaving, origin, Blocks: false));
         app.Send(new SetSiteZoom(leavingPage, "https://example.com/", 0.9));
@@ -453,7 +451,6 @@ public sealed unsafe partial class BrowserContractsTests {
             var stored = before.ReadDevice();
             Assert.Contains(stored.SitePermissions, record => record.Space == leaving);
             Assert.Contains(stored.Links.Routes, route => route.Id == routeId && route.DestinationSpaceId == leaving);
-            Assert.Contains(leaving, stored.Agents.SpaceIds);
             Assert.Contains(stored.Downloads, download => download.SpaceId == leaving);
             Assert.Contains(stored.BlockingSites, site => site.SpaceId == leaving && site.Origin == origin);
             Assert.Contains(stored.SiteZoom, zoom => zoom.ProfileId == profile);
@@ -472,7 +469,6 @@ public sealed unsafe partial class BrowserContractsTests {
         var persisted = after.ReadDevice();
         Assert.DoesNotContain(persisted.SitePermissions, record => record.Space == leaving);
         Assert.DoesNotContain(persisted.Links.Routes, route => route.Id == routeId || route.DestinationSpaceId == leaving);
-        Assert.DoesNotContain(leaving, persisted.Agents.SpaceIds);
         Assert.DoesNotContain(persisted.Downloads, download => download.SpaceId == leaving);
         Assert.DoesNotContain(persisted.SiteZoom, zoom => zoom.ProfileId == profile);
         // Persistent blocking exemptions intentionally outlive the Space they were added from.
@@ -496,8 +492,6 @@ public sealed unsafe partial class BrowserContractsTests {
         var (_, leavingPage) = LiveTab(app, engines.WebKit, workspace, window, leaving);
         app.Send(new DecideSitePermission(leaving, origin, SitePermission.Camera, null, SitePermissionDecision.DenyPersistently));
         app.Send(new AddLinkRoute(routeId, leaving));
-        app.Send(new SetAgents(true));
-        app.Send(new AllowAgentSpace(leaving, true));
         app.Send(new SetSpaceDownloads(new SpaceDownloadPreferences(leaving, AsksWhereToSave: true, Folder: null)));
         app.Send(new SetSiteZoom(leavingPage, "https://example.com/", 0.9));
         _ = DrainUntil(app, _ => app.Query(new PendingSave()).Revision is null);
@@ -522,12 +516,10 @@ public sealed unsafe partial class BrowserContractsTests {
         // Both session deletion and device preference cleanup rolled back in memory and on disk.
         Assert.Contains(app.Workspace(workspace).Current.Spaces, space => space.Id == leaving);
         Assert.NotNull(app.Workspace(workspace).Current.PendingDeletion(leaving));
-        Assert.Contains(leaving, app.Query(new GetAgentPreferences()).SpaceIds);
         using (var rolledBack = SqliteConnection.Open(directory.File, Sqlite.OpenReadOnly)) {
             var stored = rolledBack.ReadDevice();
             Assert.Contains(stored.SitePermissions, record => record.Space == leaving);
             Assert.Contains(stored.Links.Routes, route => route.Id == routeId && route.DestinationSpaceId == leaving);
-            Assert.Contains(leaving, stored.Agents.SpaceIds);
             Assert.Contains(stored.Downloads, download => download.SpaceId == leaving);
             Assert.Contains(stored.SiteZoom, zoom => zoom.ProfileId == profile);
             var storedCore = StoredCore(StoredParts(directory.File));
@@ -545,7 +537,6 @@ public sealed unsafe partial class BrowserContractsTests {
         var persisted = after.ReadDevice();
         Assert.DoesNotContain(persisted.SitePermissions, record => record.Space == leaving);
         Assert.DoesNotContain(persisted.Links.Routes, route => route.Id == routeId || route.DestinationSpaceId == leaving);
-        Assert.DoesNotContain(leaving, persisted.Agents.SpaceIds);
         Assert.DoesNotContain(persisted.Downloads, download => download.SpaceId == leaving);
         Assert.DoesNotContain(persisted.SiteZoom, zoom => zoom.ProfileId == profile);
     }

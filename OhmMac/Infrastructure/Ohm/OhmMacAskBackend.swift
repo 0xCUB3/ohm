@@ -854,23 +854,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         await threadHosts[threadID]?.dispatcher.handBack(attachedTabs: 1)
     }
 
-    /// Stops chat `threadID`'s running turn, as when the person presses Stop
-    /// on a tab it works in.
-    private func stopRunningTurn(of threadID: UUID) {
-        approvals.deny(threadID: threadID)
-        guard let host = threadHosts[threadID], host.activeTurn != nil else { return }
-        turns.revoke(threadID: threadID)
-        host.activeTurn = nil
-        host.hand.release()
-        guard let transport = transports[threadID]?.transport else { return }
-        transportLastUsed.removeValue(forKey: threadID)
-        if !Self.resumesNatively(transport.kind) {
-            transports[threadID]?.handoffDelivered = false
-            transports[threadID]?.lastPrefetchedPage = nil
-        }
-        Task { await transport.stop() }
-    }
-
     /// Marks non-natively-resuming cached transports as needing a fresh handoff
     /// packet before stopping them, so the next cold-started turn keeps full
     /// context without duplicating prior turns on Claude Code or Codex.
@@ -1099,7 +1082,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let task = Task<ThreadHost, Error> { @MainActor in
             let directory = OhmThreadTurnRegistry.socketDirectory(for: threadID)
             let hand = browser.hand(for: threadID)
-            hand.onPersonStopped = { [weak self] in self?.stopRunningTurn(of: threadID) }
             let dispatcher = AgentToolDispatcher(
                 bridge: hand, memoryVault: memory.vault,
                 artifactsDirectory: directory.appending(path: "artifacts", directoryHint: .isDirectory))

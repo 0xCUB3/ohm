@@ -67,7 +67,7 @@ final class OhmMacExternalAgentHost {
     // MARK: - Variables
 
     private unowned let application: BrowserMacApplication
-    private let approvals: BrowserAgentApprovals
+    private let approvals = BrowserAgentApprovals()
     private var server: OhmUnixMCPServer?
     private var controlServer: LocalUnixJSONControlServer?
     private var clients: [UUID: Client] = [:]
@@ -84,9 +84,8 @@ final class OhmMacExternalAgentHost {
 
     // MARK: - Initializers
 
-    init(application: BrowserMacApplication, approvals: BrowserAgentApprovals) {
+    init(application: BrowserMacApplication) {
         self.application = application
-        self.approvals = approvals
     }
 
     // MARK: - Actions - Lifecycle
@@ -282,7 +281,6 @@ final class OhmMacExternalAgentHost {
         // The person's memory isn't isolated, so a test launch never opens it.
         let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
         let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
-        bridge.onPersonStopped = { [weak self] in self?.server?.disconnectClient(id: connectionID) }
         clients[connectionID] = client
         await client.dispatcher.setREPLEvaluator { [weak client] code, policy in
             guard let repl = await client?.repl else { throw AgentDispatchError.replUnavailable }

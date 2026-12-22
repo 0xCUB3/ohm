@@ -45,9 +45,6 @@ internal sealed record DeviceRecords(IReadOnlyList<SavedWindow> Windows, IReadOn
     /// The device's search catalog, or null before the platform first restored it.
     public SearchCatalog? SearchCatalog { get; init; }
 
-    /// Whether agents may use Ohm, and what the person allowed them.
-    public AgentPreferences Agents { get; init; } = AgentPreferences.Off;
-
     /// A launch is reopening its windows' pages, which it does until they
     /// settle or the person agrees to quit.
     public bool ReopeningPages { get; init; }

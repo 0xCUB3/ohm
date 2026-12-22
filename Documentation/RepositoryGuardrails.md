@@ -113,7 +113,7 @@ The check enforces these high-confidence contracts:
 - SwiftUI presentation stays out of shared Infrastructure.
 - AppKit, CoreServices, and SecurityInterface stay under `OhmMac` or the Chromium engine's Apple shell; UIKit stays under `OhmMobile`.
 - WebKit is imported only by the WebKit adapters (`Infrastructure/WebKit`, the Mac's `Infrastructure/Pages`), the app compositions and `OhmEngines`, and only `OhmEngines` tests `OHM_CHROMIUM_HOST`.
-- The check also scans `OhmAgents` and the Chromium engine's Apple shell.
+- The check also scans the Chromium engine's Apple shell.
 - Production code does not introduce `ObservableObject`, `@Published`, or `AnyView`.
 - Conservative checks cover the documented Xcode 27 `@State` initialization and composition hazards, nested `TupleView` constraints, empty MapKit builders, and modified shape styles passed to non-builder `background` or `overlay` forms.
 

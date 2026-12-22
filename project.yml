@@ -190,17 +190,12 @@ targetTemplates:
       - path: OhmEngines/Chromium/Apple
         excludes:
           - OhmChromiumHost.h
-      - path: OhmAgents
     dependencies:
       - target: OhmDockTilePlugin
         link: false
         embed: false
-      # The packager copies the extension into Contents/PlugIns and the agent
-      # helper into Contents/Helpers.
+      # The packager copies the extension into Contents/PlugIns.
       - target: OhmCredentialProviderExtension
-        link: false
-        embed: false
-      - target: OhmBrowserHelper
         link: false
         embed: false
       - package: Sparkle
@@ -263,7 +258,6 @@ targets:
     sources:
       - path: OhmShared
       - path: OhmMac
-      - path: OhmAgents
     dependencies:
       - target: OhmDockTilePlugin
         embed: true
@@ -277,13 +271,6 @@ targets:
         codeSign: true
         copy:
           destination: plugins
-      - target: OhmBrowserHelper
-        embed: true
-        link: false
-        codeSign: true
-        copy:
-          destination: wrapper
-          subpath: Contents/Helpers
       - package: Sparkle
         product: Sparkle
       - sdk: AuthenticationServices.framework
@@ -336,7 +323,6 @@ targets:
     sources:
       - path: OhmShared
       - path: OhmMac
-      - path: OhmAgents
     dependencies:
       - target: OhmDockTilePlugin
         embed: true
@@ -350,13 +336,6 @@ targets:
         codeSign: true
         copy:
           destination: plugins
-      - target: OhmBrowserHelper
-        embed: true
-        link: false
-        codeSign: true
-        copy:
-          destination: wrapper
-          subpath: Contents/Helpers
       - package: Sparkle
         product: Sparkle
       - sdk: AuthenticationServices.framework
@@ -381,23 +360,6 @@ targets:
         PRODUCT_MODULE_NAME: Ohm
         PRODUCT_NAME: Ohm
         OHM_DEFAULT_UPDATE_CHANNEL: development
-  # ohm-browser, the helper agents run over stdio to reach the Ohm app it
-  # ships inside (Contents/Helpers). Mac only.
-  OhmBrowserHelper:
-    type: tool
-    platform: macOS
-    sources:
-      - path: OhmAgentHelper
-      - path: OhmAgents
-    settings:
-      base:
-        PRODUCT_NAME: ohm-browser
-        PRODUCT_MODULE_NAME: OhmBrowserHelper
-        PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.browser-helper
-        GENERATE_INFOPLIST_FILE: YES
-        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
-        SKIP_INSTALL: YES
-        SWIFT_EMIT_LOC_STRINGS: NO
   OhmCredentialProviderExtension:
     type: app-extension
     platform: macOS

@@ -26,9 +26,6 @@ final class BrowserMacApplication {
     let passkeyAccess: BrowserPasskeyAccessController
     /// Ohm Vault: Keychain-backed passkeys, agent access policies, CXF import, and audit log.
     let vault: OhmAgentVaultController
-    /// Whether agents can reach Ohm now: the agent service keeps it and
-    /// settings show it.
-    let agentEndpoint = BrowserAgentEndpointStatus()
     /// Ohm's Ask and Device Link, which hold nothing until first used.
     private(set) lazy var ohm: OhmIntelligenceHost = {
         let base = OhmIntelligenceHost.mac(self)
@@ -383,7 +380,6 @@ final class BrowserMacApplication {
         .environment(softwareUpdates)
         .environment(passkeyAccess)
         .environment(vault)
-        .environment(agentEndpoint)
         .environment(ohm)
         .environment(browser.core)
         .environment(browser.core.engines)
@@ -403,7 +399,6 @@ final class BrowserMacApplication {
         .environment(softwareUpdates)
         .environment(passkeyAccess)
         .environment(vault)
-        .environment(agentEndpoint)
         .environment(privateBrowser.core)
         .environment(privateBrowser.core.engines)
         .frame(

@@ -179,7 +179,6 @@ public sealed class MenuLabel {
     public static readonly MenuLabel AboutOhm = new(name: "aboutOhm", text: "About Ohm");
     public static readonly MenuLabel CheckForUpdates = new(name: "checkForUpdates", text: "Check for Updates…");
     public static readonly MenuLabel SettingsEllipsis = new(name: "settingsEllipsis", text: "Settings…");
-    public static readonly MenuLabel StopAllAgents = new(name: "stopAllAgents", text: "Stop All Agents");
     public static readonly MenuLabel GettingStartedWithOhm = new(
         name: "gettingStartedWithOhm",
         text: "Getting Started with Ohm");
@@ -255,7 +254,7 @@ public sealed class MenuLabel {
         NoEarlierPages, NoLaterPages, ShowFullHistory,
         OpenSidePanel, ExtensionSettings, PinToToolbar, UnpinFromToolbar, DisableExtension, EnableExtension, ManageExtension,
         ManageExtensions, ViewOnChromeWebStore, RemoveExtension,
-        AboutOhm, CheckForUpdates, SettingsEllipsis, StopAllAgents, GettingStartedWithOhm, TranslatePage, ReloadIn, Help,
+        AboutOhm, CheckForUpdates, SettingsEllipsis, GettingStartedWithOhm, TranslatePage, ReloadIn, Help,
         UnloadAllTabs,
         OpenLinkInPeek, OpenLinkInSplitView, OpenLinkIn, OpenLinkInNewQuickWindow, SearchWith, BlockElement,
         Edit, Undo, Redo, Cut, Copy, Paste, PasteAndMatchStyle, Delete, SelectAll, Find, FindEllipsis, EnterFullScreen,

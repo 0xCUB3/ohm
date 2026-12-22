@@ -478,111 +478,11 @@ final class BrowserDialogPresenter {
         }
     }
 
-    /// Whether `agent`, which macOS vouches for by its code signature, may use
-    /// Ohm. The question names the program macOS verified, never what the
-    /// agent says of itself, except for a general interpreter, whose approval
-    /// covers the agent by the name it gives. Ohm comes forward, since the
-    /// person is likely in the agent's terminal when it asks, and declining is
-    /// the default. A `dismissal` closes the question unanswered.
-    func approveAgent(
-        _ agent: BrowserAgentPeer.Program, client: AgentClientInfo?, dismissal: BrowserPromptDismissal? = nil
-    ) async -> Bool {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Allow “\(agent.name)” to use Ohm?")
-            // A signed program is known by its signer; an unsigned one only by
-            // where it is.
-            var lines =
-                agent.signer.map { [String(localized: "Signed by \($0).")] }
-                ?? [String(localized: "This program isn’t signed by a developer."), agent.path]
-            if agent.isInterpreter, let named = client.map({ Self.shown($0.name) }), !named.isEmpty {
-                lines.append(
-                    String(
-                        localized:
-                            "\(agent.name) runs other programs. Allowing it lets any program it runs that calls itself “\(named)” use Ohm."
-                    ))
-            }
-            lines.append(
-                String(
-                    localized:
-                        "It can read and act on tabs and history in the Spaces you choose in Settings › Agents, and open windows. Every tab it uses shows its badge."
-                ))
-            alert.informativeText = lines.joined(separator: "\n\n")
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Don’t Allow"))
-            alert.addButton(withTitle: String(localized: "Allow"))
-            if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
-            present(alert, comesForward: true, dismissal: dismissal) { response in
-                continuation.resume(returning: response == .alertSecondButtonReturn)
-            }
-        }
-    }
-
-    /// Whether the agent may remove every visit to an address from a Space's
-    /// history. Keeping the history is the default, and Ohm comes forward,
-    /// since the person is likely in the agent's terminal when it asks.
-    func approveHistoryDeletion(_ deletion: BrowserAgentHistoryDeletion, dismissal: BrowserPromptDismissal? = nil)
-        async -> Bool
-    {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            let agent = Self.shown(deletion.agentName)
-            let space = Self.shown(deletion.spaceName)
-            alert.messageText = String(localized: "Let “\(agent)” delete history?")
-            alert.informativeText = String(
-                localized:
-                    "It removes every visit to \(Self.shown(address: deletion.address)) from the \(space) Space’s history."
-            )
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Keep History"))
-            alert.addButton(withTitle: String(localized: "Delete"))
-            alert.buttons[1].hasDestructiveAction = true
-            if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
-            present(alert, comesForward: true, dismissal: dismissal) { response in
-                continuation.resume(returning: response == .alertSecondButtonReturn)
-            }
-        }
-    }
-
-    /// Whether the agent may open a window, and whether it may again without
-    /// asking until it disconnects. Not opening one is the default, and Ohm
-    /// comes forward, since the person is likely in the agent's terminal when
-    /// it asks.
-    func approveWindow(_ opening: BrowserAgentWindowOpening, dismissal: BrowserPromptDismissal? = nil) async
-        -> BrowserAgentAnswer
-    {
-        await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.messageText = opening.kind.question(naming: Self.shown(opening.agentName))
-            if let detail = opening.kind.detail(
-                space: opening.spaceName.map { Self.shown($0) },
-                address: opening.address.map { Self.shown(address: $0) })
-            {
-                alert.informativeText = detail
-            }
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Don’t Allow"))
-            alert.addButton(withTitle: String(localized: "Allow"))
-            alert.showsSuppressionButton = !opening.kind.asksEachTime
-            alert.suppressionButton?.title = String(localized: "Don’t ask again until it disconnects")
-            if !NSApp.isActive { NSApp.requestUserAttention(.criticalRequest) }
-            present(alert, comesForward: true, dismissal: dismissal) { [weak alert] response in
-                guard response == .alertSecondButtonReturn else { return continuation.resume(returning: .declined) }
-                let lasts = alert?.suppressionButton?.state == .on
-                continuation.resume(returning: lasts ? .whileConnected : .once)
-            }
-        }
-    }
-
     /// Whether the agent may do what it asks, this once (or on this site from
     /// now on when the action is undoable and the user checks the box).
     /// Refusing is the default, and Ohm comes forward, since the person is
     /// likely in the agent's terminal when it asks.
-    func approveAction(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async -> Bool {
-        await approveActionChoice(action, dismissal: dismissal).allows
-    }
-
-    func approveActionChoice(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async
+    func approve(_ action: BrowserAgentAction, dismissal: BrowserPromptDismissal? = nil) async
         -> BrowserAgentAnswer
     {
         await withCheckedContinuation { continuation in
@@ -606,7 +506,7 @@ final class BrowserDialogPresenter {
                     return continuation.resume(returning: .declined)
                 }
                 let alwaysAllow = canAlwaysAllow && alert?.suppressionButton?.state == .on
-                continuation.resume(returning: alwaysAllow ? .whileConnected : .once)
+                continuation.resume(returning: alwaysAllow ? .always : .once)
             }
         }
     }

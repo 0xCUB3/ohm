@@ -32,8 +32,7 @@ public sealed record MainMenuBar(Guid? WindowId, Guid? PageId, CommandPageFacts?
                 .Add(AppMenuAction.About.Row(subject))
                 .Add(AppMenuAction.CheckForUpdates.Row(subject, CanCheckForUpdates))
                 .Separator()
-                .Add(AppMenuAction.Settings.Row(subject))
-                .Add(AppMenuAction.StopAllAgents.Row(subject)));
+                .Add(AppMenuAction.Settings.Row(subject)));
         foreach (var shortcuts in ShortcutMenu.All)
             menu.Submenu(new MenuShortcutMenuTitle(shortcuts), new SymbolMenuIcon(shortcuts.Symbol),
                 commands => AddCommands(commands, shortcuts, subject));

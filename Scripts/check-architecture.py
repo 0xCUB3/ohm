@@ -11,7 +11,7 @@ import sys
 from typing import NamedTuple
 
 
-SOURCE_ROOTS = ("OhmShared", "OhmMac", "OhmMobile", "OhmAgents", "OhmEngines/Chromium/Apple")
+SOURCE_ROOTS = ("OhmShared", "OhmMac", "OhmMobile", "OhmEngines/Chromium/Apple")
 LAYER_IMPORT_POLICIES = {
     "OhmShared/Domain/": frozenset({"Foundation"}),
     "OhmShared/Application/": frozenset(

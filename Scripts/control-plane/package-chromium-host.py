@@ -460,19 +460,11 @@ def main():
             if not provider.is_dir():
                 parser.error("The native UI build must supply OhmCredentialProviderExtension.appex")
             subprocess.run(["ditto", str(provider), str(plugins / provider.name)], check=True)
-        # The helper agents run, ohm-browser, which reaches Ohm over its
-        # agent socket. It lives in Contents/Helpers, where signing treats it
-        # as loose code with the hardened runtime; its embedded Info.plist
-        # names its signing identifier.
-        agent_helper = ui.parent / "ohm-browser"
-        if not agent_helper.is_file():
-            parser.error("The native UI build must supply ohm-browser beside the host framework")
-        helpers = output / "Contents/Helpers"
-        helpers.mkdir(exist_ok=True)
-        shutil.copy2(agent_helper, helpers / agent_helper.name)
         # Ask's agents reach the browser through `ohm`, and other Macs through
         # `ohmd`. The framework target builds both as the app target does.
         if args.product:
+            helpers = output / "Contents/Helpers"
+            helpers.mkdir(exist_ok=True)
             for name in ("ohm", "ohmd"):
                 tool = ui / "Versions/A/Helpers" / name
                 if not tool.is_file():

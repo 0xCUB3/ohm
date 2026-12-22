@@ -17,12 +17,8 @@ import Synchronization
 /// waits for a pause in their own use of it, stops when they touch it, and
 /// says so in the window; what needs exploring goes in a hidden copy.
 ///
-/// A tab Ask works on renders and keeps its console and network for Ask, and
-/// shows Ohm's agent badge with its Stop button when the person lets
-/// agents use Ohm, until the turn ends; nothing of it exists before.
-///
-/// Ohm's own `PageSnapshot`, `AgentToolResult` and `BrowserStore` keep
-/// their names here; Ohm's are spelled with their module.
+/// A tab Ask works on renders and keeps its console and network for Ask until
+/// the turn ends; nothing of it exists before.
 @MainActor
 final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Static Variables
@@ -43,13 +39,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     // MARK: - Variables
 
-    /// Called when the person stops Ask on a tab with the badge's Stop
-    /// button, or disconnects it in Settings › Agents.
-    var onPersonStopped: (() -> Void)?
-
     unowned let application: BrowserMacApplication
-    /// What the agent badge calls this bridge's agent, and the client that
-    /// tells it from Ohm's other ones.
+    /// What questions and the vault's log call this bridge's agent, and the
+    /// client that tells it from Ohm's other ones.
     private let agentName: String
     private let agentClient: String?
     /// Whose tabs the ones this bridge opens are, which the core keeps with each: an Ask chat's, or a connection's.
@@ -69,9 +61,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// The console and network sequence each tab's reads start after.
     private var consoleRead: [UUID: Int64] = [:]
     private var networkRead: [UUID: Int64] = [:]
-    /// Ask's session in Ohm's agent badge, and the tabs it shows on.
-    private var agentSessionID: UUID?
-    private var badged: Set<UUID> = []
     private let hiddenCopies = OhmHiddenCopies()
     private let personActivity = OhmPersonActivity()
     /// Whose hands are on each tab the person can see, when its page was last
@@ -102,7 +91,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Actions - Turns
 
     /// Lets go of every tab Ask held, as its last turn ends: pages stop
-    /// rendering and keeping activity for it, and the agent badge goes.
+    /// rendering and keeping activity for it.
     func release() {
         for (tabID, pageID) in held where agentEnginePage(tabID)?.id == pageID {
             agentEnginePage(tabID)?.holdRendering(false, size: .zero)
@@ -114,13 +103,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         observed.removeAll()
         consoleRead.removeAll()
         networkRead.removeAll()
-        badged.removeAll()
         hiddenCopies.closeAll()
         personActivity.stop()
         gates.removeAll()
         lastMoved.removeAll()
-        if let agentSessionID { _ = try? core.send(EndAgentSession(sessionID: agentSessionID)) }
-        agentSessionID = nil
         onWork = nil
     }
 
@@ -1390,8 +1376,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         let point = PagePoint(x: rect.midX, y: rect.midY)
-        if case .click = kind { page.pointAgent(at: point, presses: true) }
-        if case .hover = kind { page.pointAgent(at: point, presses: false) }
         guard let trusted = await deliver(inputs(point), to: page) else { return nil }
         return (PageActionResult(succeeded: true, rect: rect, navigatedURL: page.live.url), trusted)
     }
@@ -1513,9 +1497,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Tab `tabID`'s live page, or the hidden copy's, loaded for Ask when no
     /// window shows it, which renders and keeps its console and network for Ask
-    /// this turn, and shows Ohm's agent badge when it may. A page on screen
-    /// already renders, and holding it would make a page the person isn't
-    /// typing in believe it has the keyboard, so `reading` leaves that alone.
+    /// this turn. A page on screen already renders, and holding it would make a
+    /// page the person isn't typing in believe it has the keyboard, so `reading`
+    /// leaves that alone.
     private func page(_ tabID: UUID, reading: Bool = false) throws -> BrowserPage {
         personActivity.start()
         guard let space = self.space(of: tabID),
@@ -1525,10 +1509,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard page.live.url.map({ URL(string: $0)?.webScheme != nil || $0 == "about:blank" }) ?? true else {
             throw BrowserBridgeError.scriptError("Ask works only on web pages.")
         }
-        if hiddenCopies.page(tabID) == nil {
-            try showBadge(on: tabID)
-            onWork?(tabID)
-        }
+        if hiddenCopies.page(tabID) == nil { onWork?(tabID) }
         let enginePage = page.enginePage
         if held[tabID] != enginePage.id, !(reading && Self.isOnScreen(page)),
             enginePage.holdRendering(
@@ -1621,44 +1602,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// of Ohm's before they start; a silent document stays as it is.
     private func silence(_ page: BrowserPage) async {
         _ = try? await probe(page).evaluateJSON(PageMediaScript.silenceScript)
-    }
-
-    /// Shows Ohm's agent badge on tab `tabID` while Ask works on it, once
-    /// the person lets agents use Ohm; Ask is this app's own agent, so it
-    /// needs no other approval. Throws when the person stopped Ask there.
-    private func showBadge(on tabID: UUID) throws {
-        if let agentSessionID {
-            let session = core.state.agentSessions.first { $0.sessionID == agentSessionID }
-            if badged.contains(tabID), session?.tabIDs.contains(tabID) != true {
-                onPersonStopped?()
-                throw BrowserBridgeError.scriptError("The person stopped \(agentName) on this tab.")
-            }
-            guard session != nil else { return }
-        } else {
-            guard core.state.agentPreferences.isOn, let session = beginAgentSession() else { return }
-            agentSessionID = session
-        }
-        guard !badged.contains(tabID), let agentSessionID,
-            (try? core.send(ClaimAgentTab(sessionID: agentSessionID, tabID: tabID))) != nil
-        else { return }
-        badged.insert(tabID)
-    }
-
-    private func beginAgentSession() -> UUID? {
-        guard let path = Bundle.main.executablePath else { return nil }
-        let identity = AgentIdentity(teamID: nil, signingID: nil, path: path, client: agentClient)
-        let name = agentName
-        let sessionID = UUID()
-        do {
-            _ = try core.send(BeginAgentSession(sessionID: sessionID, identity: identity, name: name))
-        } catch .agentNotApproved {
-            guard (try? core.send(ApproveAgent(agent: ApprovedAgent(identity: identity, name: name)))) != nil,
-                (try? core.send(BeginAgentSession(sessionID: sessionID, identity: identity, name: name))) != nil
-            else { return nil }
-        } catch {
-            return nil
-        }
-        return sessionID
     }
 
     func probe(_ page: BrowserPage, world: PageScriptWorld = .agent, timeout: Duration = scriptTimeout)

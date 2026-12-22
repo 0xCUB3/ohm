@@ -117,7 +117,6 @@ internal sealed partial class Device {
         defaultEngine = records.DefaultEngine;
         shortcuts = records.Shortcuts;
         links = records.Links;
-        agents = records.Agents;
         keptSetupDraft = platform.KeepsSetupDraft ? records.SetupDraft : null;
         setupCompleted = records.SetupCompleted;
         reopeningPages = quitWhileReopening = records.ReopeningPages;
@@ -380,7 +379,6 @@ internal sealed partial class Device {
             return records with {
                 SitePermissions = [.. permissions.PersistentRecords],
                 Links = records.Links.Forgetting(spaceId),
-                Agents = records.Agents.Forgetting(spaceId),
                 Downloads = [.. records.Downloads.Where(download => download.SpaceId != spaceId)],
                 SiteZoom = erasing is null ? records.SiteZoom : [.. records.SiteZoom.Where(choice => !erasing.Contains(choice.ProfileId))],
                 PrivacyReport = erasing is null
@@ -397,7 +395,6 @@ internal sealed partial class Device {
         new HashSet<DeviceAdoption>(adopted), [.. keptTabGroups], defaultEngine) {
         PaletteMemories = paletteMemories,
         SearchCatalog = searchCatalog,
-        Agents = agents,
         ReopeningPages = reopeningPages,
         LaunchedRelease = launchedRelease,
         ContentBlockingLevel = contentBlocking.Level,

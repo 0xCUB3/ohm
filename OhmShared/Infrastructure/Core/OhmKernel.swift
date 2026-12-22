@@ -183,7 +183,6 @@ final class OhmKernel {
         let installed = ohm_app_set_wake(handle, relayCoreWake, Unmanaged.passUnretained(wake).toOpaque())
         guard installed == OHM_OK else { Self.buildBug(installed, "set its wake callback") }
         state.enginePreferences = try query(GetEnginePreferences())
-        state.agentPreferences = try query(GetAgentPreferences())
         state.filterLists = try query(GetFilterLists())
         state.blockingSites = try query(GetSiteContentBlocking())
         let catalog = SettingsCatalog()
