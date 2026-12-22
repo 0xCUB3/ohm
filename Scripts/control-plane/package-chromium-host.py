@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assemble a separate, signed Chromium host from built products: an isolated experiment by default, or Ohm's own product identity."""
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -281,6 +282,46 @@ def sign_for_distribution(output, identity, app_entitlements):
     codesign(output, app_entitlements)
 
 
+def set_engine_apart(output, destination, identity, base_url, codesign_options):
+    """Move the engine out of the app, into an archive the app fetches once a
+    page first needs Chromium. The engine keeps its signature, in a bundle under
+    the app's identifier, which its helpers read theirs from. The app names the
+    archive and its checksum, so it takes no other."""
+    framework = next((output / "Contents/Frameworks").glob("* Framework.framework"))
+    binary = next((framework / "Versions").glob(f"[0-9]*/{framework.stem}"))
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ohm-engine-", dir=destination) as temporary:
+        bundle = Path(temporary) / "OhmChromium.bundle"
+        frameworks = bundle / "Contents/Frameworks"
+        frameworks.mkdir(parents=True)
+        with (bundle / "Contents/Info.plist").open("wb") as stream:
+            plistlib.dump({"CFBundleIdentifier": identity, "CFBundlePackageType": "BNDL",
+                           "CFBundleShortVersionString": binary.parent.name}, stream)
+        relative = Path(bundle.name) / "Contents/Frameworks" / binary.relative_to(framework.parent)
+        framework.rename(frameworks / framework.name)
+        subprocess.run(["codesign", "--force", *codesign_options, str(bundle)], check=True)
+        subprocess.run(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
+        archive = Path(temporary) / "engine.tar.xz"
+        subprocess.run(["tar", "--options", "xz:threads=0", "-cJf", str(archive), "-C", temporary, bundle.name],
+                       check=True, env={**os.environ, "COPYFILE_DISABLE": "1"})
+        checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+        name = f"OhmChromium-{checksum[:20]}.tar.xz"
+        package = {"id": checksum[:20], "version": binary.parent.name, "framework": relative.as_posix(),
+                   "sha256": checksum, "size": archive.stat().st_size}
+        if base_url:
+            package["url"] = f"{base_url.rstrip('/')}/{name}"
+        archive.rename(destination / name)
+    (output / "Contents/Resources/Ohm-Chromium-Engine.json").write_text(json.dumps(package, indent=2) + "\n")
+    entitlements = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(output)],
+                                  capture_output=True, check=True).stdout
+    with tempfile.TemporaryDirectory(prefix="ohm-engine-sign-") as temporary:
+        path = Path(temporary) / "entitlements.plist"
+        path.write_bytes(entitlements)
+        subprocess.run(["codesign", "--force", *codesign_options, "--entitlements", str(path), str(output)], check=True)
+    subprocess.run(["codesign", "--verify", "--deep", "--strict", str(output)], check=True)
+    print(f"The engine is apart, in {destination / name}.")
+
+
 def project_setting(repo, name):
     """The one value project.yml gives build setting `name` wherever it sets it."""
     values = set(re.findall(rf"^\s*{name}:\s*([A-Za-z0-9.-]+)\s*$",
@@ -323,6 +364,9 @@ def main():
                         help="Sign for notarization: hardened runtime, secure timestamps and the engine's helper entitlements")
     parser.add_argument("--without-updates", action="store_true",
                         help="Allow a distribution package with no update feed, for a person's own Macs")
+    parser.add_argument("--engine-apart", type=Path, metavar="FOLDER",
+                        help="Leave Chromium out of a distribution package and write it here, as the archive the app fetches")
+    parser.add_argument("--engine-url", metavar="URL", help="Where the archive --engine-apart writes will be published")
     parser.add_argument("--languages", metavar="CODE,...",
                         help="Keep the engine's text only in English and these languages (default: every language)")
     args = parser.parse_args()
@@ -341,6 +385,8 @@ def main():
         parser.error("A baseline package must not include host libraries")
     if args.baseline and args.product:
         parser.error("The stock baseline has no Ohm product identity")
+    if args.engine_apart and not (args.product and args.distribution):
+        parser.error("Only a product's distribution package leaves its engine apart")
     if args.entitlements and not args.product:
         parser.error("Entitlements belong to the product identity; review packages preserve the existing signature")
     if not (browser / "Contents/Info.plist").is_file():
@@ -588,6 +634,9 @@ def main():
             require_package_opens_previous_profiles(output, args.signing_identity, repo)
         except ValueError as error:
             raise SystemExit(str(error)) from None
+    if args.engine_apart:
+        set_engine_apart(output, args.engine_apart.resolve(), identity, args.engine_url,
+                         ["--timestamp", "--options", "runtime", "--sign", args.signing_identity])
     if args.product:
         print(f"Packaged {output} as {identity}. It launches without switches and registers "
               "for HTTP, HTTPS and HTML documents once it is installed and its signature is accepted. "

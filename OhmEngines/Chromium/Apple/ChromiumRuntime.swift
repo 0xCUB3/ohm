@@ -11,6 +11,7 @@
 
         let integration = BrowserEngineRegistration.chromium
         let fingerprint = CoreCodec.engineFingerprint
+        let store = ChromiumEngineStore()
         private(set) lazy var engine = ChromiumEngine(runtime: self)
         private var binding: ohm_engine_binding_t?
         private var commands: [[UInt8]] = []
@@ -93,9 +94,15 @@
 
         // MARK: - Actions - Runtime
 
+        /// Starts Chromium, once it is on this Mac.
+        func requestStart() {
+            guard binding == nil, !startRequested else { return }
+            store.prepare { [weak self] in self?.start() }
+        }
+
         /// Ends the native launch loop. The launcher then enters Chromium's
         /// normal browser loop, keeping Ohm's application and delegate.
-        func requestStart() {
+        private func start() {
             guard binding == nil, !startRequested else { return }
             startRequested = true
             DispatchQueue.main.async {

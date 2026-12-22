@@ -602,5 +602,13 @@
   "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_history_swiper_unittest.mm": {
     "before": "0a29e87a6b2f917c033ccce340a596a057a6595750fcc21e24043a62eb632df4",
     "after": "f5eab29e0e472bb1ff5d0630023043231e7be4dd5c69f55c0d669227febc90f1"
+  },
+  "chrome/common/chrome_paths_mac.mm": {
+    "before": "d1dfa65cbd46600c6340aa51fa3ebdc5559aa91d20f78a375364a0af6ab3e588",
+    "after": "a8dff245480d1a4399d0849e4d7e1378706e954de75abaed6b1c487c145b3422"
+  },
+  "content/browser/sandbox_parameters_mac.mm": {
+    "before": "89391bb034f9415b785ff00d9dbca127dd9605e0515c27479fc08370c0ac0ede",
+    "after": "fa1a58e36144a69ad30255040d58f44f6fb568d2a6018a1b99f7aca50098e1f6"
   }
 }

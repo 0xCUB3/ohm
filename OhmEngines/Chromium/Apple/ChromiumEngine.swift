@@ -41,7 +41,10 @@
         /// The Chromium version a page's saved history belongs to: the running
         /// engine's, or before it starts, the version of the framework it
         /// loads, so the tabs a launch shows restore their history.
-        var version: String? { host?.engineVersion() ?? Self.bundledVersion }
+        var version: String? { host?.engineVersion() ?? store?.package?.version ?? Self.bundledVersion }
+
+        /// Where the engine comes from while it hasn't started.
+        private(set) weak var store: ChromiumEngineStore?
 
         // MARK: - Initializers
 
@@ -60,6 +63,7 @@
 
         init(runtime: ChromiumRuntime) {
             table = runtime.table
+            store = runtime.store
             fingerprint = CoreCodec.engineFingerprint
             pages = NativeEnginePages(
                 start: { [weak runtime] in runtime?.requestStart() },
@@ -226,6 +230,14 @@
     @MainActor
     @_cdecl("ohm_native_host_run")
     public func ohmNativeHostRun() -> Int32 { ChromiumComposition.runNative() }
+
+    /// The framework the launcher loads once `ohm_native_host_run` asks for
+    /// Chromium, or null for the one inside the app.
+    @MainActor
+    @_cdecl("ohm_native_engine_framework")
+    public func ohmNativeEngineFramework() -> UnsafePointer<CChar>? {
+        ChromiumComposition.runtime?.store.framework.flatMap { strdup($0.path) }.map { UnsafePointer($0) }
+    }
 
     @MainActor
     @_cdecl("ohm_chromium_ui_start")

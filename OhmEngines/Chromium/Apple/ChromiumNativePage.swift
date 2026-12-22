@@ -1,6 +1,7 @@
 #if OHM_CHROMIUM_HOST
     import AppKit
     import Observation
+    import SwiftUI
 
     /// Hosts the view of one Chromium page. Chromium's C++ binding creates,
     /// loads and closes the page when the core asks, under the identity the
@@ -31,6 +32,7 @@
         /// Ohm's own drag of a link out of the page.
         weak var linkDrag: BrowserLinkDragController?
         private var host: (any OhmMacShell)? { engine?.host }
+        var engineStore: ChromiumEngineStore? { engine?.store }
         private var created = false
         /// Whether the engine shows the page now, as this page last asked it
         /// to, so a surface that joins its window and its host at once, or a
@@ -178,6 +180,7 @@
             view.frame = surface.bounds
             view.autoresizingMask = [.width, .height]
             surface.addSubview(view)
+            surface.updateWaitingView()
         }
 
         /// What takes focus back from a page the engine focused: a text
@@ -394,10 +397,26 @@
                 }
             }
         }
+        /// Shown while the engine comes to this Mac for the first time.
+        private var waitingView: NSView?
         /// The engine's page view. The DevTools frontend is a sibling, so the page
         /// is whichever subview is not it.
         private var engineView: NSView? {
-            subviews.first { $0 !== devToolsView }
+            subviews.first { $0 !== devToolsView && $0 !== waitingView }
+        }
+        func updateWaitingView() {
+            guard window != nil, engineView == nil, let store = page?.engineStore, store.state != .ready else {
+                waitingView?.removeFromSuperview()
+                waitingView = nil
+                return
+            }
+            guard waitingView == nil else { return }
+            let view = NSHostingView(
+                rootView: ChromiumEngineWaitingView(store: store) { ChromiumComposition.runtime?.requestStart() })
+            view.frame = bounds
+            view.autoresizingMask = [.width, .height]
+            addSubview(view)
+            waitingView = view
         }
         override func layout() {
             super.layout()
@@ -462,12 +481,14 @@
         }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            updateWaitingView()
             if window != nil { page?.attachIfPossible() } else { page?.detach() }
         }
         func didAttach(to host: BrowserWebHostView) { page?.attachIfPossible() }
         /// A Chromium page shown again composes a new frame before it draws
-        /// anything; see `BrowserNativePageSurfaceLifecycle`.
-        var holdsReplacedPageUntilDrawn: Bool { true }
+        /// anything; see `BrowserNativePageSurfaceLifecycle`. One waiting for the
+        /// engine to arrive says so instead.
+        var holdsReplacedPageUntilDrawn: Bool { page?.engineStore.map { $0.state == .ready } ?? true }
         /// Leaving a host changes nothing for the page by itself: the page
         /// hides when its view leaves the window, and a view moving to another
         /// host in the window stays shown, or hides, as `didAttach(to:)` finds

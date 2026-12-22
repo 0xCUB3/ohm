@@ -140,6 +140,7 @@ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
   // returns one only when a page or an explicit engine feature needs Chromium;
   // WebKit-only browsing never loads the Chromium framework below.
   std::vector<char*> native_argv;
+  std::string framework_path;
   std::string native_switch = "--ohm-app-owned-host";
   if (access((directory + "/../Resources/Ohm-App-Owned-Host").c_str(),
              F_OK) == 0) {
@@ -168,6 +169,15 @@ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
     if (run() != 1) {
       return 0;
     }
+    // The host names the engine it downloaded. It has none to name when the
+    // app holds the engine itself.
+    using EngineFramework = const char* (*)();
+    if (const auto engine = reinterpret_cast<EngineFramework>(
+            dlsym(ui, "ohm_native_engine_framework"))) {
+      if (const char* path = engine()) {
+        framework_path = path;
+      }
+    }
     for (int i = 0; i < argc; ++i) {
       native_argv.push_back(UNSAFE_TODO(argv[i]));
     }
@@ -177,7 +187,7 @@ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
     argv = native_argv.data();
   }
 
-  // The framework sits in the bundle's versioned framework directory.
+  // Otherwise the framework sits in the bundle's versioned framework directory.
   static constexpr char rel_path[] =
       "../Frameworks/" PRODUCT_FULLNAME_STRING
       " Framework.framework/Versions/" CHROME_VERSION_STRING
@@ -186,7 +196,16 @@ __attribute__((visibility("default"))) int main(int argc, char* argv[]) {
   if (!parent_dir) {
     FatalError("dirname %s: %s.", exec_path.get(), strerror(errno));
   }
-  const std::string framework_path = std::string(parent_dir) + "/" + rel_path;
+  if (framework_path.empty()) {
+    framework_path = std::string(parent_dir) + "/" + rel_path;
+  }
+  // The framework finds its helpers and resources beside the path it was
+  // loaded by.
+  if (std::unique_ptr<char, decltype(&free)> resolved(
+          realpath(framework_path.c_str(), nullptr), &free);
+      resolved) {
+    framework_path = resolved.get();
+  }
   void* library =
       dlopen(framework_path.c_str(), RTLD_LAZY | RTLD_LOCAL | RTLD_FIRST);
   if (!library) {
