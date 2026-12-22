@@ -692,7 +692,6 @@ struct OrbitMacShellView: View {
                     header: askHeader,
                     usesWindowToolbar: usesToolbar,
                     onOpenSettings: openSettingsDestination,
-                    onExpandToFullTab: promoteDrawerToFullTab,
                     onCloseDrawer: { closeAskDrawer() }
                 )
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-vertical-header",
+      "category": "improved",
+      "message": "In the Vertical layout, the Ask sidebar has the same buttons in the same places as in the other layouts, in line with the window's own.",
+      "platforms": ["mac"]
+    }
+  ]
+}

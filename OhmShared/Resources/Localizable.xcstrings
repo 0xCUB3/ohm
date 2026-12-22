@@ -639,6 +639,9 @@
     "To sign in, run “%@” in Terminal." : {
 
     },
+    "Toggle Ask Sidebar (⌥⌘A)" : {
+
+    },
     "took %lld steps" : {
 
     },

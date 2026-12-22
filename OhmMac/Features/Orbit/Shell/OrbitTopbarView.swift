@@ -341,6 +341,17 @@ private struct OrbitTabWidth: ViewModifier {
     }
 }
 
+/// An icon the size of the window toolbar's own, for a header drawn where no toolbar reaches.
+struct OrbitToolbarIconStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Label(configuration)
+            .labelStyle(.iconOnly)
+            .font(.system(size: 15))
+            .frame(width: 36, height: 36)
+            .contentShape(Rectangle())
+    }
+}
+
 /// The glass behind a strip in the toolbar. The strip draws it itself, so it changes size with the tabs
 /// rather than a moment after them.
 struct OrbitTabStripSurface: ViewModifier {

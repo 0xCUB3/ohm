@@ -90,7 +90,6 @@ struct OrbitAskTabView: View {
     var header: OrbitAskHeader?
     var usesWindowToolbar = false
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
-    var onExpandToFullTab: (() -> Void)? = nil
     var onDockToSidebar: ((UUID) -> Void)? = nil
     var onCloseDrawer: (() -> Void)? = nil
 
@@ -111,7 +110,6 @@ struct OrbitAskTabView: View {
                     externalFocusRequest: focusRequest,
                     usesWindowToolbar: usesWindowToolbar,
                     onOpenSettings: onOpenSettings,
-                    onExpandToFullTab: onExpandToFullTab,
                     onDockToSidebar: onDockToSidebar,
                     onCloseDrawer: onCloseDrawer
                 )
@@ -156,7 +154,6 @@ private struct OrbitAskTabContent: View {
     let externalFocusRequest: Int
     let usesWindowToolbar: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
-    let onExpandToFullTab: (() -> Void)?
     let onDockToSidebar: ((UUID) -> Void)?
     let onCloseDrawer: (() -> Void)?
 
@@ -397,7 +394,9 @@ private struct OrbitAskTabContent: View {
     private func conversation(width mainWidth: CGFloat, inlineHistory: Bool) -> some View {
         let width = isDrawer ? mainWidth : min(mainWidth, Self.readingWidth + 2 * OrbitTokens.inset)
         return VStack(spacing: 0) {
-            if !usesWindowToolbar && (!inlineHistory || thread != nil) {
+            if let onCloseDrawer, !usesWindowToolbar {
+                drawerHeader(close: onCloseDrawer)
+            } else if !isDrawer && (!inlineHistory || thread != nil) {
                 HStack(spacing: 6) {
                     if !inlineHistory { historyButton }
                     if let thread, !thread.turns.isEmpty {
@@ -409,19 +408,8 @@ private struct OrbitAskTabContent: View {
                         Button("Open in Sidebar", systemImage: "sidebar.right") { onDockToSidebar(thread.id) }
                             .help("Open in Sidebar")
                             .accessibilityIdentifier("orbit-ask-dock-sidebar")
-                    } else if let onExpandToFullTab {
-                        Button(
-                            "Open in Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: onExpandToFullTab
-                        )
-                        .help("Open in Tab")
-                        .accessibilityIdentifier("orbit-ask-drawer-expand")
                     }
                     if thread != nil { overflowMenu }
-                    if let onCloseDrawer {
-                        Button("Close Side", systemImage: "xmark", action: onCloseDrawer)
-                            .help("Close Side (⌥⌘A)")
-                            .accessibilityIdentifier("orbit-ask-drawer-close")
-                    }
                 }
                 .buttonStyle(.borderless)
                 .labelStyle(.iconOnly)
@@ -456,6 +444,27 @@ private struct OrbitAskTabContent: View {
             }
         }
 
+    }
+
+    /// The header where no toolbar reaches above the chat: what the toolbar shows there, in the same groups.
+    private func drawerHeader(close: @escaping () -> Void) -> some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 0) {
+                historyButton
+                newThreadButton
+                overflowMenu.disabled(thread == nil)
+            }
+            .modifier(OrbitTabStripSurface(isShown: true))
+            Spacer(minLength: 8)
+            Button("Ask", systemImage: "sidebar.right", action: close)
+                .help("Toggle Ask Sidebar (⌥⌘A)")
+                .accessibilityIdentifier("orbit-ask-drawer-close")
+                .modifier(OrbitTabStripSurface(isShown: true))
+        }
+        .buttonStyle(.borderless)
+        .labelStyle(OrbitToolbarIconStyle())
+        .padding(.horizontal, 8)
+        .frame(height: 52)
     }
 
     /// The chat's waiting approval, above the message field, where scrolling the chat never takes it out of view.
