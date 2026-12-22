@@ -51,7 +51,7 @@ struct OrbitIPadShellView: View {
             return (Color(uiColor: isShowingAsk ? .systemBackground : .systemGroupedBackground), colorScheme)
         }
         // Until a page has painted, its color is clear.
-        let painted = [page.themeColor, page.underPageColor].lazy.compactMap(\.self).first { $0.cgColor.alpha > 0.5 }
+        let painted = page.underPageColor.flatMap { $0.cgColor.alpha > 0.5 ? $0 : nil }
         let color = Color(uiColor: painted ?? .systemBackground)
         var environment = EnvironmentValues()
         environment.colorScheme = colorScheme

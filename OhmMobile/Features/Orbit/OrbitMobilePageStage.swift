@@ -119,7 +119,7 @@ struct OrbitMobilePageStage: View {
             let isEmpty = tab.map(OrbitMobileTokens.isStartSurface) ?? true
             return Color(uiColor: isEmpty ? .systemGroupedBackground : .systemBackground)
         }
-        return Color(uiColor: page.themeColor ?? page.underPageColor ?? .systemBackground)
+        return Color(uiColor: page.underPageColor ?? .systemBackground)
     }
 
     private func neighbor(_ direction: Int) -> TabStateModel? {

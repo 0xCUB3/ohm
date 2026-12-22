@@ -271,7 +271,7 @@ struct OrbitMobilePageCardView: View {
                 }
             } else {
                 ZStack {
-                    Color(uiColor: page.themeColor ?? page.underPageColor ?? .systemBackground)
+                    Color(uiColor: page.underPageColor ?? .systemBackground)
                     OrbitMobileWebHostRepresentable(
                         page: page,
                         bottomOverlayInset: bottomOverlayInset,
@@ -465,7 +465,7 @@ struct OrbitMobilePeekOverlay: View {
 
     private func peekCard(request: BrowserPeekRequest, space: SpaceModel) -> some View {
         ZStack {
-            Color(uiColor: activeLease?.page?.themeColor ?? .systemBackground)
+            Color(uiColor: activeLease?.page?.underPageColor ?? .systemBackground)
             if let page = activeLease?.page {
                 OrbitMobileWebHostRepresentable(page: page)
                     .modifier(BrowserSitePermissionHost(page: page))

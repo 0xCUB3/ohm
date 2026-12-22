@@ -846,10 +846,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                     let themeColor = webView.themeColor
                     self?.themeColor = themeColor
                     self?.reporter.themeChanged(self?.siteThemeIconAccent)
-                    // A standards-provided theme color owns the browser's
-                    // overscroll atmosphere. Nil restores WebKit's derived
-                    // html/body background instead of inventing a Ohm color.
-                    self?.updateUnderPageBackground()
                 }
             },
             webView.observe(\.underPageBackgroundColor, options: [.initial, .new]) { [weak self] webView, _ in
@@ -968,9 +964,11 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         reporter.heading(to: url)
     }
 
+    /// Around a page is the color of its own background, as in Safari, which
+    /// leaves the theme color a site names alone: many name one that suits
+    /// neither the page nor what is over it. Nil has WebKit find it.
     func updateUnderPageBackground() {
-        webView.underPageBackgroundColor =
-            completedNavigationCount == 0 ? .clear : themeColor
+        webView.underPageBackgroundColor = completedNavigationCount == 0 ? .clear : nil
     }
 
     /// Tells the core the page's current navigation failed with `error`,
