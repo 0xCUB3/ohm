@@ -83,10 +83,6 @@ export class WindowEngineReports extends EnginePresentationResponder<ShellLinkBo
         this.addressLoads = new PageAddressLoads();
         this.notifications = new WindowWebNotifications(source.session);
         $effect(() => {
-            const session = source.session;
-            return session.engine?.peekSnapshot?.attach(session, this);
-        });
-        $effect(() => {
             const shell = source.session.shell;
             if (!shell) return;
             shell.onPresentation = (bytes, bounds) => this.present(source.session, bytes, bounds);

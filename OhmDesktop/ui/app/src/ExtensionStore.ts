@@ -78,9 +78,6 @@ export class ExtensionStore extends EnginePresentationResponder<Session> {
     /** Advances whenever an engine says a profile's extensions changed, so lists ask again. */
     public revision: number;
 
-    /** Advances whenever the extension store changes. */
-    public version: number;
-
     // #endregion
 
     // #region Constructors
@@ -92,7 +89,6 @@ export class ExtensionStore extends EnginePresentationResponder<Session> {
         this.review = null;
         this.removal = null;
         this.revision = 0;
-        this.version = 0;
     }
 
     // #endregion
@@ -105,7 +101,6 @@ export class ExtensionStore extends EnginePresentationResponder<Session> {
     }
 
     private changed(): void {
-        this.version++;
         this.listeners.notify();
     }
 

@@ -35,7 +35,6 @@ import {
     OhmKernel,
     DevSocketTransport,
     type EngineBindingHandler,
-    type RegisteredEngine,
     type ShellBlankWindow,
     type ShellHello,
     ShellTransport,
@@ -50,7 +49,6 @@ import { OpenedWorkspace } from "./core/OpenedWorkspace";
 import { AnswerDelay } from "./dev-engine/AnswerDelay";
 import { DevelopmentWorkspace } from "./dev-engine/DevelopmentWorkspace";
 import { DevEngine } from "./dev-engine/DevEngine";
-import type { ExtensionSnapshotFixture } from "./dev-engine/ExtensionSnapshotFixture";
 import { FilterListUpdater } from "./FilterListUpdater";
 import { PracticeSession } from "./guide/PracticeSession.svelte";
 import { LaunchSessionRejection } from "./LaunchSessionRejection";
@@ -201,7 +199,6 @@ export class BrowserBoot {
         let core: OhmKernel;
         let bridge: DevSocketTransport | null = null;
         let engine: DevEngine | null = null;
-        let registeredEngine: RegisteredEngine | null = null;
         let development: DevelopmentWorkspace | null = null;
         let windowId: string;
         let workspaceKind = WorkspaceKind.practice;
@@ -248,61 +245,21 @@ export class BrowserBoot {
             windowId = crypto.randomUUID();
             shellWindowId = windowId;
             bridge = new DevSocketTransport(this.bridgeUrl);
-            let binding: EngineBindingHandler = guests ?? (engine = new DevEngine());
+            const binding: EngineBindingHandler = guests ?? (engine = new DevEngine());
             const address = new URLSearchParams(location.search);
             development = engine && DevelopmentWorkspace.chosenBy(address);
-            if (engine && address.has("peekSnapshotFixture")) {
-                const { PeekSnapshotFixture } = await import("./dev-engine/PeekSnapshotFixture");
-                engine.peekSnapshot = PeekSnapshotFixture.install();
-            }
-            if (engine && address.has("shortcutSnapshotFixture")) {
-                const { ShortcutSnapshotFixture } = await import("./dev-engine/ShortcutSnapshotFixture");
-                engine.shortcutSnapshot = ShortcutSnapshotFixture.install();
-            }
-            // Only the snapshot harness loads the stand-in that raises engine prompts.
-            if (engine && address.has("promptSnapshotFixture")) {
-                const { PromptSnapshotFixture } = await import("./dev-engine/PromptSnapshotFixture");
-                binding = PromptSnapshotFixture.install(engine);
-                if (address.has("promptSnapshotPrivate")) {
-                    development = null;
-                    workspaceKind = WorkspaceKind.private;
-                }
-            }
-            // Only the snapshot harness loads the website data a Space's Privacy lists.
-            if (engine && address.has("websiteDataSnapshotFixture")) {
-                const { WebsiteDataSnapshotFixture } = await import("./dev-engine/WebsiteDataSnapshotFixture");
-                engine.websiteDataSnapshot = WebsiteDataSnapshotFixture.install();
-            }
-            if (engine && address.has("siteControlsSnapshotFixture")) {
-                const { SiteControlsSnapshotFixture } = await import("./dev-engine/SiteControlsSnapshotFixture");
-                engine.siteControlsSnapshot = new SiteControlsSnapshotFixture(engine);
-            }
-            let extensionSnapshot: ExtensionSnapshotFixture | undefined;
-            if (engine && address.has("extensionSnapshotFixture")) {
-                const { ExtensionSnapshotFixture } = await import("./dev-engine/ExtensionSnapshotFixture");
-                extensionSnapshot = new ExtensionSnapshotFixture(engine, address);
-                binding = extensionSnapshot;
-            }
-            // Only the snapshot harness loads the stand-in for the shell's readings.
-            if (engine && address.has("shellSnapshotFixture")) {
-                const { ShellSnapshotFixture } = await import("./dev-engine/ShellSnapshotFixture");
-                ShellSnapshotFixture.install(engine);
-            }
             // The development engine answers what the interface asks its pages
             // directly, opens the workspace the address asks for, and holds back
             // what the core sends by the delay the address asks for; the
             // comparison's guests do none of these.
             const delay = AnswerDelay.chosenBy(address);
             const transport = engine?.carrying(bridge, delay) ?? bridge;
-            core = await OhmKernel.start(extensionSnapshot?.carrying(transport) ?? transport, this.configuration);
-            registeredEngine = await core.registerEngine(
+            core = await OhmKernel.start(transport, this.configuration);
+            await core.registerEngine(
                 {
                     kind: EngineKind.chromium,
                     capabilities: [
                         ...(engine?.capabilities ?? []),
-                        ...(engine && address.has("pageLifecycleSnapshotFixture")
-                            ? [EngineCapability.featureFlags, EngineCapability.internalPages]
-                            : []),
                         EngineCapability.pages,
                         EngineCapability.navigation,
                         EngineCapability.workspaceProfiles,
@@ -431,20 +388,10 @@ export class BrowserBoot {
             // An installed Ohm updates itself; the launch's window checks on schedule.
             void SoftwareUpdates.shared.start(shell, core, launches, installedBuild);
         }
-        // A snapshot session's stand-in reports an installed build, whose updates it answers.
-        const standIn = engine?.shellStandIn;
-        if (standIn) void SoftwareUpdates.shared.start(standIn, standIn.coreForUpdates(core), false);
         // A window that dims Space colors in the dark draws its first frame with the dimmed paints in.
         const paints = new SpacePaints({ core, shell, appearance, workspaceId });
         await paints.whenReady();
         if (guests) bridge?.comparisonReady();
-        const address = new URLSearchParams(location.search);
-        const snapshotShell =
-            engine && address.has("windowSnapshotShell")
-                ? (await import("./dev-engine/WindowSnapshotShell")).WindowSnapshotShell.install(
-                      address.has("pageLifecycleSnapshotFixture"),
-                  )
-                : null;
         this.requireOpenFrame();
         const session = new Session({
             core,
@@ -455,9 +402,7 @@ export class BrowserBoot {
             paints,
             engine,
             guests,
-            get shell(): ShellTransport | null {
-                return shell ?? (setup.current ? null : (snapshotShell?.transport ?? null));
-            },
+            shell,
             workspaceId,
             windowId,
             role,
@@ -469,18 +414,6 @@ export class BrowserBoot {
         });
         if (shell) role.hearClose(new WindowClosing(session, shell));
         if (setup.current || this.restoresSettings(session)) await session.catalogs;
-        if (engine && address.has("sessionSnapshotFixture")) {
-            const { SessionSnapshotFixture } = await import("./dev-engine/SessionSnapshotFixture");
-            SessionSnapshotFixture.install(session);
-        }
-        if (engine && registeredEngine && address.has("enginePageSnapshotFixture")) {
-            const { EnginePageSnapshotFixture } = await import("./dev-engine/EnginePageSnapshotFixture");
-            EnginePageSnapshotFixture.install(registeredEngine, session);
-        }
-        if (engine && registeredEngine && address.has("pageLifecycleSnapshotFixture")) {
-            const { PageLifecycleSnapshotFixture } = await import("./dev-engine/PageLifecycleSnapshotFixture");
-            engine.pageLifecycleSnapshot = PageLifecycleSnapshotFixture.install(session, registeredEngine);
-        }
         return session;
     }
 

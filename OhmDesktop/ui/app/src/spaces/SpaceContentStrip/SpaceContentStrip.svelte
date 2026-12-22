@@ -21,7 +21,6 @@
         <div
             {@attach model.card(space.id)}
             class={model.classesOf(space, live)}
-            data-space-content={space.id}
             inert={model.isInert(live)}
             aria-hidden={!live || undefined}
         >

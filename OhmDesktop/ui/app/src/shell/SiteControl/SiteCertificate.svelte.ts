@@ -63,7 +63,7 @@ export class SiteCertificate {
         const page = untrack(() => this.source.page);
         const origin = page?.siteControlDocument?.origin;
         if (!page || !key || !origin || !WebScheme.named(origin.scheme)?.isSecure) return;
-        if (!this.session.shell && !this.session.engine?.siteControlsSnapshot) return;
+        if (!this.session.shell) return;
         let current = true;
         void this.session.core.request(PageCertificates({ pageId: page.id })).then(
             (answer) => {
