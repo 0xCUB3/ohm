@@ -125,7 +125,7 @@ type you touch. The rules that matter most:
 - **Every menu item has an icon.** Each item of a menu, context menu or
   submenu Ohm builds shows an icon: an SF Symbol for an action, and the
   Space's ohm for a Space (`BrowserSpaceIdentityLabel`), as Move to Space
-  does. Apply `ohmMenuActionLabelStyle()` inside each `Menu` and
+  does. Apply `labelStyle(.titleAndIcon)` inside each `Menu` and
   `contextMenu` builder, submenus included; applied to the control that opens
   the menu, it does not reach the rows.
 - **macOS 15 is the Mac minimum; macOS 26 keeps everything.** iOS and

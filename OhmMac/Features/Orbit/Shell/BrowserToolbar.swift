@@ -196,7 +196,7 @@ struct BrowserHistoryCommands: View {
             }
             .disabled(model.selectedSpaceIsLocked || !direction.canNavigate(model.pages))
         }
-        .ohmMenuActionLabelStyle()
+        .labelStyle(.titleAndIcon)
     }
 }
 
