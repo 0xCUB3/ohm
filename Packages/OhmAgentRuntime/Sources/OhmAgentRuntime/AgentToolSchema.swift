@@ -2963,11 +2963,9 @@ public actor AgentToolDispatcher {
     private func asksFor(_ tab: AgentTabSummary) -> Bool {
         guard let personRequest else { return false }
         let words = Self.wordBoundaryText(personRequest)
-        if ["my tabs", "all tabs", "open tabs", "this tab", "this page", "current tab", "current page", "other tabs"]
-            .contains(where: { words.contains(" \($0) ") })
-        {
-            return true
-        }
+        let names = { (phrases: [String]) in phrases.contains { words.contains(" \($0) ") } }
+        if names(["my tabs", "all tabs", "open tabs", "other tabs"]) { return true }
+        if tab.isActive, names(["this tab", "this page", "current tab", "current page"]) { return true }
         let site = URL(string: tab.urlString).map { PublicSuffix.etldPlusOne(for: $0) } ?? ""
         let label = site.split(separator: ".").first.map(String.init) ?? ""
         let title = Self.wordBoundaryText(tab.customTitle ?? tab.title)

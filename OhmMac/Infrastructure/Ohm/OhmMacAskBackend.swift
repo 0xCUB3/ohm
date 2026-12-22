@@ -1153,7 +1153,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         await dispatcher.replaceAttachedTab(tabIDs.first, with: Array(tabIDs.dropFirst()))
         await dispatcher.resetScopeForNewRun(
             personWords: request.personWords, personRequest: request.personRequest,
-            attachedTabs: Set(tabIDs + (request.page?.sources ?? []).map(\.id)))
+            attachedTabs: Set(tabIDs))
         if tabIDs.isEmpty {
             await dispatcher.handBack(attachedTabs: 1)
         } else {

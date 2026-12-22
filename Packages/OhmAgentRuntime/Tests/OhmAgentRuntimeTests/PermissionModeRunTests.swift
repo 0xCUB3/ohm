@@ -244,6 +244,10 @@ struct PermissionModeRunTests {
         #expect(await run.bridge.url == RefundRunBridge.support)
         #expect(await run.call("browser_focus", ["tabID": run.bridge.tabID.uuidString]).isError)
 
+        // "This page" is the one in front, not every tab they have open.
+        await run.dispatcher.resetScopeForNewRun(personWords: "fill this page in", personRequest: "fill this page in")
+        #expect(await run.go("https://flights.example/").isError)
+
         // The tab is the agent's until the person takes it.
         await run.bridge.own(true)
         #expect(await !run.go("https://flights.example/").isError)
