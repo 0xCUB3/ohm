@@ -305,16 +305,14 @@ final class OhmMacExternalAgentHost {
     private func policy() -> AgentPolicyContext {
         AgentPolicyContext(
             trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
-            computerUseEnabled: OhmMacComputer.isEnabled,
+            computerUseEnabled: OhmMacComputer.isEnabledForCommandLine,
             approvalHandler: { [weak self] request in await self?.approves(request) ?? false },
             permissions: { await OhmAskTrust.saved.permissions })
     }
 
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
         guard !Task.isCancelled else { return false }
-        switch OhmAskTrust.saved.decision(
-            for: request.proposedAction, taint: request.scopeTaint, sourceOrigin: request.sourceOrigin)
-        {
+        switch OhmAskTrust.saved.decision(on: request) {
         case .allow: return true
         case .block: return false
         case .ask: break
@@ -324,10 +322,11 @@ final class OhmMacExternalAgentHost {
         let agent = names.count == 1 ? names.first : nil
         let action = BrowserAgentAction(
             agentName: agent ?? String(localized: "A command line agent"),
-            summary: [request.actionSummary, request.reason].compactMap(\.self).joined(separator: "\n\n"),
+            summary: request.computer?.agentPrompt
+                ?? [request.actionSummary, request.reason].compactMap(\.self).joined(separator: "\n\n"),
             site: request.domain, isUndoable: request.proposedAction.tier < .tier2Irreversible)
         let question = Question()
-        return await withTaskCancellationHandler {
+        let isAllowed = await withTaskCancellationHandler {
             await approvals.allows(action, for: ObjectIdentifier(question)) { [weak self] in
                 guard let self, action.isUndoable, !action.site.isEmpty else { return }
                 if let ask = self.application.intelligence?.ask {
@@ -341,6 +340,8 @@ final class OhmMacExternalAgentHost {
         } onCancel: {
             Task { @MainActor [approvals] in approvals.withdraw(ObjectIdentifier(question)) }
         }
+        if isAllowed, let question = request.computer { ComputerAppGrants.saved.allowInChat(question) }
+        return isAllowed
     }
 
     // MARK: - Actions - Local Device Link & Sync Control

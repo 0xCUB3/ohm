@@ -230,11 +230,19 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
         case workspaceMissing
     }
 
+    /// Another Mac app the approval is about.
+    struct App: Hashable, Sendable, Codable {
+        let name: String
+        /// Whether Allow leads to System Settings, where the person gives Ohm what macOS asks for.
+        let opensSettings: Bool
+    }
+
     let id: UUID
     let summary: String
     let site: String
     let toolName: String
     var kind: Kind = .action
+    var app: App? = nil
     var candidatePath: String? = nil
     var detail: String? = nil
     /// Why the person is asked, in one sentence.
@@ -288,6 +296,7 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
             reason: try values.decodeIfPresent(String.self, forKey: .reason),
             tabID: try values.decodeIfPresent(UUID.self, forKey: .tabID)
         )
+        app = try values.decodeIfPresent(App.self, forKey: .app)
     }
 
     private static func sanitizeFieldDiffs(_ diffs: [String: String]) -> [String: String] {
@@ -1147,6 +1156,8 @@ protocol BrowserAskBackend: AnyObject {
     /// Answers the approval `approvalID` asked for. Returns `false` if delivery failed.
     @discardableResult
     func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool
+    /// Keeps the person's answer about the app `approvalID` asks for, for every chat.
+    func keepAnswer(approvalID: UUID, always: Bool)
     /// Answers a workspace approval, optionally supplying a folder chosen via the OS picker.
     @discardableResult
     func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?, hostDeviceID: UUID?) async
@@ -1196,6 +1207,7 @@ extension BrowserAskBackend {
         await answer(approvalID: approvalID, allowed: allowed, hostDeviceID: hostDeviceID)
     }
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
+    func keepAnswer(approvalID: UUID, always: Bool) {}
     func forget(threadID: UUID) {}
     func prewarm(
         threadID _: UUID,

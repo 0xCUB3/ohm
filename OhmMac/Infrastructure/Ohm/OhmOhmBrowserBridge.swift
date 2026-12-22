@@ -297,6 +297,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await OhmMacComputer.shared.execute(action: action, arguments: arguments)
     }
 
+    func computerTarget(
+        action: BrowserComputerAction, arguments: [String: JSONValue]
+    ) async throws -> ComputerTarget? {
+        try await OhmMacComputer.shared.target(of: action, arguments: arguments)
+    }
+
+    func grantComputerPermission(_ permission: ComputerPermission) async -> Bool {
+        await BrowserPermissionGuide.shared.grant(.init(permission))
+    }
+
     // MARK: - Actions - Ohm Vault (Blind Agentic Credentials)
 
     func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {

@@ -338,6 +338,9 @@
     "Navigating" : {
 
     },
+    "Ohm asks once for each app. Password managers and password fields are never included." : {
+
+    },
     "Ohm blocked %lld trackers in the last 30 days." : {
       "localizations" : {
         "en" : {
@@ -2274,6 +2277,9 @@
     "Always Allow" : {
 
     },
+    "Always Allow %@" : {
+
+    },
     "Always Allow in %@" : {
 
     },
@@ -2362,6 +2368,9 @@
 
     },
     "Apply Custom Viewport" : {
+
+    },
+    "Apps for Ask" : {
 
     },
     "Arc" : {
@@ -2487,6 +2496,9 @@
       }
     },
     "Ask before quitting" : {
+
+    },
+    "Ask First" : {
 
     },
     "Ask where to save" : {
@@ -4320,6 +4332,9 @@
 
     },
     "Ohm one-time codes" : {
+
+    },
+    "Ohm opens the right place and waits for you." : {
 
     },
     "Ohm Passwords" : {
@@ -6883,6 +6898,15 @@
           }
         }
       }
+    },
+    "Let Ask use %@?" : {
+
+    },
+    "Let Ask use other apps" : {
+
+    },
+    "Let command line agents use other apps" : {
+
     },
     "Letter style" : {
 
@@ -12763,6 +12787,12 @@
 
     },
     "To" : {
+
+    },
+    "To see %@, Ohm needs Screen Recording." : {
+
+    },
+    "To use %@, Ohm needs Accessibility." : {
 
     },
     "Today" : {

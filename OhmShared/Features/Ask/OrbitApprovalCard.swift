@@ -50,6 +50,15 @@ struct OrbitApprovalPresentation: Equatable, Sendable {
             self.canAlwaysAllow = false
             self.canTakeOver = false
 
+        case .action where approval.app != nil:
+            let opensSettings = approval.app?.opensSettings == true
+            self.prompt = approval.summary
+            self.subtitle = opensSettings ? String(localized: "Ohm opens the right place and waits for you.") : nil
+            self.primaryTitle = opensSettings ? String(localized: "Continue") : String(localized: "Allow")
+            self.folderPath = nil
+            self.canAlwaysAllow = !isRemoteHost && !opensSettings
+            self.canTakeOver = false
+
         case .action:
             self.prompt = approval.summary
             let details = [
@@ -302,7 +311,11 @@ struct OrbitApprovalCard<Accessory: View>: View {
                     Group {
                         if let allowAlways {
                             Button(action: allowAlways) {
-                                Label("Always Allow on \(approval.site)", systemImage: "checkmark.shield")
+                                if let app = approval.app {
+                                    Label("Always Allow \(app.name)", systemImage: "checkmark.shield")
+                                } else {
+                                    Label("Always Allow on \(approval.site)", systemImage: "checkmark.shield")
+                                }
                             }
                         }
                         if let takeOver {

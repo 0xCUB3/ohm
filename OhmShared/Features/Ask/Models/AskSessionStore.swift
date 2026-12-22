@@ -1577,12 +1577,24 @@ final class AskSessionStore {
     }
 
     /// Allows the approval `approvalID` and every later one like it on its
-    /// site, which the person now trusts.
+    /// site, which the person now trusts, or in its app.
     func allowAlways(_ approvalID: UUID) {
         let approval = threads.lazy.compactMap { $0.turns.last?.pendingApprovals.first { $0.id == approvalID } }.first
-        guard let site = approval?.site else { return }
-        trust.trust(site)
+        guard let approval else { return }
+        if approval.app == nil { trust.trust(approval.site) } else { keepAppAnswer(approvalID, always: true) }
         answer(approvalID, allowed: true)
+    }
+
+    /// Declines the app the approval `approvalID` asks for, now and in every
+    /// later chat.
+    func neverAllow(_ approvalID: UUID) {
+        keepAppAnswer(approvalID, always: false)
+        answer(approvalID, allowed: false)
+    }
+
+    private func keepAppAnswer(_ approvalID: UUID, always: Bool) {
+        guard let context = approvalContext(for: approvalID) else { return }
+        backend(for: context.thread.hostDeviceID).keepAnswer(approvalID: approvalID, always: always)
     }
 
     /// Allows or denies the approval `approvalID` a turn waits on. An allow

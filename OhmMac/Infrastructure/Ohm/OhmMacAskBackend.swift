@@ -829,6 +829,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if turnTasks[threadID]?.turnID == turnID { turnTasks[threadID]?.task.cancel() }
         finish(threadID: threadID, turnID: turnID)
         let stoppingTransport = transports[threadID]?.transport
+        await threadHosts[threadID]?.dispatcher.stopComputerUse()
         await threadHosts[threadID]?.server.cancelAllInFlightRequests()
         guard turns.isMostRecentClaim(threadID: threadID, turnID: turnID) else { return }
         guard let stoppingTransport, transports[threadID]?.transport === stoppingTransport else { return }
@@ -866,6 +867,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         await entry.transport.stop()
     }
+
+    func keepAnswer(approvalID: UUID, always: Bool) { approvals.keepAnswer(approvalID, always: always) }
 
     @discardableResult
     func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool {
@@ -1200,6 +1203,7 @@ final class OhmAskApprovalRouter {
         let threadID: UUID
         let turnID: UUID
         let answer: CheckedContinuation<Bool, Never>
+        let computer: ComputerQuestion?
     }
 
     private struct PendingWorkspace {
@@ -1264,7 +1268,14 @@ final class OhmAskApprovalRouter {
 
     func answer(_ approvalID: UUID, allowed: Bool) {
         guard let entry = pending.removeValue(forKey: approvalID) else { return }
+        if allowed, let question = entry.computer { ComputerAppGrants.saved.allowInChat(question) }
         entry.answer.resume(returning: allowed)
+    }
+
+    /// Keeps the person's answer about the app the approval `approvalID` asks for, for every chat.
+    func keepAnswer(_ approvalID: UUID, always: Bool) {
+        guard let app = pending[approvalID]?.computer?.app else { return }
+        ComputerAppGrants.saved.set(always ? .always : .never, for: app)
     }
 
     func answerWorkspace(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?) {
@@ -1297,9 +1308,7 @@ final class OhmAskApprovalRouter {
         events: AsyncStream<BrowserAskEvent>.Continuation
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
-        switch OhmAskTrust.saved.decision(
-            for: request.proposedAction, taint: request.scopeTaint, sourceOrigin: request.sourceOrigin)
-        {
+        switch OhmAskTrust.saved.decision(on: request) {
         case .allow: return true
         case .block: return false
         case .ask: break
@@ -1312,7 +1321,7 @@ final class OhmAskApprovalRouter {
                     return
                 }
                 pending[requestID] = Pending(
-                    threadID: threadID, turnID: turnID, answer: answer)
+                    threadID: threadID, turnID: turnID, answer: answer, computer: request.computer)
                 events.yield(.approval(Self.approval(request)))
             }
         } onCancel: {
@@ -1359,6 +1368,13 @@ final class OhmAskApprovalRouter {
     }
 
     static func approval(_ request: AgentApprovalRequest) -> BrowserAskApproval {
+        if let question = request.computer {
+            var approval = BrowserAskApproval(
+                id: request.requestID, summary: question.prompt, site: "", toolName: request.toolName,
+                detail: request.detail)
+            approval.app = BrowserAskApproval.App(name: question.app.name, opensSettings: question.subject != .use)
+            return approval
+        }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
         return BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain, toolName: request.toolName,

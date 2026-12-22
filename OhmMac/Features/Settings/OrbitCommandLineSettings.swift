@@ -11,7 +11,8 @@ struct OrbitCommandLineSettings: View {
     let failure: String?
 
     @AppStorage(OhmMacExternalAgentHost.enabledKey) private var isEnabled = true
-    @AppStorage(OhmMacComputer.enabledKey) private var usesComputer = false
+    @AppStorage(OhmMacComputer.askEnabledKey) private var askUsesComputer = true
+    @AppStorage(OhmMacComputer.commandLineEnabledKey) private var agentsUseComputer = false
     @State private var link = CLISymlinkStatus.missing
     @State private var linkFailure: String?
     /// Nil until the first scan answers.
@@ -20,6 +21,7 @@ struct OrbitCommandLineSettings: View {
     @State private var skillFailure: String?
     @State private var controlsApps = false
     @State private var recordsScreen = false
+    @State private var appAnswers: [ComputerAppGrants.Entry] = []
 
     private let tool = Bundle.main.bundleURL.appending(path: "Contents/Helpers/ohm").path
     /// A test launch shares the person's preferences and home folder, so
@@ -65,19 +67,49 @@ struct OrbitCommandLineSettings: View {
         OrbitSettingsCaption(failure: skillFailure)
 
         OrbitSettingsRow("Computer use") {
-            Toggle("Let agents see and control other apps", isOn: $usesComputer)
-                .disabled(isIsolated)
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Let Ask use other apps", isOn: $askUsesComputer)
+                Toggle("Let command line agents use other apps", isOn: $agentsUseComputer)
+            }
+            .disabled(isIsolated)
         }
         .orbitSettingsGroup()
         OrbitSettingsCaption(
-            Text("Password managers and password fields are never included."), underCheckbox: true)
-        if usesComputer {
+            Text("Ohm asks once for each app. Password managers and password fields are never included."),
+            underCheckbox: true)
+        if askUsesComputer || agentsUseComputer {
             permissionRow("Accessibility", .accessibility, isAllowed: controlsApps)
             permissionRow("Screen Recording", .screenRecording, isAllowed: recordsScreen)
+        }
+        if !appAnswers.isEmpty {
+            OrbitSettingsRow("Apps for Ask") {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(appAnswers) { entry in
+                        Picker(entry.app.name, selection: answer(for: entry.app)) {
+                            Text("Ask First").tag(ComputerAppGrants.Answer?.none)
+                            Text("Always Allow").tag(ComputerAppGrants.Answer?.some(.always))
+                            Text("Never").tag(ComputerAppGrants.Answer?.some(.never))
+                        }
+                        .fixedSize()
+                    }
+                }
+                .disabled(isIsolated)
+            }
+            .orbitSettingsGroup()
         }
     }
 
     // MARK: - Actions
+
+    /// What the person answered about `app`. One set back to asking stays listed until Settings opens again.
+    private func answer(for app: ComputerApp) -> Binding<ComputerAppGrants.Answer?> {
+        Binding {
+            ComputerAppGrants.saved.entries.first { $0.app == app }?.answer
+        } set: { answer in
+            ComputerAppGrants.saved.set(answer, for: app)
+            appAnswers = appAnswers.map { $0.app == app ? .init(app: app, answer: answer ?? $0.answer) : $0 }
+        }
+    }
 
     private func permissionRow(
         _ title: LocalizedStringResource, _ permission: BrowserPermissionGuide.Permission, isAllowed: Bool
@@ -116,6 +148,7 @@ struct OrbitCommandLineSettings: View {
     }
 
     private func refresh() {
+        appAnswers = ComputerAppGrants.saved.entries
         link = ExternalAgentSetup().cliSymlinkStatus(expectedTarget: tool)
         controlsApps = AXIsProcessTrusted()
         recordsScreen = CGPreflightScreenCaptureAccess()

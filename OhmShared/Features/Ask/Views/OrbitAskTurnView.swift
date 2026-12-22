@@ -24,6 +24,7 @@ struct OrbitAskTurnView: View {
     var continueTurn: (() -> Void)? = nil
     var retryBlocker: String? = nil
     var allowAlways: ((UUID) -> Void)? = nil
+    var neverAllow: ((UUID) -> Void)? = nil
     var onEditAndResend: ((String) -> Void)? = nil
     var onPickLocalFolder: ((@escaping (String) -> Void) -> Void)? = nil
     var onRevealPath: ((String) -> Void)? = nil
@@ -152,9 +153,11 @@ struct OrbitAskTurnView: View {
                     errorMessage: approvalErrorsByID[approval.id],
                     pendingApprovalCount: pendingApprovalCount,
                     answer: { allowed, chosenPath in answer(approval.id, allowed, chosenPath) },
-                    takeOver: approval.kind == .action ? takeOver : nil,
-                    allowAlways: approval.kind == .action && approval.isUndoable && !approval.site.isEmpty
+                    takeOver: approval.kind == .action && approval.app == nil ? takeOver : nil,
+                    allowAlways: approval.app != nil
+                        || approval.kind == .action && approval.isUndoable && !approval.site.isEmpty
                         ? allowAlways.map { allow in { allow(approval.id) } } : nil,
+                    neverAllow: neverAllow.map { never in { never(approval.id) } },
                     onPickLocalFolder: onPickLocalFolder
                 )
                 .id(approval.id)
@@ -543,6 +546,7 @@ struct OrbitAskApprovalView: View {
     let answer: (_ allowed: Bool, _ chosenWorkspacePath: String?) -> Void
     var takeOver: (() -> Void)? = nil
     var allowAlways: (() -> Void)? = nil
+    var neverAllow: (() -> Void)? = nil
     var onPickLocalFolder: ((@escaping (String) -> Void) -> Void)? = nil
 
     @State private var showsPathEntry = false
@@ -582,6 +586,9 @@ struct OrbitAskApprovalView: View {
                     showsPathEntry = true
                 }
             ]
+        case .action where approval.app != nil && presentation.canAlwaysAllow:
+            return neverAllow.map { [OrbitApprovalSecondaryAction(title: String(localized: "Never"), action: $0)] }
+                ?? []
         case .workspaceMissing, .action:
             return []
         }
@@ -847,6 +854,7 @@ extension OrbitAskTurnView {
             continueTurn: turnID == thread.turns.last?.id ? { ask.continueTurn(turnID, in: threadID) } : nil,
             retryBlocker: ask.sendBlocker(in: thread),
             allowAlways: isRemoteHost ? nil : { ask.allowAlways($0) },
+            neverAllow: isRemoteHost ? nil : { ask.neverAllow($0) },
             onEditAndResend: onEditAndResend,
             onPickLocalFolder: onPickLocalFolder,
             onRevealPath: isRemoteTurn ? nil : onRevealPath,

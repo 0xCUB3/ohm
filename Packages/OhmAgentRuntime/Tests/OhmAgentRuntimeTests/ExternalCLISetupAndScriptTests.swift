@@ -423,10 +423,14 @@ struct ComputerToolGateTests {
         let type = call(["action": "type", "app": "Notes", "bundleId": "com.apple.Notes", "text": "hello"])
         #expect(await dispatcher.dispatch(type, context: context(false)).isError)
         #expect(await bridge.computerCalls.map(\.action) == ["apps"])
+        // A no holds until the person asks for something new.
+        #expect(await dispatcher.dispatch(type, context: context(true)).isError)
+        await dispatcher.resetScopeForNewRun()
+        await dispatcher.resetLoopBreaker()
         #expect(await !dispatcher.dispatch(type, context: context(true)).isError)
         #expect(await bridge.computerCalls.map(\.action) == ["apps", "type"])
         let request = try #require(asked.withLock { $0.last })
-        #expect(request.actionSummary == "Type “hello” in Notes – com.apple.Notes")
+        #expect(request.computer?.app == ComputerApp(name: "Notes", bundleID: "com.apple.Notes"))
         #expect(request.domain.isEmpty)
 
         // Stop ends computer use too.
@@ -454,8 +458,10 @@ struct ComputerToolGateTests {
             #expect(result.isError && result.contentJSON.contains("Approval required"), "\(target)")
         }
         #expect(await bridge.computerCalls.isEmpty)
+        // An app is used only once someone who can answer allows it, whatever the mode.
         let click = call(["action": "click", "app": "Notes", "ref": "e5"])
-        #expect(await !dispatcher.dispatch(click, context: handsFree).isError)
+        #expect(await dispatcher.dispatch(click, context: handsFree).isError)
+        #expect(await bridge.computerCalls.isEmpty)
     }
 
     @Test("Steps ask once and list every step, stay in their app, and end at a failure or a stop")
@@ -508,7 +514,8 @@ struct ComputerToolGateTests {
             computerReply: OhmJSON.string(["base64PNG": image.base64EncodedString(), "width": 10]))
         let dispatcher = AgentToolDispatcher(bridge: bridge, artifactsDirectory: directory)
         let result = await dispatcher.dispatch(
-            call(["action": "screenshot", "app": "Notes"]), context: AgentPolicyContext(computerUseEnabled: true))
+            call(["action": "screenshot", "app": "Notes"]),
+            context: AgentPolicyContext(computerUseEnabled: true, approvalHandler: { _ in true }))
         let reply = try #require(OhmJSON.parseObject(result.contentJSON))
         #expect(reply["base64PNG"] == nil && reply["width"] as? Int == 10)
         let path = try #require(reply["path"] as? String)

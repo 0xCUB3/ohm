@@ -242,6 +242,9 @@ struct OrbitAgentBeadsButton: View {
             errorMessage: ask?.approvalErrorsByID[approval.id],
             usesBuiltInSurface: false,
             accessibilityPrefix: accessibilityPrefix,
+            secondaryActions: approval.app != nil && presentation.canAlwaysAllow
+                ? [OrbitApprovalSecondaryAction(title: String(localized: "Never")) { ask?.neverAllow(approval.id) }]
+                : [],
             allowAlways: presentation.canAlwaysAllow ? { ask?.allowAlways(approval.id) } : nil,
             takeOver: presentation.canTakeOver ? { ask?.takeOver(thread.id) } : nil,
             onPrimary: { approveOrPick(approval, in: thread) },

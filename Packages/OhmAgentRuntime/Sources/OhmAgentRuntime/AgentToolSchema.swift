@@ -117,6 +117,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let isSwitchedOff: Bool
     /// Why the person is asked, in one sentence.
     public let reason: String?
+    /// What the person is asked about another Mac app, for `computer`.
+    public var computer: ComputerQuestion?
 
     public init(
         requestID: UUID = UUID(),
@@ -157,7 +159,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     func withScopeContext(taint: ScopeTaintGate, sourceOrigin: String?, reason: String? = nil)
         -> AgentApprovalRequest
     {
-        AgentApprovalRequest(
+        var request = AgentApprovalRequest(
             requestID: requestID,
             toolName: toolName,
             domain: domain,
@@ -175,6 +177,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             isSwitchedOff: isSwitchedOff,
             reason: reason ?? self.reason
         )
+        request.computer = computer
+        return request
     }
 
     public var proposedAction: ProposedBrowserAction {
@@ -565,7 +569,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "computer",
             description:
-                "Use Mac apps outside Ohm, when the user has turned on computer use. `apps` and `windows` list what is open; `tree` returns an app's accessibility tree with refs; `click` takes a `ref` (preferred) or screen `x` and `y`; `type` and `key` send input; `open` launches an app; `screenshot` saves an image and returns its path. `steps` runs up to 20 clicks, types, keys and trees in one call and stops at the first that fails; prefer it when you know what comes next, and end with a `tree` to see the result. Apps stay in the background; pass `front` true only when an answer says to. Every action but `apps` and `windows` needs `app` or `bundleId`. Actions that change an app ask the user. Use browser_* tools for web pages.",
+                "Use the other apps on this Mac, when a task needs one. `apps` and `windows` list what is open; `tree` returns an app's accessibility tree with refs; `click` takes a `ref` (preferred) or screen `x` and `y`; `type` and `key` send input; `open` launches an app; `screenshot` saves an image and returns its path. `steps` runs up to 20 clicks, types, keys and trees in one call and stops at the first that fails; prefer it when you know what comes next, and end with a `tree` to see the result. Apps stay in the background; pass `front` true only when an answer says to. Every action but `apps` and `windows` needs `app` or `bundleId`. The user is asked once for each app, and for every payment. If they say no, say so once and go on without it. Use browser_* tools for web pages.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000},"front":{"type":"boolean","description":"Bring the app forward first."},"steps":{"type":"array","maxItems":20,"description":"For `steps`: objects with `action` and that action's own arguments. The app is named once, outside.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","tree"]},"ref":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string"}},"front":{"type":"boolean"}},"required":["action"]}}},"required":["action"]}"#,
             isReadOnly: false,
@@ -809,6 +813,7 @@ public actor AgentToolDispatcher {
     private var latestTreeByTabID: [UUID: String] = [:]
     private var lastCallSignature: String?
     private var identicalCallStreak: Int = 0
+    private var computerUse = ComputerUseSession()
 
     // MARK: - Initializers
 
@@ -861,6 +866,9 @@ public actor AgentToolDispatcher {
         dispatchGrantGate.revokeByStop()
     }
 
+    /// Ends this chat's use of other apps before its next action, until the person asks for something new.
+    public func stopComputerUse() { computerUse.stop() }
+
     public func invalidatePendingGrantsOnMutation() {
         dispatchGrantGate.invalidateOnMutation()
     }
@@ -882,6 +890,7 @@ public actor AgentToolDispatcher {
         signedInText.begin(personWords: personWords)
         credentialedOrigins.removeAll()
         lastReadOrigin = nil
+        computerUse.beginTask()
         scopeTaintGate = ScopeTaintGate()
         let count = isPrivate ? 0 : (attachedTabIDs.isEmpty ? (attachedTabID == nil ? 0 : 1) : attachedTabIDs.count)
         scopeTaintGate.configure(attachedTabs: count, isPrivate: isPrivate, keepOnThisMac: keepOnThisMac)
@@ -2046,49 +2055,116 @@ public actor AgentToolDispatcher {
         }
         let arguments = try action.validatedArguments(
             JSONDecoder().decode([String: JSONValue].self, from: Data(encodeJSON(args).utf8)))
-        let protection = BrowserComputerAppProtection(
-            bundleID: arguments["bundleId"]?.stringValue, appName: arguments["app"]?.stringValue)
-        guard protection != .refused else {
-            throw AgentDispatchError.computerUseBlocked(
-                "Computer use never reaches Ohm itself, password managers or system security prompts.")
+        guard arguments["app"] != nil || arguments["bundleId"] != nil else {
+            // Which apps and windows are open, which says nothing of what is in them.
+            let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
+            if action != .apps { scopeTaintGate.markReadUntrusted() }
+            return payload
         }
-        if !action.isReadOnly {
-            try await enforceDrivingSession(for: Self.computerControlGate, context: context)
-            let app = arguments["app"]?.stringValue ?? arguments["bundleId"]?.stringValue ?? "another app"
-            let carried = signedInTextCarried(by: BrowserComputerAction.texts(typedBy: arguments), to: nil, target: app)
-            // Terminal and the like run commands, which the person allows or not with a switch of its own.
-            let runsCommands = protection == .alwaysAsk
-            let permissions = await context.currentPermissions()
-            let isSwitchedOff = runsCommands && !permissions.runsCommands
-            try await requireHighImpactGrant(
-                AgentApprovalRequest(
-                    toolName: "computer", domain: "", actionSummary: action.approvalSummary(arguments),
-                    reversibility: runsCommands ? .irreversible : .siteCanUndo,
-                    detail: action == .steps ? BrowserComputerAction.stepSummary(arguments) : nil,
-                    kind: runsCommands ? .command : .submit, signedInTextSource: carried?.site,
-                    isSwitchedOff: isSwitchedOff, reason: carried?.reason(to: app)),
-                tabID: nil, ref: nil, context: context)
+        await withCheckedContinuation { computerUse.enter($0) }
+        defer { computerUse.leave() }
+        if action == .steps { return try await runComputerSteps(arguments, bridge: bridge, context: context) }
+        var allowed: ComputerApp?
+        return try await useComputer(action, arguments, allowed: &allowed, bridge: bridge, context: context)
+    }
+
+    /// Runs one action on an app, once the person allows it and macOS does. `allowed` is the app they already allowed
+    /// in this call, and `call` the call the action is a step of.
+    private func useComputer(
+        _ action: BrowserComputerAction, _ arguments: [String: JSONValue], of call: [String: JSONValue]? = nil,
+        allowed: inout ComputerApp?, bridge: any OhmBrowserBridge, context: AgentPolicyContext
+    ) async throws -> String {
+        // The names the agent gave can be refused before anything looks for the app.
+        try computerUse.propose(ComputerTarget(arguments))
+        if !action.isReadOnly { try await enforceDrivingSession(for: Self.computerControlGate, context: context) }
+        var found: ComputerTarget
+        var answered: ComputerTarget?
+        // The app and what the action presses are found again after every answer, which can take minutes, so the
+        // person's yes covers only what they were asked about.
+        while true {
+            found = try await bridge.computerTarget(action: action, arguments: arguments) ?? ComputerTarget(arguments)
+            try computerUse.propose(found)
+            if found.missing != nil || allowed != found.app {
+                try await askAbout(found, for: call, bridge: bridge, context: context)
+                allowed = found.app
+                continue
+            }
+            if action.isReadOnly || answered == found { break }
+            try await authorizeComputer(action, arguments, on: found, of: call, context: context)
+            answered = found
         }
-        let payload =
-            action == .steps
-            ? try await runComputerSteps(BrowserComputerAction.steps(in: arguments), bridge: bridge)
-            : try await bridge.computerAction(action: action.rawValue, arguments: arguments)
-        if action != .apps { scopeTaintGate.markReadUntrusted() }
-        if action == .tree || action == .screenshot || action == .steps { scopeTaintGate.markReadCredentialed() }
+        computerUse.approve()
+        if found.missing == nil { computerUse.permit() }
+        if drivingSession.killRevoked { computerUse.stop() }
+        try computerUse.act()
+        let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
+        scopeTaintGate.markReadUntrusted()
+        if action == .tree || action == .screenshot { scopeTaintGate.markReadCredentialed() }
         if !action.isReadOnly { invalidatePendingGrantsOnMutation() }
         return action == .screenshot ? try saveComputerScreenshot(payload) : payload
     }
 
-    /// Runs `steps` in order, up to the first that fails. A stop ends them before the next one.
+    /// Asks whether agents may use the app of `target` at all, or for what macOS wants for it. What the person answered
+    /// before decides, so this comes ahead of the permission mode, which knows nothing of apps.
+    private func askAbout(
+        _ target: ComputerTarget, for call: [String: JSONValue]?, bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
+    ) async throws {
+        let question = ComputerQuestion(
+            app: target.app, subject: target.missing.map { .permission($0) } ?? .use, chatID: computerUse.chatID)
+        try computerUse.checkDeclined(question)
+        var request = AgentApprovalRequest(
+            toolName: "computer", domain: "", actionSummary: "Use \(target.app.name)", reversibility: .siteCanUndo,
+            detail: call.map(BrowserComputerAction.stepSummary), scopeTaint: scopeTaintGate)
+        request.computer = question
+        guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
+        personWait.begin()
+        defer { personWait.end() }
+        guard await handler(request) else { throw computerUse.decline(question) }
+        if let missing = target.missing, !(await bridge.grantComputerPermission(missing)) {
+            throw computerUse.decline(question)
+        }
+    }
+
+    /// Weighs one action in an app the person allowed as any other of its kind: a payment, a command, or text from a
+    /// signed-in page on its way there. Everything else in the app is what they allowed.
+    private func authorizeComputer(
+        _ action: BrowserComputerAction, _ arguments: [String: JSONValue], on target: ComputerTarget,
+        of call: [String: JSONValue]?, context: AgentPolicyContext
+    ) async throws {
+        let app = target.app.name
+        let texts = BrowserComputerAction.texts(typedBy: arguments) + (call.map(BrowserComputerAction.texts) ?? [])
+        let carried = action == .type ? signedInTextCarried(by: texts, to: nil, target: target.app.bundleID) : nil
+        // Terminal and the like run commands, which the person allows or not with a switch of its own.
+        let runsCommands = target.protection == .alwaysAsk
+        guard runsCommands || target.pays || carried != nil else { return }
+        let permissions = await context.currentPermissions()
+        try await requireHighImpactGrant(
+            AgentApprovalRequest(
+                toolName: "computer", domain: "",
+                actionSummary: action.approvalSummary(arguments, pressing: target.presses.first),
+                reversibility: runsCommands || target.pays ? .irreversible : .siteCanUndo,
+                detail: call.map(BrowserComputerAction.stepSummary),
+                kind: target.pays ? .pay : runsCommands ? .command : .submit, signedInTextSource: carried?.site,
+                isSwitchedOff: runsCommands && !permissions.runsCommands, reason: carried?.reason(to: app)),
+            tabID: nil, ref: nil, context: context)
+        if let carried { approvedTextRoutes.insert(TextRoute(source: carried.site, target: target.app.bundleID)) }
+    }
+
+    /// Runs the steps of `call` in order, up to the first that fails. A stop ends them before the next one.
     private func runComputerSteps(
-        _ steps: [(action: BrowserComputerAction, arguments: [String: JSONValue])], bridge: any OhmBrowserBridge
+        _ call: [String: JSONValue], bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws -> String {
+        let steps = BrowserComputerAction.steps(in: call)
+        var allowed: ComputerApp?
         var results: [Any] = []
         for (index, step) in steps.enumerated() {
-            if drivingSession.killRevoked || Task.isCancelled { throw AgentDispatchError.sessionStopped }
             do {
-                let payload = try await bridge.computerAction(action: step.action.rawValue, arguments: step.arguments)
+                let payload = try await useComputer(
+                    step.action, step.arguments, of: call, allowed: &allowed, bridge: bridge, context: context)
                 results.append(OhmJSON.parseObject(payload) ?? ["reply": payload])
+            } catch AgentDispatchError.sessionStopped {
+                throw AgentDispatchError.sessionStopped
             } catch {
                 return encodeJSON([
                     "ok": false, "results": results,

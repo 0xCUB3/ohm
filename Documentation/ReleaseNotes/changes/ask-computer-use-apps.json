@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "computer-use-asks-per-app",
+      "category": "new",
+      "message": "Ask can use your other Mac apps when a task needs them. It asks once for each app, and you can choose Always Allow or Never. Payments and commands ask as they do on the web.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "computer-use-permission-guide",
+      "category": "new",
+      "message": "When Ask needs Accessibility or Screen Recording, Ohm shows you where to allow it, then goes on with the task by itself.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

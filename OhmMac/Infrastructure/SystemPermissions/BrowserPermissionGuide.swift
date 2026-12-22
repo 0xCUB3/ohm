@@ -1,4 +1,5 @@
 import AppKit
+import OhmAgentRuntime
 import SwiftUI
 
 /// Walks the person through a permission macOS grants only from a list in
@@ -29,6 +30,23 @@ final class BrowserPermissionGuide {
         let title: String
         let isAllowed: @Sendable () -> Bool
 
+        // MARK: - Initializers
+
+        private init(id: String, service: String, title: String, isAllowed: @escaping @Sendable () -> Bool) {
+            self.id = id
+            self.service = service
+            self.title = title
+            self.isAllowed = isAllowed
+        }
+
+        /// The list for what an agent's action takes.
+        init(_ permission: ComputerPermission) {
+            switch permission {
+            case .accessibility: self = .accessibility
+            case .screenRecording: self = .screenRecording
+            }
+        }
+
         var settingsURL: URL? {
             URL(string: "x-apple.systempreferences:com.apple.preference.security?\(id)")
         }
@@ -51,6 +69,7 @@ final class BrowserPermissionGuide {
 
     private var panel: NSPanel?
     private var following: Task<Void, Never>?
+    private var closed: CheckedContinuation<Void, Never>?
 
     // MARK: - Actions - Showing
 
@@ -65,7 +84,25 @@ final class BrowserPermissionGuide {
         }
     }
 
+    /// Shows the guide and answers once it closes: whether the person allowed `permission`.
+    func grant(_ permission: Permission) async -> Bool {
+        guard !permission.isAllowed() else { return true }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { done in
+                show(permission)
+                if Task.isCancelled { close() }
+                guard following != nil else { return done.resume() }
+                closed = done
+            }
+        } onCancel: {
+            Task { @MainActor in close() }
+        }
+        return permission.isAllowed()
+    }
+
     func close() {
+        closed?.resume()
+        closed = nil
         following?.cancel()
         following = nil
         panel?.close()

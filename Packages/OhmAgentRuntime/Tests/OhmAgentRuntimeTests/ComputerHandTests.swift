@@ -231,6 +231,26 @@ struct ComputerHandTests {
         #expect(screen.describes == 0)
     }
 
+    @Test("A press pays when its words say so, or when the window around a plain one is a checkout")
+    func payments() throws {
+        let screen = window(Control(role: "AXTextField", name: "Card", value: ""))
+        let hand = hand(screen)
+        #expect(!hand.weigh(clicking: 2).pays)
+        screen.controls[3] = Control(role: "AXButton", name: "Pay $12", children: [8])
+        screen.controls[8] = Control(role: "AXStaticText", value: "now", parent: 3)
+        #expect(hand.weigh(clicking: 8).pays && hand.weigh(clicking: 8).names == ["now", "Pay $12"])
+
+        screen.controls[4] = Control(role: "AXButton", name: "Confirm")
+        screen.focused = 1
+        #expect(!hand.weigh(clicking: 4).pays && !hand.weighKey().pays)
+        screen.controls[5] = Control(role: "AXStaticText", value: "Order total: $12.00")
+        screen.controls[6] = Control(role: "AXStaticText", value: "Payment method: Visa")
+        _ = try read(hand)
+        #expect(hand.weigh(clicking: 4).pays)
+        #expect(hand.weigh(clicking: nil).pays)
+        #expect(hand.weighKey().pays)
+    }
+
     @Test("Only an app that says almost nothing is asked for its fuller description, once")
     func thin() throws {
         let screen = FakeScreen([

@@ -496,14 +496,16 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
     }
 
     /// What the person is asked to allow, from validated arguments.
-    func approvalSummary(_ arguments: [String: JSONValue]) -> String {
+    /// `name` is what the control says that a click presses.
+    func approvalSummary(_ arguments: [String: JSONValue], pressing name: String? = nil) -> String {
         func string(_ name: String) -> String? { arguments[name]?.stringValue }
         // Both names when both are given, so a misleading `app` can't hide the bundle the action reaches.
         let app = [string("app"), string("bundleId")].compactMap { $0 }.joined(separator: " – ")
         switch self {
         case .click:
             let point = [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }
-            return "Click \(string("ref") ?? point.joined(separator: ", ")) in \(app)"
+            return
+                "Click \(name.map { "“\($0.prefix(80))”" } ?? string("ref") ?? point.joined(separator: ", ")) in \(app)"
         case .type:
             let text = string("text") ?? ""
             return "Type “\(text.prefix(200))\(text.count > 200 ? "…" : "")” in \(app)"
@@ -633,6 +635,10 @@ public protocol OhmBrowserBridge: Sendable {
     /// target app, refuses a `pid` or `windowId` that isn't that app's, and applies `BrowserComputerAppProtection` to
     /// the app it resolved. `screenshot` returns `base64PNG` or `base64JPEG`, which the dispatcher saves as a file.
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String
+    /// The app `arguments` name, as it is now, and what `action` would reach there; nil when the bridge can't tell.
+    func computerTarget(action: BrowserComputerAction, arguments: [String: JSONValue]) async throws -> ComputerTarget?
+    /// Walks the person through giving Ohm `permission`, and answers once they did, or closed the way there.
+    func grantComputerPermission(_ permission: ComputerPermission) async -> Bool
     /// Lists safe, secret-free metadata for Ohm Vault credentials (passwords, TOTP, passkeys) in the active unlocked
     /// Space, optionally filtered to credentials matching `origin`. Never returns secret values.
     func vaultList(origin: String?) async throws -> [VaultCredentialSummary]

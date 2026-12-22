@@ -67,9 +67,12 @@ actor OhmMacComputer {
 
     static let shared = OhmMacComputer()
 
-    /// Where Settings keeps whether agents may use other apps; off until the
+    /// Where Settings keeps whether Ask may use other apps, on until the person
+    /// turns it off, because it asks for each app.
+    static let askEnabledKey = "ohm.ask.computerUseEnabled"
+    /// Where Settings keeps whether agents outside Ohm may, off until the
     /// person turns it on.
-    static let enabledKey = "ohm.cli.computerUseEnabled"
+    static let commandLineEnabledKey = "ohm.cli.computerUseEnabled"
 
     /// How long an app's refs stay good after its last action.
     private static let refLifetime: Duration = .seconds(300)
@@ -89,11 +92,18 @@ actor OhmMacComputer {
         "fn": .maskSecondaryFn,
     ]
 
-    /// Whether agents may use other apps now. An isolated launch shares the
-    /// installed app's preferences, so there only the launch itself says so.
-    static var isEnabled: Bool {
+    /// Whether Ask may use other apps now.
+    static var isEnabled: Bool { isTurnedOn(askEnabledKey, otherwise: true) }
+
+    /// Whether agents outside Ohm may.
+    static var isEnabledForCommandLine: Bool { isTurnedOn(commandLineEnabledKey, otherwise: false) }
+
+    /// An isolated launch shares the installed app's preferences, so there only
+    /// the launch itself says so.
+    private static func isTurnedOn(_ key: String, otherwise unset: Bool) -> Bool {
         if ProcessInfo.processInfo.environment["OHM_ENABLE_COMPUTER_USE"] == "1" { return true }
-        return !BrowserLaunchEnvironment.current.requiresIsolation && UserDefaults.standard.bool(forKey: enabledKey)
+        return !BrowserLaunchEnvironment.current.requiresIsolation
+            && UserDefaults.standard.object(forKey: key) as? Bool ?? unset
     }
 
     // MARK: - Variables
@@ -181,6 +191,55 @@ actor OhmMacComputer {
         if !hands.isEmpty { tidyLater() }
     }
 
+    // MARK: - Actions - Target
+
+    /// The app the arguments name, as it is now, and what `action` would press
+    /// there. Throws for an app agents never use.
+    func target(of action: BrowserComputerAction, arguments: [String: JSONValue]) throws -> ComputerTarget {
+        if action == .open { return try installed(arguments).target }
+        let app = try resolve(arguments)
+        let target = Self.target(bundleID: app.bundleIdentifier, names: Self.names(of: app))
+        guard action != .windows else { return target }
+        let missing: ComputerPermission? =
+            action == .screenshot
+            ? CGPreflightScreenCaptureAccess() ? nil : .screenRecording : AXIsProcessTrusted() ? nil : .accessibility
+        let (presses, pays) = missing == nil ? weigh(action, arguments, in: app) : ([], false)
+        return ComputerTarget(
+            app: target.app, protection: target.protection, missing: missing, presses: presses, pays: pays)
+    }
+
+    private static func target(bundleID: String?, names: [String]) -> ComputerTarget {
+        let protections = names.map { BrowserComputerAppProtection(bundleID: bundleID, appName: $0) }
+        return ComputerTarget(
+            app: ComputerApp(name: names.first ?? "", bundleID: bundleID ?? names.first ?? ""),
+            protection: protections.contains(.refused)
+                ? .refused : protections.contains(.alwaysAsk) ? .alwaysAsk : .standard)
+    }
+
+    /// The names of the controls `action` presses, and whether that pays.
+    private func weigh(
+        _ action: BrowserComputerAction, _ arguments: Arguments, in app: NSRunningApplication
+    ) -> (names: [String], pays: Bool) {
+        let hand = hand(for: app)
+        switch action {
+        case .click:
+            if let ref = arguments["ref"]?.stringValue {
+                // One that is gone fails as the click it is.
+                return (try? hand.element(ref)).map { hand.weigh(clicking: $0) } ?? ([], false)
+            }
+            guard let x = arguments["x"]?.doubleValue, let y = arguments["y"]?.doubleValue else { return ([], false) }
+            return hand.weigh(clicking: hand.screen.element(at: CGPoint(x: x, y: y)))
+        case .key:
+            let key = arguments["key"]?.stringValue?.lowercased() ?? ""
+            return ["return", "enter", "space", " "].contains(key) ? hand.weighKey() : ([], false)
+        case .type:
+            let presses = arguments["text"]?.stringValue?.contains(where: \.isNewline) == true
+            return presses ? hand.weighKey() : ([], false)
+        case .apps, .windows, .tree, .open, .screenshot, .steps:
+            return ([], false)
+        }
+    }
+
     // MARK: - Actions - Apps
 
     /// The running app the arguments name, by every name they give.
@@ -244,6 +303,19 @@ actor OhmMacComputer {
     }
 
     private func open(_ arguments: Arguments) async throws -> String {
+        let (url, target) = try installed(arguments)
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = arguments["front"]?.boolValue ?? false
+        do {
+            return try Self.json(
+                App(await NSWorkspace.shared.openApplication(at: url, configuration: configuration)))
+        } catch {
+            throw BrowserBridgeError.scriptError("\(target.app.name) did not open: \(error.localizedDescription)")
+        }
+    }
+
+    /// The installed app the arguments name, running or not.
+    private func installed(_ arguments: Arguments) throws -> (url: URL, target: ComputerTarget) {
         let name = arguments["app"]?.stringValue
         let bundleID = arguments["bundleId"]?.stringValue
         guard let url = Self.installedApp(name: name, bundleID: bundleID) else {
@@ -257,14 +329,7 @@ actor OhmMacComputer {
             throw BrowserBridgeError.scriptError("\(bundleID ?? "") is not \(name ?? "").")
         }
         try Self.allow(bundleID: bundle?.bundleIdentifier, names: names, arguments: arguments, changes: true)
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.activates = arguments["front"]?.boolValue ?? false
-        do {
-            return try Self.json(
-                App(await NSWorkspace.shared.openApplication(at: url, configuration: configuration)))
-        } catch {
-            throw BrowserBridgeError.scriptError("\(names[0]) did not open: \(error.localizedDescription)")
-        }
+        return (url, Self.target(bundleID: bundle?.bundleIdentifier, names: names))
     }
 
     private static func installedApp(name: String?, bundleID: String?) -> URL? {

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import OhmCore
 
 /// Reads and works one app for the `computer` tool, trying what the person notices least first: the control itself,
 /// then keys sent to the app's process, and the front only when neither did it.
@@ -26,7 +27,6 @@ public final class ComputerHand<Screen: ComputerScreen> {
         var hasEmptyPage = false
         /// The size of the window being read.
         var area: CGFloat = 0
-        var buttons: Set<String> = []
 
         /// Whether the app may be holding back a fuller description.
         var isThin: Bool { spoken < 5 || hasEmptyPage }
@@ -63,8 +63,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
     private let nextRef: () -> String
     private var elements: [String: Element] = [:]
     private var refs: [Element: String] = [:]
-    /// The names of the buttons the last read found.
-    private var buttons: Set<String> = []
+    /// What the last read showed, for telling a checkout from another window.
+    private var shown = ""
     /// Whether the app was asked for its fuller description, and so is not asked again.
     public private(set) var isDescribedFully = false
 
@@ -98,7 +98,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
             }
         }
         if window == nil { (elements, refs) = ([:], [:]) }
-        buttons = walk.buttons
+        shown = walk.nodes.lazy.compactMap { [$0.name, $0.value].compactMap(\.self).joined(separator: " ") }
+            .joined(separator: "\n")
         for (element, ref) in walk.seen {
             elements[ref] = element
             refs[element] = ref
@@ -155,7 +156,6 @@ public final class ComputerHand<Screen: ComputerScreen> {
                 walk.spoken += 1
             }
         }
-        if reading.role == "AXButton" || reading.role == "AXLink", let name = reading.name { walk.buttons.insert(name) }
         let area = reading.frame.map { $0.width * $0.height } ?? 0
         if level == 0 { walk.area = area }
         if reading.children.isEmpty, isSilentGroup ? area > 0 && area >= walk.area / 4 : reading.role == "AXWebArea" {
@@ -183,28 +183,49 @@ public final class ComputerHand<Screen: ComputerScreen> {
         return element
     }
 
-    // MARK: - Actions - Naming
+    // MARK: - Actions - Weighing
 
-    /// What a click on `element` presses: it, and what it lies in.
-    public func names(clicking element: Element) -> [String] {
-        var names: [String] = []
-        var candidate: Element? = element
+    /// What a click on `element` presses, it and what it lies in, and whether that pays. A place with no control may
+    /// be anything the window offers.
+    public func weigh(clicking element: Element?) -> (names: [String], pays: Bool) {
+        var controls: [AgentPaymentCheck.Control] = []
+        var candidate = element
         for _ in 0..<4 {
             guard let current = candidate, let reading = screen.read(current), reading.role != "AXWindow",
                 reading.role != "AXWebArea"
             else { break }
-            names += [reading.name, reading.isSecure ? nil : reading.value ?? screen.value(of: current)].compactMap {
-                $0
-            }
+            controls.append(control(reading, of: current))
             candidate = screen.parent(of: current)
         }
-        return names
+        let check = check
+        let pays =
+            controls.isEmpty
+            ? check.pays(action: "click", text: nil, control: nil)
+            : controls.contains { !$0.name.isEmpty && check.pays(action: "click", text: nil, control: $0) }
+        return (controls.map(\.name).filter { !$0.isEmpty }, pays)
     }
 
-    /// What Return or Space may press. A page's form doesn't say which of its buttons Return stands for, so it may be
-    /// any that was there at the last read.
-    public func namesPressedByKey() -> [String] {
-        [screen.focused, screen.defaultButton].compactMap { $0.flatMap { screen.read($0)?.name } } + buttons
+    /// What Return or Space presses: the control with the keyboard, and the window's own button for Return.
+    public func weighKey() -> (names: [String], pays: Bool) {
+        let check = check
+        let focused = screen.focused.flatMap { element in screen.read(element).map { control($0, of: element) } }
+        let standing = screen.defaultButton.flatMap { element in screen.read(element).map { control($0, of: element) } }
+        let pays =
+            check.pays(action: "press", text: "return", control: focused)
+            || standing.map { check.pays(action: "click", text: nil, control: $0) } ?? false
+        return ([standing, focused].compactMap { $0?.name }.filter { !$0.isEmpty }, pays)
+    }
+
+    private var check: AgentPaymentCheck {
+        AgentPaymentCheck(url: "", title: "", text: shown, hasCardFields: false)
+    }
+
+    private func control(_ reading: ComputerReading<Element>, of element: Element) -> AgentPaymentCheck.Control {
+        let isField = ["AXTextField", "AXTextArea", "AXComboBox"].contains(reading.role)
+        let text = reading.name ?? (reading.isSecure || isField ? nil : reading.value ?? screen.value(of: element))
+        return AgentPaymentCheck.Control(
+            name: text ?? "", role: isField ? "textbox" : reading.role == "AXLink" ? "link" : "button",
+            isSubmit: element == screen.defaultButton)
     }
 
     // MARK: - Actions - Clicking
