@@ -32,6 +32,14 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "ask-permissions-beside-the-prompt",
+      "category": "new",
+      "message": "See and change how far Ask goes on its own right beside the prompt.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

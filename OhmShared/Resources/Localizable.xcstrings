@@ -2165,6 +2165,9 @@
         }
       }
     },
+    "Agent permissions" : {
+
+    },
     "Agents" : {
 
     },
@@ -7984,6 +7987,9 @@
           }
         }
       }
+    },
+    "On This Mac" : {
+
     },
     "One" : {
       "extractionState" : "stale",

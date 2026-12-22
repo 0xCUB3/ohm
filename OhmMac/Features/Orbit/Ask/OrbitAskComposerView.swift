@@ -238,6 +238,9 @@ struct OrbitAskComposerView: View {
                 HStack(spacing: 8) {
                     if thread?.hostDeviceID == nil || thread?.workspacePath != nil {
                         addContextMenu
+                        if thread?.hostDeviceID == nil {
+                            OrbitAskPermissionMenu(ask: ask)
+                        }
                     }
                     Spacer(minLength: 4)
                     modelControls

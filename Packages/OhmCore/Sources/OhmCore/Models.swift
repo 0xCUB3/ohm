@@ -20,6 +20,14 @@ public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
         }
     }
 
+    public var symbolName: String {
+        switch self {
+        case .look: return "eye"
+        case .ask: return "hand.raised"
+        case .handsFree: return "bolt"
+        }
+    }
+
     public var subtitle: String {
         switch self {
         case .look: return "Reads pages and answers. Never clicks, types or changes anything."
