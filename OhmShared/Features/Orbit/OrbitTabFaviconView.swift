@@ -172,6 +172,9 @@ struct OrbitTabFaviconView: View {
     var cornerRadius: CGFloat = 4
     var isLoading: Bool = false
     @Environment(\.colorScheme) private var colorScheme
+    /// The symbols a tab begins with, which nobody chose: a page's, and the Start Page's, now and before, which a tab
+    /// that went from there to a site still has.
+    private static let defaultSymbols: Set<String> = ["globe", "star", "flag.fill"]
 
     private var fallbackSymbol: String {
         switch tab.nativeView {
@@ -213,17 +216,16 @@ struct OrbitTabFaviconView: View {
                 Image(systemName: tab.symbol)
                     .font(.system(size: size * 0.84))
                     .foregroundStyle(.secondary)
-            } else if tab.nativeView == nil, let host = tab.address?.host(),
-                let name = host.split(separator: ".").first(where: { $0 != "www" })
-            {
-                // Before the symbol, which a tab gone from the Start Page to a page still has.
-                OrbitSiteLetterTile(name: String(name), size: size)
-            } else if tab.nativeView == nil, !tab.symbol.isEmpty, tab.symbol != "globe",
+            } else if tab.nativeView == nil, !tab.symbol.isEmpty, !Self.defaultSymbols.contains(tab.symbol),
                 !tab.symbol.hasPrefix(TabIconMode.emojiPrefix)
             {
                 Image(systemName: tab.symbol)
                     .font(.system(size: size * 0.68, weight: .medium))
                     .foregroundStyle(.secondary)
+            } else if tab.nativeView == nil, let host = tab.address?.host(),
+                let name = host.split(separator: ".").first(where: { $0 != "www" })
+            {
+                OrbitSiteLetterTile(name: String(name), size: size)
             } else {
                 Image(systemName: fallbackSymbol)
                     .font(.system(size: size * 0.68, weight: .medium))
