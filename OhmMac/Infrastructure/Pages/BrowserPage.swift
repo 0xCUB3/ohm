@@ -121,20 +121,37 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// Documents the page committed and finished.
     var committedNavigationCount = 0 {
         didSet {
-            if oldValue == 0, committedNavigationCount > 0 { awaitFirstPaint() }
+            guard committedNavigationCount > oldValue else { return }
+            if !hasPaintedContent { awaitFirstPaint() }
+            placeAfterMove()
         }
     }
     var completedNavigationCount = 0
     /// Whether the page has painted content of its own since its first
-    /// commit, or waited long enough for it. Until then its engine shows only
-    /// the page's bare background, white before the page's styles apply, so
-    /// its surface keeps the loading screen in front of it. An engine can say
+    /// commit on its engine, or waited long enough for it. Until then the
+    /// engine shows only the page's bare background, white before the page's
+    /// styles apply, so a page that moved here stays under what its old
+    /// engine showed. An engine can say
     /// a load finished before the page painted, so a finished load is no sign.
     var hasPaintedContent: Bool {
         get { observed(\.hasPaintedContentStorage, as: \.hasPaintedContent) }
-        set { publish(newValue, into: \.hasPaintedContentStorage, as: \.hasPaintedContent) }
+        set {
+            publish(newValue, into: \.hasPaintedContentStorage, as: \.hasPaintedContent)
+            if newValue { liftEngineCover() }
+        }
     }
     @ObservationIgnored private var hasPaintedContentStorage = false
+    /// What the engine the page left showed of it, until its new engine
+    /// paints; see `BrowserPageEngineCover`.
+    var engineCover: BrowserPageEngineCover?
+    /// Counts the person's engine choices for the page's site, some of which
+    /// change nothing else the page's views read.
+    var engineChoiceRevision = 0
+    @ObservationIgnored var engineDeparture: BrowserPageEngineDeparture?
+    /// The document the page showed as it last moved to another engine.
+    @ObservationIgnored private(set) var engineMoveDocument: Int?
+    /// Scrolls the page where it was before it moved engine.
+    @ObservationIgnored var enginePlacement: Task<Void, Never>?
     @ObservationIgnored var hasCommittedNavigationAwaitingCompletion = false
     var blockedPopupState = BrowserBlockedPopupPageState()
     var engineInfoBars: [BrowserEngineInfoBar] = []
@@ -319,7 +336,10 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     /// The color a compact toolbar blends into, neutral ones included, as in Safari. What the page
     /// draws comes first, since a declared theme color often names something the page doesn't show.
-    var toolbarAccent: BrowserTabIconAccent? { Self.accent(sampledTopColor) ?? siteThemeIconAccent }
+    var toolbarAccent: BrowserTabIconAccent? {
+        if let engineCover { return engineCover.toolbarAccent }
+        return Self.accent(sampledTopColor) ?? siteThemeIconAccent
+    }
 
     private static func accent(_ color: NSColor?) -> BrowserTabIconAccent? {
         guard let color = color?.usingColorSpace(.sRGB), color.alphaComponent > 0 else { return nil }
@@ -660,14 +680,16 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// Hosts the page on the engine the core moved it to. The old engine's
     /// hosting comes down, the new engine's adapter and view take its place,
     /// and the page keeps its identity, so the tab, lease or window that
-    /// holds it keeps it. What the old engine showed of the page, such as its
-    /// bars, a find or a translation, goes with it.
+    /// holds it keeps it. Its picture stays until the new engine paints. What
+    /// else the old engine showed of the page, such as its bars, a find or a
+    /// translation, goes with it.
     private func moveToNewEngine() {
         guard let hosted = corePage.movedHost(from: pageEngine.registration.kind) else { return }
         let adapter = hosted.makeDesktopAdapter()
         translation.reset()
         linkContextCapture.clear()
         findSession.dismiss(using: enginePage)
+        let cover = coverForMove()
         tearDownEngine()
         engineAdapter = adapter
         sitePermissionSession = BrowserPageSitePermissionSession(
@@ -684,6 +706,13 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         // Whether an extension handles passwords was the old engine's to say;
         // the new one says again if it has such extensions.
         credentialState.passwordsHandledElsewhere = false
+        hasPaintedContent = false
+        engineMoveDocument = committedNavigationCount
+        estimatedProgress = 0
+        themeColor = nil
+        sampledTopColor = nil
+        blockedRequests.reset()
+        arriveOnNewEngine(under: cover)
         installEngine()
     }
 

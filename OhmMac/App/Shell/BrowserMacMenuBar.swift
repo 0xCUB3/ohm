@@ -36,7 +36,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// can move to.
     private weak var pageMenu: NSMenu?
     /// The Page menu's engine rows as last built, with their separator.
-    private var engineMoveItems: [NSMenuItem] = []
+    private var engineItems: [NSMenuItem] = []
     /// The History menu, which shows recent visits from the active Space.
     private weak var historyMenu: NSMenu?
     /// The History menu's dynamic recent-visit rows, with their separator.
@@ -173,7 +173,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         loadSymbols(in: menu)
-        if menu === pageMenu { refreshEngineMoves() }
+        if menu === pageMenu { refreshEngineRows() }
         if menu === historyMenu { refreshRecentHistory() }
         refreshBindings()
         refreshOffers()
@@ -259,18 +259,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         action.perform(in: shell)
     }
 
-    @objc private func movePage(_ item: NSMenuItem) {
-        guard let engine = item.representedObject as? EngineKind else { return }
-        shell.pageActions?.movePage(to: engine)
-    }
-
-    @objc private func openSiteInEngine(_ item: NSMenuItem) {
-        guard let engine = item.representedObject as? EngineKind else { return }
-        shell.pageActions?.openSite(on: engine)
-    }
-
-    @objc private func forgetSiteEngineRule(_ item: NSMenuItem) {
-        shell.pageActions?.forgetSavedSiteEngineRule()
+    @objc private func chooseEngine(_ item: NSMenuItem) {
+        guard let choice = item.representedObject as? MenuChoice else { return }
+        shell.pageActions?.chooseEngine(choice)
     }
 
     @objc private func showHistory(_ item: NSMenuItem) {
@@ -367,49 +358,21 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         }
     }
 
-    /// Ends the Page menu with a row for each registered engine the shown
-    /// page is not on. Moving depends only on the engine being registered,
-    /// so the rows are there before any page has opened on it.
-    private func refreshEngineMoves() {
+    /// Ends the Page menu with the rows for the shown page's engine.
+    private func refreshEngineRows() {
         guard let pageMenu else { return }
-        for item in engineMoveItems { pageMenu.removeItem(item) }
-        engineMoveItems = []
-        let engines = shell.pageActions?.pageEngineMoves ?? []
-        guard !engines.isEmpty else { return }
-        let siteOrigin = shell.pageActions?.pageEngineSiteOrigin
-        let isPrivate = shell.pageActions?.pageEngineIsPrivate ?? false
-        engineMoveItems.append(.separator())
-        for engine in engines {
-            let engineName = String(localized: engine.title)
-            let item = NSMenuItem(
-                title: String(localized: "Open Page in \(engineName)"),
-                action: #selector(movePage(_:)), keyEquivalent: "")
-            item.image = NSImage(systemSymbolName: "arrow.triangle.swap", accessibilityDescription: nil)
+        for item in engineItems { pageMenu.removeItem(item) }
+        let rows = shell.pageActions?.pageEngineRows ?? []
+        engineItems = rows.isEmpty ? [] : [.separator()]
+        for row in rows {
+            let item = NSMenuItem(title: row.title, action: #selector(chooseEngine(_:)), keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: row.symbol, accessibilityDescription: nil)
+            item.state = row.isOn == true ? .on : .off
             item.target = self
-            item.representedObject = engine
-            engineMoveItems.append(item)
-
-            if let siteOrigin {
-                let siteItem = NSMenuItem(
-                    title: isPrivate
-                        ? String(localized: "Use \(engineName) for \(siteOrigin.shortDisplayName) This Session")
-                        : String(localized: "Always Open \(siteOrigin.shortDisplayName) in \(engineName)"),
-                    action: #selector(openSiteInEngine(_:)), keyEquivalent: "")
-                siteItem.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
-                siteItem.target = self
-                siteItem.representedObject = engine
-                engineMoveItems.append(siteItem)
-            }
+            item.representedObject = row.choice
+            engineItems.append(item)
         }
-        if let rule = shell.pageActions?.savedPageSiteEngineRule {
-            let resetItem = NSMenuItem(
-                title: String(localized: "Use Default Engine for \(rule.origin.shortDisplayName)"),
-                action: #selector(forgetSiteEngineRule(_:)), keyEquivalent: "")
-            resetItem.image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)
-            resetItem.target = self
-            engineMoveItems.append(resetItem)
-        }
-        for item in engineMoveItems { pageMenu.addItem(item) }
+        for item in engineItems { pageMenu.addItem(item) }
     }
 
     /// Names each command in `menu` as the key window calls it now, such as

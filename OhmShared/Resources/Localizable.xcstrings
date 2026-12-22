@@ -2498,6 +2498,9 @@
     "Always Translate %@" : {
 
     },
+    "Always Use %@ on %@" : {
+      "comment" : "A checkable menu row. The first argument is a browser engine, the second a website."
+    },
     "American Express" : {
       "comment" : "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."
     },
@@ -9712,12 +9715,6 @@
     "Open Notification Settings" : {
 
     },
-    "Open Page in %@" : {
-
-    },
-    "Open Page in Other Engine" : {
-
-    },
     "Open Page in Private Window" : {
 
     },
@@ -11330,6 +11327,12 @@
           }
         }
       }
+    },
+    "Reload in %@" : {
+      "comment" : "Reloads this page once in another browser engine, which the argument names."
+    },
+    "Reload in Other Engine" : {
+
     },
     "Reload options" : {
       "localizations" : {
@@ -16228,6 +16231,9 @@
           }
         }
       }
+    },
+    "Use %@ on %@ This Session" : {
+      "comment" : "A checkable menu row in a private window. The first argument is a browser engine, the second a website."
     },
     "Use %@ where the search words go." : {
 

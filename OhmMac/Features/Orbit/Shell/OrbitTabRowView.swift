@@ -833,10 +833,6 @@ struct OrbitTabContextMenuContent: View {
         OrbitAdBlockAction(core: model.browser.core, spaceID: space.id, url: tabURL)
     }
 
-    private var otherEngines: [EngineKind] {
-        residentPage?.corePage.otherEngines ?? []
-    }
-
     var body: some View {
         if !isSpaceLocked {
             Group {
@@ -852,6 +848,8 @@ struct OrbitTabContextMenuContent: View {
                 } label: {
                     Label("Reload", systemImage: "arrow.clockwise")
                 }
+
+                if let residentPage { BrowserEngineMenuRows(page: residentPage) }
 
                 if let audioSession {
                     Button {
@@ -929,8 +927,6 @@ struct OrbitTabContextMenuContent: View {
                         Label(adBlockAction.title, systemImage: adBlockAction.systemImage)
                     }
                 }
-
-                engineMenu
 
                 Divider()
 
@@ -1019,57 +1015,6 @@ struct OrbitTabContextMenuContent: View {
                 .labelStyle(.titleAndIcon)
             } label: {
                 Label("Move to Space", systemImage: "arrow.right.square")
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var engineMenu: some View {
-        if !otherEngines.isEmpty, let page = residentPage, let currentEngine = page.corePage.currentEngine {
-            Divider()
-            Menu {
-                Group {
-                    Label("Using \(String(localized: currentEngine.title))", systemImage: "checkmark")
-                        .disabled(true)
-                    Divider()
-                    ForEach(otherEngines, id: \.self) { engine in
-                        let engineName = String(localized: engine.title)
-                        Button {
-                            guard !isSpaceLocked else { return }
-                            page.corePage.move(to: engine)
-                        } label: {
-                            Label("Open Page in \(engineName)", systemImage: "arrow.triangle.2.circlepath")
-                        }
-                        if let origin = page.corePage.currentSiteOrigin {
-                            Button {
-                                guard !isSpaceLocked else { return }
-                                page.corePage.openCurrentSite(on: engine)
-                            } label: {
-                                Label(
-                                    page.corePage.isInPrivateWorkspace
-                                        ? "Use \(engineName) for \(origin.shortDisplayName) This Session"
-                                        : "Always Open \(origin.shortDisplayName) in \(engineName)",
-                                    systemImage: "globe"
-                                )
-                            }
-                        }
-                    }
-                    if let rule = page.corePage.savedSiteEngineRule {
-                        Divider()
-                        Button {
-                            guard !isSpaceLocked else { return }
-                            page.corePage.forgetSavedSiteEngineRule()
-                        } label: {
-                            Label(
-                                "Use Default Engine for \(rule.origin.shortDisplayName)",
-                                systemImage: "arrow.uturn.backward"
-                            )
-                        }
-                    }
-                }
-                .labelStyle(.titleAndIcon)
-            } label: {
-                Label("Engine", systemImage: "arrow.triangle.2.circlepath")
             }
         }
     }

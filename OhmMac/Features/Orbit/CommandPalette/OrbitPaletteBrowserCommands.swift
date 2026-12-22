@@ -134,53 +134,17 @@ enum OrbitPaletteBrowserCommands {
             )
         }
 
-        if let page = activeWebPage, !page.corePage.otherEngines.isEmpty {
-            let siteOrigin = page.corePage.currentSiteOrigin
-            let isPrivate = page.corePage.isInPrivateWorkspace
-            for other in page.corePage.otherEngines {
-                let engineName = String(localized: other.title)
-                let engineKey = engineName.lowercased()
-                appendUnique(
-                    OrbitPaletteBrowserCommand(
-                        id: "cmd-switch-engine-page-\(other.name)",
-                        title: "Open Page in \(engineName)",
-                        symbol: "arrow.triangle.2.circlepath",
-                        keywords: ["engine", "switch engine", "tab", "page", "webkit", "chromium", engineKey],
-                        action: { page.corePage.move(to: other) }
-                    )
+        for row in activeWebPage?.corePage.engineRows ?? [] {
+            appendUnique(
+                OrbitPaletteBrowserCommand(
+                    id: "cmd-engine-\(row.id)",
+                    title: row.title,
+                    symbol: row.symbol,
+                    keywords: ["engine", "switch engine", "default engine", "open page in", "webkit", "chromium"],
+                    isOn: row.isOn == true,
+                    action: { activeWebPage?.choose(row.choice) }
                 )
-                if let siteOrigin {
-                    let site = siteOrigin.shortDisplayName
-                    appendUnique(
-                        OrbitPaletteBrowserCommand(
-                            id: "cmd-switch-engine-site-\(other.name)",
-                            title: isPrivate
-                                ? "Use \(engineName) for \(site) This Session"
-                                : "Always Open \(site) in \(engineName)",
-                            symbol: "globe",
-                            keywords: [
-                                "engine", "switch engine", "site", "always", "webkit", "chromium",
-                                engineKey, site.lowercased(),
-                            ],
-                            action: { page.corePage.openCurrentSite(on: other) }
-                        )
-                    )
-                }
-            }
-            if let rule = page.corePage.savedSiteEngineRule {
-                let site = rule.origin.shortDisplayName
-                appendUnique(
-                    OrbitPaletteBrowserCommand(
-                        id: "cmd-forget-engine-site",
-                        title: "Use Default Engine for \(site)",
-                        symbol: "arrow.uturn.backward",
-                        keywords: [
-                            "engine", "default engine", "reset", "site", "webkit", "chromium", site.lowercased(),
-                        ],
-                        action: { page.corePage.forgetSavedSiteEngineRule() }
-                    )
-                )
-            }
+            )
         }
 
         let currentSpaceID = model.browser.shownSpace?.id

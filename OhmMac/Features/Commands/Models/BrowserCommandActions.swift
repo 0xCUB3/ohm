@@ -260,23 +260,8 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         siteContentBlocking?.title ?? "Turn Off Blocking on This Site"
     }
 
-    /// The engines the shown page can move to: every registered engine but
-    /// its own, so the choice is there before any page opens on the others.
-    var pageEngineMoves: [EngineKind] {
-        shownPage?.corePage.otherEngines ?? []
-    }
-
-    var pageEngineSiteOrigin: SiteOrigin? {
-        shownPage?.corePage.currentSiteOrigin
-    }
-
-    var pageEngineIsPrivate: Bool {
-        shownPage?.corePage.isInPrivateWorkspace ?? false
-    }
-
-    var savedPageSiteEngineRule: SiteEngineRule? {
-        shownPage?.corePage.savedSiteEngineRule
-    }
+    /// The rows for the engine the shown page and its site use.
+    var pageEngineRows: [BrowserEngineRow] { shownPage?.corePage.engineRows ?? [] }
 
     // MARK: - Chrome
 
@@ -338,21 +323,9 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     // MARK: - Page
 
-    /// Moves the shown page to `engine`, which loads what it showed there.
-    func movePage(to engine: EngineKind) {
-        shownPage?.corePage.move(to: engine)
-    }
-
-    /// Remembers `engine` for the shown page's current web origin and moves
-    /// the page there.
-    func openSite(on engine: EngineKind) {
-        shownPage?.corePage.openCurrentSite(on: engine)
-    }
-
-    /// Removes any saved persistent site engine rule for the shown page's
-    /// current web origin.
-    func forgetSavedSiteEngineRule() {
-        shownPage?.corePage.forgetSavedSiteEngineRule()
+    /// Runs one of the shown page's `pageEngineRows`.
+    func chooseEngine(_ choice: MenuChoice) {
+        shownPage?.choose(choice)
     }
 
     /// Translates the whole shown page, which its translation toolbar then

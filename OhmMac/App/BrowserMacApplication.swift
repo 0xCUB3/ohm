@@ -72,6 +72,8 @@ final class BrowserMacApplication {
     let downloadNotices: BrowserDownloadNotices
     /// Offers a switch to another engine for protected video, and a way back.
     let engineMoveNotices: BrowserEngineMoveNotices
+    /// Lets the toolbar's controls show their own menus.
+    let toolbarItemMenus = BrowserToolbarItemMenus()
     /// Follows the system's memory pressure for every window's pages; nil in
     /// an isolated launch, which leaves its pages alone.
     let memoryPressure: BrowserMemoryPressureMonitor?

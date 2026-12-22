@@ -224,12 +224,30 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
         webKitPage.attach(page)
     }
 
+    var leavesViewBehind: Bool { true }
+
+    /// The web view draws until WebKit closes its page, which waits for the
+    /// picture.
+    func leaveView(in cover: BrowserPageEngineCover) {
+        cover.hold(webView)
+        let configuration = WKSnapshotConfiguration()
+        configuration.afterScreenUpdates = false
+        webView.pauseAllMediaPlayback()
+        webKit.finalPicture = Task { [webView, weak cover] in
+            // A page too busy to draw a picture closes without one.
+            let picture: NSImage? = await Duration.seconds(1).awaitAnswer { finish in
+                webView.takeSnapshot(with: configuration) { picture, _ in finish(picture) }
+            }
+            if let picture { cover?.show(picture) }
+        }
+    }
+
     func detach(from page: BrowserPage) {
         enginePage.close()
         webView.linkHover = nil
         webView.linkDrag = nil
         webView.stopLoading()
-        webView.removeFromSuperview()
+        if !(webView.superview is BrowserPageEngineCover) { webView.removeFromSuperview() }
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.menuHost = nil

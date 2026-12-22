@@ -319,6 +319,7 @@ struct BrowserLocationButton: View {
                     locationContextMenu
                 }
             )
+            if let page { BrowserEngineIndicator(page: page) }
             if inSidebar {
                 Menu {
                     pageMenuItems
@@ -330,15 +331,8 @@ struct BrowserLocationButton: View {
                 }
                 .menuStyle(.button)
                 .menuIndicator(.hidden)
-            } else if let page {
-                let loading = page.live.isLoading
-                Button {
-                    model.chrome.dismissCommandPalette()
-                    model.pages.reloadOrStop()
-                } label: {
-                    Image(systemName: loading ? "xmark" : "arrow.clockwise").frame(width: 22, height: 26)
-                }
-                .accessibilityLabel(loading ? "Stop Loading" : "Reload")
+            } else if page != nil {
+                BrowserReloadButton(model: model, symbolSize: 13, frameSize: CGSize(width: 22, height: 26))
             }
         }
         .buttonStyle(.plain)

@@ -1,0 +1,44 @@
+{
+  "entries": [
+    {
+      "id": "reload-in-other-engine",
+      "category": "new",
+      "message": "Right-click or press and hold Reload to reload a page in Chromium or WebKit, or to always use that engine for the website.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "engine-name-beside-address",
+      "category": "improved",
+      "message": "A page that isn’t in your default engine names its engine beside the address. Click the name to go back.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "seamless-engine-switch",
+      "category": "improved",
+      "message": "Switching a page’s engine keeps your place on the page and shows the old page until the new one is ready.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "engine-switch-ignores-site-rule-once",
+      "category": "fixed",
+      "message": "Reloading a page once in another engine now works on websites set to always use one, and private windows can undo that setting.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "toolbar-control-menus",
+      "category": "fixed",
+      "message": "Right-clicking the address field, the sidebar button or Reload shows that control’s own menu instead of the toolbar’s.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

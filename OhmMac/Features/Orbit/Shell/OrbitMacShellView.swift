@@ -575,9 +575,7 @@ struct OrbitMacShellView: View {
     }
 
     private var sidebarNavigation: some View {
-        let locked = model.selectedSpaceIsLocked
-        let loading = !locked && model.pages.activePage?.live.isLoading == true
-        return HStack(spacing: 2) {
+        HStack(spacing: 2) {
             Color.clear.frame(width: OrbitTokens.trafficLightsSpacerWidth + 14)
             navigationButton("Hide Sidebar", symbol: "sidebar.left", action: toggleSidebarLayout)
                 .contextMenu { BrowserLayoutPicker(layout: $layout) }
@@ -586,11 +584,7 @@ struct OrbitMacShellView: View {
                 BrowserHistoryButton(
                     model: model, direction: direction, symbolSize: 14, frameSize: CGSize(width: 30, height: 30))
             }
-            navigationButton(loading ? "Stop" : "Reload", symbol: loading ? "xmark" : "arrow.clockwise") {
-                model.chrome.dismissCommandPalette()
-                model.pages.reloadOrStop()
-            }
-            .disabled(locked || model.pages.activePage == nil)
+            BrowserReloadButton(model: model, symbolSize: 14, frameSize: CGSize(width: 30, height: 30))
         }
         .padding(.trailing, 8)
         .frame(height: 52)

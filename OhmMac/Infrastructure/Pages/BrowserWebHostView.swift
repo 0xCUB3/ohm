@@ -449,6 +449,9 @@ final class BrowserWebHostView: NSView {
     private var replacedWebView: NSView?
     private var replacedFramesLeft = 0
     private var replacedDisplayLink: CADisplayLink?
+    /// What this host shows over its page while the page moves to another
+    /// engine.
+    private var cover: BrowserPageEngineCover?
 
     // MARK: - Actions - Hosting
 
@@ -679,10 +682,21 @@ final class BrowserWebHostView: NSView {
         replaced.removeFromSuperview()
     }
 
+    /// Shows `cover` over the page, whichever view that is, or takes the last
+    /// one away.
+    func cover(with cover: BrowserPageEngineCover?) {
+        guard cover !== self.cover else { return }
+        if self.cover?.superview === self { self.cover?.removeFromSuperview() }
+        self.cover = cover
+        guard let cover else { return }
+        cover.frame = bounds
+        addSubview(cover)
+    }
+
     // MARK: - Actions - Showing
 
     /// Puts `webView`, which this host claimed, on screen here, beneath
-    /// `replaced` while that one is held there.
+    /// `replaced` while that one is held there, and beneath the cover.
     private func show(
         _ webView: NSView, focusRestoration: BrowserWebFocusRestorationController?, below replaced: NSView? = nil
     ) {
@@ -719,8 +733,8 @@ final class BrowserWebHostView: NSView {
         let addInterval = Self.lifecycleSignposter.beginInterval(
             "Add Page View Subview"
         )
-        if let replaced, replaced.superview === self {
-            addSubview(webView, positioned: .below, relativeTo: replaced)
+        if let above = [replaced, cover].compactMap({ $0 }).first(where: { $0.superview === self }) {
+            addSubview(webView, positioned: .below, relativeTo: above)
         } else {
             addSubview(webView)
         }

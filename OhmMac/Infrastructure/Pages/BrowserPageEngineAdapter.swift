@@ -45,6 +45,13 @@ protocol BrowserPageEngineAdapter: EngineHostedPage {
     /// Releases everything `attach` installed. The page is going away.
     func detach(from page: BrowserPage)
 
+    /// Whether the engine's view can stay on screen a moment after the page
+    /// leaves the engine; see `leaveView(in:)`.
+    var leavesViewBehind: Bool { get }
+    /// Leaves the engine's view in `cover` as the page moves to another
+    /// engine, before `detach`, until a picture of it takes its place.
+    func leaveView(in cover: BrowserPageEngineCover)
+
     /// Lets the engine view take part in restoring the page's editing focus.
     func install(_ focusRestoration: BrowserWebFocusRestorationController)
     /// Starts reporting the person's input in the page as `.userActivity`.
@@ -54,6 +61,11 @@ protocol BrowserPageEngineAdapter: EngineHostedPage {
     /// engine, so bridges the adapter runs inside the page follow it.
     func sitePermissionDidChange(_ permission: SitePermission, on page: BrowserPage)
     func setPrivateBrowsing(_ isPrivate: Bool)
+}
+
+extension BrowserPageEngineAdapter {
+    var leavesViewBehind: Bool { false }
+    func leaveView(in cover: BrowserPageEngineCover) {}
 }
 
 /// The page's PiP lifecycle follows tab presentation, regardless of which

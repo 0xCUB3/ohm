@@ -19,35 +19,37 @@ Chromium starts the first time a page needs it. Until then it stays unloaded and
 
 ## Choose the default engine
 
-1. Open **Ohm Settings → Engines**.
-2. Select **Chromium** or **WebKit**.
+1. Open **Ohm Settings → Advanced**.
+2. Choose **Chromium** or **WebKit** for **Default engine**.
 
-The default applies to pages you open afterwards. Open pages keep their engine, and links a page opens stay on that page's engine. After you choose an engine, select **Use Recommended** to return to WebKit.
+The default applies to pages you open afterwards. Open pages keep their engine, and links a page opens stay on that page's engine. After you choose an engine, select **Use Recommended Engine** to return to WebKit.
 
-## Open a website in the other engine
+## Reload a page in the other engine
 
-- **For one page:** choose **Page → Open Page in WebKit** or **Open Page in Chromium**. The page reloads in the other engine. Other pages from the site keep opening where they did.
-- **For a whole website:** open Site Controls and change **Opens in**. The page reloads in that engine, and later pages from the website open there too.
+If a page doesn't work, try it in the other engine. Right-click **Reload**, or press and hold it:
+
+- **Reload in Chromium** or **Reload in WebKit** reloads this page there. It stays there while you're on that website. Your other pages keep opening where they did.
+- **Always Use Chromium on example.com** reloads the page there and remembers the website. A check mark shows it's on. Choose it again to go back to the engine the website opens in by default. In a private window the choice lasts until you quit Ohm.
+
+The same choices are in a tab's menu, the **Page** menu and the command palette. A page with unsaved changes can ask you to stay first, as it does when you close it.
+
+The page keeps its tab, place, zoom and history. What you see stays on screen until the other engine has drawn it.
 
 Either way, you stay signed in to the website, unless it keeps its sign-in somewhere other than cookies or ties it to one browser. If the other engine is already signed in and this one is not, its sign-in stays. Private windows and locked Spaces carry nothing over. Signing out in one engine does not sign you out in the other.
 
-A tab whose page runs in the engine that is not your default shows that engine's mark on its icon.
+While a page isn't in your default engine, the engine's name shows beside its address. Click the name to go back.
 
 ## Website rules
 
-Choosing **Opens in** saves a website rule. Rules are listed under **Ohm Settings → Engines → Website rules**, where you can:
+**Always Use** saves a website rule. Rules are listed under **Ohm Settings → Advanced → Site rules**, where you can add a website before you visit it, change its engine, or remove it to return it to your default engine.
 
-- select **Add Website Rule…** to send a website to an engine before you visit it;
-- select a rule to change its website or engine;
-- select **Remove Rule** to return a website to your default engine.
-
-Rules match the website's scheme, host and port. A rule for `example.com` does not cover its subdomains. A choice made while browsing privately is not saved as a rule; it lasts until you quit Ohm.
+Rules match the website's scheme, host and port. A rule for `example.com` does not cover its subdomains.
 
 ## Protected video
 
 Protected video plays in WebKit, with Apple's FairPlay. Netflix, Disney+, Max and Prime Video open in WebKit unless you choose an engine for them.
 
-When a page in Chromium asks for Widevine or PlayReady protected video, Ohm automatically switches to WebKit to play it with FairPlay, unless you have explicitly chosen an engine for that website. A video player the page embeds from another website does not switch it; choose **Page → Open Page in WebKit** instead. The switch checks for unsaved work first. Choosing **Stay on Page** keeps the page in Chromium and leaves its website rule unchanged; repeated requests from that document do not prompt again. After an allowed move, the website opens in WebKit on later visits. Select **Move Back** to return it to Chromium, or remove its rule in Settings. Playback still depends on the site's support for FairPlay.
+When a page in Chromium asks for Widevine or PlayReady protected video, Ohm automatically switches to WebKit to play it with FairPlay, unless you chose an engine for that website or reloaded the page in Chromium yourself. A video player the page embeds from another website does not switch it; choose **Page → Reload in WebKit** instead. The switch checks for unsaved work first. Choosing **Stay on Page** keeps the page in Chromium and leaves its website rule unchanged; repeated requests from that document do not prompt again. After an allowed move, the website opens in WebKit on later visits. Select **Move Back** to return it to Chromium, or remove its rule in Settings. Playback still depends on the site's support for FairPlay.
 
 ## After updating from a WebKit-only Ohm
 

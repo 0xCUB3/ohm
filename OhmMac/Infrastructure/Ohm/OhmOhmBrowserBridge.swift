@@ -178,7 +178,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             await settle(page)
             return true
         }
-        guard page.corePage.otherEngines.contains(target), page.corePage.move(to: target) else { return false }
+        guard await page.move(to: target) else { return false }
         forget(tabID)
         if let reloaded = try? self.page(tabID) {
             await settle(reloaded)

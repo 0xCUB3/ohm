@@ -576,22 +576,32 @@ engine.
   bookmarks and links from other apps.
 - **Moving a page.** `RehostPage(page, engine, remembersSite)` checks the page's
   `beforeunload` decision before closing it on its engine,
-  keeping nothing, takes the site's sign-in along, creates it on the other in
-  the same profile and window, and
-  loads the address it showed once that engine created it. The page keeps its
-  identity, owner and window; its history and form state stay behind, and the
-  questions its old engine asked end. A load the person asks for toward a site
+  takes the site's sign-in along, creates it on the other in the same profile and window, and loads the address it showed once
+  that engine created it. The page keeps its identity, owner, window and
+  history, whose entries return to the engine that held them; form state stays
+  behind, and the questions its old engine asked end. A load the person asks
+  for toward a site
   chosen for another engine moves the page there the same way, and so does a
   navigation the document starts in a page no other page opened; a page
   another page opened stays with its opener's engine, which keeps a sign-in
   window's redirects inside it. Every move publishes
   `PageRehosted(page, space, origin, from, to, reason)`.
-- **Site Controls** shows which engine the site opens in when more than one is
-  registered, and choosing another moves the page and records the choice.
-  The Chromium product's Page menu also moves the shown page alone to any
-  other registered engine (**Open Page in WebKit**), recording no choice.
-  Both read the registered engines, not what the device offers, so they are
-  there before any page has opened on the other engine.
+  A page the person moved without `remembersSite` stays on its engine while it
+  stays on the site, whatever engine the site is chosen for; another site's
+  own choice still moves it. `ForgetPageEngine(page)` undoes the site's choice
+  and moves the page back the same way.
+- **Offering a move.** `PageEngineMenu(page)` answers the rows every surface
+  shows: **Reload in** each other engine, then a checkable **Always Use** for
+  each engine the site would not open on by itself. The Mac shows them on
+  Reload, a tab's menu, the Page menu, the palette and the engine's name
+  beside the address, and runs a row with `ChooseMenuEntry`. They read the
+  registered engines, not what the device offers, so they are there before
+  any page has opened on the other engine, and gone where there is only one.
+- **Between two engines.** The Mac keeps what the old engine last showed over
+  the page until the new one paints, and then scrolls the same page where it
+  was. WebKit leaves its view until a picture of it takes its place; an engine
+  whose view goes as its page closes is pictured before the person's move, so
+  its automatic moves show none.
 - **Protected media.** Ohm's Chromium is built without Widevine, whose
   unbranded module lacks the verified media path most video services require.
   The services `ProtectedMediaService` names open in an engine with the

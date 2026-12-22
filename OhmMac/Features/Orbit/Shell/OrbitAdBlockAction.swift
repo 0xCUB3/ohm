@@ -135,6 +135,15 @@ private struct BrowserBlockingPopover: View {
                 Text("Blocking is off or unavailable on this page")
                     .foregroundStyle(.secondary)
             }
+            if page.corePage.unusualEngine == nil {
+                // A page that looks broken here may be one its engine draws wrong.
+                ForEach(page.corePage.engineRows.filter { $0.isOn == nil }) { row in
+                    Button(row.title) {
+                        close()
+                        page.choose(row.choice)
+                    }
+                }
+            }
             if failed { Text("Couldn’t update blocking on this page").foregroundStyle(.red) }
 
             HStack {
