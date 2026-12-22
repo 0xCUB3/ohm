@@ -226,51 +226,25 @@ struct OrbitAgentBeadsButton: View {
         }
     }
 
-    /// Click-first controls with no key equivalents, so typing can never grant access.
+    @ViewBuilder
     private func approvalCard(
         _ approval: BrowserAskApproval, in thread: BrowserAskThread, title: String? = nil, accessibilityPrefix: String
     ) -> some View {
-        let presentation = OrbitApprovalPresentation(
-            approval: approval, thread: thread, isRemoteHost: thread.hostDeviceID != nil)
-        return OrbitApprovalCard(
-            approval: approval,
-            threadTag: title,
-            prompt: presentation.prompt,
-            subtitle: presentation.subtitle,
-            primaryTitle: presentation.primaryTitle,
-            isResolving: ask?.resolvingApprovalIDs.contains(approval.id) ?? false,
-            errorMessage: ask?.approvalErrorsByID[approval.id],
-            usesBuiltInSurface: false,
-            accessibilityPrefix: accessibilityPrefix,
-            secondaryActions: approval.app != nil && presentation.canAlwaysAllow
-                ? [OrbitApprovalSecondaryAction(title: String(localized: "Never")) { ask?.neverAllow(approval.id) }]
-                : [],
-            allowAlways: presentation.canAlwaysAllow ? { ask?.allowAlways(approval.id) } : nil,
-            takeOver: presentation.canTakeOver ? { ask?.takeOver(thread.id) } : nil,
-            onPrimary: { approveOrPick(approval, in: thread) },
-            onSkip: { ask?.answer(approval.id, allowed: false) }
-        )
+        if let ask {
+            OrbitApprovalCard(
+                approval: approval, thread: thread, ask: ask, title: title, hasSurface: false,
+                accessibilityPrefix: accessibilityPrefix,
+                willPickFolder: {
+                    controller.closeCard()
+                    controller.dismissUrgentPopover()
+                }
+            )
+            .id(approval.id)
+        }
     }
 
     private func closeCardIfEmpty() {
         if controller.statusThreads(in: ask, currentSpaceID: currentSpaceID).isEmpty { controller.closeCard() }
-    }
-
-    private func approveOrPick(_ approval: BrowserAskApproval, in thread: BrowserAskThread) {
-        if approval.kind == .workspaceMissing, thread.hostDeviceID == nil {
-            let startPath = approval.candidatePath ?? thread.workspacePath
-            controller.closeCard()
-            controller.dismissUrgentPopover()
-            OrbitAskComposerView.pickLocalFolder(startingAt: startPath) { path in
-                ask?.answer(approval.id, allowed: true, chosenWorkspacePath: path)
-            }
-            return
-        }
-        ask?.answer(
-            approval.id,
-            allowed: true,
-            chosenWorkspacePath: approval.candidatePath ?? thread.workspacePath
-        )
     }
 }
 

@@ -99,8 +99,7 @@ struct OrbitMobileAskConversation: View {
                             bodyFontSize: bodySize,
                             onEditAndResend: { model.send(.typedPrompt($0)) },
                             onOpenSettings: { model.openSettings(section: .devices) },
-                            onOpenLink: { model.openLink($0, from: $1) },
-                            showsShareButton: true
+                            onOpenLink: { model.openLink($0, from: $1) }
                         )
                     }
                     .id(turn.id)

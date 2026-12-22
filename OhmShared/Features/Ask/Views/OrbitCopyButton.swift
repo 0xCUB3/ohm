@@ -5,58 +5,40 @@ struct OrbitCopyButton: View {
     // MARK: - Variables
 
     let text: String
-    var label: LocalizedStringKey = "Copy"
-    var copiedLabel: LocalizedStringKey = "Copied"
-    var compact: Bool = false
-    var onCopied: (() -> Void)? = nil
+    var onCopied: (Bool) -> Void = { _ in }
 
     @State private var copied = false
     @State private var isHovering = false
-    @State private var resetTask: Task<Void, Never>?
-
-    private var activeLabel: LocalizedStringKey {
-        copied ? copiedLabel : label
-    }
 
     // MARK: - Body
 
     var body: some View {
-        Button(action: copy) {
+        Button {
+            OrbitAskMarkdownView.copyString(text)
+            copied = true
+        } label: {
             HStack(spacing: 4) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.system(size: compact ? 10 : 11, weight: .medium))
-                if !compact || copied {
-                    Text(activeLabel)
-                        .font(.system(size: compact ? 11 : 11.5, weight: .medium))
+                    .font(.system(size: 10, weight: .medium))
+                if copied {
+                    Text("Copied")
+                        .font(.system(size: 11, weight: .medium))
                 }
             }
             .foregroundStyle(isHovering ? .primary : .secondary)
-            .padding(.horizontal, compact ? 4 : 6)
-            .frame(minHeight: compact ? 18 : 22)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 18)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(Text(activeLabel))
+        .accessibilityLabel(copied ? "Copied" : "Copy")
         #if os(macOS)
             .onHover { isHovering = $0 }
         #endif
-        .onDisappear {
-            resetTask?.cancel()
-            resetTask = nil
-        }
-    }
-
-    // MARK: - Actions
-
-    private func copy() {
-        OrbitAskMarkdownView.copyString(text)
-        copied = true
-        onCopied?()
-        resetTask?.cancel()
-        resetTask = Task {
-            try? await Task.sleep(for: .seconds(1.5))
-            guard !Task.isCancelled else { return }
+        .task(id: copied) {
+            guard copied, (try? await Task.sleep(for: .seconds(1.5))) != nil else { return }
             copied = false
         }
+        .onChange(of: copied) { onCopied(copied) }
     }
 }

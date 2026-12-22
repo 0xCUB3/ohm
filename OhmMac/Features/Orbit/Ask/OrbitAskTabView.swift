@@ -459,7 +459,6 @@ private struct OrbitAskTabContent: View {
     @ViewBuilder
     private var approvalDock: some View {
         if let thread, let approval = thread.pendingApproval {
-            let isRemoteHost = thread.hostDeviceID != nil
             if let model, let page = approvalPage(of: thread) {
                 Button {
                     if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
@@ -477,24 +476,12 @@ private struct OrbitAskTabContent: View {
                 .padding(.horizontal, OrbitTokens.inset)
                 .padding(.bottom, 8)
             }
-            OrbitAskApprovalView(
-                approval: approval,
-                isRemoteHost: isRemoteHost,
-                isResolving: ask.resolvingApprovalIDs.contains(approval.id),
-                errorMessage: ask.approvalErrorsByID[approval.id],
-                pendingApprovalCount: thread.turns.last?.pendingApprovals.count ?? 0,
-                answer: { ask.answer(approval.id, allowed: $0, chosenWorkspacePath: $1) },
-                takeOver: approval.kind == .action && thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
-                allowAlways: { ask.allowAlways(approval.id) },
-                onPickLocalFolder: { completion in
-                    OrbitAskComposerView.pickLocalFolder(startingAt: thread.workspacePath, completion: completion)
-                }
-            )
-            .id(approval.id)
-            .padding(.horizontal, OrbitTokens.inset)
-            .padding(.bottom, 8)
-            .transition(
-                .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
+            OrbitApprovalCard(approval: approval, thread: thread, ask: ask)
+                .id(approval.id)
+                .padding(.horizontal, OrbitTokens.inset)
+                .padding(.bottom, 8)
+                .transition(
+                    .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
         }
     }
 
@@ -775,18 +762,11 @@ private struct OrbitAskTabContent: View {
                                 turn: turn,
                                 thread: thread,
                                 ask: ask,
-                                showsApproval: false,
                                 isCompact: isDrawer,
                                 bodyFontSize: bodySize,
                                 onEditAndResend: { prompt in
                                     ask.setDraft(prompt, for: thread.id)
                                     requestComposerFocus()
-                                },
-                                onPickLocalFolder: { completion in
-                                    OrbitAskComposerView.pickLocalFolder(
-                                        startingAt: thread.workspacePath,
-                                        completion: completion
-                                    )
                                 },
                                 onRevealPath: { path in
                                     guard path.hasPrefix("/") else { return }

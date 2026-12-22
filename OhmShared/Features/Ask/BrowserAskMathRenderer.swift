@@ -1614,7 +1614,7 @@ private struct OrbitAskCodeBlockView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                OrbitCopyButton(text: code, compact: true)
+                OrbitCopyButton(text: code)
             }
             .padding(.leading, 14)
             .padding(.trailing, 8)

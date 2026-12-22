@@ -1,52 +1,22 @@
 import SwiftUI
 
-/// Single shared Ask turn view rendered on both macOS and iOS (full tab, side drawer,
-/// and inline palette). Platform-specific actions (Finder reveal, NSOpenPanel folder
-/// picking, memory deletion, Settings navigation) are supplied through optional closures.
+/// One turn of a chat, on the Mac and on iPhone and iPad. What only one of them offers comes in as an optional closure.
 struct OrbitAskTurnView: View {
     // MARK: - Variables
 
     let turn: BrowserAskTurn
-    var isSteeredTurn: Bool = false
-    var isRemoteHost: Bool = false
-    var showsPrompt: Bool = true
-    var isCompact: Bool = false
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
+    var isCompact = false
     var bodyFontSize: CGFloat = 14
-    var resolvingApprovalIDs: Set<UUID> = []
-    var approvalErrorsByID: [UUID: String] = [:]
-    var pendingApprovalCount: Int = 0
-    /// Off where the approval sits above the message field instead.
-    var showsApproval = true
-    let answer: (UUID, Bool, String?) -> Void
-    var takeOver: (() -> Void)? = nil
-    var retry: (() -> Void)? = nil
-    /// Goes on with a turn that was running when Ohm quit.
-    var continueTurn: (() -> Void)? = nil
-    var retryBlocker: String? = nil
-    var allowAlways: ((UUID) -> Void)? = nil
-    var neverAllow: ((UUID) -> Void)? = nil
-    /// The folder the chat works in, for the files a turn made there.
-    var workspacePath: String? = nil
-    var branch: (() -> Void)? = nil
-    var onEditAndResend: ((String) -> Void)? = nil
-    var onPickLocalFolder: ((@escaping (String) -> Void) -> Void)? = nil
-    var onRevealPath: ((String) -> Void)? = nil
-    var onRevealMemoryPath: ((String) -> Void)? = nil
-    var onForgetMemory: ((String) -> Void)? = nil
-    var onOpenSettings: (() -> Void)? = nil
+    let onEditAndResend: (String) -> Void
+    var onRevealPath: ((String) -> Void)?
+    var onRevealMemoryPath: ((String) -> Void)?
+    var onForgetMemory: ((String) -> Void)?
+    var onOpenSettings: (() -> Void)?
     /// Opens a link in the reply, given the page the reply is about; false for
     /// one only the system opens, such as a mail address.
-    var onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)? = nil
-    var remoteHostName: String? = nil
-    var isRequestingRemoteAccess: Bool = false
-    var hostAccessCommand: String? = nil
-    var onRequestRemoteAccess: (() async -> (approved: Bool, message: String?))? = nil
-    var showsShareButton: Bool = false
-    /// Who answers, as a failure names it.
-    var agentName: String = String(localized: "The agent")
-    var readyProviders: [BrowserAskProvider] = []
-    /// Switches the chat to a model and tries again.
-    var chooseModel: ((BrowserAskProvider, BrowserAskModel) -> Void)? = nil
+    var onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHoveringUser = false
@@ -56,7 +26,9 @@ struct OrbitAskTurnView: View {
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
 
-    private var isSteered: Bool { turn.isSteered || isSteeredTurn }
+    private var isRemoteHost: Bool { thread.hostDeviceID != nil }
+    private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
+    private var isLast: Bool { turn.id == thread.turns.last?.id }
     /// A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
     private var showsTimeline: Bool { turn.hasWorkLog || (turn.state.isRunning && turn.reply.isEmpty) }
 
@@ -76,12 +48,6 @@ struct OrbitAskTurnView: View {
         #endif
     }
 
-    private func openLink(_ url: URL) -> OpenURLAction.Result {
-        onOpenLink?(url, turn.citedPage) == true ? .handled : .systemAction
-    }
-
-    private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
-
     private func isRemoteAccessPermissionError(_ message: String) -> Bool {
         guard isRemoteHost else { return false }
         return message.contains("Run Ask & Tabs")
@@ -90,18 +56,20 @@ struct OrbitAskTurnView: View {
             || (message.hasPrefix("Requires ") && message.contains(" access"))
     }
 
+    private func retry() {
+        ask.retry(turn.id, in: thread.id)
+    }
+
     // MARK: - Body
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if showsPrompt {
-                userMessageBlock
-            }
+            userMessageBlock
 
             if showsTimeline {
                 OrbitAskWorkTimelineView(
                     turn: turn,
-                    isSteered: isSteered,
+                    isSteered: turn.isSteered,
                     reduceMotion: reduceMotion,
                     bodyFontSize: bodyFontSize
                 ) { detail in
@@ -141,7 +109,7 @@ struct OrbitAskTurnView: View {
 
                     #if os(macOS)
                         if !isRemoteTurn {
-                            OrbitAskMadeFilesView(turn: turn, workspacePath: workspacePath)
+                            OrbitAskMadeFilesView(turn: turn, workspacePath: thread.workspacePath)
                         }
                     #endif
 
@@ -157,35 +125,31 @@ struct OrbitAskTurnView: View {
                 #endif
             }
 
-            if showsApproval, let approval = turn.approval {
-                OrbitAskApprovalView(
-                    approval: approval,
-                    isRemoteHost: isRemoteHost,
-                    isResolving: resolvingApprovalIDs.contains(approval.id),
-                    errorMessage: approvalErrorsByID[approval.id],
-                    pendingApprovalCount: pendingApprovalCount,
-                    answer: { allowed, chosenPath in answer(approval.id, allowed, chosenPath) },
-                    takeOver: approval.kind == .action && approval.app == nil ? takeOver : nil,
-                    allowAlways: approval.app != nil
-                        || approval.kind == .action && approval.isUndoable && !approval.site.isEmpty
-                        ? allowAlways.map { allow in { allow(approval.id) } } : nil,
-                    neverAllow: neverAllow.map { never in { never(approval.id) } },
-                    onPickLocalFolder: onPickLocalFolder
-                )
-                .id(approval.id)
-            }
+            // The Mac asks above the message field instead.
+            #if os(iOS)
+                if let approval = turn.approval {
+                    OrbitApprovalCard(approval: approval, thread: thread, ask: ask).id(approval.id)
+                }
+            #endif
 
             statusAndFootnotes
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .environment(\.openURL, OpenURLAction(handler: openLink))
+        .environment(
+            \.openURL,
+            OpenURLAction { url in
+                (onOpenLink ?? ask.openLink)?(url, turn.citedPage) == true ? .handled : .systemAction
+            }
+        )
         .environment(\.orbitAskVisualHost, visualHost)
     }
 
     private var visualHost: OrbitAskVisualHost {
         let turn = turn
+        let canRetry = isLast && ask.sendBlocker(in: thread) == nil
         return OrbitAskVisualHost(
-            isStreaming: turn.state.isRunning, ask: onEditAndResend, retry: retryBlocker == nil ? retry : nil,
+            isStreaming: turn.state.isRunning, ask: onEditAndResend,
+            retry: canRetry ? { retry() } : nil,
             videoPage: { OrbitAskVideoMoment.page(in: turn.reply, attached: turn.citedPage?.address) })
     }
 
@@ -193,7 +157,7 @@ struct OrbitAskTurnView: View {
 
     private var userMessageBlock: some View {
         VStack(alignment: .trailing, spacing: 5) {
-            if isSteered {
+            if turn.isSteered {
                 OrbitAskSteerEyebrow()
             }
             if let page = turn.attachedPage {
@@ -223,10 +187,8 @@ struct OrbitAskTurnView: View {
                         Button("Copy", systemImage: "doc.on.doc") {
                             OrbitAskMarkdownView.copyString(turn.displayPrompt)
                         }
-                        if let onEditAndResend {
-                            Button("Edit & Resend", systemImage: "arrow.uturn.backward") {
-                                onEditAndResend(turn.displayPrompt)
-                            }
+                        Button("Edit & Resend", systemImage: "arrow.uturn.backward") {
+                            onEditAndResend(turn.displayPrompt)
                         }
                     }
             }
@@ -247,17 +209,7 @@ struct OrbitAskTurnView: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
-            OrbitCopyButton(
-                text: turn.displayPrompt,
-                compact: true,
-                onCopied: {
-                    isUserActionCopied = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        isUserActionCopied = false
-                    }
-                }
-            )
+            OrbitCopyButton(text: turn.displayPrompt) { isUserActionCopied = $0 }
         }
         .opacity(showsUserActions ? 1 : 0.001)
         .animation(.easeOut(duration: 0.14), value: showsUserActions)
@@ -331,44 +283,23 @@ struct OrbitAskTurnView: View {
 
     private var replyActionRow: some View {
         HStack(spacing: 8) {
-            OrbitCopyButton(
-                text: turn.reply,
-                compact: true,
-                onCopied: {
-                    isActionCopied = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        isActionCopied = false
-                    }
-                }
-            )
+            OrbitCopyButton(text: turn.reply) { isActionCopied = $0 }
             #if os(macOS)
-                if let branch {
-                    Button(action: branch) {
-                        Image(systemName: "arrow.triangle.branch")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 4)
-                            .frame(minHeight: 22)
-                            .contentShape(Rectangle())
+                if !isRemoteTurn, !isCompact {
+                    Button {
+                        ask.branch(thread.id, after: turn.id)
+                    } label: {
+                        actionSymbol("arrow.triangle.branch")
                     }
                     .buttonStyle(.plain)
                     .help("New Chat from Here")
                     .accessibilityLabel("New Chat from Here")
                 }
+            #else
+                ShareLink(item: turn.reply) { actionSymbol("square.and.arrow.up") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Share")
             #endif
-            if showsShareButton {
-                ShareLink(item: turn.reply) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 4)
-                        .frame(minHeight: 22)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Share")
-            }
             Text(verbatim: (turn.finishedAt ?? turn.startedAt).formatted(date: .omitted, time: .shortened))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
@@ -378,6 +309,15 @@ struct OrbitAskTurnView: View {
         .padding(.top, 2)
         .opacity(showsReplyActions ? 1 : 0.001)
         .animation(.easeOut(duration: 0.14), value: showsReplyActions)
+    }
+
+    private func actionSymbol(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4)
+            .frame(minHeight: 22)
+            .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -398,6 +338,9 @@ struct OrbitAskTurnView: View {
         case .failed(let message):
             let isRemoteAccessError = isRemoteAccessPermissionError(message)
             let failure = AskFailure(message)
+            let agentName =
+                ask.provider(turn.providerID ?? thread.providerID, for: thread.hostDeviceID)?.title
+                ?? String(localized: "The agent")
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.triangle")
@@ -415,81 +358,26 @@ struct OrbitAskTurnView: View {
                             }
                         }
                 }
-                if let accessRequestNote, !accessRequestNote.isEmpty {
-                    Text(verbatim: accessRequestNote)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-                HStack(spacing: 8) {
-                    if isRemoteAccessError, let onRequestRemoteAccess {
-                        Button {
-                            accessRequestNote = nil
-                            Task {
-                                let outcome = await onRequestRemoteAccess()
-                                if outcome.approved, outcome.message == nil {
-                                    retry?()
-                                } else {
-                                    accessRequestNote = outcome.message
-                                }
-                            }
-                        } label: {
-                            if isRequestingRemoteAccess {
-                                HStack(spacing: 5) {
-                                    OrbitQuietProgressRing(size: 11)
-                                    Text("Waiting for \(remoteHostName ?? "host Mac")…")
-                                }
-                            } else {
-                                Text("Request Access")
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(isRequestingRemoteAccess)
-                    }
-                    if !isRemoteAccessError { remedyButton(for: failure) }
-                    if isRemoteAccessError, let hostAccessCommand {
-                        Button {
-                            OrbitAskMarkdownView.copyString(hostAccessCommand)
-                            isHostCommandCopied = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(2))
-                                isHostCommandCopied = false
-                            }
-                        } label: {
-                            Label(
-                                isHostCommandCopied ? "Copied Command" : "Copy Host Command",
-                                systemImage: isHostCommandCopied ? "checkmark" : "terminal"
-                            )
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .help(hostAccessCommand)
-                    }
+                if isRemoteAccessError, let hostID = thread.hostDeviceID {
+                    remoteAccessRequest(of: hostID)
+                } else {
+                    remedyButton(for: failure)
                 }
             }
         case .stopped:
-            if !showsTimeline || retry != nil {
+            if !showsTimeline || isLast {
                 HStack(spacing: 8) {
                     if !showsTimeline {
                         Text(turn.endedByQuit ? "Interrupted when Ohm quit" : "You stopped")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.tertiary)
                     }
-                    if turn.endedByQuit {
-                        if let continueTurn {
-                            Button("Continue", action: continueTurn)
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .disabled(retryBlocker != nil)
-                                .help(retryBlocker ?? "")
+                    if isLast {
+                        if turn.endedByQuit {
+                            againButton("Continue") { ask.continueTurn(turn.id, in: thread.id) }
+                        } else {
+                            againButton("Retry", action: retry)
                         }
-                    } else if let retry {
-                        Button("Retry", action: retry)
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .disabled(retryBlocker != nil)
-                            .help(retryBlocker ?? "")
                     }
                 }
             }
@@ -518,16 +406,20 @@ extension OrbitAskTurnView {
     /// where there is one.
     @ViewBuilder
     private func remedyButton(for failure: AskFailure) -> some View {
+        let providers = ask.providers(for: thread.hostDeviceID).filter(\.isReady)
         if failure.remedy == .signIn, !isRemoteHost, let onOpenSettings {
             Button("Sign In", action: onOpenSettings)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-        } else if failure.remedy == .chooseAnotherModel, retry != nil, let chooseModel, !readyProviders.isEmpty {
+        } else if failure.remedy == .chooseAnotherModel, isLast, !providers.isEmpty {
             Menu("Choose Another Model") {
-                ForEach(readyProviders) { provider in
+                ForEach(providers) { provider in
                     let models = ForEach(provider.models) { model in
                         Button {
-                            chooseModel(provider, model)
+                            ask.setModel(
+                                providerID: provider.id, modelID: model.id, effortID: model.defaultEffortID,
+                                for: thread.id)
+                            retry()
                         } label: {
                             Label {
                                 Text(verbatim: model.title)
@@ -548,143 +440,67 @@ extension OrbitAskTurnView {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .fixedSize()
-        } else if let retry {
-            Button("Try Again", action: retry)
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(retryBlocker != nil)
-                .help(retryBlocker ?? "")
-        }
-    }
-}
-
-// MARK: - Inline Approval
-
-/// Inline approval rendered with the shared `OrbitApprovalCard`. Supports local folder
-/// picking via `onPickLocalFolder` on macOS and inline path entry on remote hosts and iOS.
-struct OrbitAskApprovalView: View {
-    // MARK: - Variables
-
-    let approval: BrowserAskApproval
-    var isRemoteHost: Bool = false
-    var isResolving: Bool = false
-    var errorMessage: String? = nil
-    var pendingApprovalCount: Int = 0
-    let answer: (_ allowed: Bool, _ chosenWorkspacePath: String?) -> Void
-    var takeOver: (() -> Void)? = nil
-    var allowAlways: (() -> Void)? = nil
-    var neverAllow: (() -> Void)? = nil
-    var onPickLocalFolder: ((@escaping (String) -> Void) -> Void)? = nil
-
-    @State private var showsPathEntry = false
-    @State private var folderPath = ""
-
-    private var usesLocalPicker: Bool {
-        !isRemoteHost && onPickLocalFolder != nil
-    }
-
-    private var needsPathInput: Bool {
-        showsPathEntry || (!usesLocalPicker && approval.kind == .workspaceMissing)
-    }
-
-    private var trimmedPath: String {
-        folderPath.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    private var presentation: OrbitApprovalPresentation {
-        OrbitApprovalPresentation(
-            approval: approval,
-            isRemoteHost: isRemoteHost,
-            usesLocalPicker: usesLocalPicker
-        )
-    }
-
-    private var secondaryActions: [OrbitApprovalSecondaryAction] {
-        switch approval.kind {
-        case .workspaceWrite:
-            let other = String(localized: "Other…")
-            if usesLocalPicker {
-                return [OrbitApprovalSecondaryAction(title: other, action: pickLocalFolder)]
-            }
-            guard !showsPathEntry else { return [] }
-            return [
-                OrbitApprovalSecondaryAction(title: other) {
-                    folderPath = approval.candidatePath ?? ""
-                    showsPathEntry = true
-                }
-            ]
-        case .action where approval.app != nil && presentation.canAlwaysAllow:
-            return neverAllow.map { [OrbitApprovalSecondaryAction(title: String(localized: "Never"), action: $0)] }
-                ?? []
-        case .workspaceMissing, .action:
-            return []
+        } else if isLast {
+            againButton("Try Again", action: retry)
         }
     }
 
-    // MARK: - Body
-
-    var body: some View {
-        let model = presentation
-        OrbitApprovalCard(
-            approval: approval,
-            queuePositionText: pendingApprovalCount > 1 ? String(localized: "1 of \(pendingApprovalCount)") : nil,
-            prompt: model.prompt,
-            subtitle: model.subtitle,
-            primaryTitle: model.primaryTitle,
-            primaryDisabled: needsPathInput && !trimmedPath.hasPrefix("/"),
-            isResolving: isResolving,
-            resolvingMessage: isRemoteHost ? String(localized: "Waiting for Mac…") : String(localized: "Sending…"),
-            errorMessage: errorMessage,
-            accessibilityPrefix: "orbit-ask-approval",
-            secondaryActions: secondaryActions,
-            allowAlways: model.canAlwaysAllow ? allowAlways : nil,
-            takeOver: approval.kind == .action ? takeOver : nil,
-            onPrimary: primaryAction,
-            onSkip: { answer(false, nil) },
-            accessory: { approvalAccessory }
-        )
+    private func againButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        let blocker = ask.sendBlocker(in: thread)
+        return Button(title, action: action)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(blocker != nil)
+            .help(blocker ?? "")
     }
 
-    // MARK: - Subviews
-
+    /// Asks the paired Mac to let this device run its Ask, or gives the command that does it there.
     @ViewBuilder
-    private var approvalAccessory: some View {
-        if needsPathInput {
-            TextField("/Users/you/Projects/app", text: $folderPath)
-                .textFieldStyle(.roundedBorder)
-                #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                #endif
-                .onSubmit {
-                    if trimmedPath.hasPrefix("/") {
-                        answer(true, trimmedPath)
-                    }
+    private func remoteAccessRequest(of hostID: UUID) -> some View {
+        let isRequesting = ask.requestingAccessHostIDs.contains(hostID)
+        if let accessRequestNote, !accessRequestNote.isEmpty {
+            Text(verbatim: accessRequestNote)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        HStack(spacing: 8) {
+            Button {
+                accessRequestNote = nil
+                Task {
+                    let outcome = await ask.requestRemoteAskAccess(for: hostID)
+                    accessRequestNote = outcome.message
+                    if outcome.approved, outcome.message == nil, isLast { retry() }
                 }
-        }
-    }
-
-    // MARK: - Actions
-
-    private func primaryAction() {
-        switch approval.kind {
-        case .workspaceWrite:
-            answer(true, needsPathInput ? trimmedPath : approval.candidatePath)
-        case .workspaceMissing:
-            if usesLocalPicker {
-                pickLocalFolder()
-            } else if trimmedPath.hasPrefix("/") {
-                answer(true, trimmedPath)
+            } label: {
+                if isRequesting {
+                    HStack(spacing: 5) {
+                        OrbitQuietProgressRing(size: 11)
+                        Text("Waiting for \(ask.hosts.first { $0.id == hostID }?.name ?? "host Mac")…")
+                    }
+                } else {
+                    Text("Request Access")
+                }
             }
-        case .action:
-            answer(true, nil)
+            .buttonStyle(.borderedProminent)
+            .disabled(isRequesting)
+            Button {
+                OrbitAskMarkdownView.copyString(ask.hostAccessGrantCommand)
+                isHostCommandCopied = true
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    isHostCommandCopied = false
+                }
+            } label: {
+                Label(
+                    isHostCommandCopied ? "Copied Command" : "Copy Host Command",
+                    systemImage: isHostCommandCopied ? "checkmark" : "terminal"
+                )
+            }
+            .buttonStyle(.bordered)
+            .help(ask.hostAccessGrantCommand)
         }
-    }
-
-    private func pickLocalFolder() {
-        onPickLocalFolder? { path in
-            answer(true, path)
-        }
+        .controlSize(.small)
     }
 }
 
@@ -832,80 +648,5 @@ struct OrbitAskMemoryRow: View {
         } message: { receipt in
             Text("“\(receipt.title)” will be removed from memory.")
         }
-    }
-}
-
-extension OrbitAskTurnView {
-    // MARK: - Initializers
-
-    @MainActor
-    init(
-        turn: BrowserAskTurn,
-        thread: BrowserAskThread,
-        ask: AskSessionStore,
-        showsPrompt: Bool = true,
-        showsApproval: Bool = true,
-        isCompact: Bool = false,
-        bodyFontSize: CGFloat = 14,
-        onEditAndResend: ((String) -> Void)? = nil,
-        onPickLocalFolder: ((@escaping (String) -> Void) -> Void)? = nil,
-        onRevealPath: ((String) -> Void)? = nil,
-        onRevealMemoryPath: ((String) -> Void)? = nil,
-        onForgetMemory: ((String) -> Void)? = nil,
-        onOpenSettings: (() -> Void)? = nil,
-        onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)? = nil,
-        showsShareButton: Bool = false
-    ) {
-        let isRemoteHost = thread.hostDeviceID != nil
-        let isRemoteTurn = isRemoteHost || turn.remoteMessageID != nil
-        let threadID = thread.id
-        let turnID = turn.id
-        let remoteHostID = thread.hostDeviceID
-        let remoteHostName = remoteHostID.flatMap { id in ask.hosts.first { $0.id == id }?.name }
-        self.init(
-            turn: turn,
-            isSteeredTurn: turn.isSteered,
-            isRemoteHost: isRemoteHost,
-            showsPrompt: showsPrompt,
-            isCompact: isCompact,
-            bodyFontSize: bodyFontSize,
-            resolvingApprovalIDs: ask.resolvingApprovalIDs,
-            approvalErrorsByID: ask.approvalErrorsByID,
-            pendingApprovalCount: turn.pendingApprovals.count,
-            showsApproval: showsApproval,
-            answer: { approvalID, allowed, path in
-                ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
-            },
-            takeOver: thread.boundTabID != nil ? { ask.takeOver(threadID) } : nil,
-            retry: turnID == thread.turns.last?.id ? { ask.retry(turnID, in: threadID) } : nil,
-            continueTurn: turnID == thread.turns.last?.id ? { ask.continueTurn(turnID, in: threadID) } : nil,
-            retryBlocker: ask.sendBlocker(in: thread),
-            allowAlways: isRemoteHost ? nil : { ask.allowAlways($0) },
-            neverAllow: isRemoteHost ? nil : { ask.neverAllow($0) },
-            workspacePath: thread.workspacePath,
-            branch: isRemoteTurn || isCompact ? nil : { ask.branch(threadID, after: turnID) },
-            onEditAndResend: onEditAndResend,
-            onPickLocalFolder: onPickLocalFolder,
-            onRevealPath: isRemoteTurn ? nil : onRevealPath,
-            onRevealMemoryPath: isRemoteTurn ? nil : onRevealMemoryPath,
-            onForgetMemory: turn.remoteMessageID == nil ? onForgetMemory : nil,
-            onOpenSettings: onOpenSettings,
-            onOpenLink: onOpenLink ?? ask.openLink,
-            remoteHostName: remoteHostName,
-            isRequestingRemoteAccess: remoteHostID.map { ask.requestingAccessHostIDs.contains($0) } ?? false,
-            hostAccessCommand: isRemoteHost ? ask.hostAccessGrantCommand : nil,
-            onRequestRemoteAccess: remoteHostID.map { hostID in
-                { await ask.requestRemoteAskAccess(for: hostID) }
-            },
-            showsShareButton: showsShareButton,
-            agentName: ask.provider(turn.providerID ?? thread.providerID, for: remoteHostID)?.title
-                ?? String(localized: "The agent"),
-            readyProviders: ask.providers(for: remoteHostID).filter(\.isReady),
-            chooseModel: { provider, model in
-                ask.setModel(
-                    providerID: provider.id, modelID: model.id, effortID: model.defaultEffortID, for: threadID)
-                ask.retry(turnID, in: threadID)
-            }
-        )
     }
 }

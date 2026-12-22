@@ -1,184 +1,122 @@
-import Foundation
 import OhmCore
 import SwiftUI
 
-/// Single source of truth for approval prompts, subtitles, primary button titles,
-/// and available secondary actions across Ask transcripts, agent popovers, and iOS.
-struct OrbitApprovalPresentation: Equatable, Sendable {
-    // MARK: - Variables
-
-    let prompt: String
-    let subtitle: String?
-    let primaryTitle: String
-    let folderPath: String?
-    let canAlwaysAllow: Bool
-    let canTakeOver: Bool
-
-    // MARK: - Initializers
-
-    init(
-        approval: BrowserAskApproval,
-        thread: BrowserAskThread? = nil,
-        isRemoteHost: Bool = false,
-        usesLocalPicker: Bool = true
-    ) {
-        let rawFolder = approval.candidatePath ?? thread?.workspacePath
-        let cleanFolder = rawFolder?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let abbreviatedFolder = cleanFolder.flatMap {
-            $0.isEmpty ? nil : ApprovalTextSanitizer.sanitize(AskSessionStore.abbreviateHome($0))
-        }
-
-        switch approval.kind {
-        case .workspaceWrite:
-            self.prompt =
-                abbreviatedFolder.map { String(localized: "Allow access to \($0)?") }
-                ?? approval.summary
-            self.subtitle = nil
-            self.primaryTitle = String(localized: "Use Folder")
-            self.folderPath = abbreviatedFolder
-            self.canAlwaysAllow = false
-            self.canTakeOver = false
-
-        case .workspaceMissing:
-            self.prompt = approval.summary
-            self.subtitle = abbreviatedFolder
-            self.primaryTitle =
-                (!isRemoteHost && usesLocalPicker)
-                ? String(localized: "Choose Folder…")
-                : String(localized: "Allow")
-            self.folderPath = abbreviatedFolder
-            self.canAlwaysAllow = false
-            self.canTakeOver = false
-
-        case .action where approval.app != nil:
-            let opensSettings = approval.app?.opensSettings == true
-            self.prompt = approval.summary
-            self.subtitle = opensSettings ? String(localized: "Ohm opens the right place and waits for you.") : nil
-            self.primaryTitle = opensSettings ? String(localized: "Continue") : String(localized: "Allow")
-            self.folderPath = nil
-            self.canAlwaysAllow = !isRemoteHost && !opensSettings
-            self.canTakeOver = false
-
-        case .action:
-            self.prompt = approval.summary
-            let details = [
-                Self.place(of: approval),
-                approval.isUndoable ? String(localized: "Can be undone") : "",
-            ].filter { !$0.isEmpty }
-            self.subtitle = details.isEmpty ? nil : details.joined(separator: " • ")
-            if let verb = approval.actionVerb?.trimmingCharacters(in: .whitespacesAndNewlines), !verb.isEmpty {
-                self.primaryTitle = verb
-            } else {
-                self.primaryTitle =
-                    approval.fieldDiffs.isEmpty ? String(localized: "Allow") : String(localized: "Confirm")
-            }
-            self.folderPath = nil
-            self.canAlwaysAllow = !isRemoteHost && approval.isUndoable && !approval.site.isEmpty
-            self.canTakeOver = thread?.boundTabID != nil
-        }
-    }
-
-    /// The site or Mac app the action works in. A tool's own name, such as `browser_click`, tells a person nothing.
-    private static func place(of approval: BrowserAskApproval) -> String {
-        guard approval.site.isEmpty else { return approval.site }
-        return approval.toolName.contains { !$0.isLowercase && $0 != "_" } ? approval.toolName : ""
-    }
-}
-
-/// An extra button an approval card shows alongside Don’t Allow and Allow.
-struct OrbitApprovalSecondaryAction: Identifiable {
-    let title: String
-    let action: () -> Void
-    var id: String { title }
-}
-
-/// The one approval view Orbit shows wherever an agent waits on you: the macOS
-/// "Needs you" popover, the Agents card row, and inline Ask transcripts across Mac and iOS.
+/// The one approval view Orbit shows wherever an agent waits on you: above the Mac's message field, in the Agents and
+/// "Needs you" popovers, and in Ask and the Agents sheet on iPhone and iPad. Give it the approval's id as its identity.
 /// - Tier 1 (staged dry-run, `fieldDiffs` non-empty): up to four `field → value` rows (any
 ///   remaining fields expand inside Details) and **Confirm**.
 /// - Tier 2 (irreversible): the action's own verb (`Send`, `Pay`) or **Allow**.
+/// A folder is picked in a panel on the Mac that runs the agent, and typed anywhere else.
 /// Click-first native controls only; no window-wide key equivalents can grant an action.
-struct OrbitApprovalCard<Accessory: View>: View {
-    // MARK: - Types
-
-    typealias SecondaryAction = OrbitApprovalSecondaryAction
-
-    private struct DiffRow: Identifiable {
-        let field: String
-        let value: String
-        var id: String { field }
-    }
-
+struct OrbitApprovalCard: View {
     // MARK: - Static Variables
 
-    private static var maxVisibleDiffs: Int { 4 }
+    private static let maxVisibleDiffs = 4
     #if os(iOS)
-        private static var controlSize: ControlSize { .small }
+        private static let controlSize = ControlSize.small
     #else
-        private static var controlSize: ControlSize { .regular }
+        private static let controlSize = ControlSize.regular
     #endif
 
     // MARK: - Variables
 
     let approval: BrowserAskApproval
-    var threadTag: String? = nil
-    var queuePositionText: String? = nil
-    var prompt: String? = nil
-    var subtitle: String? = nil
-    var primaryTitle: String? = nil
-    var showsPrimary: Bool = true
-    var primaryDisabled: Bool = false
-    var isResolving: Bool = false
-    var resolvingMessage: String = String(localized: "Sending…")
-    var errorMessage: String? = nil
-    var usesBuiltInSurface: Bool = true
-    var accessibilityPrefix: String = "orbit-approval"
-    var secondaryActions: [SecondaryAction] = []
-    var allowAlways: (() -> Void)? = nil
-    var takeOver: (() -> Void)? = nil
-    let onPrimary: () -> Void
-    let onSkip: () -> Void
-    @ViewBuilder var accessory: () -> Accessory
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
+    var title: String?
+    var hasSurface = true
+    var accessibilityPrefix = "orbit-ask-approval"
+    /// Whether the person may still answer, asked again as they do.
+    var canAnswer: () -> Bool = { true }
+    var willPickFolder: () -> Void = {}
 
     @State private var showsDetail = false
+    @State private var showsPathEntry = false
+    @State private var typedPath = ""
 
-    private var inspectableDetail: String? {
-        guard let raw = approval.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return nil
+    private var isRemoteHost: Bool { thread.hostDeviceID != nil }
+    private var isResolving: Bool { ask.resolvingApprovalIDs.contains(approval.id) }
+    private var opensSettings: Bool { approval.app?.opensSettings == true }
+
+    private var folder: String? {
+        let path = (approval.candidatePath ?? thread.workspacePath)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let path, !path.isEmpty else { return nil }
+        return ApprovalTextSanitizer.sanitize(AskSessionStore.abbreviateHome(path))
+    }
+
+    private var queuePosition: String? {
+        let count = thread.turns.last?.pendingApprovals.count ?? 0
+        return count > 1 ? String(localized: "1 of \(count)") : nil
+    }
+
+    private var prompt: String {
+        guard approval.kind == .workspaceWrite, let folder else { return approval.summary }
+        return String(localized: "Allow access to \(folder)?")
+    }
+
+    private var subtitle: String? {
+        switch approval.kind {
+        case .workspaceWrite: return nil
+        case .workspaceMissing: return folder
+        case .action where approval.app != nil:
+            return opensSettings ? String(localized: "Ohm opens the right place and waits for you.") : nil
+        case .action:
+            let details = [place, approval.isUndoable ? String(localized: "Can be undone") : ""].filter { !$0.isEmpty }
+            return details.isEmpty ? nil : details.joined(separator: " • ")
         }
-        return raw
     }
 
-    private var sortedDiffs: [DiffRow] {
-        approval.fieldDiffs.keys.sorted().map { DiffRow(field: $0, value: approval.fieldDiffs[$0] ?? "") }
+    /// The site or Mac app the action works in. A tool's own name, such as `browser_click`, tells a person nothing.
+    private var place: String {
+        guard approval.site.isEmpty else { return approval.site }
+        return approval.toolName.contains { !$0.isLowercase && $0 != "_" } ? approval.toolName : ""
     }
 
-    private var overflowDiffs: [DiffRow] {
-        Array(sortedDiffs.dropFirst(Self.maxVisibleDiffs))
+    private var primaryTitle: String {
+        switch approval.kind {
+        case .workspaceWrite: return String(localized: "Use Folder")
+        case .workspaceMissing:
+            return isRemoteHost ? String(localized: "Allow") : String(localized: "Choose Folder…")
+        case .action where approval.app != nil:
+            return opensSettings ? String(localized: "Continue") : String(localized: "Allow")
+        case .action:
+            if let verb = approval.actionVerb?.trimmingCharacters(in: .whitespacesAndNewlines), !verb.isEmpty {
+                return verb
+            }
+            return approval.fieldDiffs.isEmpty ? String(localized: "Allow") : String(localized: "Confirm")
+        }
     }
 
-    private var hasExpandableDetails: Bool {
-        inspectableDetail != nil || !overflowDiffs.isEmpty
+    private var canAlwaysAllow: Bool {
+        guard approval.kind == .action, !isRemoteHost else { return false }
+        return approval.app == nil ? approval.isUndoable && !approval.site.isEmpty : !opensSettings
     }
 
-    private var resolvedPrimaryTitle: String {
-        if let primaryTitle { return primaryTitle }
-        return OrbitApprovalPresentation(approval: approval).primaryTitle
+    private var canTakeOver: Bool {
+        approval.kind == .action && approval.app == nil && thread.boundTabID != nil
+    }
+
+    private var needsPath: Bool { showsPathEntry || (isRemoteHost && approval.kind == .workspaceMissing) }
+    private var path: String { typedPath.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private var detail: String? {
+        let detail = approval.detail?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return detail?.isEmpty == false ? detail : nil
     }
 
     // MARK: - Body
 
     var body: some View {
+        let fields = approval.fieldDiffs.keys.sorted()
+        let hiddenFields = fields.dropFirst(Self.maxVisibleDiffs)
         VStack(alignment: .leading, spacing: 10) {
-            if threadTag != nil || queuePositionText?.isEmpty == false {
-                headerRow
-            }
+            if title != nil || queuePosition != nil { header }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: prompt ?? approval.summary)
+                Text(verbatim: prompt)
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                if let subtitle, !subtitle.isEmpty {
+                if let subtitle {
                     Text(verbatim: subtitle)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
@@ -193,18 +131,16 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 }
             }
 
-            if !approval.fieldDiffs.isEmpty {
-                diffList(Array(sortedDiffs.prefix(Self.maxVisibleDiffs)))
+            if !fields.isEmpty {
+                diffList(fields.prefix(Self.maxVisibleDiffs))
                     .accessibilityElement(children: .combine)
             }
 
-            if hasExpandableDetails {
+            if detail != nil || !hiddenFields.isEmpty {
                 DisclosureGroup("Details", isExpanded: $showsDetail) {
                     VStack(alignment: .leading, spacing: 6) {
-                        if !overflowDiffs.isEmpty {
-                            diffList(overflowDiffs)
-                        }
-                        if let detail = inspectableDetail {
+                        if !hiddenFields.isEmpty { diffList(hiddenFields) }
+                        if let detail {
                             ScrollView {
                                 Text(verbatim: detail)
                                     .font(.subheadline.monospaced())
@@ -224,49 +160,56 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 .accessibilityIdentifier("\(accessibilityPrefix)-details")
             }
 
-            accessory()
-                .disabled(isResolving)
+            if needsPath {
+                TextField("/Users/you/Projects/app", text: $typedPath)
+                    .textFieldStyle(.roundedBorder)
+                    #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    #endif
+                    .onSubmit { if path.hasPrefix("/") { answer(true, path) } }
+                    .disabled(isResolving)
+            }
 
             if isResolving {
                 HStack(spacing: 6) {
                     OrbitQuietProgressRing(size: 12)
-                    Text(verbatim: resolvingMessage)
+                    Text(isRemoteHost ? "Waiting for Mac…" : "Sending…")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-            } else if let errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
+            } else if let error = ask.approvalErrorsByID[approval.id] {
+                Label(error, systemImage: "exclamationmark.triangle")
                     .font(.subheadline)
                     .foregroundStyle(OhmStatusTone.danger.color)
             }
 
             actionRow
         }
-        .padding(usesBuiltInSurface ? 12 : 0)
+        .padding(hasSurface ? 12 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            if usesBuiltInSurface {
+            if hasSurface {
                 RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.fill.quaternary)
             }
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(accessibilityPrefix)
-        .onChange(of: approval.id) { _, _ in showsDetail = false }
     }
 
     // MARK: - Subviews
 
-    private var headerRow: some View {
+    private var header: some View {
         HStack(spacing: 6) {
-            if let threadTag {
-                Text(verbatim: threadTag)
+            if let title {
+                Text(verbatim: title)
                     .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
             Spacer(minLength: 4)
-            if let queuePositionText, !queuePositionText.isEmpty {
-                Text(verbatim: queuePositionText)
+            if let queuePosition {
+                Text(verbatim: queuePosition)
                     .font(.subheadline.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -275,95 +218,69 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
     private var actionRow: some View {
         HStack(spacing: 8) {
-            ForEach(secondaryActions) { item in
-                Button(item.title, action: item.action)
-                    .buttonStyle(.bordered)
-                    .disabled(isResolving)
+            if approval.kind == .workspaceWrite, !showsPathEntry {
+                Button("Other…", action: chooseOtherFolder)
+            }
+            if approval.app != nil, canAlwaysAllow {
+                Button("Never") { if canAnswer() { ask.neverAllow(approval.id) } }
             }
 
             Spacer(minLength: 0)
 
-            Button(
-                approval.asksToSignIn ? String(localized: "Not Now") : String(localized: "Don’t Allow"), action: onSkip
-            )
-            .buttonStyle(.bordered)
-            .disabled(isResolving)
-            .accessibilityIdentifier("\(accessibilityPrefix)-skip")
+            Button(approval.asksToSignIn ? "Not Now" : "Don’t Allow") { answer(false) }
+                .accessibilityIdentifier("\(accessibilityPrefix)-skip")
 
             #if os(iOS)
-                if let takeOver {
-                    Button(String(localized: "Take Over"), action: takeOver)
-                        .buttonStyle(.bordered)
-                        .disabled(isResolving)
+                if canTakeOver {
+                    Button("Take Over", action: takeOver)
                         .accessibilityIdentifier("\(accessibilityPrefix)-take-over")
                 }
             #endif
 
-            if showsPrimary {
-                primaryControl
-            }
+            primaryButton
+                .buttonStyle(.borderedProminent)
+                .disabled(needsPath && !path.hasPrefix("/"))
+                .accessibilityIdentifier("\(accessibilityPrefix)-allow")
         }
+        .buttonStyle(.bordered)
         .controlSize(Self.controlSize)
+        .disabled(isResolving)
     }
 
     @ViewBuilder
-    private var primaryControl: some View {
-        let disabled = primaryDisabled || isResolving
+    private var primaryButton: some View {
         #if os(macOS)
-            if allowAlways != nil || takeOver != nil {
-                Menu {
+            if canAlwaysAllow || canTakeOver {
+                Menu(primaryTitle) {
                     Group {
-                        if let allowAlways {
-                            Button(action: allowAlways) {
-                                if let app = approval.app {
-                                    Label("Always Allow \(app.name)", systemImage: "checkmark.shield")
-                                } else {
-                                    Label("Always Allow on \(approval.site)", systemImage: "checkmark.shield")
-                                }
-                            }
+                        if canAlwaysAllow {
+                            let label: LocalizedStringKey =
+                                approval.app.map { "Always Allow \($0.name)" } ?? "Always Allow on \(approval.site)"
+                            Button(label, systemImage: "checkmark.shield") { ask.allowAlways(approval.id) }
                         }
-                        if let takeOver {
-                            Button(action: takeOver) {
-                                Label("Take Over", systemImage: "hand.raised")
-                            }
-                        }
+                        if canTakeOver { Button("Take Over", systemImage: "hand.raised", action: takeOver) }
                     }
                     .labelStyle(.titleAndIcon)
-                } label: {
-                    Text(verbatim: resolvedPrimaryTitle)
                 } primaryAction: {
-                    onPrimary()
+                    allow()
                 }
                 .menuStyle(.button)
-                .buttonStyle(.borderedProminent)
                 .fixedSize()
-                .disabled(disabled)
-                .accessibilityIdentifier("\(accessibilityPrefix)-allow")
             } else {
-                Button(action: onPrimary) {
-                    Text(verbatim: resolvedPrimaryTitle)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(disabled)
-                .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+                Button(primaryTitle, action: allow)
             }
         #else
-            Button(action: onPrimary) {
-                Text(verbatim: resolvedPrimaryTitle)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(disabled)
-            .accessibilityIdentifier("\(accessibilityPrefix)-allow")
+            Button(primaryTitle, action: allow)
         #endif
     }
 
-    private func diffList(_ diffs: [DiffRow]) -> some View {
+    private func diffList(_ fields: ArraySlice<String>) -> some View {
         Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 3) {
-            ForEach(diffs) { diff in
+            ForEach(fields, id: \.self) { field in
                 GridRow {
-                    Text(verbatim: diff.field)
+                    Text(verbatim: field)
                         .foregroundStyle(.secondary)
-                    Text(verbatim: diff.value)
+                    Text(verbatim: approval.fieldDiffs[field] ?? "")
                         .foregroundStyle(.primary)
                         .truncationMode(.middle)
                 }
@@ -372,27 +289,38 @@ struct OrbitApprovalCard<Accessory: View>: View {
         }
         .font(.subheadline)
     }
-}
 
-extension OrbitApprovalCard where Accessory == EmptyView {
-    init(
-        approval: BrowserAskApproval, threadTag: String? = nil, queuePositionText: String? = nil, prompt: String? = nil,
-        subtitle: String? = nil,
-        primaryTitle: String? = nil, showsPrimary: Bool = true, primaryDisabled: Bool = false,
-        isResolving: Bool = false, resolvingMessage: String = String(localized: "Sending…"),
-        errorMessage: String? = nil, usesBuiltInSurface: Bool = true,
-        accessibilityPrefix: String = "orbit-approval",
-        secondaryActions: [SecondaryAction] = [],
-        allowAlways: (() -> Void)? = nil, takeOver: (() -> Void)? = nil,
-        onPrimary: @escaping () -> Void, onSkip: @escaping () -> Void
-    ) {
-        self.init(
-            approval: approval, threadTag: threadTag, queuePositionText: queuePositionText, prompt: prompt,
-            subtitle: subtitle, primaryTitle: primaryTitle,
-            showsPrimary: showsPrimary, primaryDisabled: primaryDisabled, isResolving: isResolving,
-            resolvingMessage: resolvingMessage, errorMessage: errorMessage,
-            usesBuiltInSurface: usesBuiltInSurface, accessibilityPrefix: accessibilityPrefix,
-            secondaryActions: secondaryActions, allowAlways: allowAlways, takeOver: takeOver,
-            onPrimary: onPrimary, onSkip: onSkip, accessory: { EmptyView() })
+    // MARK: - Actions
+
+    private func answer(_ allowed: Bool, _ path: String? = nil) {
+        if canAnswer() { ask.answer(approval.id, allowed: allowed, chosenWorkspacePath: path) }
+    }
+
+    private func allow() {
+        switch approval.kind {
+        case .action: answer(true)
+        case .workspaceWrite: answer(true, showsPathEntry ? path : approval.candidatePath ?? thread.workspacePath)
+        case .workspaceMissing where isRemoteHost: answer(true, path)
+        case .workspaceMissing: pickFolder()
+        }
+    }
+
+    private func takeOver() {
+        if canAnswer() { ask.takeOver(thread.id) }
+    }
+
+    private func chooseOtherFolder() {
+        guard isRemoteHost else { return pickFolder() }
+        typedPath = approval.candidatePath ?? ""
+        showsPathEntry = true
+    }
+
+    private func pickFolder() {
+        #if os(macOS)
+            willPickFolder()
+            OrbitAskComposerView.pickLocalFolder(startingAt: approval.candidatePath ?? thread.workspacePath) {
+                answer(true, $0)
+            }
+        #endif
     }
 }
