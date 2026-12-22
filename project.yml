@@ -251,69 +251,6 @@ targets:
       - path: OhmEngines/Chromium/Composition/Ohm-Native-Host
         buildPhase: resources
     scheme: {}
-  OhmNativeCore:
-    templates: [OhmMac, OhmCommandLineTool]
-    type: application
-    platform: macOS
-    sources:
-      - path: OhmShared
-      - path: OhmMac
-    dependencies:
-      - target: OhmDockTilePlugin
-        embed: true
-        link: false
-        codeSign: true
-        copy:
-          destination: plugins
-      - target: OhmCredentialProviderExtension
-        embed: true
-        link: false
-        codeSign: true
-        copy:
-          destination: plugins
-      - package: Sparkle
-        product: Sparkle
-      - sdk: AuthenticationServices.framework
-      - sdk: CloudKit.framework
-      - sdk: CoreLocation.framework
-      - sdk: LocalAuthentication.framework
-      - sdk: UserNotifications.framework
-      - sdk: WebKit.framework
-      - sdk: Security.framework
-    settings:
-      base:
-        OHM_NATIVE_CORE_ENTITLEMENTS: OhmNative/Apple/Composition/ControlPlane.entitlements
-        CODE_SIGN_ENTITLEMENTS: "$(OHM_NATIVE_CORE_ENTITLEMENTS)"
-        # Release scripts supply the app profile without provisioning bundled plug-ins.
-        PROVISIONING_PROFILE_SPECIFIER: "$(OHM_PROVISIONING_PROFILE_SPECIFIER)"
-        GENERATE_INFOPLIST_FILE: NO
-        INFOPLIST_FILE: OhmMac/Configuration/Ohm-Info.plist
-        ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
-        OHM_NATIVE_CORE_BUNDLE_IDENTIFIER: app.ohm.browser.native-core
-        PRODUCT_BUNDLE_IDENTIFIER: "$(OHM_NATIVE_CORE_BUNDLE_IDENTIFIER)"
-        PRODUCT_MODULE_NAME: Ohm
-        PRODUCT_NAME: OhmNativeCore
-        OHM_DEFAULT_UPDATE_CHANNEL: development
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OHM_REVIEW_BUILD"
-        SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/OhmContracts/include"
-        # Scripts/control-plane/mac_core.py publishes it here.
-        OHM_CORE_LIBRARY_DIR: "$(PROJECT_DIR)/OhmKernel/artifacts/mac-core"
-        OTHER_LDFLAGS: '$(inherited) "$(OHM_CORE_LIBRARY_DIR)/OhmKernel.Native.dylib"'
-        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
-        SWIFT_EMIT_LOC_STRINGS: NO
-    postBuildScripts:
-      - name: Embed portable control plane
-        script: |
-          set -eu
-          mkdir -p "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
-          cp "$OHM_CORE_LIBRARY_DIR/OhmKernel.Native.dylib" "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernel.Native.dylib"
-          codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernel.Native.dylib"
-        basedOnDependencyAnalysis: false
-        inputFiles:
-          - "$(OHM_CORE_LIBRARY_DIR)/OhmKernel.Native.dylib"
-        outputFiles:
-          - "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/OhmKernel.Native.dylib"
   Ohm:
     templates: [PortableCoreMac, OhmMac, OhmCommandLineTool]
     type: application
@@ -422,55 +359,6 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.tests
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Ohm.app/Contents/MacOS/Ohm"
-  OhmMobileNativeCore:
-    templates: [OhmApple]
-    type: application
-    platform: iOS
-    productName: OhmNativeCore
-    sources:
-      - path: OhmShared
-      - path: OhmMobile
-    dependencies:
-      - sdk: AuthenticationServices.framework
-      - sdk: CloudKit.framework
-      - sdk: CoreLocation.framework
-      - sdk: LocalAuthentication.framework
-      - sdk: WebKit.framework
-      - sdk: Security.framework
-    settings:
-      base:
-        "CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]": OhmNative/Apple/Composition/MobileCloudReview.entitlements
-        GENERATE_INFOPLIST_FILE: NO
-        INFOPLIST_FILE: OhmMobile/Configuration/OhmMobile-Info.plist
-        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
-        OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser.mobile-native-core
-        PRODUCT_BUNDLE_IDENTIFIER: "$(OHM_MOBILE_BUNDLE_IDENTIFIER)"
-        PRODUCT_MODULE_NAME: OhmMobile
-        PRODUCT_NAME: OhmNativeCore
-        TARGETED_DEVICE_FAMILY: "1,2"
-        ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
-        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) OHM_REVIEW_BUILD"
-        SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/OhmContracts/include"
-        OHM_CORE_FRAMEWORK_DIR: "$(PROJECT_DIR)/OhmKernel/artifacts/$(PLATFORM_NAME)"
-        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(OHM_CORE_FRAMEWORK_DIR)"
-        OTHER_LDFLAGS: "$(inherited) -framework OhmKernelABI"
-        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
-        SWIFT_EMIT_LOC_STRINGS: NO
-    postBuildScripts:
-      - name: Embed portable control plane
-        script: |
-          set -eu
-          mkdir -p "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
-          ditto "$OHM_CORE_FRAMEWORK_DIR/OhmKernelABI.framework" "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernelABI.framework"
-          if [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
-            codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" "$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH/OhmKernelABI.framework"
-          fi
-        inputFiles:
-          - "$(OHM_CORE_FRAMEWORK_DIR)/OhmKernelABI.framework/OhmKernelABI"
-        outputFiles:
-          - "$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/OhmKernelABI.framework/OhmKernelABI"
   OhmMobile:
     templates: [PortableCoreMobile, OhmApple]
     type: application
@@ -568,12 +456,6 @@ schemes:
     test:
       targets:
         - OhmTests
-  OhmNativeCore:
-    build:
-      targets:
-        OhmNativeCore: all
-    run:
-      customLLDBInit: "$(SRCROOT)/Config/Ohm.lldbinit"
   OhmMobile:
     build:
       targets:
@@ -583,12 +465,6 @@ schemes:
     test:
       targets:
         - OhmMobileTests
-  OhmMobileNativeCore:
-    build:
-      targets:
-        OhmMobileNativeCore: all
-    run:
-      customLLDBInit: "$(SRCROOT)/Config/Ohm.lldbinit"
   OhmMobile Production:
     build:
       targets:

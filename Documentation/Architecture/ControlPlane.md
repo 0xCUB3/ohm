@@ -20,7 +20,7 @@ and the wire in detail.
 | `OhmChromiumUIProduct`, packaged by `package-chromium-host.py --product` | `OhmShared` and `OhmMac` inside the Chromium host | Chromium (default), WebKit | Installed; the default desktop download |
 | `Ohm` | `OhmShared` and `OhmMac` | WebKit | Not published. Its Developer ID export supplies the resolved entitlements for release and local release packages |
 | `OhmMobile` | `OhmShared` and `OhmMobile` | WebKit | Installed |
-| `OhmChromiumUI`, `OhmNativeCore`, `OhmMobileNativeCore` | The same UI | As their product | Review: `OHM_REVIEW_BUILD` names an isolated launch |
+| `OhmChromiumUI` | The Mac UI inside the Chromium host | Chromium, WebKit | Review: `OHM_REVIEW_BUILD` names an isolated launch |
 
 A review build keeps its own named isolation, session, credentials prefix and
 website data stores, so it never reads or writes the installed app's data. A
@@ -387,11 +387,7 @@ and server metadata stay separate from production. Fresh review profiles use
 the disposable first-install seed, so an existing cloud session replaces their
 sample Spaces before publication.
 
-Device builds of `OhmMobileNativeCore` request CloudKit without the
-production browser entitlement. For macOS provisioning, build
-`OhmNativeCore` with
-`OHM_NATIVE_CORE_ENTITLEMENTS=OhmNative/Apple/Composition/MacCloudReview.entitlements`.
-Chromium packaging accepts the resulting profile through
+Chromium packaging accepts a review build's provisioning profile through
 `--provisioning-profile`, validates the identity and CloudKit grant, embeds the
 profile and keeps Chromium's runtime entitlements. The review package uses the
 Development CloudKit environment.
@@ -923,10 +919,7 @@ contracts. CI installs the pinned SDK through
 For core-only development, run `dotnet test tests/OhmKernel.Tests` from
 `OhmKernel`, and `Scripts/control-plane/lint-dotnet.sh`. The C and C++ ABI
 checks, `OhmContracts/tests/native_abi.c` and `engine_abi.cc`, run against
-the published library. `Scripts/control-plane/build-experiment.sh
-/absolute/new/path/OhmNativeCore.app` runs the managed and native checks and
-builds an isolated macOS app; `build-ios-experiment.sh` builds the iOS UI for
-Simulator the same way.
+the published library through `Scripts/control-plane/check-native-abi.sh`.
 
 To review the normal Mac target without registering the installed app's
 identity, set `OHM_MAC_BUNDLE_IDENTIFIER` to a separate identifier and
@@ -950,7 +943,7 @@ Exporting from Ohm uses the same entitlement and the same
 For iOS, publish `OhmKernel.Native` for `ios-arm64` or `iossimulator-arm64`
 with `-p:PublishAotUsingRuntimePack=true`, package the dylib with
 `Scripts/control-plane/package-apple-core.py`, then build
-`OhmMobileNativeCore` with `OHM_CORE_FRAMEWORK_DIR` set to its directory.
+`OhmMobile` with `OHM_CORE_FRAMEWORK_DIR` set to its directory.
 
 Limits are data the core reports through the `EnforcedLimits` query
 (`CapacityLimits`): 64 Spaces and 5,000 tabs per Space, among others. Session

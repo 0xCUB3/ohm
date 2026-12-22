@@ -1,0 +1,9 @@
+{
+  "entries": [
+    {
+      "id": "remove-benchmarks-and-spare-targets",
+      "category": "internal",
+      "message": "The browser benchmark scripts, the desktop snapshot script and the two review app targets no build used are gone; the injected-page cases stay as a test."
+    }
+  ]
+}
