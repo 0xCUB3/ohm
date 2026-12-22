@@ -1,0 +1,234 @@
+import SwiftUI
+import UIKit
+
+/// Offers the logins the page's Space keeps for a focused sign-in field, in a
+/// bar above the keyboard, and fills the one the person takes once they proved
+/// who they are. The system's own AutoFill stays in the keyboard, and the bar
+/// shows only where Ohm keeps a login for the site.
+///
+/// The page reports its fields and nothing more, and every rule is checked
+/// again when a login fills.
+@MainActor
+final class MobilePageAutofill {
+    // MARK: - Static Variables
+
+    private static let margin: CGFloat = 8
+    /// How often the field is looked at while the bar shows, since a page
+    /// doesn't say that the person went to a field that is no sign-in's.
+    private static let watchInterval = Duration.milliseconds(500)
+    /// How long a page has to ask again after the person was asked who they
+    /// are, which can take its field's focus.
+    private static let returnTime = Duration.seconds(2)
+
+    /// Whether the field that asked still holds the focus. The first look
+    /// remembers it.
+    private static let focusScript = """
+        let field = document.activeElement;
+        while (field?.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+        if (!(field instanceof HTMLInputElement)) return false;
+        if (marks) globalThis.__ohmAutofillField = new WeakRef(field);
+        return globalThis.__ohmAutofillField?.deref() === field;
+        """
+
+    // MARK: - Variables
+
+    private weak var page: MobileBrowserPage?
+    /// Asks who the person is before a password leaves the vault.
+    var authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
+    /// The logins offered for the focused field, best first.
+    private(set) var accounts: [AutofillAccount] = []
+    private var requestID: UUID?
+    private var bar: UIView?
+    private var isFilling = false
+    private var loading: Task<Void, Never>?
+
+    // MARK: - Initializers
+
+    init(page: MobileBrowserPage) {
+        self.page = page
+    }
+
+    // MARK: - Actions - Following
+
+    /// Follows the page's requests from now on.
+    func start() {
+        withObservationTracking {
+            follow(page?.credentialState.fillRequest)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.start() }
+        }
+    }
+
+    private func follow(_ request: BrowserCredentialFillRequest?) {
+        guard request?.id != requestID else { return }
+        requestID = request?.id
+        loading?.cancel()
+        guard let request, let browser = store(offering: request) else { return hide() }
+        loading = Task { [weak self] in await self?.offer(request, from: browser) }
+    }
+
+    private func offer(_ request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
+        guard let page, let frame = page.credentialState.fillTarget(for: request.id)?.frame else { return hide() }
+        let logins = (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
+        let holdsFocus = await holdsFocus(in: frame, marks: true)
+        guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
+        guard holdsFocus, !logins.isEmpty else { return hide() }
+        accounts = AutofillAccount.ranked(logins.map { AutofillAccount($0) }, for: request)
+        show()
+        while !Task.isCancelled {
+            try? await Task.sleep(for: Self.watchInterval)
+            guard !Task.isCancelled, !isFilling else { continue }
+            if store(offering: request) == nil { return hide() }
+            if await !self.holdsFocus(in: frame, marks: false), !Task.isCancelled, !isFilling {
+                hide()
+                page.credentialState.dismissFillRequest()
+                return
+            }
+        }
+    }
+
+    private func holdsFocus(in frame: BrowserContentFrame, marks: Bool) async -> Bool {
+        guard let evaluate = page?.credentialEvaluator else { return false }
+        return (try? await evaluate(Self.focusScript, ["marks": marks], frame)) as? Bool == true
+    }
+
+    // MARK: - Actions - Rules
+
+    /// The store whose logins `request` may be offered now, or nil when none
+    /// may: the field is in another site's frame or asks for something else,
+    /// the window is private, or the Space is locked or keeps no passwords.
+    func store(offering request: BrowserCredentialFillRequest) -> BrowserStore? {
+        guard let page, request.passwordKind == .current, request.codeFields == nil, request.autofill == nil,
+            !request.isCrossOriginFrame, request.origin == request.topLevelOrigin, page.credentialSession.isEnabled,
+            let browser = page.linkDestinationHost.browser ?? page.host?.browser, !browser.isPrivateBrowsing,
+            let space = browser.spaceModel(page.spaceID),
+            page.linkDestinationHost.spaceAccess.map({ !$0.isLocked(space) }) ?? !space.settings.requiresAuthentication
+        else { return nil }
+        return browser
+    }
+
+    // MARK: - Actions - Filling
+
+    /// Fills `account` once the person proved who they are. A failed fill
+    /// leaves the page as it was.
+    func take(_ account: AutofillAccount) async {
+        guard !isFilling, let page, let request = page.credentialState.fillRequest,
+            let formID = page.credentialState.fillTarget(for: request.id)?.formID
+        else { return }
+        isFilling = true
+        defer { isFilling = false }
+        let reason = String(localized: "fill your sign-in for \(request.origin.host)")
+        guard (try? await authenticator.authenticate(reason: reason)) == true else { return }
+        do {
+            try await fill(account.id, after: request, formID: formID)
+            hide()
+        } catch {
+            BrowserNoticeCenter.shared.post(
+                BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
+        }
+    }
+
+    /// The vault is asked again for the site and the Space, so a login that
+    /// no longer matches never fills.
+    private func fill(_ id: UUID, after request: BrowserCredentialFillRequest, formID: String) async throws {
+        let stale = BrowserCredentialFillError.staleOrMismatchedRequest
+        guard let page, let evaluate = page.credentialEvaluator,
+            let live = await liveRequest(after: request, formID: formID), let browser = store(offering: live),
+            try await browser.credentialSuggestions(for: live.origin, in: page.spaceID).contains(where: { $0.id == id }
+            ),
+            let credential = try await browser.credential(id: id, in: page.spaceID),
+            store(offering: live) === browser
+        else { throw stale }
+        try await page.credentialSession.fill(
+            credential, for: live.id,
+            vaults: try browser.credentialAccess(.fill, in: page.spaceID, origin: live.origin).vaults,
+            evaluate: evaluate)
+    }
+
+    /// The request of the same form on the same site, which the page may have
+    /// made anew as the person came back to it.
+    private func liveRequest(
+        after request: BrowserCredentialFillRequest, formID: String
+    ) async -> BrowserCredentialFillRequest? {
+        let deadline = ContinuousClock.now + Self.returnTime
+        repeat {
+            if let page, let live = page.credentialState.fillRequest, live.origin == request.origin,
+                live.topLevelOrigin == request.topLevelOrigin, live.passwordKind == request.passwordKind,
+                page.credentialState.fillTarget(for: live.id)?.formID == formID
+            {
+                return live
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        } while ContinuousClock.now < deadline
+        return nil
+    }
+
+    // MARK: - Actions - Bar
+
+    private func show() {
+        guard let webView = page?.webView else { return }
+        bar?.removeFromSuperview()
+        let content = UIHostingConfiguration {
+            MobileAutofillBar(accounts: accounts) { [weak self] account in Task { await self?.take(account) } }
+        }
+        .margins(.all, 0)
+        let view = content.makeContentView()
+        view.backgroundColor = .clear
+        view.translatesAutoresizingMaskIntoConstraints = false
+        webView.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: webView.safeAreaLayoutGuide.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: webView.safeAreaLayoutGuide.trailingAnchor),
+            view.bottomAnchor.constraint(equalTo: webView.keyboardLayoutGuide.topAnchor, constant: -Self.margin),
+        ])
+        bar = view
+    }
+
+    /// Takes the bar away.
+    func hide() {
+        accounts = []
+        bar?.removeFromSuperview()
+        bar = nil
+    }
+}
+
+/// The offered logins side by side, best first; more than fit scroll.
+private struct MobileAutofillBar: View {
+    // MARK: - Variables
+
+    let accounts: [AutofillAccount]
+    let take: (AutofillAccount) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(accounts, id: \.id) { account in
+                    Button {
+                        take(account)
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: account.mark.symbol).font(.body.weight(.semibold))
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(verbatim: account.title).font(.subheadline.weight(.medium))
+                                Text(verbatim: account.mark.name).font(.caption).foregroundStyle(.secondary)
+                            }
+                            .lineLimit(1)
+                        }
+                        .padding(.horizontal, 14)
+                        .frame(height: 46)
+                        .contentShape(.capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .accessibilityHint("Fills this page")
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .scrollClipDisabled()
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("AutoFill")
+        .accessibilityIdentifier("ohm-autofill-bar")
+    }
+}

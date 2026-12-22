@@ -1,30 +1,17 @@
 import AppKit
 
-/// What a saved account signs in with: the word and the symbol that mark its
-/// row, and what taking it does to the page.
-struct AutofillMark: Hashable, Sendable {
-    // MARK: - Static Variables
+extension AutofillMark {
+    /// What taking an account does to the page.
+    @MainActor var use: @MainActor (BrowserPageAutofill, UUID, BrowserCredentialFillRequest) async throws -> Void {
+        Self.uses[self] ?? { try await $0.fill($1, for: $2) }
+    }
 
-    static let passkey = AutofillMark(
-        name: String(localized: "Passkey"), symbol: "person.badge.key.fill",
-        use: { try await $0.sign(with: $1, for: $2) })
-    static let password = AutofillMark(
-        name: String(localized: "Password"), symbol: "key.fill", use: { try await $0.fill($1, for: $2) })
-    static let code = AutofillMark(
-        name: String(localized: "Verification Code"), symbol: "lock.badge.clock.fill",
-        use: { try await $0.fillCode(of: $1, for: $2) })
-
-    // MARK: - Variables
-
-    let name: String
-    let symbol: String
-    let use: @MainActor @Sendable (BrowserPageAutofill, UUID, BrowserCredentialFillRequest) async throws -> Void
-
-    // MARK: - Actions - Comparing
-
-    static func == (left: AutofillMark, right: AutofillMark) -> Bool { left.symbol == right.symbol }
-
-    func hash(into hasher: inout Hasher) { hasher.combine(symbol) }
+    @MainActor private static let uses:
+        [AutofillMark: @MainActor (BrowserPageAutofill, UUID, BrowserCredentialFillRequest) async throws -> Void] = [
+            .passkey: { try await $0.sign(with: $1, for: $2) },
+            .password: { try await $0.fill($1, for: $2) },
+            .code: { try await $0.fillCode(of: $1, for: $2) },
+        ]
 }
 
 /// One row of a field's suggestions: how it reads, and what taking it does to

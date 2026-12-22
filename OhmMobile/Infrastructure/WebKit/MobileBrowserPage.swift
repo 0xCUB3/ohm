@@ -137,6 +137,9 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var credentialEvaluator: BrowserCredentialSession.Evaluate? {
         BrowserCredentialSession.evaluator(in: webView)
     }
+    /// Offers the Space's logins in the page's sign-in fields, on a page that
+    /// may use passwords.
+    @ObservationIgnored private(set) lazy var autofill = MobilePageAutofill(page: self)
     @ObservationIgnored private var credentialMessageProxy: BrowserScriptMessageProxy?
     @ObservationIgnored private var cosmeticFilterMessageProxy: BrowserScriptMessageProxy?
     /// Answers the page's cosmetic bridge, once it first posts.
@@ -372,6 +375,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             }
         }
         installObservations()
+        if allowsCredentialAccess { autofill.start() }
         if allowsCredentialAccess, ownsUserContentController {
             credentialMessageProxy = BrowserCredentialContentBridge.install(
                 in: webView.configuration.userContentController
@@ -562,6 +566,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         mediaSessionCoordinator?.prepareForRemoval()
         linkPeekPressCoordinator.end()
         webKitPage.resetAutomaticDownloads()
+        autofill.hide()
         webView.stopLoading()
         webView.removeFromSuperview()
         // Whoever still holds the web view, the ended page loads and plays
