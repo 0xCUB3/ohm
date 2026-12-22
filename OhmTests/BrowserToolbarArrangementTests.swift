@@ -112,8 +112,10 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         for (window, field) in safari {
             XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: window), field)
         }
-        // Beside a pane it shrinks only once nothing but the overflow menu is left next to it.
-        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 320), 160)
+        // Beside a pane it shrinks only once nothing but the sidebar's button and the overflow menu are left.
+        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 520), 256)
+        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 420), 208)
+        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 320), 108)
     }
 
     /// AppKit fills a new toolbar with the default items first, which must not replace what the person kept.

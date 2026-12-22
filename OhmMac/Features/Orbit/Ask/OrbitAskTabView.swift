@@ -246,7 +246,7 @@ private struct OrbitAskTabContent: View {
         .environment(\.orbitAskVisualTabs, visualTabs)
         .onAppear {
             header.content = OrbitAskHeader.Content(
-                history: { NSHostingView(rootView: part { historyButton }) },
+                history: { BrowserToolbarHost(rootView: part { historyButton }) },
                 threads: { NSHostingController(rootView: part { threadPopover }) },
                 newThread: newThread,
                 actions: { NSHostingMenu(rootView: part { threadActions }) })

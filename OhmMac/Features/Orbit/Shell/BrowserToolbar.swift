@@ -18,12 +18,6 @@ final class BrowserToolbarState {
         var editor: @MainActor () -> OrbitCommandPaletteOverlay? = { nil }
     }
 
-    /// Stays out of VoiceOver's way: the toolbar names it after its item, a group around a control of the
-    /// same name.
-    private final class Host<Content: View>: NSHostingView<Content> {
-        override func isAccessibilityElement() -> Bool { false }
-    }
-
     // MARK: - Variables
 
     let model: BrowserRootModel
@@ -83,7 +77,7 @@ final class BrowserToolbarState {
     // MARK: - Actions - Hosting
 
     func host(_ view: some View) -> NSView {
-        Host(rootView: view.modifier(BrowserToolbarContext(state: self)))
+        BrowserToolbarHost(rootView: view.modifier(BrowserToolbarContext(state: self)))
     }
 
     func menu(_ view: some View) -> NSMenu {
@@ -100,10 +94,10 @@ final class BrowserToolbarState {
     // MARK: - Actions - Layout
 
     /// Safari's width for the address field: 41% of the width it is centered in, and no less than reads as an
-    /// address. Buttons go to the overflow menu before it gets narrower, until only the window's own buttons and
-    /// that menu are left beside it.
+    /// address. Buttons go to the overflow menu before it gets narrower, until only the window's own buttons, the
+    /// sidebar's and that menu are left beside it. A field any wider than that would go there itself.
     nonisolated static func fieldWidth(besidePageOf width: CGFloat) -> CGFloat {
-        min(max(256, (width * 0.41).rounded(.up)), max(120, width - 160))
+        min(max(256, (width * 0.41).rounded(.up)), max(96, width - 212))
     }
 
     // MARK: - Mutators
@@ -112,6 +106,13 @@ final class BrowserToolbarState {
     func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<BrowserToolbarState, Value>, _ value: Value) {
         if self[keyPath: path] != value { self[keyPath: path] = value }
     }
+}
+
+/// Hosts a view in a toolbar item, out of VoiceOver's way. The toolbar names an item's view after the item, which
+/// makes a group around a control of the same name, and gives that name to whatever is directly inside.
+class BrowserToolbarHost<Content: View>: NSHostingView<Content> {
+    override func isAccessibilityElement() -> Bool { false }
+    override func setAccessibilityLabel(_ label: String?) {}
 }
 
 /// Gives the window the toolbar and keeps its state current, from the shell's background.
@@ -241,7 +242,10 @@ struct BrowserToolbarLocation: View {
 
 /// Holds the address field to the width the state gives it. Measuring what it shows instead would measure every
 /// tab, and lay the toolbar out, each time one of them changed.
-final class BrowserToolbarLocationHost: NSHostingView<ModifiedContent<BrowserToolbarLocation, BrowserToolbarContext>> {
+final class BrowserToolbarLocationHost: BrowserToolbarHost<
+    ModifiedContent<BrowserToolbarLocation, BrowserToolbarContext>
+>
+{
     // MARK: - Variables
 
     private lazy var width = widthAnchor.constraint(equalToConstant: 0)
@@ -256,10 +260,6 @@ final class BrowserToolbarLocationHost: NSHostingView<ModifiedContent<BrowserToo
         fit(state.locationWidth)
         NSLayoutConstraint.activate([width, heightAnchor.constraint(equalToConstant: 36)])
     }
-
-    // MARK: - Actions - Accessibility
-
-    override func isAccessibilityElement() -> Bool { false }
 
     // MARK: - Mutators
 
