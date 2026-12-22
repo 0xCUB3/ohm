@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "shut-suggestions-while-ask-types",
+      "category": "fixed",
+      "message": "Ohm's password suggestions stay shut while Ask or another agent fills in a field.",
+      "platforms": ["mac"]
+    }
+  ]
+}

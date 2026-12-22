@@ -472,6 +472,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return try VaultAccountCandidate.choice(from: candidates, named: account).id
     }
 
+    /// Runs `script`, which types something from the vault into `page`, with
+    /// Ohm's credential suggestions shut.
+    private func fill(_ page: BrowserPage, with script: String) async throws -> [String: Any]? {
+        try await page.whileAgentActs { () async throws -> [String: Any]? in
+            try await probe(page).evaluateJSON(script) as? [String: Any]
+        }
+    }
+
     func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
         let (space, page, committedURL, expectedOrigin) = try committedVaultTarget(tabID: tabID)
         guard let credential = try await browser.credential(id: credentialID, in: space.id) else {
@@ -534,7 +542,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             password: credential.password,
             expectedOrigin: expectedOrigin
         )
-        let raw = try await probe(page).evaluateJSON(script) as? [String: Any]
+        let raw = try await fill(page, with: script)
         if raw?["error"] as? String == "custom_script_ran" {
             await application.vault.auditLog.record(
                 VaultAuditEntry(
@@ -652,9 +660,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let code = totpConfig.generateCode(at: Date())
         application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
         application.vault.trackFilledSecret(code, forTab: tabID)
-        let raw =
-            try await probe(page).evaluateJSON(
-                ProbeScript.vaultFillTOTPScript(code: code, expectedOrigin: expectedOrigin)) as? [String: Any]
+        let raw = try await fill(
+            page, with: ProbeScript.vaultFillTOTPScript(code: code, expectedOrigin: expectedOrigin))
         if raw?["error"] as? String == "custom_script_ran" {
             await application.vault.auditLog.record(
                 VaultAuditEntry(
@@ -829,10 +836,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             action: .savePassword, under: policy)
         application.vault.markVaultFilled(forTab: tabID, documentToken: page.committedNavigationCount)
         application.vault.trackFilledSecret(password, forTab: tabID)
-        let filled =
-            try await probe(page).evaluateJSON(
-                ProbeScript.vaultNewPasswordScript(password: password, expectedOrigin: expectedOrigin))
-            as? [String: Any]
+        let filled = try await fill(
+            page, with: ProbeScript.vaultNewPasswordScript(password: password, expectedOrigin: expectedOrigin))
         let ok = filled?["ok"] as? Bool == true
         await application.vault.auditLog.record(
             VaultAuditEntry(
@@ -1074,16 +1079,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             gates[tabID]?.personTouched()
             throw BrowserBridgeError.scriptError(Self.interruptedMessage)
         }
-        let result: PageActionResult
-        var trusted = true
-        if let native = try await actNatively(
-            kind, on: target, origin: known?.origin, tabID: tabID, expectedGeneration: expectedGeneration,
-            page: page, probe: probe)
-        {
-            (result, trusted) = native
-        } else {
+        // The page script focuses fields and types into plain ones itself, so
+        // Ohm's credential suggestions stay shut for the whole action.
+        let (result, trusted) = try await page.whileAgentActs { () async throws -> (PageActionResult, Bool) in
+            if let native = try await actNatively(
+                kind, on: target, origin: known?.origin, tabID: tabID, expectedGeneration: expectedGeneration,
+                page: page, probe: probe)
+            {
+                return native
+            }
             try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
-            result = try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin)
+            return (try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin), true)
         }
         if result.navigatedURL != nil { forget(tabID) }
         let detail = result.error ?? (trusted ? "" : Self.untrustedNote)
@@ -1390,20 +1396,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return (PageActionResult(succeeded: true, rect: rect, navigatedURL: page.live.url), trusted)
     }
 
-    /// Delivers `inputs` to `page` in order with Ohm's credential
-    /// suggestions shut; answers whether all were trusted, or nil when the
-    /// engine refused the first.
+    /// Delivers `inputs` to `page` in order; answers whether all were
+    /// trusted, or nil when the engine refused the first.
     private func deliver(_ inputs: [EnginePageInput], to page: BrowserPage) async -> Bool? {
-        await page.whileAgentActs { () async -> Bool? in
-            var trusted = true
-            for (index, input) in inputs.enumerated() {
-                guard let delivered = await page.enginePage.deliver(input, timeout: Self.inputTimeout),
-                    delivered.delivered
-                else { return index == 0 ? nil : trusted }
-                trusted = trusted && delivered.trusted
-            }
-            return trusted
+        var trusted = true
+        for (index, input) in inputs.enumerated() {
+            guard let delivered = await page.enginePage.deliver(input, timeout: Self.inputTimeout),
+                delivered.delivered
+            else { return index == 0 ? nil : trusted }
+            trusted = trusted && delivered.trusted
         }
+        return trusted
     }
 
     /// `keys`, space-separated key names each with optional modifiers such
