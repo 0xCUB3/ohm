@@ -43,15 +43,6 @@ public sealed record CredentialOrigin(string Scheme, string Host, int Port) {
         }
     }
 
-    /// The origin as a page spells it where its host is spelled another way,
-    /// as imports before they spelled IP addresses as pages do kept `127.1` or
-    /// a long IPv6 address; null where it already is, or where no page can
-    /// have its host.
-    internal CredentialOrigin? Respelled =>
-        CanonicalHost(Host.ToLowerInvariant()) is { } host && host != Host && (this with { Host = host }) is { IsValid: true } respelled
-            ? respelled
-            : null;
-
     /// The name a person knows the site by: the label before its public
     /// suffix, in Unicode, so `example` for `accounts.example.co.uk`, or a
     /// one-label host itself. Null for an IP address.

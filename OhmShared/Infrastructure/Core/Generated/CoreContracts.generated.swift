@@ -45920,7 +45920,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CheckedCredential {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ChooseUpdateCandidate {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ChosenNotice {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CodeSetupLink {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ColorEditorLabel {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialExport {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialExportFile {}
@@ -45932,13 +45931,11 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportGroup {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportPlan {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportPreview {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRespellings {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowCaution {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowFlaw {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowFlawCount {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowRejection {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowWarning {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialsToRespell {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CustomDeveloperViewport {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CustomDeveloperViewportReading {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DateMonthFormat {}
@@ -46085,7 +46082,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum RoutedExtensionReview {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum RoutedPrompt {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SavedAddressReturn {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SavedCredentialOrigin {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SearchProviderPreview {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectedRoot {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectedTab {}
@@ -46151,11 +46147,6 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingInstall {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingMatch {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StudioLabel {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordOffer {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordOfferDecision {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordWriteThrough {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordWriteThroughAvailability {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordWriteThroughSupport {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TabContextMenu {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TabPreviewLabel {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TaskbarCommands {}
@@ -46185,4 +46176,3 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WindowPromptAnswer {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WindowPromptQueue {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WorkspaceAllowsProtectedExport {}
-@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WriteCodeSetup {}

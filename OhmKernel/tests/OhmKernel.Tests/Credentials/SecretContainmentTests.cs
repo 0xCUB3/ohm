@@ -82,7 +82,6 @@ public sealed class SecretContainmentTests {
             setup,
             new ParsedCodeSetup(setup, null),
             new ParseCodeSetup(Secret),
-            new WriteCodeSetup(setup),
             new CodeSetupLink(Secret),
             new OneTimeCode(setup, 59),
             new OneTimeCodeReading(Secret, 30, 60),
