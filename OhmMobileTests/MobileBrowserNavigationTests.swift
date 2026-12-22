@@ -79,7 +79,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
     /// Unlocking a protected compact Space while `prepareBrowser()` is suspended
     /// must clear deferred page activation immediately so the selected tab
     /// activates once preparation finishes.
-    func testUnlockingLockedCompactSpaceBeforePrepareCompletesActivatesSelectedTab() async throws {
+    func testUnlockingLockedCompactSpaceWhileRulesCompileActivatesSelectedTab() async throws {
         var locked = makeSpace(index: 196)
         let tab = TabState.Seed(
             id: UUID(fixed: 1969),
@@ -117,23 +117,17 @@ final class MobileBrowserNavigationTests: XCTestCase {
         model.synchronizeLockTransition(from: lockedSnapshot, to: lockedSnapshot)
         XCTAssertTrue(navigation.defersPageActivation)
 
-        let prepareTask = Task { await model.prepareBrowser() }
-        try await waitUntil("content blocking started", timeout: .seconds(5)) { contentRules.didStart }
-        XCTAssertFalse(model.hasPreparedBrowser)
+        // The launch doesn't wait for the rules to compile, and shows no page of the locked Space.
+        _ = await model.prepareBrowser()
+        XCTAssertTrue(model.hasPreparedBrowser)
+        XCTAssertTrue(navigation.defersPageActivation)
+        XCTAssertNil(pages.activePage)
 
         browser.unlockForTesting(locked)
         let unlockedSnapshot = model.lockSnapshot(presentation: .compact)
         XCTAssertFalse(unlockedSnapshot.isLocked)
         model.synchronizeLockTransition(from: lockedSnapshot, to: unlockedSnapshot)
 
-        XCTAssertFalse(navigation.defersPageActivation)
-        XCTAssertFalse(model.hasPreparedBrowser)
-        XCTAssertNil(pages.activePage)
-
-        contentRules.resume()
-        _ = await prepareTask.value
-
-        XCTAssertTrue(model.hasPreparedBrowser)
         XCTAssertFalse(navigation.defersPageActivation)
         XCTAssertEqual(pages.activePage?.tabID, tab.id)
     }
