@@ -18,9 +18,10 @@ struct OrbitGeneralSettingsPane: View {
     // MARK: - Variables
 
     let searchCatalog: BrowserSearchCatalog
-    #if os(macOS)
-        @State private var preferences = BrowserAppPreferenceStore.shared
+    #if os(iOS)
+        let core: OhmKernel
     #endif
+    @State private var preferences = BrowserAppPreferenceStore.shared
     @State private var appearance = BrowserDeviceAppearanceStore.shared
 
     // MARK: - Actions - Migration
@@ -72,27 +73,20 @@ struct OrbitGeneralSettingsPane: View {
                     .pickerStyle(.segmented)
                 }
 
-                Section("Search") {
-                    if !searchCatalog.defaultChoices.isEmpty {
-                        Picker(
-                            "Search Engine",
-                            selection: Binding(
-                                get: {
-                                    searchCatalog.defaultProvider?.name ?? searchCatalog.defaultChoices.first?.name
-                                        ?? ""
-                                },
-                                set: { name in
-                                    if let provider = searchCatalog.defaultChoices.first(where: { $0.name == name }) {
-                                        try? searchCatalog.setDefault(provider)
-                                    }
-                                }
-                            )
-                        ) {
-                            ForEach(searchCatalog.defaultChoices, id: \.name) { provider in
-                                Text(provider.title).tag(provider.name)
-                            }
-                        }
+                Section("Tabs") {
+                    Picker(selection: $preferences.startupBehavior) {
+                        ForEach(StartupBehavior.all, id: \.self) { Text($0.title).tag($0) }
+                    } label: {
+                        Text(SettingsItem.startupBehavior.title)
                     }
+                    Toggle(isOn: focusesNewTabs) { Text("When a link opens a new tab, make it active") }
+                }
+
+                Section("Search") {
+                    engine("Search Engine", searchCatalog.defaultProvider, choose: searchCatalog.setDefault)
+                    engine(
+                        "Private window search engine", searchCatalog.privateDefaultProvider,
+                        choose: searchCatalog.setPrivateDefault)
                     Toggle(
                         "Search Suggestions",
                         isOn: Binding(
@@ -105,6 +99,36 @@ struct OrbitGeneralSettingsPane: View {
             .formStyle(.grouped)
         #endif
     }
+
+    #if os(iOS)
+        // MARK: - Actions - Rows
+
+        private var focusesNewTabs: Binding<Bool> {
+            Binding(
+                get: { core.state.linkPreferences?.focusesNewTabs == true },
+                set: { _ = try? core.send(SetLinkBehavior(behavior: .focusesNewTabs, isOn: $0)) })
+        }
+
+        @ViewBuilder
+        private func engine(
+            _ title: LocalizedStringKey, _ provider: SearchProvider?,
+            choose: @escaping (SearchProvider) throws -> Void
+        ) -> some View {
+            let choices = searchCatalog.defaultChoices
+            if !choices.isEmpty {
+                Picker(
+                    title,
+                    selection: Binding(
+                        get: { provider?.name ?? choices.first?.name ?? "" },
+                        set: { name in
+                            if let chosen = choices.first(where: { $0.name == name }) { try? choose(chosen) }
+                        })
+                ) {
+                    ForEach(choices, id: \.name) { Text($0.title).tag($0.name) }
+                }
+            }
+        }
+    #endif
 }
 
 // MARK: - Ad Blocker

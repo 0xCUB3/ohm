@@ -54,8 +54,9 @@ final class MobileBrowserWindowSceneModel {
         downloads: MobileBrowserDownloads? = nil,
         privateDownloads: MobileBrowserDownloads? = nil
     ) {
-        // A scene restores the Space it showed and starts without a tab.
-        let browser = rootBrowser.makeWindowStore(BrowserWindowOpening(id: id, saved: true, restoresTabs: false))
+        // A scene restores the Space it showed, and its tab only where the person starts with it.
+        let browser = rootBrowser.makeWindowStore(
+            BrowserWindowOpening(id: id, saved: true, restoresTabs: startupBehavior.activatesRestoredTab))
         let windowState = BrowserWindowStateStore(id: id, browser: browser, layouts: windowLayouts)
         let sidebarIsPresented = windowState.sidebarIsPresented ?? true
         let navigation = MobileBrowserNavigationState(

@@ -179,6 +179,14 @@
       "platforms": [
         "ios"
       ]
+    },
+    {
+      "id": "ios-startup-tab-and-private-search-settings",
+      "category": "new",
+      "message": "Choose what Ohm opens with, whether new tabs from links become active, and the search engine for private windows on iPhone and iPad.",
+      "platforms": [
+        "ios"
+      ]
     }
   ]
 }

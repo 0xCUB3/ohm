@@ -111,7 +111,7 @@ struct OrbitSettingsView: View {
                 case .general:
                     [
                         "appearance", "theme", "dark", "light", "search", "search engine",
-                        "suggestions", "working", "thread rows",
+                        "suggestions", "working", "thread rows", "startup", "new tab", "private",
                     ]
                 case .adBlocker:
                     [
@@ -400,7 +400,7 @@ struct OrbitSettingsView: View {
         private func iosSectionView(for section: SectionID) -> some View {
             switch section {
             case .general:
-                OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
+                OrbitGeneralSettingsPane(searchCatalog: searchCatalog, core: browser.core)
             case .adBlocker:
                 OrbitAdBlockerSettingsPane(
                     browser: browser, core: browser.core, spaceAccess: spaceAccess, filterListUpdater: filterListUpdater
