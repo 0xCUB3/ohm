@@ -1090,6 +1090,15 @@
       "category": "improved",
       "message": "Ad blocking now runs more of the filter lists' page fixes, and runs them in videos embedded on other sites too.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-offers-every-listed-model",
+      "category": "fixed",
+      "message": "Ask and its settings offer every model your provider lists, new ones included, and drop the ones it no longer has.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

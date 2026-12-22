@@ -76,66 +76,6 @@ public enum HarnessKind: String, Codable, Sendable, Hashable, CaseIterable {
     case acp
 }
 
-/// Persisted per-provider settings matching T3 Code's provider configuration model:
-/// enable/disable, custom binary path, launch args, custom model IDs, and model visibility/favorites.
-public struct HarnessProviderConfig: Codable, Sendable, Hashable, Identifiable {
-    public var id: String
-    public var isEnabled: Bool
-    public var customBinaryPath: String?
-    public var customArguments: [String]?
-    public var displayNameOverride: String?
-    public var hiddenModels: [String]
-    public var favoriteModels: [String]
-    public var customModels: [String]
-    public var isCustom: Bool
-
-    public init(
-        id: String,
-        isEnabled: Bool = true,
-        customBinaryPath: String? = nil,
-        customArguments: [String]? = nil,
-        displayNameOverride: String? = nil,
-        hiddenModels: [String] = [],
-        favoriteModels: [String] = [],
-        customModels: [String] = [],
-        isCustom: Bool = false
-    ) {
-        self.id = id
-        self.isEnabled = isEnabled
-        self.customBinaryPath = customBinaryPath
-        self.customArguments = customArguments
-        self.displayNameOverride = displayNameOverride
-        self.hiddenModels = hiddenModels
-        self.favoriteModels = favoriteModels
-        self.customModels = customModels
-        self.isCustom = isCustom
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        id = try c.decode(String.self, forKey: .id)
-        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
-        customBinaryPath = try c.decodeIfPresent(String.self, forKey: .customBinaryPath)
-        customArguments = try c.decodeIfPresent([String].self, forKey: .customArguments)
-        displayNameOverride = try c.decodeIfPresent(String.self, forKey: .displayNameOverride)
-        hiddenModels = try c.decodeIfPresent([String].self, forKey: .hiddenModels) ?? []
-        favoriteModels = try c.decodeIfPresent([String].self, forKey: .favoriteModels) ?? []
-        customModels = try c.decodeIfPresent([String].self, forKey: .customModels) ?? []
-        isCustom = try c.decodeIfPresent(Bool.self, forKey: .isCustom) ?? false
-    }
-
-    public var isDefault: Bool {
-        !isCustom
-            && isEnabled
-            && (customBinaryPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && (customArguments ?? []).isEmpty
-            && (displayNameOverride ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && hiddenModels.isEmpty
-            && favoriteModels.isEmpty
-            && customModels.isEmpty
-    }
-}
-
 /// Static descriptor for every built-in CLI provider Ohm supports (matching T3 Code's full provider lineup).
 public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
     public let id: String

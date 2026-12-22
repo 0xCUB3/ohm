@@ -2,20 +2,7 @@ import Foundation
 import OhmCore
 
 public struct HarnessModelCatalog: Sendable, Equatable {
-    /// What Codex lists, empty until it has.
-    public var codexModels: [HarnessModel]
-    public var acpModelsByAgent: [String: [HarnessModel]]
-    public var providerConfigs: [String: HarnessProviderConfig]
-
-    public init(
-        codexModels: [HarnessModel] = [],
-        acpModelsByAgent: [String: [HarnessModel]] = [:],
-        providerConfigs: [String: HarnessProviderConfig] = [:]
-    ) {
-        self.codexModels = codexModels
-        self.acpModelsByAgent = acpModelsByAgent
-        self.providerConfigs = providerConfigs
-    }
+    public init() {}
 
     /// `"claude-sonnet-5-5"` -> `"Sonnet 5.5"`; strips date and bracket suffixes (`"-20260401"`, `"[1m]"`).
     public static func claudeDisplayName(for id: String) -> String? {
@@ -39,86 +26,30 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         return "\(family) \(versionParts.map { $0.capitalized }.joined(separator: " "))"
     }
 
-    /// The models `engine` offers. `listed` is its own live list, whose names win over the ones Ohm knows: an alias
-    /// such as "sonnet" moves on to a new release by itself.
+    /// The models `engine` offers: those its own live list has, `listed`, in its order. The ones Ohm knows stand in
+    /// until it has answered, and fill in what a list leaves out.
     public func models(
-        for engine: HarnessKind,
-        agentName: String? = nil,
-        providerConfig: HarnessProviderConfig? = nil,
-        listed: [HarnessListedModel] = []
+        for engine: HarnessKind, agentName: String? = nil, listed: [HarnessListedModel] = []
     ) -> [HarnessModel] {
-        var base: [HarnessModel]
-        switch engine {
-        case .claudeCode:
-            base = AskPack.current.models.claude
-        case .codex:
-            base = codexModels.isEmpty ? AskPack.current.models.codex : codexModels
-        case .acp:
-            let canonical = agentName.map(HarnessProviderDescriptor.canonicalID(for:))
-            if let agentName, let listed = acpModelsByAgent[agentName], !listed.isEmpty {
-                base = listed
-            } else if let canonical, let listed = acpModelsByAgent[canonical], !listed.isEmpty {
-                base = listed
-            } else if let canonical, let fallback = AskPack.current.models.acp[canonical] {
-                base = fallback
-            } else {
-                base = []
-            }
-        case .foundationModels, .swiftLite:
-            base = []
-        }
-        let names = Dictionary(listed.map { ($0.id, $0.releaseName) }, uniquingKeysWith: { first, _ in first })
-        base = base.map { model in
-            guard let name = names[model.id] else { return model }
-            return HarnessModel(
-                id: model.id, name: name, efforts: model.efforts, defaultEffort: model.defaultEffort,
-                supportsFast: model.supportsFast, isDefault: model.isDefault)
-        }
-        let resolvedConfig: HarnessProviderConfig? = {
-            if let providerConfig { return providerConfig }
+        let pack = AskPack.current.models
+        let known =
             switch engine {
-            case .claudeCode: return providerConfigs["claude"]
-            case .codex: return providerConfigs["codex"]
-            case .acp:
-                guard let agentName else { return nil }
-                return providerConfigs[agentName]
-                    ?? providerConfigs[HarnessProviderDescriptor.canonicalID(for: agentName)]
-            case .foundationModels, .swiftLite: return nil
+            case .claudeCode: pack.claude
+            case .codex: pack.codex
+            case .acp: agentName.flatMap { pack.acp[HarnessProviderDescriptor.canonicalID(for: $0)] } ?? []
+            case .foundationModels, .swiftLite: [HarnessModel]()
             }
-        }()
-        return Self.applyProviderPreferences(base, config: resolvedConfig, engine: engine)
-    }
-
-    private static func applyProviderPreferences(
-        _ base: [HarnessModel],
-        config: HarnessProviderConfig?,
-        engine: HarnessKind
-    ) -> [HarnessModel] {
-        guard let config else { return base }
-        var combined = base
-        let existingIDs = Set(combined.map(\.id))
-        for raw in config.customModels {
-            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, !existingIDs.contains(id) else { continue }
-            combined.append(
-                HarnessModel(
-                    id: id,
-                    name: id,
-                    efforts: engine == .acp ? [.off, .low, .medium, .high] : HarnessReasoningEffort.standardScale,
-                    defaultEffort: .medium
-                ))
+        guard let first = listed.first else { return known }
+        let defaultID =
+            known.first { model in model.isDefault && listed.contains { $0.id == model.id } }?.id ?? first.id
+        return listed.map { model in
+            let match = known.first { $0.id == model.id }
+            let efforts = model.efforts.isEmpty ? match?.efforts ?? HarnessReasoningEffort.standardScale : model.efforts
+            return HarnessModel(
+                id: model.id, name: model.releaseName, efforts: efforts,
+                defaultEffort: (model.defaultEffort ?? match?.defaultEffort ?? .medium).clamped(to: efforts),
+                supportsFast: model.supportsFast ?? match?.supportsFast ?? false, isDefault: model.id == defaultID)
         }
-        let hidden = Set(config.hiddenModels)
-        if !hidden.isEmpty {
-            combined.removeAll { hidden.contains($0.id) }
-        }
-        let favorites = Set(config.favoriteModels)
-        if !favorites.isEmpty {
-            let starred = combined.filter { favorites.contains($0.id) }
-            let rest = combined.filter { !favorites.contains($0.id) }
-            combined = starred + rest
-        }
-        return combined
     }
 
     /// The models of `provider` that can name a chat, the best first: only a signed-in agent that runs with its tools
@@ -168,8 +99,7 @@ public struct HarnessModelCatalog: Sendable, Equatable {
             if let name = Self.claudeDisplayName(for: modelID) { return name }
         }
         let known = AskPack.current.models
-        let codex = codexModels.isEmpty ? known.codex : codexModels
-        let allKnown = known.claude + codex + known.acp.values.flatMap { $0 }
+        let allKnown = known.claude + known.codex + known.acp.values.flatMap { $0 }
         if let hit = allKnown.first(where: { $0.id == modelID }) {
             return hit.name
         }

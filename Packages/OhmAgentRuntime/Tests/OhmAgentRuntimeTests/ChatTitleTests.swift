@@ -101,21 +101,37 @@ struct ChatTitleTests {
         #expect(claude.map(\.id) == ["small"])
         #expect(claude.first?.name == "Small 7.1" && claude.first?.version == [7, 1])
 
-        // An alias takes the name of the release it stands for now, here and wherever its models are chosen.
-        let alias = HarnessListedModel(id: "sonnet", name: "Sonnet", summary: "", fullName: "claude-sonnet-9-1")
-        let known = HarnessModelCatalog().models(for: .claudeCode)
-        let named = HarnessModelCatalog().models(for: .claudeCode, listed: [alias])
-        #expect(named.first { $0.id == "sonnet" }?.name == "Sonnet 9.1")
-        #expect(named.map(\.id) == known.map(\.id))
-        #expect(named.first { $0.id == "opus" } == known.first { $0.id == "opus" })
+        // What an agent lists is what there is to choose, a model Ohm has never heard of included and one it no
+        // longer has left out. An alias takes the name of the release it stands for now.
+        let offered = HarnessModelCatalog().models(
+            for: .claudeCode,
+            listed: [
+                HarnessListedModel(id: "new", name: "New 9", summary: "", efforts: ["low", "max", "ultra"]),
+                HarnessListedModel(id: "sonnet", name: "Sonnet", summary: "", fullName: "claude-sonnet-9-1"),
+            ])
+        #expect(offered.map(\.name) == ["New 9", "Sonnet 9.1"])
+        #expect(offered.first?.efforts == [.low, .max] && offered.first?.defaultEffort == .low)
+        #expect(offered.filter(\.isDefault).map(\.id) == ["sonnet"])
+        #expect(
+            HarnessModelCatalog().models(
+                for: .codex,
+                listed: [offered[0]].map {
+                    HarnessListedModel(id: $0.id, name: $0.name, summary: "")
+                }
+            ).first?.isDefault == true)
 
         let home = FileManager.default.temporaryDirectory.appending(path: "ohm-codex-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: home) }
-        let cache = #"{"models":[{"slug":"m-2.5","description":"Affordable"},{"slug":"h","visibility":"hide"}]}"#
+        let cache =
+            #"{"models":[{"slug":"m-2.5","display_name":"M-2.5-Sol","description":"Affordable","#
+            + #""default_reasoning_level":"high","supported_reasoning_levels":[{"effort":"high"}],"#
+            + #""additional_speed_tiers":["fast"]},{"slug":"h","visibility":"hide"}]}"#
         try Data(cache.utf8).write(to: home.appending(path: "models_cache.json"))
         let codex = CodexHarness.listedModels(codexHome: home)
         #expect(codex.map(\.id) == ["m-2.5"] && codex.first?.version == [2, 5])
+        #expect(
+            codex.first?.name == "M-2.5 Sol" && codex.first?.efforts == [.high] && codex.first?.supportsFast == true)
     }
 
     @Test("A title takes one text-only request with nothing but the exchange")

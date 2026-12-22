@@ -942,6 +942,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 let resolvedModel: String?
                 let displayName: String?
                 let description: String?
+                let supportedEffortLevels: [String]?
+                let supportsThinkingOff: Bool?
+                let supportsFastMode: Bool?
             }
             let response: Outer?
         }
@@ -954,7 +957,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
             let name = parts.count > 1 ? parts[0] : model.displayName ?? model.value
             return HarnessListedModel(
                 id: model.value, name: name, summary: parts.dropFirst(parts.count > 1 ? 1 : 0).joined(separator: " · "),
-                fullName: model.resolvedModel)
+                fullName: model.resolvedModel,
+                efforts: (model.supportsThinkingOff == true ? ["off"] : []) + (model.supportedEffortLevels ?? []),
+                supportsFast: model.supportsFastMode)
         }
     }
 

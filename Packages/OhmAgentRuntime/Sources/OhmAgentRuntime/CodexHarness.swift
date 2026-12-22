@@ -1999,13 +1999,20 @@ public actor CodexHarness: HarnessTransport {
                     case slug, description, visibility
                     case displayName = "display_name"
                     case inputs = "input_modalities"
+                    case efforts = "supported_reasoning_levels"
+                    case defaultEffort = "default_reasoning_level"
+                    case speeds = "additional_speed_tiers"
                 }
+                struct Effort: Decodable { let effort: String }
 
                 let slug: String
                 let displayName: String?
                 let description: String?
                 let visibility: String?
                 let inputs: [String]?
+                let efforts: [Effort]?
+                let defaultEffort: String?
+                let speeds: [String]?
             }
             let models: [Model]
         }
@@ -2014,7 +2021,14 @@ public actor CodexHarness: HarnessTransport {
         else { return [] }
         return catalog.models
             .filter { $0.visibility ?? "list" == "list" && $0.inputs?.contains("text") != false }
-            .map { HarnessListedModel(id: $0.slug, name: $0.displayName ?? $0.slug, summary: $0.description ?? "") }
+            .map { model in
+                // Codex writes "GPT-6.1-Sol" beside "GPT-6.1 Terra".
+                let name = (model.displayName ?? model.slug).replacing(/(\d)-([A-Z])/) { "\($0.output.1) \($0.output.2)" }
+                return HarnessListedModel(
+                    id: model.slug, name: name, summary: model.description ?? "",
+                    efforts: model.efforts?.map(\.effort) ?? [], defaultEffort: model.defaultEffort,
+                    supportsFast: model.speeds?.contains("fast"))
+            }
     }
 
     static func leanModelCatalog(fromCache data: Data) -> Data? {
