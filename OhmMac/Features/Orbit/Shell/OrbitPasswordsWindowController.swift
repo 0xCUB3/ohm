@@ -32,6 +32,7 @@ final class OrbitPasswordsWindowController: NSObject, NSWindowDelegate {
             if let spaceID { model.show(spaceID) }
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
+            Task { await model.unlock() }
             return
         }
         let model = OrbitPasswordsModel(

@@ -118,8 +118,7 @@ private struct OrbitPasswordsLockedView: View {
         .multilineTextAlignment(.center)
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // It asks by itself once for each Space, as Passwords does.
-        .task(id: model.spaceID) { await model.unlock() }
+        .task(id: [model.spaceID?.uuidString, String(model.isSpaceLocked)]) { await model.open() }
     }
 
     // MARK: - Actions - Layout

@@ -22,6 +22,18 @@ struct OrbitPasswordsSelection: View {
         #if os(macOS)
             // The window's title names the list, as in Passwords.
             .navigationTitle(Text(model.category.title))
+            .toolbar {
+                if #available(macOS 26, *) {
+                    ToolbarSpacer(.flexible)
+                } else {
+                    ToolbarItem { Spacer() }
+                }
+                // It stays for what can't be edited, or the list's buttons would move into its place.
+                ToolbarItem {
+                    let login = selected.count == 1 ? selected.first { !$0.isPasskey } : nil
+                    Button("Edit") { if let login { Task { await model.edit(login) } } }.disabled(login == nil)
+                }
+            }
         #endif
     }
 
@@ -85,7 +97,11 @@ private struct OrbitPasswordDetail: View {
                 }
                 ForEach(item.sites, id: \.self) { website($0) }
                 Picker("Agent Access", selection: policy) {
-                    Text("Default (\(model.defaultPolicy.title))").tag(VaultAgentPolicy?.none)
+                    if let choice = model.spacePolicy {
+                        Text("Default (\(choice.title))").tag(VaultAgentPolicy?.none)
+                    } else {
+                        Text("Default").tag(VaultAgentPolicy?.none)
+                    }
                     Divider()
                     ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }
@@ -112,13 +128,15 @@ private struct OrbitPasswordDetail: View {
             .contentMargins(.top, 8, for: .scrollContent)
             .navigationBarTitleDisplayMode(.inline)
         #endif
-        .toolbar {
-            if !item.isPasskey {
-                ToolbarItem(placement: .primaryAction) {
-                    Button("Edit") { Task { await model.edit(item) } }
+        #if os(iOS)
+            .toolbar {
+                if !item.isPasskey {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button("Edit") { Task { await model.edit(item) } }
+                    }
                 }
             }
-        }
+        #endif
         .task { lastAgentUse = await model.vault.lastAgentUse(of: item.id) }
         .task(id: item.changedAt) {
             guard item.hasCode || item.hasNotes, let secret = await secret() else { return }

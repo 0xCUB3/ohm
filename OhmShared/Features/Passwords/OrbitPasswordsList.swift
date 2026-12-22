@@ -64,7 +64,11 @@ struct OrbitPasswordsList: View {
         OrbitPasswordRow(item: item)
             // The lines start under the titles, and none lies over the first row.
             .alignmentGuide(.listRowSeparatorLeading) { _ in OrbitPasswordRow.titleInset }
-            .listRowSeparator(.hidden, edges: .top)
+            #if os(macOS)
+                .listRowSeparator(.visible, edges: .bottom)
+            #else
+                .listRowSeparator(.hidden, edges: .top)
+            #endif
             .contextMenu { OrbitPasswordItemMenu(model: model, item: item) }
     }
 

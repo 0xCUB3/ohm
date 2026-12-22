@@ -58,6 +58,9 @@ final class OrbitPasswordsModel {
     /// Until when the device owner's approval stands, while Passwords is open.
     private(set) var unlockedUntil: Date?
     private var isUnlocking = false
+    /// Whether opening the Space asks the device owner by itself. It does once: after it locked again, only
+    /// the person asks, who may be in another app by then.
+    private var asksItself = true
     /// How many times something saved changed here.
     private var changes = 0
     /// Changes when a policy does, which `UserDefaults` keeps where no view sees it.
@@ -92,6 +95,14 @@ final class OrbitPasswordsModel {
         guard spaceID != self.spaceID else { return }
         close()
         self.spaceID = spaceID
+        asksItself = true
+    }
+
+    /// Asks the device owner as the person comes to a Space's passwords.
+    func open() async {
+        guard asksItself, !isSpaceLocked else { return }
+        asksItself = false
+        await unlock()
     }
 
     /// Asks the device owner once to open the Space's passwords.
@@ -202,7 +213,8 @@ final class OrbitPasswordsModel {
 
     // MARK: - Actions - Policies
 
-    var defaultPolicy: VaultAgentPolicy { spaceID.map { vault.spaceDefaultPolicy(for: $0) } ?? .never }
+    /// What the person chose for the Space's agents, or nil while they never did.
+    var spacePolicy: VaultAgentPolicy? { spaceID.flatMap { vault.spacePolicyChoice(for: $0) } }
 
     func policy(of item: VaultListItem) -> VaultAgentPolicy? {
         _ = policyRevision
