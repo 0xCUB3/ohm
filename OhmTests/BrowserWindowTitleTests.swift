@@ -54,8 +54,15 @@ final class BrowserWindowTitleTests: XCTestCase {
         web.loadHTMLString("<main>Fare</main>", baseURL: URL(string: "https://alpha.ohm.test"))
         for _ in 0..<100 where web.isLoading { try await Task.sleep(for: .milliseconds(30)) }
         XCTAssertNotNil(model.askSource(id))
+        XCTAssertEqual(model.askPageContext(id)?.tabID, id)
+        func listsTab() -> Bool {
+            model.askTabs(matching: "").contains { if case .switchToTab(id) = $0.action { true } else { false } }
+        }
+        XCTAssertTrue(listsTab(), "The tab on screen can be attached too.")
         model.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: model.browser.selectedSpaceID)
         XCTAssertNil(model.askSource(id))
+        XCTAssertNil(model.askPageContext(id))
+        XCTAssertFalse(listsTab())
     }
 
     func testBlankTitlesUseSafeHostWithoutCredentialsPathOrQuery() {

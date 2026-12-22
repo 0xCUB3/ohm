@@ -500,6 +500,13 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let policy = approvals.policy(
             threadID: request.threadID, turnID: request.turnID, access: origin.access, events: continuation)
         let targetTabID = pageSpaceAllowed ? Self.targetTabID(for: request) : nil
+        // Only tabs of the Space the turn runs in, and only while it is open.
+        let attachedTabIDs =
+            contextIsPrivate
+            ? []
+            : (request.page?.tabs ?? []).map(\.id).filter {
+                $0 != targetTabID && browser.tabMetadata(for: $0, in: origin.spaceID).address != nil
+            }
         async let hostTask = openHost(for: request.threadID)
         async let bundleTask = memory.assembleContext(for: origin.access, query: request.prompt)
         async let promptTask = Self.prompt(for: request)
@@ -529,7 +536,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 continuation.yield(.previewTabs([tabID]))
             }
         }
-        await prepareDispatcher(host.dispatcher, for: targetTabID, request: request)
+        await prepareDispatcher(
+            host.dispatcher, for: [targetTabID].compactMap { $0 } + attachedTabIDs, request: request)
         async let validatedWorkspaceTask = host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
         async let mcpSocketPathTask = host.server.socketURL.path
         async let mcpNonceTask = host.server.sessionNonce
@@ -1117,19 +1125,19 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     /// Resets per-turn taint scope and loop breaker on the thread's dispatcher
-    /// and binds it to the turn's tab, dropping any previous turn's tab grant.
+    /// and binds it to the turn's tabs, the first the one it works in, dropping any previous turn's tab grants.
     private func prepareDispatcher(
-        _ dispatcher: AgentToolDispatcher, for tabID: UUID?, request: BrowserAskTurnRequest
+        _ dispatcher: AgentToolDispatcher, for tabIDs: [UUID], request: BrowserAskTurnRequest
     ) async {
         await dispatcher.resetLoopBreaker()
-        await dispatcher.replaceAttachedTab(tabID)
-        let attached = [tabID].compactMap(\.self) + (request.page?.sources ?? []).map(\.id)
+        await dispatcher.replaceAttachedTab(tabIDs.first, with: Array(tabIDs.dropFirst()))
         await dispatcher.resetScopeForNewRun(
-            personWords: request.personWords, personRequest: request.personRequest, attachedTabs: Set(attached))
-        if tabID == nil {
+            personWords: request.personWords, personRequest: request.personRequest,
+            attachedTabs: Set(tabIDs + (request.page?.sources ?? []).map(\.id)))
+        if tabIDs.isEmpty {
             await dispatcher.handBack(attachedTabs: 1)
         } else {
-            await dispatcher.startDriving(attachedTabs: 1)
+            await dispatcher.startDriving(attachedTabs: tabIDs.count)
         }
     }
 

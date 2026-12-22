@@ -895,9 +895,10 @@ public actor AgentToolDispatcher {
         return true
     }
 
-    public func replaceAttachedTab(_ id: UUID?) {
+    /// Starts over with tab `id`, the one actions go to, and any others the person attached beside it.
+    public func replaceAttachedTab(_ id: UUID?, with others: [UUID] = []) {
         attachedTabID = id
-        attachedTabIDs = id.map { [$0] } ?? []
+        attachedTabIDs = Set([id].compactMap { $0 } + others)
         inScopeOrigins.removeAll()
         invalidatePendingGrantsOnMutation()
     }

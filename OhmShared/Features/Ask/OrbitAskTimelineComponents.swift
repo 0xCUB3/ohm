@@ -1384,7 +1384,7 @@ private struct QueuedFollowUpRow: View {
                         .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
                         .foregroundStyle(.tertiary)
 
-                    if let page = item.page { contextLabel(page.displayTitle, symbol: "doc.text") }
+                    ForEach(item.page?.names ?? [], id: \.self) { contextLabel($0, symbol: "doc.text") }
                     ForEach(item.attachments) { contextLabel($0.filename, symbol: $0.symbolName) }
 
                     if let edit {

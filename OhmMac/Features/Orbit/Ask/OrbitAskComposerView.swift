@@ -3,12 +3,12 @@ import OhmAgentRuntime
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Ask-only composer card, `>` browser command dropdown, current page / attachment context pills,
+/// Ask-only composer card, `>` for browser commands, `@` for tabs, chips for the page and everything attached,
 /// and workspace / model / effort controls.
 struct OrbitAskComposerView: View {
     // MARK: - Static Variables
 
-    private static let commandDropdownRowHeight: CGFloat = 32
+    private static let suggestionRowHeight: CGFloat = 32
     private static let composerFontSize: CGFloat = 14
     private static let minimumComposerTextHeight: CGFloat = 38
     private static let composerCornerRadius: CGFloat = 16
@@ -18,6 +18,23 @@ struct OrbitAskComposerView: View {
     private typealias ModelSelection = (
         providerID: String?, provider: BrowserAskProvider?, model: BrowserAskModel?, symbol: String, modelLabel: String
     )
+
+    /// One thing the next prompt goes with.
+    fileprivate struct ContextChip: Identifiable {
+        enum Icon {
+            case symbol(String)
+            case tab(TabStateModel)
+        }
+
+        let id: String
+        let title: String
+        var site = ""
+        let icon: Icon
+        var truncation = Text.TruncationMode.middle
+        let remove: (() -> Void)?
+
+        var isPage: Bool { if case .tab = icon { true } else { false } }
+    }
 
     // MARK: - Variables
 
@@ -40,8 +57,11 @@ struct OrbitAskComposerView: View {
     @State private var pendingImportCount = 0
     @State private var showsStop = false
     @State private var isDropTargeted = false
-    @State private var selectedCommandRowID: String?
-    @State private var commandDropdownDismissed = false
+    @State private var selectedRowID: String?
+    @State private var suggestionsDismissed = false
+    @State private var caret = 0
+    /// The chip the arrows reached, which Backspace removes.
+    @State private var selectedChipID: String?
     @State private var composerCardHeight: CGFloat = 0
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: thread?.id) }
@@ -53,11 +73,21 @@ struct OrbitAskComposerView: View {
             set: { ask.setDraft($0, for: thread?.id) }
         )
     }
+    /// The insertion point, which the text may have been cut short of since, as when it is sent.
+    private var caretOffset: Int { min(caret, draftText.utf16.count) }
     private var isCommandQuery: Bool {
         trimmedPrompt.hasPrefix(">")
     }
-    private var showsCommandDropdown: Bool {
-        isCommandQuery && !commandDropdownDismissed && isComposerFocused
+    private var showsSuggestions: Bool {
+        (isCommandQuery || mention != nil) && !suggestionsDismissed && isComposerFocused
+    }
+    /// The word after the `@` the caret ends, which looks for a tab to attach.
+    private var mention: (range: Range<String.Index>, query: String)? {
+        let text = draftText
+        let end = String.Index(utf16Offset: caretOffset, in: text)
+        let start = text[..<end].lastIndex(where: \.isWhitespace).map(text.index(after:)) ?? text.startIndex
+        guard start < end, text[start] == "@" else { return nil }
+        return (start..<end, String(text[text.index(after: start)..<end]))
     }
     private var targetHostID: UUID? { host?.id }
     private var hostProviders: [BrowserAskProvider] { ask.providers(for: targetHostID) }
@@ -79,19 +109,7 @@ struct OrbitAskComposerView: View {
         if let host, !host.isLocal {
             return String(localized: "Ask \(host.name)…")
         }
-        return String(localized: "Ask anything…")
-    }
-    private var openAttachablePages: [(id: UUID, title: String, context: BrowserAskPageContext)] {
-        guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
-            let space = model.browser.shownSpace
-        else { return [] }
-        return space.tabs.models.compactMap { tab in
-            guard tab.nativeView == nil, !tab.isStartPage, tab.placement.isPersons,
-                let page = model.askPage(tab.id),
-                let ctx = BrowserAskPageContext(page: page)
-            else { return nil }
-            return (tab.id, ctx.displayTitle.isEmpty ? tab.displayTitle : ctx.displayTitle, ctx)
-        }
+        return String(localized: "Ask anything, @ for tabs")
     }
     /// The tab whose page goes with the next prompt, always shown as a chip: the one the chat works in, or in the
     /// panel, before a chat has one, the tab on screen.
@@ -104,9 +122,32 @@ struct OrbitAskComposerView: View {
         guard thread?.spaceID == nil || thread?.spaceID == model.browser.shownSpace?.id else { return nil }
         return shownWebTab
     }
+    private var pageTabID: UUID? { ask.attachedPage(for: thread?.id)?.tabID ?? pageTab?.id }
+    /// The tabs attached beside that page, which one of them may have become since.
+    private var attachedTabs: [TabStateModel] {
+        let page = pageTabID
+        return ask.attachedTabs(for: thread?.id).compactMap { $0 == page ? nil : model?.askTab($0) }
+    }
     /// The page beside the panel. A full Ask tab has none.
     private var shownWebTab: TabStateModel? {
         isFullTab ? nil : model?.browser.shownTab.flatMap { model?.askTab($0.id) }
+    }
+    private var suggestionRows: [OrbitOmniboxRow] {
+        isCommandQuery ? commandRows : mention.map { tabRows(matching: $0.query) } ?? []
+    }
+    /// The shown Space's tabs beside the page the prompt goes with already.
+    private var attachableTabs: [TabStateModel] {
+        guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return [] }
+        let page = pageTabID
+        return (model.browser.shownSpace?.tabs.models ?? []).filter { $0.id != page && model.askTab($0.id) != nil }
+    }
+    private func tabRows(matching query: String) -> [OrbitOmniboxRow] {
+        let tabs = Set(attachableTabs.map(\.id)).subtracting(ask.attachedTabs(for: thread?.id))
+        guard let model, !tabs.isEmpty else { return [] }
+        return model.askTabs(matching: query).compactMap { item in
+            guard case .switchToTab(let id) = item.action, tabs.contains(id) else { return nil }
+            return OrbitOmniboxRow(navigation: item)
+        }
     }
     private var commandRows: [OrbitOmniboxRow] {
         guard isCommandQuery, let model else { return [] }
@@ -124,9 +165,9 @@ struct OrbitAskComposerView: View {
     // MARK: - Body
 
     var body: some View {
-        let rows = commandRows
-        let activeRow = highlightedCommandRow(in: rows)
-        let sendEnabled = isCommandQuery ? activeRow != nil : canSubmitAsk
+        let rows = suggestionRows
+        let commandRow = isCommandQuery ? highlightedRow(in: rows) : nil
+        let sendEnabled = isCommandQuery ? commandRow != nil : canSubmitAsk
         let cardShape = RoundedRectangle(cornerRadius: Self.composerCornerRadius, style: .continuous)
 
         VStack(spacing: 6) {
@@ -163,9 +204,10 @@ struct OrbitAskComposerView: View {
             }
 
             VStack(alignment: .leading, spacing: 8) {
-                mergedContextChipRow
+                contextChipRow
                 OrbitAskComposerTextView(
                     text: draftBinding,
+                    caret: $caret,
                     placeholder: composerPlaceholder,
                     fontSize: Self.composerFontSize,
                     focusRequest: focusRequest,
@@ -174,12 +216,11 @@ struct OrbitAskComposerView: View {
                     minHeight: Self.minimumComposerTextHeight,
                     onSubmit: { steer in
                         if thread?.isRunning == true, trimmedPrompt.isEmpty, attachments.isEmpty { return }
-                        submitOrStop(activeRow: activeRow, steer: steer)
+                        let row = showsSuggestions || isCommandQuery ? highlightedRow(in: suggestionRows) : nil
+                        submitOrStop(activeRow: row, steer: steer)
                     },
                     onEscape: handleEscape,
-                    onMoveUp: { moveCommandSelection(by: -1) },
-                    onMoveDown: { moveCommandSelection(by: 1) },
-                    onRecallLastPrompt: recallLastUserPrompt,
+                    onKey: handleKey,
                     onPaste: {
                         guard thread?.hostDeviceID == nil else { return false }
                         return pasteAttachmentIfAvailable()
@@ -193,7 +234,7 @@ struct OrbitAskComposerView: View {
                     }
                     Spacer(minLength: 4)
                     modelControls
-                    submitButton(activeRow: activeRow, sendEnabled: sendEnabled)
+                    submitButton(activeRow: commandRow, sendEnabled: sendEnabled)
                 }
             }
             .padding(.horizontal, 12)
@@ -219,18 +260,18 @@ struct OrbitAskComposerView: View {
                 composerCardHeight = $0
             }
             .overlay(alignment: presentsCommandListBelow ? .top : .bottom) {
-                if showsCommandDropdown, !rows.isEmpty, composerCardHeight > 0 {
+                if showsSuggestions, !rows.isEmpty, composerCardHeight > 0 {
                     let meta = resolvedModelSelection
                     let dropdownShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
                     OrbitOmniboxSuggestionList(
                         rows: rows,
-                        selectedID: $selectedCommandRowID,
-                        rowHeight: Self.commandDropdownRowHeight,
+                        selectedID: $selectedRowID,
+                        rowHeight: Self.suggestionRowHeight,
                         horizontalPadding: 8,
                         cornerRadius: 10,
                         maxHeight: dropdownMaxHeight,
                         showsReturnGlyph: true,
-                        onSelect: { executeCommandRow($0) }
+                        onSelect: { executeRow($0) }
                     ) {
                         OrbitProviderIcon(providerID: meta.providerID, fallbackSymbol: meta.symbol, size: 14)
                     }
@@ -262,17 +303,19 @@ struct OrbitAskComposerView: View {
         .padding(.bottom, 10)
         .frame(minWidth: 0, maxWidth: .infinity)
         .onChange(of: draftText) { _, _ in
-            commandDropdownDismissed = false
-            selectedCommandRowID = nil
+            // Escape holds for the rest of the word it was pressed in.
+            suggestionsDismissed = suggestionsDismissed && mention != nil
+            selectedRowID = nil
+            selectedChipID = nil
         }
         .onChange(of: isComposerFocused) { _, focused in
             if focused {
-                commandDropdownDismissed = false
+                suggestionsDismissed = false
                 scheduleComposerPrewarm()
             }
         }
         .onChange(of: model?.browser.shownSpace?.id) { _, _ in
-            selectedCommandRowID = nil
+            selectedRowID = nil
             ask.cancelScheduledPrewarm(clearDraftReservation: true)
         }
         .onChange(of: model?.selectedSpaceIsLocked) { _, isLocked in
@@ -286,7 +329,8 @@ struct OrbitAskComposerView: View {
             }
         }
         .onChange(of: thread?.id) { _, _ in
-            selectedCommandRowID = nil
+            selectedRowID = nil
+            selectedChipID = nil
             if isVisible, thread?.hostDeviceID == nil {
                 scheduleComposerPrewarm()
             }
@@ -457,32 +501,19 @@ struct OrbitAskComposerView: View {
                                 isAttached ? "Detach Current Page" : "Attach Current Page",
                                 systemImage: isAttached ? "xmark.circle" : "doc.text")
                         }
-                    } else if !openAttachablePages.isEmpty {
-                        Divider()
+                    }
+                    let tabs = attachableTabs
+                    if !tabs.isEmpty {
+                        let attachedTabs = ask.attachedTabs(for: thread?.id)
                         Menu {
-                            Group {
-                                if attached != nil {
-                                    Button(role: .destructive) {
-                                        ask.setAttachedPage(nil, for: thread?.id)
-                                    } label: {
-                                        Label("Detach Current Page", systemImage: "xmark.circle")
-                                    }
-                                    Divider()
-                                }
-                                ForEach(openAttachablePages, id: \.id) { item in
-                                    Button {
-                                        ask.setAttachedPage(item.context, for: thread?.id)
-                                    } label: {
-                                        Label(
-                                            item.title,
-                                            systemImage: attached?.address == item.context.address
-                                                ? "checkmark" : "doc.text")
-                                    }
-                                }
+                            ForEach(tabs, id: \.id) { tab in
+                                Button(
+                                    tab.displayTitle, systemImage: attachedTabs.contains(tab.id) ? "checkmark" : "globe"
+                                ) { toggleTab(tab.id) }
                             }
                             .labelStyle(.titleAndIcon)
                         } label: {
-                            Label("Attach Current Page", systemImage: "doc.text")
+                            Label("Attach Tab", systemImage: "square.on.square")
                         }
                     }
                 } else if thread?.workspacePath != nil {
@@ -506,66 +537,94 @@ struct OrbitAskComposerView: View {
         .help("Attach files, folder, or current page")
     }
 
+    /// Everything the next prompt goes with, in the order the arrows go through it.
+    private var contextChips: [ContextChip] {
+        let id = thread?.id
+        var chips: [ContextChip] = []
+        if let name = thread?.workspaceName {
+            chips.append(
+                ContextChip(
+                    id: "folder", title: name, icon: .symbol("folder"),
+                    remove: thread?.isRunning != true ? { if let id { ask.setWorkspace(nil, for: id) } } : nil))
+        }
+        if let pageTab {
+            chips.append(ContextChip(page: pageTab, title: pageTab.displayTitle, remove: removePage))
+        } else if let page = ask.attachedPage(for: id) {
+            if let quote = page.selection {
+                chips.append(
+                    ContextChip(
+                        id: "passage", title: quote.split(whereSeparator: \.isWhitespace).joined(separator: " "),
+                        icon: .symbol("text.quote"), truncation: .tail,
+                        remove: { ask.setAttachedPage(nil, for: id) }))
+            } else if let tab = page.tabID.flatMap({ model?.askTab($0) }) {
+                chips.append(ContextChip(page: tab, title: page.displayTitle, remove: removePage))
+            } else {
+                chips.append(
+                    ContextChip(
+                        id: "page", title: page.displayTitle, icon: .symbol("doc.text"), remove: removePage))
+            }
+        }
+        for tab in attachedTabs {
+            chips.append(ContextChip(page: tab, title: tab.displayTitle) { toggleTab(tab.id) })
+        }
+        for file in attachments {
+            chips.append(
+                ContextChip(id: file.id.uuidString, title: file.filename, icon: .symbol(file.symbolName)) {
+                    ask.setAttachments(attachments.filter { $0.id != file.id }, for: id)
+                })
+        }
+        return chips
+    }
+
     @ViewBuilder
-    private var mergedContextChipRow: some View {
-        let attachedPage = ask.attachedPage(for: thread?.id)
-        let workspaceName = thread?.workspaceName
-        let pageTab = pageTab
-        if attachedPage != nil || pageTab != nil || workspaceName != nil || !attachments.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    if let workspaceName {
-                        contextChip(
-                            title: workspaceName,
-                            symbol: "folder",
-                            maxWidth: 150,
-                            onRemove: thread?.isRunning != true
-                                ? { if let id = thread?.id { ask.setWorkspace(nil, for: id) } } : nil
-                        )
-                    }
-                    if let pageTab {
-                        pageChip(pageTab, title: pageTab.displayTitle, onRemove: removePage)
-                    } else if let attachedPage, attachedPage.selection == nil,
-                        let tab = attachedPage.tabID.flatMap({ model?.askTab($0) })
-                    {
-                        pageChip(tab, title: attachedPage.displayTitle, onRemove: removePage)
-                    } else if let attachedPage {
-                        contextChip(
-                            title: attachedPage.selection.map {
-                                $0.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                            } ?? attachedPage.displayTitle,
-                            symbol: attachedPage.selection == nil ? "doc.text" : "text.quote",
-                            maxWidth: 180,
-                            truncation: attachedPage.selection == nil ? .middle : .tail,
-                            onRemove: { ask.setAttachedPage(nil, for: thread?.id) }
-                        )
-                    }
-                    ForEach(attachments) { file in
-                        contextChip(
-                            title: file.filename,
-                            symbol: file.symbolName,
-                            maxWidth: 160,
-                            onRemove: {
-                                ask.setAttachments(attachments.filter { $0.id != file.id }, for: thread?.id)
-                            }
-                        )
-                    }
+    private var contextChipRow: some View {
+        let chips = contextChips
+        if !chips.isEmpty {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) { ForEach(chips) { chipView($0) } }
                 }
+                .onChange(of: selectedChipID) { _, id in if let id { proxy.scrollTo(id) } }
             }
         }
     }
 
-    /// A page Ask can see, by its icon, title and site.
-    @ViewBuilder
-    private func pageChip(_ tab: TabStateModel, title: String, onRemove: @escaping () -> Void) -> some View {
-        if let model {
-            let host = tab.address?.host() ?? ""
-            let site = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
-            contextChip(title: title, detail: site == title ? "" : site, maxWidth: 180, onRemove: onRemove) {
-                OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 14, cornerRadius: 3)
+    private func chipView(_ chip: ContextChip) -> some View {
+        let isSelected = chip.id == selectedChipID
+        return HStack(spacing: 4) {
+            HStack(spacing: 4) {
+                switch chip.icon {
+                case .symbol(let name): Image(systemName: name)
+                case .tab(let tab):
+                    if let favicons = model?.browser.core.state.favicons {
+                        OrbitTabFaviconView(tab: tab, favicons: favicons, size: 14, cornerRadius: 3)
+                    }
+                }
+                Text(verbatim: chip.title)
+                    .truncationMode(chip.truncation)
+                    .foregroundStyle(chip.site.isEmpty || isSelected ? .secondary : .primary)
+                if !chip.site.isEmpty { Text(verbatim: chip.site).layoutPriority(1) }
             }
-            .help("Ask can see this page")
+            .lineLimit(1)
+            .frame(maxWidth: chip.site.isEmpty ? 180 : 240)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            if let remove = chip.remove {
+                Button(action: remove) {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(chip.title)")
+            }
         }
+        .font(.subheadline)
+        .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.fill.tertiary), in: Capsule())
+        .help(chip.isPage ? "Ask can see this page" : "")
+        .id(chip.id)
     }
 
     /// Takes the page out of this chat, which then says nothing about it until it is attached again.
@@ -580,44 +639,9 @@ struct OrbitAskComposerView: View {
         if pageTab?.id != tab.id { ask.setAttachedPage(model?.askPageContext(tab.id), for: thread?.id) }
     }
 
-    private func contextChip(
-        title: String, symbol: String, maxWidth: CGFloat, truncation: Text.TruncationMode = .middle,
-        onRemove: (() -> Void)?
-    ) -> some View {
-        contextChip(title: title, maxWidth: maxWidth, truncation: truncation, onRemove: onRemove) {
-            Image(systemName: symbol)
-        }
-    }
-
-    private func contextChip(
-        title: String, detail: String = "", maxWidth: CGFloat, truncation: Text.TruncationMode = .middle,
-        onRemove: (() -> Void)?, @ViewBuilder icon: () -> some View
-    ) -> some View {
-        HStack(spacing: 4) {
-            icon().accessibilityHidden(true)
-            HStack(spacing: 4) {
-                Text(verbatim: title)
-                    .truncationMode(truncation)
-                    .foregroundStyle(detail.isEmpty ? .secondary : .primary)
-                if !detail.isEmpty { Text(verbatim: detail).layoutPriority(1) }
-            }
-            .lineLimit(1)
-            .frame(maxWidth: maxWidth + (detail.isEmpty ? 0 : 60))
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityElement(children: .combine)
-            if let onRemove {
-                Button(action: onRemove) {
-                    Image(systemName: "xmark.circle.fill")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Remove \(title)")
-            }
-        }
-        .font(.subheadline)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .frame(height: 22)
-        .background(.fill.tertiary, in: Capsule())
+    private func toggleTab(_ id: UUID) {
+        let tabs = ask.attachedTabs(for: thread?.id)
+        ask.setAttachedTabs(tabs.contains(id) ? tabs.filter { $0 != id } : tabs + [id], for: thread?.id)
     }
 
     private func attach(_ urls: [URL], to threadID: UUID?) {
@@ -731,27 +755,55 @@ struct OrbitAskComposerView: View {
 
     // MARK: - Actions - Commands & Keyboard
 
-    private func highlightedCommandRow(in rows: [OrbitOmniboxRow]) -> OrbitOmniboxRow? {
-        guard let activeID = OrbitOmniboxRow.resolvedSelectedID(selectedCommandRowID, in: rows) else { return nil }
+    private func highlightedRow(in rows: [OrbitOmniboxRow]) -> OrbitOmniboxRow? {
+        guard let activeID = OrbitOmniboxRow.resolvedSelectedID(selectedRowID, in: rows) else { return nil }
         return rows.first { $0.id == activeID }
     }
 
-    private func moveCommandSelection(by delta: Int) -> Bool {
-        guard showsCommandDropdown, !draftText.contains("\n") else { return false }
-        let rows = commandRows
+    private func handleKey(_ key: OrbitAskComposerTextView.Key) -> Bool {
+        switch key {
+        case .up, .down:
+            let step = key == .up ? -1 : 1
+            return moveSuggestion(by: step) || (key == .up && recallLastPrompt())
+        case .left:
+            return caretOffset == 0 && selectChip(by: -1)
+        case .right:
+            return selectedChipID != nil && selectChip(by: 1)
+        case .delete:
+            guard caretOffset == 0 else { return false }
+            guard let chip = contextChips.first(where: { $0.id == selectedChipID }) else { return selectChip(by: -1) }
+            selectedChipID = nil
+            chip.remove?()
+            return true
+        }
+    }
+
+    private func moveSuggestion(by delta: Int) -> Bool {
+        guard showsSuggestions else { return false }
+        let rows = suggestionRows
         guard !rows.isEmpty else { return false }
-        selectedCommandRowID = OrbitOmniboxRow.moveSelection(selectedCommandRowID, by: delta, in: rows)
+        selectedRowID = OrbitOmniboxRow.moveSelection(selectedRowID, by: delta, in: rows)
+        return true
+    }
+
+    /// Goes to the chip beside the selected one, or from the text to the last, and back to the text past the last.
+    private func selectChip(by step: Int) -> Bool {
+        let chips = contextChips
+        guard !chips.isEmpty else { return false }
+        let current = chips.firstIndex { $0.id == selectedChipID } ?? chips.count
+        let next = max(0, current + step)
+        selectedChipID = chips.indices.contains(next) ? chips[next].id : nil
         return true
     }
 
     private func handleEscape() -> Bool {
-        if showsCommandDropdown {
-            commandDropdownDismissed = true
-            selectedCommandRowID = nil
+        if selectedChipID != nil {
+            selectedChipID = nil
             return true
         }
-        if selectedCommandRowID != nil {
-            selectedCommandRowID = nil
+        if showsSuggestions, !suggestionRows.isEmpty {
+            suggestionsDismissed = true
+            selectedRowID = nil
             return true
         }
         if let thread, let turn = thread.runningTurn, trimmedPrompt.isEmpty {
@@ -766,19 +818,29 @@ struct OrbitAskComposerView: View {
         return true
     }
 
-    private func recallLastUserPrompt() -> String? {
-        guard let lastPrompt = thread?.turns.last?.displayPrompt.trimmingCharacters(in: .whitespacesAndNewlines),
-            !lastPrompt.isEmpty
-        else { return nil }
-        return lastPrompt
+    private func recallLastPrompt() -> Bool {
+        guard draftText.isEmpty, let prompt = thread?.turns.last?.displayPrompt, !prompt.isEmpty else { return false }
+        caret = prompt.utf16.count
+        ask.setDraft(prompt, for: thread?.id)
+        return true
     }
 
-    private func executeCommandRow(_ row: OrbitOmniboxRow) {
-        if case .command(let command) = row.action {
+    private func executeRow(_ row: OrbitOmniboxRow) {
+        selectedRowID = nil
+        switch row.action {
+        case .command(let command):
             ask.setDraft("", for: thread?.id)
             command.action()
+        case .navigation(.switchToTab(let id)):
+            guard let mention else { return }
+            var text = draftText
+            caret = text.utf16.distance(from: text.startIndex, to: mention.range.lowerBound)
+            text.removeSubrange(mention.range)
+            ask.setDraft(text, for: thread?.id)
+            if !ask.attachedTabs(for: thread?.id).contains(id) { toggleTab(id) }
+        case .ask, .navigation:
+            break
         }
-        selectedCommandRowID = nil
     }
 
     // MARK: - Actions - Model Controls & Submit
@@ -920,7 +982,7 @@ struct OrbitAskComposerView: View {
             return
         }
         if let row = activeRow {
-            executeCommandRow(row)
+            executeRow(row)
             return
         }
         guard canSubmitAsk else { return }
@@ -951,13 +1013,18 @@ struct OrbitAskComposerView: View {
         let typedPrompt = trimmedPrompt
         let files = attachments
         let pageTab = pageTab
+        let tabs = attachedTabs.compactMap { model?.askAttachedTab($0.id) }
         let active = ensureActiveThread()
         let prompt = typedPrompt.isEmpty ? String(localized: "What’s in the attached files?") : typedPrompt
         // The chat's own tab already goes with every prompt on this Mac. Any other page is named here, and in the
         // panel becomes the chat's own.
         let isOwnTab = !active.turns.isEmpty && pageTab?.id == active.boundTabID && active.hostDeviceID == nil
-        let page =
-            ask.attachedPage(for: active.id) ?? (isOwnTab ? nil : pageTab.flatMap { model?.askPageContext($0.id) })
+        var page = ask.attachedPage(for: active.id)
+        if page == nil, !isOwnTab || !tabs.isEmpty { page = pageTab.flatMap { model?.askPageContext($0.id) } }
+        if !tabs.isEmpty {
+            page = page ?? BrowserAskPageContext(link: nil, title: "")
+            page?.sources = tabs
+        }
         let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
         if ask.submit(
             prompt: prompt, steer: steer, in: active.id, page: page, attachments: files, boundTabID: boundTabID,
@@ -966,6 +1033,14 @@ struct OrbitAskComposerView: View {
             ask.setDraft("", for: active.id)
             ask.setAttachments([], for: pendingID)
         }
+    }
+}
+
+extension OrbitAskComposerView.ContextChip {
+    /// A page Ask can see, by its icon, title and site.
+    @MainActor fileprivate init(page tab: TabStateModel, title: String, remove: @escaping () -> Void) {
+        let site = OrbitPaletteNavigationItem.stripWWW(tab.address?.host() ?? "")
+        self.init(id: tab.id.uuidString, title: title, site: site == title ? "" : site, icon: .tab(tab), remove: remove)
     }
 }
 

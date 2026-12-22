@@ -6,12 +6,25 @@ import SwiftUI
 /// Native AppKit `NSTextView` backing the Ask composer with exact keyboard semantics:
 /// - `Return` sends (or queues when running); `⌘Return` steers immediately.
 /// - `⇧Return` / `⌥Return` inserts a newline natively.
-/// - `Esc` dismisses open command suggestions, stops a running turn when empty, closes the Side drawer, or unfocuses while keeping the draft intact.
-/// - `Up Arrow` at position 0 on an empty draft recalls the last user prompt.
+/// - `Esc` dismisses open suggestions, stops a running turn when empty, closes the Side drawer, or unfocuses while keeping the draft intact.
+/// - Arrows and Backspace go to the composer first, which moves through suggestions, chips and earlier prompts.
 struct OrbitAskComposerTextView: NSViewRepresentable {
+    // MARK: - Types
+
+    /// A key the composer may take before the text does, pressed without modifiers and with nothing selected.
+    enum Key: UInt16 {
+        case left = 123
+        case right = 124
+        case down = 125
+        case up = 126
+        case delete = 51
+    }
+
     // MARK: - Variables
 
     @Binding var text: String
+    /// Where the insertion point is, in UTF-16 units.
+    @Binding var caret: Int
     let placeholder: String
     let fontSize: CGFloat
     let focusRequest: Int
@@ -23,12 +36,8 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
     let onSubmit: (Bool) -> Void
     /// Returns `true` when Escape was consumed.
     let onEscape: () -> Bool
-    /// Returns `true` when Up Arrow was consumed (command list navigation).
-    var onMoveUp: (() -> Bool)? = nil
-    /// Returns `true` when Down Arrow was consumed (command list navigation).
-    var onMoveDown: (() -> Bool)? = nil
-    /// Returns the recalled prompt text when Up Arrow is pressed at offset 0 on an empty draft.
-    var onRecallLastPrompt: (() -> String?)? = nil
+    /// Returns `true` when the composer took the key.
+    let onKey: (Key) -> Bool
     /// Returns `true` when paste attached files or images; `false` falls through to AppKit paste.
     var onPaste: (() -> Bool)? = nil
 
@@ -97,7 +106,7 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         }
         if !textView.hasMarkedText(), textView.string != text {
             context.coordinator.isApplyingProgrammatic = true
-            let clamped = min(textView.selectedRange().location, text.utf16.count)
+            let clamped = min(caret, text.utf16.count)
             textView.string = text
             textView.setSelectedRange(NSRange(location: clamped, length: 0))
             textView.undoManager?.removeAllActions(withTarget: textView)
@@ -187,19 +196,10 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
             }
         }
 
-        func applyRecalledPrompt(_ prompt: String) {
-            guard let textView else { return }
-            isApplyingProgrammatic = true
-            textView.string = prompt
-            textView.setSelectedRange(NSRange(location: prompt.utf16.count, length: 0))
-            textView.undoManager?.removeAllActions(withTarget: textView)
-            isApplyingProgrammatic = false
-            if parent.text != prompt {
-                parent.text = prompt
-            }
-            textView.needsDisplay = true
-            textView.invalidateIntrinsicContentSize()
-            textView.scrollRangeToVisible(textView.selectedRange())
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard !isApplyingProgrammatic, let textView else { return }
+            let location = textView.selectedRange().location
+            if parent.caret != location { parent.caret = location }
         }
     }
 }
@@ -208,8 +208,6 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
 final class OrbitAskComposerNSTextView: NSTextView {
     private static let returnKeyCodes: Set<UInt16> = [36, 76]
     private static let escapeKeyCode: UInt16 = 53
-    private static let upArrowKeyCode: UInt16 = 126
-    private static let downArrowKeyCode: UInt16 = 125
 
     weak var coordinator: OrbitAskComposerTextView.Coordinator?
     var placeholder: String = ""
@@ -309,22 +307,11 @@ final class OrbitAskComposerNSTextView: NSTextView {
             return
         }
 
-        if event.keyCode == Self.upArrowKeyCode, modifiers.isEmpty {
-            if coordinator.parent.onMoveUp?() == true { return }
-            if selectedRange() == NSRange(location: 0, length: 0), string.isEmpty,
-                let recalled = coordinator.parent.onRecallLastPrompt?(), !recalled.isEmpty
-            {
-                coordinator.applyRecalledPrompt(recalled)
-                return
-            }
-            super.keyDown(with: event)
-            return
-        }
-
-        if event.keyCode == Self.downArrowKeyCode, modifiers.isEmpty {
-            if coordinator.parent.onMoveDown?() == true { return }
-            super.keyDown(with: event)
-            return
+        if modifiers.isEmpty, selectedRange().length == 0,
+            let key = OrbitAskComposerTextView.Key(rawValue: event.keyCode)
+        {
+            coordinator.syncLiveText()
+            if coordinator.parent.onKey(key) { return }
         }
 
         super.keyDown(with: event)

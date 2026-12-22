@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-mention-tabs",
+      "category": "new",
+      "message": "Type @ in Ask to attach open tabs, as many as you like. Each one shows as a chip, and Ask reads only the tabs you attached.",
+      "platforms": ["mac"]
+    }
+  ]
+}

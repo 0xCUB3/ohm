@@ -804,6 +804,12 @@ struct AgentToolSchemaHardeningTests {
             AgentToolCall(name: "browser_read", argumentsJSON: #"{"tabID":"\#(tabB.uuidString)"}"#))
         #expect(!allowedB.isError)
 
+        // Tabs attached beside it are in scope too, and only those.
+        let tabC = UUID()
+        await dispatcher.replaceAttachedTab(tabB, with: [tabC])
+        #expect(await dispatcher.attachedTabID == tabB)
+        #expect(await dispatcher.attachedTabIDs == [tabB, tabC])
+
         await dispatcher.replaceAttachedTab(nil)
         #expect(await dispatcher.attachedTabID == nil)
         #expect(await dispatcher.attachedTabIDs.isEmpty)

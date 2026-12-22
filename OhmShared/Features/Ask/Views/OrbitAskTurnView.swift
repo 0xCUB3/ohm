@@ -243,25 +243,14 @@ struct OrbitAskTurnView: View {
 
     @ViewBuilder
     private func userAttachedContextPill(_ page: BrowserAskPageContext) -> some View {
-        let sources = page.sources ?? []
+        let sources = page.excerpts
         if sources.isEmpty {
             if let quote = page.selection {
                 sourceDisclosure(page.displayTitle, quote, page.address)
             } else if !page.displayTitle.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "globe")
-                        .font(.system(size: 10))
-                    Text(verbatim: page.displayTitle)
-                        .font(.system(size: 11.5))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(.quaternary, in: Capsule())
-                .frame(maxWidth: isCompact ? 260 : 380, alignment: .trailing)
+                pagePill(page.displayTitle)
             }
+            ForEach(page.tabs) { pagePill($0.title) }
         } else {
             let extra = page.selection != nil && !sources.contains(where: { $0.id == page.tabID })
             let count = sources.count + (extra ? 1 : 0)
@@ -276,6 +265,22 @@ struct OrbitAskTurnView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+    }
+
+    private func pagePill(_ title: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: "globe")
+                .font(.system(size: 10))
+            Text(verbatim: title)
+                .font(.system(size: 11.5))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(.quaternary, in: Capsule())
+        .frame(maxWidth: isCompact ? 260 : 380, alignment: .trailing)
     }
 
     private func sourceDisclosure(_ title: String, _ text: String, _ address: String?) -> some View {

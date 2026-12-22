@@ -56,6 +56,8 @@ final class AskSessionStore {
     /// The page each thread's next prompt carries, which Open in Tab took
     /// from the docked panel, under nil before a thread exists. Never saved.
     private(set) var attachedPagesByThreadID: [UUID?: BrowserAskPageContext] = [:]
+    /// The open tabs each thread's next prompt carries beside its page, under nil before a thread exists. Never saved.
+    private(set) var attachedTabsByThreadID: [UUID?: [UUID]] = [:]
     /// Whether the person took the page out of a chat that doesn't exist yet. Never saved.
     private var draftOmitsPage = false
     /// The files each thread's next prompt carries, under nil before a
@@ -688,6 +690,7 @@ final class AskSessionStore {
         if shouldAdopt {
             if let draft = draftsByThreadID.removeValue(forKey: nil) { draftsByThreadID[thread.id] = draft }
             if let page = attachedPagesByThreadID.removeValue(forKey: nil) { attachedPagesByThreadID[thread.id] = page }
+            if let tabs = attachedTabsByThreadID.removeValue(forKey: nil) { attachedTabsByThreadID[thread.id] = tabs }
             if let files = attachmentsByThreadID.removeValue(forKey: nil) { attachmentsByThreadID[thread.id] = files }
         }
         if select {
@@ -803,6 +806,15 @@ final class AskSessionStore {
     /// Carries `page` into thread `id`'s next prompt, or stops carrying one.
     func setAttachedPage(_ page: BrowserAskPageContext?, for id: UUID?) {
         attachedPagesByThreadID[id] = page
+    }
+
+    func attachedTabs(for id: UUID?) -> [UUID] {
+        attachedTabsByThreadID[id] ?? []
+    }
+
+    /// Sets the open tabs thread `id`'s next prompt carries beside its page.
+    func setAttachedTabs(_ tabs: [UUID], for id: UUID?) {
+        attachedTabsByThreadID[id] = tabs.isEmpty ? nil : tabs
     }
 
     /// Whether the person took the page out of thread `id`, which then says nothing about it, its title and
@@ -1025,6 +1037,7 @@ final class AskSessionStore {
         threads.removeAll { $0.id == id }
         draftsByThreadID[id] = nil
         attachedPagesByThreadID[id] = nil
+        attachedTabsByThreadID[id] = nil
         attachmentsByThreadID[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
@@ -1059,7 +1072,7 @@ final class AskSessionStore {
     private func isBlank(_ thread: BrowserAskThread) -> Bool {
         thread.turns.isEmpty && !thread.isPinned && thread.workspacePath == nil
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && attachedPagesByThreadID[thread.id] == nil
-            && attachmentsByThreadID[thread.id]?.isEmpty != false
+            && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
             && thread.queue.isEmpty
     }
 
@@ -1143,6 +1156,7 @@ final class AskSessionStore {
         guard !prompt.isEmpty, let thread = thread(id) else { return }
         if clearsPendingAttachments {
             attachedPagesByThreadID[id] = nil
+            attachedTabsByThreadID[id] = nil
             attachmentsByThreadID[id] = nil
         }
         let replaced = thread.runningTurn
@@ -1183,7 +1197,8 @@ final class AskSessionStore {
         }
         beginLease(id)
         let request = BrowserAskTurnRequest(
-            threadID: id, turnID: turn.id, prompt: page?.modelPrompt(for: prompt) ?? prompt,
+            threadID: id, turnID: turn.id,
+            prompt: page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt,
             steer: replaced != nil, providerID: turnProviderID,
             modelID: turnModelID, effortID: turnEffortID, workspacePath: thread.workspacePath,
             clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
@@ -1309,6 +1324,7 @@ final class AskSessionStore {
         }
         if thread.isRunning {
             attachedPagesByThreadID[threadID] = nil
+            attachedTabsByThreadID[threadID] = nil
             attachmentsByThreadID[threadID] = nil
             changeQueue(of: threadID) {
                 $0.append(QueuedAskFollowUp(prompt: trimmed, page: page, attachments: attachments))
