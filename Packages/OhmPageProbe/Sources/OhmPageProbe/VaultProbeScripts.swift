@@ -318,7 +318,7 @@ extension ProbeScript {
 
           const toBase64URL = (buf) => {
             if (!buf) return '';
-            const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+            const bytes = ArrayBuffer.isView(buf) ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : new Uint8Array(buf);
             let bin = '';
             for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
             return btoa(bin).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
@@ -345,22 +345,30 @@ extension ProbeScript {
 
           \(transportSetupJS)
 
-          const askNative = (payload) => new Promise((resolve) => {
+          // Asks Ohm, which may ask the person: a password typed instead of a
+          // fingerprint takes its time, so only an Ohm that never answers is
+          // given up on. A page that stops waiting tells Ohm.
+          const askNative = (payload, { patience = 300000, signal } = {}) => new Promise((resolve, reject) => {
+            if (signal?.aborted) { reject(signal.reason); return; }
             const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
-            const timer = setTimeout(() => {
-              pending.delete(requestId);
-              resolve({ fallback: true });
-            }, 30000);
-            pending.set(requestId, (response) => {
-              clearTimeout(timer);
-              resolve(response || { fallback: true });
-            });
-            if (!sendToBridge({ ...payload, requestId })) {
+            const settle = (finish) => {
               clearTimeout(timer);
               pending.delete(requestId);
-              resolve({ fallback: true });
-            }
+              finish();
+            };
+            const timer = setTimeout(() => settle(() => resolve({ fallback: true })), patience);
+            signal?.addEventListener('abort', () => {
+              if (pending.has(requestId)) settle(() => reject(signal.reason));
+            }, { once: true });
+            pending.set(requestId, (response) => settle(() => resolve(response || { fallback: true })));
+            if (!sendToBridge({ ...payload, requestId })) settle(() => resolve({ fallback: true }));
           });
+
+          // What Ohm said no to, as the error a page expects for it.
+          const refusal = (name) => new DOMException(
+            name === 'InvalidStateError'
+              ? 'A passkey for this account is already saved.'
+              : 'The operation either timed out or was not allowed.', name);
 
           const buildAssertionCredential = (res) => {
             const rawId = fromBase64URL(res.credentialID);
@@ -414,14 +422,15 @@ extension ProbeScript {
           // A request the page leaves waiting for the person to pick a passkey
           // from a field's suggestions. The system's own wait runs beside
           // Ohm's, and the page hears only of a passkey the person chose:
-          // never whether Ohm keeps one, nor that nothing was found.
+          // never whether Ohm keeps one, nor that nothing was found. Ohm hears
+          // when the page stops waiting, so it offers no passkey after that.
           const waitForChoice = (options, payload) => new Promise((resolve, reject) => {
             const signal = options.signal;
             if (signal?.aborted) { reject(signal.reason); return; }
             const system = new AbortController();
             const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
             const settle = (finish) => {
-              pending.delete(requestId);
+              if (pending.delete(requestId)) sendToBridge({ kind: 'cancel', requestId });
               finish();
             };
             signal?.addEventListener('abort', () => {
@@ -441,11 +450,43 @@ extension ProbeScript {
               });
           });
 
+          // Without passkeys of the system's own, the engine tells sites that
+          // nothing here verifies a person or suggests a passkey, and they
+          // never ask. Ohm does both, so where it can, the page hears so.
+          // Whether Ohm keeps a passkey for the site stays out of it.
+          const answers = async (native, ours) => {
+            const support = await askNative({ kind: 'support' }, { patience: 2000 });
+            return support.supported ? ours(support, native) : await native();
+          };
+          const override = (name, ours) => {
+            const native = PublicKeyCredential[name]?.bind(PublicKeyCredential);
+            if (!native) return;
+            Object.defineProperty(PublicKeyCredential, name, {
+              value: { async [name]() { return await answers(native, ours); } }[name],
+              configurable: true, enumerable: true, writable: true
+            });
+          };
+          if (typeof PublicKeyCredential === 'function') {
+            override('isConditionalMediationAvailable', () => true);
+            override('isUserVerifyingPlatformAuthenticatorAvailable', () => true);
+            override('getClientCapabilities', async (support, native) => ({
+              ...await native(),
+              // What only the system can do, it does only for an app it lets.
+              ...(support.system ? {} : {
+                conditionalCreate: false, hybridTransport: false, relatedOrigins: false,
+                'extension:prf': false, 'extension:largeBlob': false
+              }),
+              conditionalGet: true, passkeyPlatformAuthenticator: true, userVerifyingPlatformAuthenticator: true
+            }));
+          }
+
           const buildAttestationCredential = (res) => {
             const rawId = fromBase64URL(res.credentialID);
             const attestationObject = fromBase64URL(res.attestationObject);
             const clientDataJSON = fromBase64URL(res.clientDataJSON);
+            const authenticatorData = fromBase64URL(res.authenticatorData);
             const publicKeySPKI = res.publicKeySPKI ? fromBase64URL(res.publicKeySPKI) : null;
+            const extensions = res.isDiscoverable ? { credProps: { rk: true } } : {};
 
             const responseProto = typeof AuthenticatorAttestationResponse !== 'undefined'
               ? AuthenticatorAttestationResponse.prototype
@@ -454,6 +495,7 @@ extension ProbeScript {
             Object.defineProperties(response, {
               clientDataJSON: { value: clientDataJSON, enumerable: true },
               attestationObject: { value: attestationObject, enumerable: true },
+              getAuthenticatorData: { value: () => authenticatorData, enumerable: false },
               getTransports: { value: () => ['internal'], enumerable: false },
               getPublicKey: { value: () => publicKeySPKI, enumerable: false },
               getPublicKeyAlgorithm: { value: () => -7, enumerable: false }
@@ -469,7 +511,7 @@ extension ProbeScript {
               type: { value: 'public-key', enumerable: true },
               authenticatorAttachment: { value: 'platform', enumerable: true },
               response: { value: response, enumerable: true },
-              getClientExtensionResults: { value: () => ({}), enumerable: false },
+              getClientExtensionResults: { value: () => extensions, enumerable: false },
               toJSON: {
                 value: () => ({
                   id: res.credentialID,
@@ -479,9 +521,12 @@ extension ProbeScript {
                   response: {
                     clientDataJSON: res.clientDataJSON,
                     attestationObject: res.attestationObject,
+                    authenticatorData: res.authenticatorData,
+                    publicKey: res.publicKeySPKI,
+                    publicKeyAlgorithm: -7,
                     transports: ['internal']
                   },
-                  clientExtensionResults: {}
+                  clientExtensionResults: extensions
                 }),
                 enumerable: false
               }
@@ -492,22 +537,24 @@ extension ProbeScript {
           navigator.credentials.get = async function(options) {
             const pk = options && options.publicKey;
             if (!pk) return origGet(options);
-            const allowCredentials = Array.isArray(pk.allowCredentials)
-              ? pk.allowCredentials.map((c) => toBase64URL(c.id)).filter(Boolean)
-              : [];
+            const named = Array.isArray(pk.allowCredentials) ? pk.allowCredentials : [];
             const payload = {
               kind: 'get',
               rpId: pk.rpId || location.hostname,
               origin: location.origin,
               challenge: toBase64URL(pk.challenge),
-              allowCredentials,
+              allowCredentials: named.map((c) => toBase64URL(c.id)).filter(Boolean),
+              // Whether only a security key could answer.
+              isForSecurityKey: named.length > 0 && named.every((c) => c.transports?.length
+                && c.transports.every((t) => ['usb', 'nfc', 'ble', 'smart-card'].includes(t))),
+              isActivated: navigator.userActivation?.isActive ?? true,
               mediation: options.mediation || 'optional',
               userVerification: pk.userVerification || 'preferred'
             };
             if (payload.mediation === 'conditional') return waitForChoice(options, payload);
-            const res = await askNative(payload);
+            const res = await askNative(payload, { signal: options.signal });
             if (!res || res.fallback) return origGet(options);
-            if (res.error) throw new DOMException(res.error, 'NotAllowedError');
+            if (res.refused) throw refusal(res.refused);
             return buildAssertionCredential(res);
           };
 
@@ -521,10 +568,16 @@ extension ProbeScript {
               challenge: toBase64URL(pk.challenge),
               userHandle: toBase64URL(pk.user?.id),
               userName: pk.user?.name || '',
-              userDisplayName: pk.user?.displayName || pk.user?.name || ''
-            });
+              userDisplayName: pk.user?.displayName || pk.user?.name || '',
+              algorithms: (pk.pubKeyCredParams || []).map((parameter) => Number(parameter.alg)),
+              excludeCredentials: (pk.excludeCredentials || []).map((c) => toBase64URL(c.id)).filter(Boolean),
+              isForSecurityKey: pk.authenticatorSelection?.authenticatorAttachment === 'cross-platform',
+              asksForProperties: pk.extensions?.credProps === true,
+              isActivated: navigator.userActivation?.isActive ?? true,
+              mediation: options.mediation || 'optional'
+            }, { signal: options.signal });
             if (!res || res.fallback) return origCreate(options);
-            if (res.error) throw new DOMException(res.error, 'NotAllowedError');
+            if (res.refused) throw refusal(res.refused);
             return buildAttestationCredential(res);
           };
         })();

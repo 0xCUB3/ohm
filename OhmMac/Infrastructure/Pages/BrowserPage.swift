@@ -289,7 +289,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored var awaitsInputSincePresented = false
     @ObservationIgnored let credentialSession: BrowserCredentialSession
     @ObservationIgnored private let webAuthnRelayNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-    @ObservationIgnored private var isWebAuthnRequestInFlight = false
+    @ObservationIgnored var isWebAuthnRequestInFlight = false
+    /// The document whose passkey request Ohm last explained it can't answer.
+    @ObservationIgnored var explainedPasskeyDocument: Int?
+    /// The document an agent last sent input to, whether or not the agent
+    /// claimed the tab.
+    @ObservationIgnored private(set) var agentDocument: Int?
     var credentialState: BrowserCredentialPageState<BrowserCredentialSession.FillTarget> {
         credentialSession.state
     }
@@ -854,6 +859,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     func whileAgentActs<Value, Failure: Error>(
         _ act: () async throws(Failure) -> Value
     ) async throws(Failure) -> Value {
+        agentDocument = committedNavigationCount
         let input = await credentialSession.beginAgentInput(
             evaluate: credentialEvaluator, inMainFrame: credentialMainFrameEvaluator)
         let result: Result<Value, Failure>
@@ -940,92 +946,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             return spaceAccess.isLocked(space)
         }
         return false
-    }
-
-    /// Routes an in-page WebAuthn (`navigator.credentials.get` / `.create`) request to Ohm Vault's
-    /// local P-256 virtual passkey authenticator, resolving back into the page or falling back to
-    /// macOS `ASAuthorization` (Apple Passkeys).
-    func receiveWebAuthnMessage(_ body: Any, isMainFrame: Bool, senderOrigin: String?) {
-        guard isMainFrame else { return }
-        guard let dict = body as? [String: Any], let requestID = dict["requestId"] as? String else { return }
-        let expectedNavigationCount = committedNavigationCount
-        let expectedOrigin = ProbeScript.originString(for: live.documentURL)
-        guard let senderOrigin,
-            !senderOrigin.isEmpty,
-            senderOrigin != "null",
-            !isWebAuthnRequestInFlight,
-            expectedOrigin == senderOrigin
-        else {
-            Task { @MainActor [weak self] in
-                await self?.sendWebAuthnFallback(requestID: requestID)
-            }
-            return
-        }
-        isWebAuthnRequestInFlight = true
-        let currentSpaceID = spaceID
-        let currentPageID = corePage.id
-        let privateBrowsing = isPrivateBrowsing
-        let spaceLocked = isSpaceLockedForVault
-        Task { @MainActor [weak self] in
-            defer { self?.isWebAuthnRequestInFlight = false }
-            guard let self else { return }
-            let response: [String: Any]
-            if let vault = OhmAgentVaultController.active, !privateBrowsing {
-                response = await vault.handleWebAuthnMessage(
-                    body,
-                    tabID: currentPageID,
-                    tabOrigin: senderOrigin,
-                    spaceID: currentSpaceID,
-                    isPrivate: privateBrowsing,
-                    isLocked: spaceLocked,
-                    isMainFrame: isMainFrame
-                )
-            } else {
-                response = ["fallback": true]
-            }
-            guard self.committedNavigationCount == expectedNavigationCount,
-                ProbeScript.originString(for: self.live.documentURL) == senderOrigin,
-                !self.isPrivateBrowsing,
-                !self.isSpaceLockedForVault
-            else { return }
-            // A request that waits for a choice from a field's suggestions
-            // stays waiting, and the page isn't told that nothing answered.
-            if response["fallback"] != nil,
-                let waiting = PasskeyChoiceRequest(dict, origin: senderOrigin, document: expectedNavigationCount)
-            {
-                self.autofill?.passkeyRequest = waiting
-                return
-            }
-            await self.sendWebAuthnResponse(response, requestID: requestID, expectedOrigin: senderOrigin)
-        }
-    }
-
-    private func sendWebAuthnFallback(requestID: String) async {
-        await sendWebAuthnResponse(["fallback": true], requestID: requestID, expectedOrigin: nil)
-    }
-
-    func sendWebAuthnResponse(_ response: [String: Any], requestID: String, expectedOrigin: String?) async {
-        guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
-            let payloadJSON = String(data: payloadData, encoding: .utf8),
-            let idLiteral = Self.jsStringLiteral(requestID)
-        else { return }
-        let js: String
-        if let expectedOrigin {
-            guard let originLiteral = Self.jsStringLiteral(expectedOrigin) else { return }
-            js =
-                "if (window.location.origin === \(originLiteral)) { globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON)); }"
-        } else {
-            js = "globalThis.__ohmResolveWebAuthn?.(\(idLiteral), \(payloadJSON));"
-        }
-        _ = await enginePage.evaluate(js, in: .page, timeout: .seconds(5))
-    }
-
-    private static func jsStringLiteral(_ value: String) -> String? {
-        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
-            let array = String(data: data, encoding: .utf8),
-            array.count >= 2
-        else { return nil }
-        return String(array.dropFirst().dropLast())
     }
 
     /// Fills go back through the channel the credential bridge came in on.

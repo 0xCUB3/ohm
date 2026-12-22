@@ -12,22 +12,17 @@ extension BrowserPageAutofill {
         guard request.passwordKind == .current else {
             return [passwordsCommand(isAlone: true), strongPasswordCommand()]
         }
-        let accounts = await passkeys(for: request) + passwords(for: request, from: browser)
+        let accounts = await accounts(for: request, from: browser).map { choice(of: $0, on: request) }
         return accounts + [passwordsCommand(isAlone: accounts.isEmpty)]
     }
 
-    private func passwords(
+    /// Every login the page's Space keeps for the site, and every passkey the
+    /// page asked for, best match first.
+    private func accounts(
         for request: BrowserCredentialFillRequest, from browser: BrowserStore
-    ) async -> [AutofillChoice] {
-        logins(await suggestions(for: request, from: browser), first: request).map { login in
-            AutofillChoice(
-                id: login.id.uuidString,
-                title: login.username.nilIfEmpty ?? login.displayName ?? login.origin.host,
-                detail: describe(
-                    String(localized: "Password for this website"), savedFor: login, on: request),
-                icon: siteIcon, opensMenu: true
-            ) { [weak self] in try await self?.fill(login.id, for: $0) }
-        }
+    ) async -> [AutofillAccount] {
+        let logins = await suggestions(for: request, from: browser).map { AutofillAccount($0) }
+        return AutofillAccount.ranked(await passkeys(for: request).map(AutofillAccount.init) + logins, for: request)
     }
 
     private func codes(
@@ -37,15 +32,8 @@ extension BrowserPageAutofill {
         guard !logins.isEmpty, let page,
             let extras = try? await browser.savedCredentialInventory(in: page.spaceID).extras
         else { return [] }
-        return logins.filter { extras[$0.id]?.hasCode == true }.map { login in
-            AutofillChoice(
-                id: login.id.uuidString,
-                title: login.username.nilIfEmpty ?? login.displayName ?? login.origin.host,
-                detail: describe(
-                    String(localized: "Verification code for this website"), savedFor: login, on: request),
-                icon: siteIcon, opensMenu: true
-            ) { [weak self] in try await self?.fillCode(of: login.id, for: $0) }
-        }
+        let accounts = logins.filter { extras[$0.id]?.hasCode == true }.map { AutofillAccount($0, as: .code) }
+        return AutofillAccount.ranked(accounts, for: request).map { choice(of: $0, on: request) }
     }
 
     private func suggestions(
@@ -55,27 +43,19 @@ extension BrowserPageAutofill {
         return (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
     }
 
-    /// `logins` with the one the person chose on the step before this one
-    /// first, or the one whose username the page already holds.
-    private func logins(
-        _ logins: [CredentialDescriptor], first request: BrowserCredentialFillRequest
-    ) -> [CredentialDescriptor] {
-        let first =
-            logins.firstIndex { $0.id == request.chosenCredentialID }
-            ?? logins.firstIndex { login in
-                request.usernameHint.map { login.username.caseInsensitiveCompare($0) == .orderedSame } ?? false
-            }
-        guard let first else { return logins }
-        return [logins[first]] + logins.enumerated().filter { $0.offset != first }.map(\.element)
-    }
-
-    /// `description`, or the site a login came from when it was saved for
-    /// another of its sites or the field is in another site's frame.
-    private func describe(
-        _ description: String, savedFor login: CredentialDescriptor, on request: BrowserCredentialFillRequest
-    ) -> String {
-        login.origin.host == request.origin.host && !request.isCrossOriginFrame
-            ? description : String(localized: "From \(login.origin.host)")
+    /// The row for `account`. It names the site a login came from when it was
+    /// saved for another of its sites, or the field is in another site's
+    /// frame.
+    private func choice(of account: AutofillAccount, on request: BrowserCredentialFillRequest) -> AutofillChoice {
+        let isFromHere =
+            account.mark == .passkey || (account.host == request.origin.host && !request.isCrossOriginFrame)
+        return AutofillChoice(
+            id: account.id.uuidString, title: account.title, mark: account.mark,
+            site: isFromHere ? nil : account.host, icon: siteIcon, opensMenu: true
+        ) { [weak self] request in
+            guard let self else { return }
+            try await account.mark.use(self, account.id, request)
+        }
     }
 
     private func passwordsCommand(isAlone: Bool) -> AutofillChoice {
@@ -103,7 +83,7 @@ extension BrowserPageAutofill {
     /// Fills the saved login `id`, once the person proved who they are where
     /// Safari asks. The vault is asked again for the site and the Space, so a
     /// login that no longer matches never fills.
-    private func fill(_ id: UUID, for request: BrowserCredentialFillRequest) async throws {
+    func fill(_ id: UUID, for request: BrowserCredentialFillRequest) async throws {
         let (live, browser) = try await proven(request)
         guard let page,
             try await browser.credentialSuggestions(for: live.origin, in: page.spaceID).contains(where: { $0.id == id }
@@ -118,7 +98,7 @@ extension BrowserPageAutofill {
     }
 
     /// Fills the code the login `id` makes now.
-    private func fillCode(of id: UUID, for request: BrowserCredentialFillRequest) async throws {
+    func fillCode(of id: UUID, for request: BrowserCredentialFillRequest) async throws {
         let (live, browser) = try await proven(request)
         guard let page, let fields = live.codeFields,
             try await browser.credentialSuggestions(for: live.origin, in: page.spaceID).contains(where: { $0.id == id }

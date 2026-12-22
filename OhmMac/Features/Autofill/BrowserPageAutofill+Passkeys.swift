@@ -11,7 +11,9 @@ struct PasskeyChoiceRequest {
     let origin: String
     let site: String
     let challenge: Data
-    let allowed: [Data]
+    /// The passkeys the page would take, or nil when it takes any of its
+    /// site's.
+    let allowed: Set<Data>?
     let verification: String?
     /// The document that asked, by its count of committed navigations.
     let document: Int
@@ -28,7 +30,8 @@ struct PasskeyChoiceRequest {
         self.site = site.lowercased()
         self.challenge = challenge
         self.document = document
-        allowed = (message["allowCredentials"] as? [String] ?? []).compactMap(VaultBase64URL.decode)
+        let named = message["allowCredentials"] as? [String] ?? []
+        allowed = named.isEmpty ? nil : Set(named.compactMap(VaultBase64URL.decode))
         verification = message["userVerification"] as? String
     }
 }
@@ -37,18 +40,14 @@ struct PasskeyChoiceRequest {
 
 extension BrowserPageAutofill {
     /// The passkeys the page's Space keeps for the sign-in that waits, for a
-    /// field of the page that asked.
-    func passkeys(for request: BrowserCredentialFillRequest) async -> [AutofillChoice] {
+    /// field of the page that asked: only ones of the site it named, and of
+    /// those only the ones it would take.
+    func passkeys(for request: BrowserCredentialFillRequest) async -> [VaultPasskeyMetadata] {
         guard let page, let waiting = waitingPasskey(for: request), let vault = OhmAgentVaultController.active,
             (try? VaultOriginMatcher.validateRPID(waiting.site, forTabOrigin: waiting.origin)) != nil,
             let kept = try? await vault.passkeyStore.passkeys(matchingRPID: waiting.site, in: page.spaceID)
         else { return [] }
-        return kept.filter { waiting.allowed.isEmpty || waiting.allowed.contains($0.credentialID) }.map { passkey in
-            AutofillChoice(
-                id: passkey.id.uuidString, title: passkey.userName,
-                detail: String(localized: "Passkey for this website"), icon: siteIcon, opensMenu: true
-            ) { [weak self] in try await self?.sign(with: passkey.id, for: $0) }
-        }
+        return kept.filter { waiting.allowed?.contains($0.credentialID) ?? true }
     }
 
     private func waitingPasskey(for request: BrowserCredentialFillRequest) -> PasskeyChoiceRequest? {
@@ -61,9 +60,9 @@ extension BrowserPageAutofill {
     /// Signs the page in with the passkey `id`, which verifies the person
     /// first. An agent's policy over the passkey stays out of it: the choice
     /// is the person's own.
-    private func sign(with id: UUID, for request: BrowserCredentialFillRequest) async throws {
+    func sign(with id: UUID, for request: BrowserCredentialFillRequest) async throws {
         guard let page, store(offering: request) != nil, let waiting = waitingPasskey(for: request),
-            let vault = OhmAgentVaultController.active
+            let vault = OhmAgentVaultController.active, await passkeys(for: request).contains(where: { $0.id == id })
         else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
         let spaceID = page.spaceID
         let context = VirtualAuthenticatorContext(
@@ -74,7 +73,8 @@ extension BrowserPageAutofill {
         do {
             signed = try await vault.authenticator.assert(
                 rpId: waiting.site, tabOrigin: waiting.origin, challenge: waiting.challenge,
-                allowCredentialIDs: waiting.allowed, preferredRecordID: id, userVerification: waiting.verification,
+                allowCredentialIDs: Array(waiting.allowed ?? []), preferredRecordID: id,
+                userVerification: waiting.verification,
                 context: context)
         } catch OhmVaultError.userDeclined {
             throw BrowserCredentialSensitiveAccessError.authenticationDenied

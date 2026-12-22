@@ -13,44 +13,73 @@ final class AutofillMenu {
     /// How long the list stays put before a choice counts, so a page that
     /// moves a field under the pointer can't have a row taken.
     private static let restingTime = Duration.milliseconds(250)
-    /// The widths a list of accounts takes on, from its field's.
-    private static let accountWidths: ClosedRange<CGFloat> = 240...420
+    /// The most accounts that all show at once, and how many show before Show
+    /// More where there are more.
+    private static let accountLimits = (all: 5, collapsed: 4)
 
     // MARK: - Variables
 
     private(set) var choices: [AutofillChoice] = []
     private(set) var selectedID: String?
-    fileprivate var width: CGFloat?
+    /// Whether every account shows, once the person asked for more.
+    private(set) var showsAll = false
     @ObservationIgnored var chose: ((AutofillChoice) -> Void)?
+    /// Told when the list takes on another height.
+    @ObservationIgnored var resized: (() -> Void)?
     @ObservationIgnored private var movedAt = ContinuousClock.now
     @ObservationIgnored private lazy var panel = makePanel()
     @ObservationIgnored private var isBuilt = false
 
     var isShown: Bool { isBuilt && panel.isVisible }
 
+    /// The accounts that show, best first.
+    fileprivate var accounts: ArraySlice<AutofillChoice> {
+        let accounts = choices.filter(\.isAccount)
+        return showsAll || accounts.count <= Self.accountLimits.all
+            ? accounts[...] : accounts.prefix(Self.accountLimits.collapsed)
+    }
+
+    /// Shows the accounts left out, or nil when none are.
+    fileprivate var more: AutofillChoice? {
+        accounts.count < choices.count(where: \.isAccount)
+            ? AutofillChoice(id: "more", title: String(localized: "Show More")) { _ in } : nil
+    }
+
+    fileprivate var commands: [AutofillChoice] { choices.filter { !$0.isAccount } }
+
+    /// The rows as they show, which the arrow keys walk.
+    private var rows: [AutofillChoice] { Array(accounts) + [more].compactMap { $0 } + commands }
+
     // MARK: - Actions - Showing
 
     func show(_ choices: [AutofillChoice], selectsFirst: Bool) {
         self.choices = choices
+        showsAll = false
         selectedID = selectsFirst ? choices.first?.id : nil
         movedAt = .now
     }
 
+    /// Shows what the field offers now, keeping the selected row.
+    func update(_ choices: [AutofillChoice]) {
+        self.choices = choices
+        if let selectedID, !rows.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
+        movedAt = .now
+        resized?()
+    }
+
     /// Hangs the list from `anchor`, a rect of the screen, over `window`; it
     /// opens above where there is no room below.
-    func place(below anchor: CGRect, of window: NSWindow, matchesWidth: Bool) {
-        let fitted =
-            matchesWidth ? min(max(anchor.width, Self.accountWidths.lowerBound), Self.accountWidths.upperBound) : nil
-        if width != fitted { width = fitted }
+    func place(below anchor: CGRect, of window: NSWindow, listsAccounts: Bool) {
         let content = panel.contentView
         content?.layoutSubtreeIfNeeded()
         let size = content?.fittingSize ?? .zero
         // A list of commands overlaps its key button as Safari's does.
         var origin = CGPoint(
-            x: anchor.minX - (matchesWidth ? 0 : 1), y: anchor.minY - size.height + (matchesWidth ? -2 : 3))
+            x: anchor.minX - (listsAccounts ? AutofillMenuList.margin : 1),
+            y: anchor.minY - size.height + (listsAccounts ? -3 : 3))
         if let screen = window.screen?.visibleFrame {
             origin.x = min(max(origin.x, screen.minX), screen.maxX - size.width)
-            if origin.y < screen.minY { origin.y = anchor.maxY + 2 }
+            if origin.y < screen.minY { origin.y = anchor.maxY + 3 }
         }
         let frame = CGRect(
             x: origin.x.rounded(), y: origin.y.rounded(), width: size.width.rounded(.up),
@@ -93,22 +122,36 @@ final class AutofillMenu {
 
     /// Moves the selection `step` rows, stopping at either end.
     func move(by step: Int) {
-        guard !choices.isEmpty else { return }
-        let index = choices.firstIndex { $0.id == selectedID }
-        let next = index.map { $0 + step } ?? (step > 0 ? 0 : choices.count - 1)
-        selectedID = choices[min(max(next, 0), choices.count - 1)].id
+        let rows = rows
+        guard !rows.isEmpty else { return }
+        let index = rows.firstIndex { $0.id == selectedID }
+        let next = index.map { $0 + step } ?? (step > 0 ? 0 : rows.count - 1)
+        selectedID = rows[min(max(next, 0), rows.count - 1)].id
     }
 
-    /// Takes the selected row; false when there is none, or it counts not yet.
+    /// Takes the selected row; false when the list stays, as there is none,
+    /// it counts not yet, or it only shows more.
     func chooseSelection() -> Bool {
-        choices.first { $0.id == selectedID }.map(choose) ?? false
+        rows.first { $0.id == selectedID }.map(choose) ?? false
     }
 
     @discardableResult
     func choose(_ choice: AutofillChoice) -> Bool {
         guard ContinuousClock.now - movedAt >= Self.restingTime else { return false }
+        guard choice.id != more?.id else {
+            showMore()
+            return false
+        }
         chose?(choice)
         return true
+    }
+
+    /// Shows every account, with the first one left out so far selected.
+    private func showMore() {
+        let shown = accounts.count
+        showsAll = true
+        selectedID = accounts[shown].id
+        resized?()
     }
 }
 
@@ -123,9 +166,13 @@ private final class AutofillMenuHost: NSHostingView<AutofillMenuList> {
 private struct AutofillMenuList: View {
     // MARK: - Static Variables
 
-    private static let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
-    /// The accounts that show before the list scrolls.
-    private static let shownAccounts: CGFloat = 6
+    /// How far a row's highlight stays from the list's edge.
+    static let margin: CGFloat = 5
+    private static let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+    private static let widths: ClosedRange<CGFloat> = 210...340
+    /// The accounts that show before the list scrolls, with half of the next
+    /// one to say so.
+    private static let shownAccounts: CGFloat = 7.5
 
     // MARK: - Variables
 
@@ -133,31 +180,19 @@ private struct AutofillMenuList: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var accounts: [AutofillChoice] { menu.choices.filter(\.isAccount) }
-    private var commands: [AutofillChoice] { menu.choices.filter { !$0.isAccount } }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if !accounts.isEmpty {
-                ScrollViewReader { scroll in
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(accounts) { row($0) }
-                        }
-                    }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(
-                        height: AutofillAccountRow.height * min(CGFloat(accounts.count), Self.shownAccounts)
-                    )
-                    .onChange(of: menu.selectedID) { _, id in
-                        if let id { scroll.scrollTo(id) }
-                    }
+            if !menu.accounts.isEmpty {
+                accounts
+                if let more = menu.more { row(more) }
+                if !menu.commands.isEmpty {
+                    Divider().padding(.horizontal, 7).padding(.vertical, 5)
                 }
             }
-            ForEach(commands) { row($0) }
+            ForEach(menu.commands) { row($0) }
         }
-        .padding(.vertical, 8)
-        .frame(width: menu.width)
+        .padding(Self.margin)
+        .frame(minWidth: menu.accounts.isEmpty ? nil : Self.widths.lowerBound, maxWidth: Self.widths.upperBound)
         .fixedSize()
         // The list's window is never key, where glass alone turns grey.
         .background(Color(nsColor: .textBackgroundColor).opacity(colorScheme == .dark ? 0.5 : 0.85), in: Self.shape)
@@ -169,14 +204,29 @@ private struct AutofillMenuList: View {
 
     // MARK: - Actions - Rows
 
+    private var accounts: some View {
+        ScrollViewReader { scroll in
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(menu.accounts) { row($0) }
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: AutofillAccountRow.height * min(CGFloat(menu.accounts.count), Self.shownAccounts))
+            .onChange(of: menu.selectedID) { _, id in
+                if let id { scroll.scrollTo(id) }
+            }
+        }
+    }
+
     private func row(_ choice: AutofillChoice) -> some View {
         let isSelected = menu.selectedID == choice.id
         return Button {
             menu.choose(choice)
         } label: {
             Group {
-                if choice.isAccount {
-                    AutofillAccountRow(choice: choice)
+                if let mark = choice.mark {
+                    AutofillAccountRow(choice: choice, mark: mark)
                 } else {
                     Text(verbatim: choice.title)
                         .frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
@@ -184,13 +234,12 @@ private struct AutofillMenuList: View {
             }
             .font(.system(size: 13))
             .lineLimit(1)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 8)
             .foregroundStyle(isSelected ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
             .background {
                 if isSelected {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(Color(nsColor: .selectedContentBackgroundColor))
-                        .padding(.horizontal, 5)
                 }
             }
             .contentShape(Rectangle())
@@ -204,16 +253,17 @@ private struct AutofillMenuList: View {
     }
 }
 
-/// An account of the list: the site's icon with Ohm's in its corner, the
-/// username, and what filling it uses.
+/// An account of the list: the site's icon, the username, and what it signs
+/// in with, in words and as a symbol.
 private struct AutofillAccountRow: View {
-    static let height: CGFloat = 44
+    static let height: CGFloat = 40
 
-    private static let iconShape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+    private static let iconShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
 
     let choice: AutofillChoice
+    let mark: AutofillMark
 
-    /// The site's icon, or a key on a plain tile for a site without one.
+    /// The site's icon, or the mark on a plain tile for a site without one.
     @ViewBuilder
     private var icon: some View {
         if let image = choice.icon {
@@ -222,34 +272,30 @@ private struct AutofillAccountRow: View {
                 .scaledToFit()
                 .clipShape(Self.iconShape)
         } else {
-            Self.iconShape
-                .fill(Color(nsColor: .quaternarySystemFill))
-                .overlay {
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                }
+            Image(systemName: mark.symbol)
+                .font(.system(size: 13))
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .systemGray), in: Self.iconShape)
         }
     }
 
     var body: some View {
-        HStack(spacing: 8) {
-            icon
-                .frame(width: 32, height: 32)
-                .overlay(alignment: .bottomTrailing) {
-                    Image(nsImage: NSApp.applicationIconImage)
-                        .resizable()
-                        .frame(width: 20, height: 20)
-                        .offset(x: 4, y: 4)
-                }
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 9) {
+            icon.frame(width: 26, height: 26)
+            VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: choice.title)
                     .truncationMode(.middle)
                 Text(verbatim: choice.detail ?? "")
                     .font(.system(size: 11))
                     .opacity(0.65)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 12)
+            if choice.icon != nil {
+                Image(systemName: mark.symbol)
+                    .font(.system(size: 13))
+                    .opacity(0.65)
+            }
         }
         .frame(height: Self.height)
     }

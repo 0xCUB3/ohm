@@ -89,6 +89,7 @@ public struct WebAuthnAttestationResponse: Equatable, Sendable {
     public let recordID: UUID
     public let credentialID: Data
     public let attestationObject: Data
+    public let authenticatorData: Data
     public let clientDataJSON: Data
     public let publicKeySPKI: Data
 
@@ -471,6 +472,7 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
             recordID: metadata.id,
             credentialID: credentialID,
             attestationObject: attestationObject,
+            authenticatorData: authData,
             clientDataJSON: clientDataJSON,
             publicKeySPKI: privateKey.publicKey.derRepresentation
         )

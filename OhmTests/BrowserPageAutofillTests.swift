@@ -51,6 +51,12 @@ final class BrowserPageAutofillTests: XCTestCase {
     private let spaceAccess = BrowserSpaceAccessController()
     private var earlierVault: OhmAgentVaultController?
     private let vault = OhmAgentVaultController(isolated: true)
+    /// A vault whose passkeys ask `asker` to verify the person.
+    private lazy var approvingVault = {
+        let vault = OhmAgentVaultController(isolated: true, deviceAuthenticator: asker)
+        vault.spaceLockChecker = { _ in false }
+        return vault
+    }()
 
     // MARK: - Initializers
 
@@ -167,7 +173,7 @@ final class BrowserPageAutofillTests: XCTestCase {
         try await load(Self.site)
         try await offer("#email")
 
-        XCTAssertEqual(autofill.choices.first?.detail, "From ohm.test")
+        XCTAssertEqual(autofill.choices.first?.site, "ohm.test")
         await autofill.take(try XCTUnwrap(autofill.choices.first))
 
         let values = try await fieldValues()
@@ -241,23 +247,10 @@ final class BrowserPageAutofillTests: XCTestCase {
     /// A page that waits for a passkey hears nothing, whether Ohm keeps one or
     /// not, until the person picks it and proves who they are.
     func testAWaitingPageHearsOnlyOfThePasskeyThePersonChose() async throws {
-        let metadata = VaultPasskeyMetadata(
-            spaceID: page.spaceID, credentialID: Data([1, 2, 3, 4]), rpId: "login.ohm.test", userHandle: Data([9]),
-            userName: "keyholder", userDisplayName: "Keyholder")
-        try await vault.passkeyStore.savePasskey(
-            VaultPasskeyRecord(metadata: metadata, privateKeyData: P256.Signing.PrivateKey().rawRepresentation),
-            in: page.spaceID)
+        let passkey = try await savePasskey("keyholder")
         autofill.passkeyAuthenticator = asker
         try await load(Self.site)
-        _ = try await page.webView.evaluateJavaScript(
-            """
-            globalThis.heard = "nothing";
-            navigator.credentials.get({
-              mediation: "conditional", publicKey: { challenge: new Uint8Array(32), rpId: "login.ohm.test" }
-            }).then((key) => { heard = key.id; }, (error) => { heard = error.name; });
-            0
-            """)
-        try await waitUntil { self.autofill.passkeyRequest != nil }
+        try await askForPasskey()
         try await offer("#email")
         let choice = try XCTUnwrap(autofill.choices.first)
         XCTAssertEqual(choice.title, "keyholder")
@@ -273,7 +266,148 @@ final class BrowserPageAutofillTests: XCTestCase {
             heard = try? await self.page.webView.evaluateJavaScript("heard") as? String
             return heard != "nothing"
         }
-        XCTAssertEqual(heard, VaultBase64URL.encode(metadata.credentialID))
+        XCTAssertEqual(heard, VaultBase64URL.encode(passkey.credentialID))
+    }
+
+    /// A site asks only once it heard that suggestions can answer, and often
+    /// after its field took the focus. When it stops asking, the passkey goes.
+    func testAFieldFollowsThePasskeysItsPageAsksFor() async throws {
+        let login = try await save("mine")
+        let passkey = try await savePasskey("keyholder")
+        try await load(Self.site)
+        let isAvailable = try await page.webView.callAsyncJavaScript(
+            "return await PublicKeyCredential.isConditionalMediationAvailable();", contentWorld: .page)
+        XCTAssertEqual(isAvailable as? Bool, true)
+        try await offer("#email")
+        XCTAssertEqual(offeredIDs, [login.id])
+
+        try await askForPasskey()
+        try await waitUntil { self.offeredIDs == [passkey.id, login.id] }
+
+        _ = try await page.webView.evaluateJavaScript("stop.abort(); 0")
+        try await waitUntil { self.offeredIDs == [login.id] }
+        let heard = try await page.webView.evaluateJavaScript("heard") as? String
+        XCTAssertEqual(heard, "AbortError")
+    }
+
+    func testOnlyPasskeysThePageAskedForAreOffered() async throws {
+        let first = try await savePasskey("first", id: [1])
+        try await savePasskey("second", id: [2])
+        try await savePasskey("other-site", id: [3], site: "elsewhere.test")
+        try await savePasskey("other-space", id: [4], in: otherSpaceID)
+        let login = try await save("mine")
+        try await load(Self.site)
+
+        try await askForPasskey(allowing: "[{ type: 'public-key', id: new Uint8Array([1]) }]")
+        try await offer("#email")
+        XCTAssertEqual(offeredIDs, [first.id, login.id])
+
+        // Another site's name earns nothing, even where Ohm keeps its passkey.
+        try await load(Self.site)
+        try await askForPasskey(site: "elsewhere.test")
+        try await offer("#email")
+        XCTAssertEqual(offeredIDs, [login.id])
+    }
+
+    /// A page makes a passkey and signs in with it as two-factor pages do: it checks what the browser can do,
+    /// names several passkeys and asks for extensions. What Ohm can't answer ends as a plain cancel.
+    func testAPageCreatesAPasskeyAndSignsInWithIt() async throws {
+        OhmAgentVaultController.active = approvingVault
+        try await load(Self.site)
+        let result =
+            try await page.webView.callAsyncJavaScript(
+                """
+                const challenge = crypto.getRandomValues(new Uint8Array(32));
+                const answer = {
+                  verifies: await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(),
+                  platform: (await PublicKeyCredential.getClientCapabilities?.())?.passkeyPlatformAuthenticator ?? true
+                };
+                const made = await navigator.credentials.create({ publicKey: {
+                  challenge, rp: { id: "ohm.test", name: "Ohm" },
+                  user: { id: new Uint8Array([7]), name: "maple", displayName: "Maple" },
+                  pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
+                  authenticatorSelection: { residentKey: "required", userVerification: "required" },
+                  extensions: { credProps: true }
+                } });
+                answer.isMade = made instanceof PublicKeyCredential
+                  && made.response instanceof AuthenticatorAttestationResponse
+                  && made.response.getPublicKeyAlgorithm() === -7
+                  && made.response.getAuthenticatorData().byteLength > 37
+                  && made.getClientExtensionResults().credProps.rk;
+                const request = (ids) => navigator.credentials.get({ publicKey: {
+                  challenge, rpId: "ohm.test", userVerification: "preferred", timeout: 60000,
+                  allowCredentials: ids.map((id) => ({ type: "public-key", id, transports: ["internal", "usb"] })),
+                  extensions: { appid: "https://ohm.test/u2f", credProps: true, largeBlob: { read: true } }
+                } });
+                const signed = await request([new Uint8Array([1]), made.rawId, new Uint8Array([2])]);
+                answer.isSigned = signed.id === made.id && new Uint8Array(signed.response.authenticatorData)[32] === 5;
+                answer.unknown = await request([new Uint8Array([1])]).catch((error) => error.name);
+                return answer;
+                """, contentWorld: .page) as? [String: Any]
+        let answer = try XCTUnwrap(result)
+
+        for name in ["verifies", "platform", "isMade", "isSigned"] {
+            XCTAssertEqual(answer[name] as? Bool, true, name)
+        }
+        XCTAssertEqual(answer["unknown"] as? String, "NotAllowedError")
+    }
+
+    /// An agent's click can have the page ask, which the policy over agents then answers: never, unless the
+    /// person let them.
+    func testAPageAnAgentClickedGetsNoPasskey() async throws {
+        let passkey = try await savePasskey("keyholder")
+        OhmAgentVaultController.active = approvingVault
+        let kept = try await vault.passkeyStore.passkeyRecord(id: passkey.id, in: page.spaceID)
+        try await approvingVault.passkeyStore.savePasskey(try XCTUnwrap(kept), in: page.spaceID)
+        func signIn() async throws -> String? {
+            try await page.webView.callAsyncJavaScript(
+                """
+                return await navigator.credentials.get({ publicKey: {
+                  challenge: new Uint8Array(32), rpId: "login.ohm.test"
+                } }).then((key) => key.id, (error) => error.name);
+                """, contentWorld: .page) as? String
+        }
+        try await load(Self.site)
+        await page.whileAgentActs {}
+        var answer = try await signIn()
+        XCTAssertEqual(answer, "NotAllowedError")
+        XCTAssertEqual(asker.asked, 0)
+
+        try await load(Self.site)
+        try await load(Self.site)
+        answer = try await signIn()
+        XCTAssertEqual(answer, passkey.credentialIDBase64URL)
+        XCTAssertEqual(asker.asked, 1)
+    }
+
+    // MARK: - Actions - Order
+
+    func testTheBestMatchComesFirst() throws {
+        let origin = try XCTUnwrap(CredentialOrigin(url: Self.site))
+        let other = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://ohm.test/"))))
+        func login(_ username: String, at origin: CredentialOrigin, used: TimeInterval) -> AutofillAccount {
+            AutofillAccount(
+                CredentialDescriptor(
+                    spaceID: page.spaceID, origin: origin, username: username,
+                    lastUsedAt: Date(timeIntervalSince1970: used)))
+        }
+        let old = login("old", at: origin, used: 1)
+        let recent = login("recent", at: origin, used: 2)
+        let elsewhere = login("elsewhere", at: other, used: 3)
+        let passkey = AutofillAccount(
+            VaultPasskeyMetadata(
+                spaceID: page.spaceID, credentialID: Data([1]), rpId: origin.host, userHandle: Data([9]),
+                userName: "keyholder", userDisplayName: "", createdAt: .distantPast))
+        func ranked(hint: String? = nil, chosen: UUID? = nil) -> [String] {
+            let request = BrowserCredentialFillRequest(
+                id: UUID(), origin: origin, topLevelOrigin: origin, usernameHint: hint, passwordKind: .current,
+                isCrossOriginFrame: false, requestedAt: .now, chosenCredentialID: chosen)
+            return AutofillAccount.ranked([old, elsewhere, recent, passkey], for: request).map(\.username)
+        }
+
+        XCTAssertEqual(ranked(), ["keyholder", "recent", "old", "elsewhere"])
+        XCTAssertEqual(ranked(hint: "Elsewhere"), ["elsewhere", "keyholder", "recent", "old"])
+        XCTAssertEqual(ranked(hint: "recent", chosen: old.id), ["old", "recent", "keyholder", "elsewhere"])
     }
 
     // MARK: - Actions - Agents
@@ -308,6 +442,37 @@ final class BrowserPageAutofillTests: XCTestCase {
             username: username, password: "\(username)-secret", for: try XCTUnwrap(URL(string: address)),
             in: spaceID ?? page.spaceID)
     }
+
+    @discardableResult
+    private func savePasskey(
+        _ username: String, id: [UInt8] = [1, 2, 3, 4], site: String = "login.ohm.test", in spaceID: UUID? = nil
+    ) async throws -> VaultPasskeyMetadata {
+        let metadata = VaultPasskeyMetadata(
+            spaceID: spaceID ?? page.spaceID, credentialID: Data(id), rpId: site, userHandle: Data([9]),
+            userName: username, userDisplayName: username)
+        try await vault.passkeyStore.savePasskey(
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: P256.Signing.PrivateKey().rawRepresentation),
+            in: metadata.spaceID)
+        return metadata
+    }
+
+    /// Has the page wait for a passkey as a sign-in page does when it opens.
+    /// What it hears lands in `heard`, and `stop` ends the wait.
+    private func askForPasskey(site: String = "login.ohm.test", allowing allowed: String = "[]") async throws {
+        _ = try await page.webView.evaluateJavaScript(
+            """
+            globalThis.heard = "nothing";
+            globalThis.stop = new AbortController();
+            navigator.credentials.get({
+              mediation: "conditional", signal: stop.signal,
+              publicKey: { challenge: new Uint8Array(32), rpId: "\(site)", allowCredentials: \(allowed) }
+            }).then((key) => { heard = key.id; }, (error) => { heard = error.name; });
+            0
+            """)
+        try await waitUntil { self.autofill.passkeyRequest != nil }
+    }
+
+    private var offeredIDs: [UUID] { autofill.choices.filter(\.isAccount).compactMap { UUID(uuidString: $0.id) } }
 
     private func unlock() { browser.unlockForTesting(lockedSpace) }
 

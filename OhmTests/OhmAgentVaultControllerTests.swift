@@ -358,6 +358,105 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(auth.callCount, 1)
     }
 
+    // MARK: - Actions - The person's own requests
+
+    /// A two-factor page names several passkeys and its parent domain. What agents may use has no say in
+    /// the person's own sign-in, which always verifies them.
+    func testThePersonsOwnSignInUsesThePasskeyThePageNames() async throws {
+        let (controller, auth, spaceID) = passkeyFixture()
+        let key = P256.Signing.PrivateKey()
+        let metadata = VaultPasskeyMetadata(
+            spaceID: spaceID, credentialID: Data([2, 2]), rpId: "example.com", userHandle: Data("a".utf8),
+            userName: "maple", userDisplayName: "Maple")
+        try await controller.passkeyStore.savePasskey(
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: key.derRepresentation), in: spaceID)
+        func ask(_ verification: String, naming ids: [Data], isPersonsOwn: Bool = true) async -> [String: Any] {
+            await controller.handleWebAuthnMessage(
+                [
+                    "kind": "get", "rpId": "example.com", "challenge": VaultBase64URL.encode(Data("c".utf8)),
+                    "allowCredentials": ids.map(VaultBase64URL.encode), "mediation": "optional",
+                    "userVerification": verification,
+                ],
+                tabID: UUID(), tabOrigin: "https://login.example.com", spaceID: spaceID, isPrivate: false,
+                isLocked: false, isPersonsOwn: isPersonsOwn, answersAlone: true)
+        }
+
+        for verification in ["preferred", "required"] {
+            let answer = await ask(verification, naming: [Data([1]), Data([2, 2]), Data([3])])
+            func part(_ name: String) throws -> Data {
+                try XCTUnwrap((answer[name] as? String).flatMap(VaultBase64URL.decode), "\(verification) \(name)")
+            }
+            XCTAssertEqual(try part("credentialID"), metadata.credentialID)
+            XCTAssertEqual(try part("authenticatorData").prefix(32), Data(SHA256.hash(data: Data("example.com".utf8))))
+            XCTAssertEqual(try part("authenticatorData")[32], 0x05, "Signed without verifying the person")
+            let signature = try P256.Signing.ECDSASignature(derRepresentation: try part("signature"))
+            let signed = try part("authenticatorData") + Data(SHA256.hash(data: try part("clientDataJSON")))
+            XCTAssertTrue(key.publicKey.isValidSignature(signature, for: signed))
+        }
+        XCTAssertEqual(auth.callCount, 2)
+
+        let unknown = await ask("preferred", naming: [Data([1])])
+        XCTAssertEqual(unknown["fallback"] as? Bool, true, "Nothing in Ohm answers, which the person is told.")
+        let agents = await ask("preferred", naming: [], isPersonsOwn: false)
+        XCTAssertEqual(agents["refused"] as? String, "NotAllowedError")
+        XCTAssertEqual(auth.callCount, 2, "An agent the policy turns away doesn't get to ask.")
+        auth.shouldApprove = false
+        let declined = await ask("required", naming: [])
+        XCTAssertEqual(declined["refused"] as? String, "NotAllowedError")
+    }
+
+    func testAPasskeyIsCreatedOnlyForThePersonAndOncePerAccount() async throws {
+        let (controller, auth, spaceID) = passkeyFixture()
+        func create(
+            _ changes: [String: Any] = [:], isPersonsOwn: Bool = true, answersAlone: Bool = true
+        ) async -> [String: Any] {
+            let request: [String: Any] = [
+                "kind": "create", "rpId": "example.com", "challenge": VaultBase64URL.encode(Data("c".utf8)),
+                "userHandle": VaultBase64URL.encode(Data("a".utf8)), "userName": "maple", "algorithms": [-8, -7, -257],
+            ]
+            return await controller.handleWebAuthnMessage(
+                request.merging(changes) { $1 }, tabID: UUID(), tabOrigin: "https://login.example.com",
+                spaceID: spaceID, isPrivate: false, isLocked: false, isPersonsOwn: isPersonsOwn,
+                answersAlone: answersAlone)
+        }
+
+        // The system keeps new passkeys where it may, and no request below is one Ohm can keep.
+        let system = await create(answersAlone: false)
+        XCTAssertEqual(system["fallback"] as? Bool, true)
+        for change in [["algorithms": [-257]], ["isForSecurityKey": true], ["mediation": "conditional"]]
+            as [[String: Any]]
+        {
+            let answer = await create(change)
+            XCTAssertEqual(answer["fallback"] as? Bool, true, "\(change)")
+        }
+        let agents = await create(isPersonsOwn: false)
+        XCTAssertEqual(agents["refused"] as? String, "NotAllowedError")
+        let elsewhere = await create(["rpId": "other.test"])
+        XCTAssertEqual(elsewhere["refused"] as? String, "NotAllowedError")
+        XCTAssertEqual(auth.callCount, 0)
+
+        auth.shouldApprove = false
+        let declined = await create()
+        XCTAssertEqual(declined["refused"] as? String, "NotAllowedError")
+        let none = try await controller.passkeyStore.passkeys(in: spaceID)
+        XCTAssertTrue(none.isEmpty)
+
+        auth.shouldApprove = true
+        let made = await create()
+        let id = try XCTUnwrap(made["credentialID"] as? String)
+        let again = await create(["excludeCredentials": [id]])
+        XCTAssertEqual(again["refused"] as? String, "InvalidStateError")
+        let kept = try await controller.passkeyStore.passkeys(in: spaceID)
+        XCTAssertEqual(kept.map(\.credentialIDBase64URL), [id])
+    }
+
+    private func passkeyFixture() -> (OhmAgentVaultController, CountingDeviceAuthenticator, UUID) {
+        let auth = CountingDeviceAuthenticator()
+        let controller = OhmAgentVaultController(isolated: true, deviceAuthenticator: auth)
+        controller.spaceLockChecker = { _ in false }
+        return (controller, auth, UUID())
+    }
+
     func testSpaceLockFlipBeforeSigningBlocksAlwaysAndPreAuthorizedAssertion() async throws {
         actor LockFlippingStore: VaultPasskeyStoring {
             private let base = InMemoryVaultPasskeyStore()

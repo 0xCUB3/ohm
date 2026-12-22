@@ -124,6 +124,25 @@ final class BrowserDialogPresenter {
         return alert
     }
 
+    // MARK: - Actions - Passkeys
+
+    /// Says why Ohm can't answer a site's passkey request, and answers
+    /// whether the person wants to import theirs.
+    func presentPasskeyRefusal(_ refusal: PasskeyRefusal, site: String, on window: NSWindow) async -> Bool {
+        await withCheckedContinuation { continuation in
+            let alert = NSAlert()
+            alert.messageText = refusal.title(site)
+            alert.informativeText = refusal.message
+            alert.icon = NSImage(systemSymbolName: "person.badge.key.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 40, weight: .regular))
+            if refusal.offersImport { alert.addButton(withTitle: String(localized: "Import Passkey…")) }
+            alert.addButton(withTitle: String(localized: PromptLabel.cancel.text)).keyEquivalent = "\u{1b}"
+            present(alert, on: window) {
+                continuation.resume(returning: refusal.offersImport && $0 == .alertFirstButtonReturn)
+            }
+        }
+    }
+
     // MARK: - Actions - Files
 
     func presentFileInput(

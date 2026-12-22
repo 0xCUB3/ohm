@@ -513,6 +513,12 @@ final class OhmAgentVaultController {
 
     /// Handles a `navigator.credentials.get` or `.create` request forwarded by a page's WebAuthn bridge.
     /// Returns a JSON-serializable response dictionary, or `["fallback": true]` to hand off to macOS `ASAuthorization`.
+    ///
+    /// - Parameters:
+    ///   - isPersonsOwn: Whether no agent works in the tab. The policy over what agents may use then stays
+    ///     out of it, and the person is always asked to verify themselves.
+    ///   - answersAlone: Whether the system gives Ohm no passkeys, so nothing stands behind a fallback. A
+    ///     request Ohm could answer and didn't is then refused outright, and Ohm creates passkeys itself.
     func handleWebAuthnMessage(
         _ body: Any,
         tabID: UUID?,
@@ -520,7 +526,9 @@ final class OhmAgentVaultController {
         spaceID: UUID,
         isPrivate: Bool,
         isLocked: Bool,
-        isMainFrame: Bool = true
+        isMainFrame: Bool = true,
+        isPersonsOwn: Bool = false,
+        answersAlone: Bool = false
     ) async -> [String: Any] {
         if !isMainFrame {
             if !isPrivate {
@@ -602,8 +610,8 @@ final class OhmAgentVaultController {
                 isPrivateSpace: false,
                 isSpaceLocked: false,
                 spaceDefaultPolicy: spaceDefaultPolicy(for: spaceID),
-                policyOverride: { overrides[$0] },
-                actor: "webauthn-bridge",
+                policyOverride: { isPersonsOwn && armed == nil ? .ask : overrides[$0] },
+                actor: isPersonsOwn && armed == nil ? "person" : "webauthn-bridge",
                 isAgentInitiated: armed != nil,
                 isDeviceUnlocked: { Self.isSessionUnlocked() },
                 isSpaceLockedCheck: { [weak self] in
@@ -635,19 +643,67 @@ final class OhmAgentVaultController {
                     "signature": response.signatureBase64URL,
                     "userHandle": response.userHandleBase64URL,
                 ]
-            } catch OhmVaultError.credentialNotFound, OhmVaultError.deniedByPolicy(.never) {
+            } catch OhmVaultError.credentialNotFound {
                 return ["fallback": true]
             } catch {
-                return ["fallback": true]
+                return answersAlone ? ["refused": "NotAllowedError"] : ["fallback": true]
             }
         }
 
-        // For creation, fall back to Apple Passkeys unless explicitly requested via Ohm Vault UI.
-        return ["fallback": true]
+        // Apple Passwords keeps new passkeys wherever the system lets it answer.
+        guard kind == "create", answersAlone else { return ["fallback": true] }
+        guard isPersonsOwn else { return ["refused": "NotAllowedError"] }
+        return await createPasskey(dict, site: rpId, origin: verifiedOrigin, challenge: challenge, in: spaceID)
+    }
+
+    /// Saves a new passkey for the page's account in Ohm, once the person verified themselves. One the
+    /// account already has is refused only after that, so a page can't learn of it unasked.
+    private func createPasskey(
+        _ request: [String: Any], site: String, origin: String, challenge: Data, in spaceID: UUID
+    ) async -> [String: Any] {
+        guard request["isForSecurityKey"] as? Bool != true,
+            request["mediation"] as? String != "conditional",
+            (request["algorithms"] as? [NSNumber])?.contains(where: { $0.intValue == -7 }) == true,
+            let handle = (request["userHandle"] as? String).flatMap(VaultBase64URL.decode), !handle.isEmpty,
+            let userName = request["userName"] as? String
+        else { return ["fallback": true] }
+        let refused = ["refused": "NotAllowedError"]
+        let excluded = Set((request["excludeCredentials"] as? [String] ?? []).compactMap(VaultBase64URL.decode))
+        let reason = String(localized: "save a passkey for \(site) as \(userName)")
+        let context = VirtualAuthenticatorContext(
+            spaceID: spaceID, spaceDefaultPolicy: .ask, actor: "person",
+            requestConfirmation: { [weak self] _, _ in
+                guard let self else { return false }
+                let approved = await self.verifyOwner(reason)
+                return await MainActor.run { approved && !(self.spaceLockChecker?(spaceID) ?? false) }
+            })
+        do {
+            try VaultOriginMatcher.validateRPID(site, forTabOrigin: origin)
+            let kept = try await passkeyStore.passkeys(matchingRPID: site.lowercased(), in: spaceID)
+            if kept.contains(where: { excluded.contains($0.credentialID) }) {
+                return await context.requestConfirmation(site, userName) ? ["refused": "InvalidStateError"] : refused
+            }
+            let made = try await authenticator.create(
+                rpId: site, tabOrigin: origin, challenge: challenge, userHandle: handle, userName: userName,
+                userDisplayName: request["userDisplayName"] as? String ?? userName, context: context)
+            return [
+                "credentialID": made.credentialIDBase64URL,
+                "attestationObject": made.attestationObjectBase64URL,
+                "authenticatorData": VaultBase64URL.encode(made.authenticatorData),
+                "clientDataJSON": made.clientDataJSONBase64URL,
+                "publicKeySPKI": VaultBase64URL.encode(made.publicKeySPKI),
+                "isDiscoverable": request["asksForProperties"] as? Bool == true,
+            ]
+        } catch {
+            return refused
+        }
     }
 
     private func confirmPasskeyRequest(rpId: String, userName: String) async -> Bool {
-        let reason = String(localized: "Sign in to \(rpId) as \(userName) with Ohm Vault passkey")
-        return (try? await deviceAuthenticator.authenticate(reason: reason)) ?? false
+        await verifyOwner(String(localized: "sign in to \(rpId) as \(userName) with a passkey"))
+    }
+
+    private func verifyOwner(_ reason: String) async -> Bool {
+        (try? await deviceAuthenticator.authenticate(reason: reason)) ?? false
     }
 }

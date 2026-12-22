@@ -107,8 +107,12 @@ final class BrowserPageAutofill {
     var authenticator: any BrowserDeviceAuthenticating = AutofillAuthenticator()
     /// Verifies the person before a passkey signs, as every passkey asks.
     var passkeyAuthenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
-    /// The page's sign-in that waits for a passkey from the suggestions.
-    var passkeyRequest: PasskeyChoiceRequest?
+    /// The page's sign-in that waits for a passkey from the suggestions. A
+    /// page often asks after its field took the focus, so the field's list
+    /// follows.
+    var passkeyRequest: PasskeyChoiceRequest? {
+        didSet { if passkeyRequest?.id != oldValue?.id { refreshChoices() } }
+    }
     /// The strong password the page's form holds until it is sent.
     var strongPassword: AutofillStrongPassword?
     /// The passwords and codes filled before the page had a tab an agent
@@ -131,6 +135,12 @@ final class BrowserPageAutofill {
     /// Whether the next request comes from the key button, which opens the
     /// list whatever it holds.
     private var opensNextRequest = false
+    /// Whether the request's list opened by itself already, so one the person
+    /// closed stays closed.
+    private var hasOpened = false
+    /// Whether the page remembers the request's field, which is the one to
+    /// look at again.
+    private var isMarked = false
     private var loading: Task<Void, Never>?
     private var checking: Task<Void, Never>?
     private var monitor: Any?
@@ -145,6 +155,7 @@ final class BrowserPageAutofill {
         button.pressed = { [weak self] in self?.toggleMenu() }
         pageWatch.left = { [weak self] in self?.hide() }
         menu.chose = { [weak self] in self?.choose($0) }
+        menu.resized = { [weak self] in self?.placeMenu() }
     }
 
     // MARK: - Actions - Following
@@ -183,7 +194,9 @@ final class BrowserPageAutofill {
     private func requestChanged(to request: BrowserCredentialFillRequest?) {
         loading?.cancel()
         closeMenu()
-        guard let page, let request, let browser = store(offering: request),
+        hasOpened = false
+        isMarked = false
+        guard let page, let request, store(offering: request) != nil,
             let target = page.credentialState.fillTarget(for: request.id)
         else {
             // The offer went but the field may still hold the focus, with its
@@ -195,15 +208,32 @@ final class BrowserPageAutofill {
         frame = target.frame
         let opens = opensNextRequest
         opensNextRequest = false
+        load(for: request, opens: opens)
+    }
+
+    /// Reads what the focused field offers again, once the page asked for a
+    /// passkey or stopped asking.
+    private func refreshChoices() {
+        guard let request = page?.credentialFillRequest, request.id == requestID else { return }
+        loading?.cancel()
+        load(for: request, opens: false)
+    }
+
+    private func load(for request: BrowserCredentialFillRequest, opens: Bool) {
+        guard let browser = store(offering: request) else { return }
         loading = Task { [weak self] in
             guard let self else { return }
-            let measured = await measure(marks: true)
+            let measured = await measure(marks: !isMarked)
+            guard !Task.isCancelled else { return }
+            isMarked = isMarked || measured != nil
             let found = await loadChoices(for: request, from: browser)
             guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
             choices = found
             guard let measured, !found.isEmpty else { return hide() }
             show(measured)
-            if !isChoosing, opens || found.contains(where: \.opensMenu) {
+            if menu.isShown {
+                menu.update(found)
+            } else if !isChoosing, !hasOpened, opens || found.contains(where: \.opensMenu) {
                 // Return takes an account at once, but never a command.
                 openMenu(selectsFirst: !opens && found[0].isAccount)
             }
@@ -353,6 +383,7 @@ final class BrowserPageAutofill {
 
     private func openMenu(selectsFirst: Bool) {
         guard field != nil, let page, let requestID, page.nativeView.window?.isVisible == true else { return }
+        hasOpened = true
         menu.show(choices, selectsFirst: selectsFirst)
         placeMenu()
         Task { await page.holdCredentialKeys(true, for: requestID) }
@@ -360,13 +391,13 @@ final class BrowserPageAutofill {
 
     private func placeMenu() {
         guard let field, let view = page?.nativeView, let window = view.window else { return }
-        // A list of commands hangs from the key button; one of accounts takes
-        // the field's place and width.
+        // A list of commands hangs from the key button; one of accounts hangs
+        // from the field, its rows under the field's edge.
         let isList = choices.contains(where: \.isAccount)
         let anchor =
             isList || button.superview == nil
             ? view.convert(field.rect.flipped(in: view), to: nil) : button.convert(button.bounds, to: nil)
-        menu.place(below: window.convertToScreen(anchor), of: window, matchesWidth: isList)
+        menu.place(below: window.convertToScreen(anchor), of: window, listsAccounts: isList)
     }
 
     private func closeMenu() {
@@ -380,7 +411,8 @@ final class BrowserPageAutofill {
         guard menu.isShown else { return }
         if key.step != 0 { menu.move(by: key.step) }
         if key.choosesSelection, !menu.chooseSelection(), let page, let requestID {
-            // The page gave Return away for good; a list that stays needs it.
+            // The page gave Return away for good; a list that stays, or shows
+            // more, needs it.
             Task { await page.holdCredentialKeys(true, for: requestID) }
         }
         if key.dismissesPopup { closeMenu() }
