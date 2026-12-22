@@ -1,0 +1,20 @@
+{
+  "entries": [
+    {
+      "id": "mac-ad-blocker-popover-like-safari",
+      "category": "improved",
+      "message": "The Ad Blocker popover names the trackers blocked on the page, like Safari's Privacy Report, and stays still while you open its list.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "mac-privacy-report",
+      "category": "new",
+      "message": "A Privacy Report shows the trackers Ohm blocked in the last 30 days and the websites that contacted them. It leaves private windows out, and clearing your history clears it.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

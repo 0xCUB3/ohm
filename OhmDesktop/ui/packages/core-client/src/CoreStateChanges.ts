@@ -24,6 +24,7 @@ import {
     type InstalledExtensionsChanged,
     type LinkPreferencesChanged,
     type OfferedWindowAdopted,
+    type PageBlockingChanged,
     type PageChanged,
     type PageOpened,
     type PagePreferencesChanged,
@@ -298,6 +299,9 @@ export class CoreStateChanges implements ChangePerformer<ChangeApplication> {
     public pagePreferencesChanged(change: PagePreferencesChanged): void {
         this.state.pagePreferences = change.preferences;
     }
+
+    /** The desktop panel shows no count of what a page's blocking stopped. */
+    public pageBlockingChanged(_change: PageBlockingChanged): void {}
 
     public siteZoomChanged(_change: SiteZoomChanged): void {
         this.state.siteZoomRevision++;

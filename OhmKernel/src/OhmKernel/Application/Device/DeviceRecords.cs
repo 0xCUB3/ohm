@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 using OhmKernel.Contracts;
 using OhmKernel.Domain;
 
@@ -88,6 +90,11 @@ internal sealed record DeviceRecords(IReadOnlyList<SavedWindow> Windows, IReadOn
     /// The zoom each profile the persistent session browses with keeps for
     /// its hosts, least recent first.
     public IReadOnlyList<SiteZoomChoice> SiteZoom { get; init; } = [];
+
+    /// What Ohm blocked on each recent day in each profile the persistent
+    /// session browses with.
+    public ImmutableDictionary<PrivacyReportDay, ImmutableDictionary<PrivacyReportPair, int>> PrivacyReport { get; init; } =
+        ImmutableDictionary<PrivacyReportDay, ImmutableDictionary<PrivacyReportPair, int>>.Empty;
 
     /// The extensions each profile the persistent session browses with has.
     public IReadOnlyDictionary<Guid, ExtensionLibrary> Extensions { get; init; } = new Dictionary<Guid, ExtensionLibrary>();

@@ -67,6 +67,10 @@ public readonly record struct WebAddress(string Spelling) {
     public SiteOrigin? Origin => Uri.TryCreate(Spelling, UriKind.Absolute, out var value) && WebScheme.Named(value.Scheme) is not null
         && value.IdnHost.Length > 0 ? new SiteOrigin(value.Scheme, value.IdnHost, value.Port) : null;
 
+    /// The website a page at this address belongs to, by its registrable
+    /// domain, or null for an address that is not http or https.
+    internal string? Website => Origin is { } origin ? SiteDomain.Registrable(origin.Host) : null;
+
     /// Where an http or https address points: its host, a port other than the
     /// scheme's own, its path, "/" when it has none, and its query. Null for
     /// any other address.

@@ -40,6 +40,13 @@ final class CoreState {
     /// page opens or goes, so a page's new title redraws only its readers.
     var pages: [UUID: PageStateModel] { observed(\.pagesStorage, as: \.pages) }
     @ObservationIgnored var pagesStorage: [UUID: PageStateModel] = [:]
+    /// What the content filter stopped of the document each page shows, by
+    /// page. A page nothing was stopped on yet is absent.
+    var pageBlocking: [UUID: PageBlocking] {
+        get { observed(\.pageBlockingStorage, as: \.pageBlocking) }
+        set { publish(newValue, into: \.pageBlockingStorage, as: \.pageBlocking) }
+    }
+    @ObservationIgnored private var pageBlockingStorage: [UUID: PageBlocking] = [:]
     /// The engines this device registered, with what each supports and which
     /// one new pages open on, as the core last published them. Nil until an
     /// engine registers.

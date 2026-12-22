@@ -149,9 +149,98 @@ public sealed record CosmeticFilters(bool Blocks, string Style, IReadOnlyList<st
     #endregion
 }
 
+/// The requests the content filter stopped for `Domain`, the registrable
+/// domain of the hosts they were for.
+public sealed record BlockedTracker(string Domain, int Requests);
+
+/// What the content filter stopped of the document a page shows: how many
+/// requests, and for which domains, the most requested first.
+public sealed record PageBlocking(int Requests, IReadOnlyList<BlockedTracker> Trackers) {
+    #region Static Variables
+
+    /// The answer for a document nothing was stopped of.
+    public static PageBlocking None { get; } = new(0, []);
+
+    #endregion
+
+    #region Variables
+
+    public IReadOnlyList<BlockedTracker> Trackers {
+        get;
+        init => field = [.. value];
+    } = [.. Trackers];
+
+    #endregion
+
+    #region Actions - Equality
+
+    public bool Equals(PageBlocking? other) => other is not null && Requests == other.Requests && Trackers.SequenceEqual(other.Trackers);
+
+    public override int GetHashCode() => HashCode.Combine(Requests, Trackers.Count);
+
+    #endregion
+}
+
+/// A website in the privacy report with the trackers blocked on it, or a
+/// tracker with the websites it was blocked on (`Related`), each by its
+/// registrable domain, and how many requests that was.
+public sealed record PrivacyReportEntry(string Domain, IReadOnlyList<string> Related, int Requests) {
+    #region Variables
+
+    public IReadOnlyList<string> Related {
+        get;
+        init => field = [.. value];
+    } = [.. Related];
+
+    #endregion
+
+    #region Actions - Equality
+
+    public bool Equals(PrivacyReportEntry? other) => other is not null && Domain == other.Domain && Requests == other.Requests
+        && Related.SequenceEqual(other.Related);
+
+    public override int GetHashCode() => HashCode.Combine(Domain, Requests, Related.Count);
+
+    #endregion
+}
+
+/// What Ohm blocked in a Space's profile over the last 30 days: how many
+/// requests, the share of the websites visited that contacted a tracker, in
+/// percent, the websites by how many trackers were blocked on them and the
+/// trackers by how many websites they were blocked on, the most first.
+public sealed record PrivacyReport(int Requests, int ContactedPercent, IReadOnlyList<PrivacyReportEntry> Websites,
+    IReadOnlyList<PrivacyReportEntry> Trackers) {
+    #region Variables
+
+    public IReadOnlyList<PrivacyReportEntry> Websites {
+        get;
+        init => field = [.. value];
+    } = [.. Websites];
+
+    public IReadOnlyList<PrivacyReportEntry> Trackers {
+        get;
+        init => field = [.. value];
+    } = [.. Trackers];
+
+    #endregion
+
+    #region Actions - Equality
+
+    public bool Equals(PrivacyReport? other) => other is not null && Requests == other.Requests
+        && ContactedPercent == other.ContactedPercent && Websites.SequenceEqual(other.Websites) && Trackers.SequenceEqual(other.Trackers);
+
+    public override int GetHashCode() => HashCode.Combine(Requests, ContactedPercent, Websites.Count, Trackers.Count);
+
+    #endregion
+}
+
 #endregion
 
 #region Changes
+
+/// The content filter stopped more of the document a page shows, or the page
+/// shows a new document.
+public sealed record PageBlockingChanged(Guid PageId, PageBlocking Blocking) : Change;
 
 /// Ad blocking changed: its level, a list turned on or off, added, removed or
 /// updated, or the person's own filters.

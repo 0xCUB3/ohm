@@ -53,7 +53,13 @@ struct BrowserMacWindowKind: Hashable {
     static let `private` = BrowserMacWindowKind(
         name: "private", title: String(localized: "Private Browsing"), styleMask: browsingStyle, hidesTitle: true,
         contentSize: CGSize(width: 1200, height: 820), hasPageRow: true, isSingleton: true)
-    static let all: [BrowserMacWindowKind] = [browser, temporary, quickWindow, `private`]
+    /// The privacy report, at the size Safari's opens.
+    static let privacyReport = BrowserMacWindowKind(
+        name: "privacyReport", title: String(localized: "Privacy Report"),
+        styleMask: [.titled, .closable, .miniaturizable, .resizable],
+        contentSize: CGSize(width: 656, height: 810), minimumContentSize: CGSize(width: 560, height: 560),
+        sizingOptions: [], isSingleton: true)
+    static let all: [BrowserMacWindowKind] = [browser, temporary, quickWindow, `private`, privacyReport]
 
     // MARK: - Variables
 

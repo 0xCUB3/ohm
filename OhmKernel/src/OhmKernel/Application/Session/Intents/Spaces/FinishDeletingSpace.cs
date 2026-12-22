@@ -59,6 +59,7 @@ public sealed record FinishDeletingSpace(Guid WorkspaceId, Guid WindowId, Guid S
             app.Device.ForgetDownloads(SpaceId, changes, enqueue);
             app.Device.ForgetBlockingSites(SpaceId, changes);
             if (deletion is not null) app.Device.ForgetSiteZoom(deletion.Erasing, enqueue);
+            if (deletion is not null) app.Device.ForgetPrivacyReport(deletion.Erasing, since: null, enqueue);
             if (deletion is not null) app.Device.ForgetExtensions(deletion.Erasing, enqueue);
         });
     }

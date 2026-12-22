@@ -42,9 +42,10 @@ extension BrowserPage: WKNavigationDelegate {
             activeNavigation = reload
             return
         }
+        blockedRequests.send()
         if let url = webView.url { webKitAdapter?.reporter?.committed(url) }
         webKitAdapter?.topColor?.committed()
-        blockedRequests.reset()
+        blockedRequests.startDocument()
         zoomSession.committed(webView.url)
         linkHover?.didCommitNavigation()
         linkDrag?.didFinishNavigation()
@@ -74,7 +75,7 @@ extension BrowserPage: WKNavigationDelegate {
         guard action.responds(to: NSSelectorFromString("blockedLoad")),
             action.value(forKey: "blockedLoad") as? Bool == true, let host = url.host()
         else { return }
-        blockedRequests.record(host, isPrivate: isPrivateBrowsing)
+        blockedRequests.record(host)
     }
 
     func webView(

@@ -36,6 +36,9 @@ final class CorePage {
     /// holds the page.
     var live: PageLiveState { state?.live ?? .blank }
 
+    /// What the content filter stopped of the document the page shows.
+    var blocking: PageBlocking { core?.state.pageBlocking[id] ?? .none }
+
     /// The rows that say which engine this page and its site use, the same
     /// wherever Ohm offers them. Empty on a device with one engine. Read as
     /// state, so a view follows what the rows are made from.
@@ -85,6 +88,15 @@ final class CorePage {
     /// as long as `owner` lives.
     func followSiteZoom(_ owner: AnyObject, _ handler: @escaping @MainActor (SiteZoomChanged) -> Void) {
         core?.followSiteZoom(owner, handler)
+    }
+
+    // MARK: - Actions - Content blocking
+
+    /// Has the core count the requests the content filter stopped of the
+    /// page's document, from nothing when the document is new.
+    func recordBlocked(_ hosts: [BlockedHost], startsDocument: Bool) {
+        guard !isReleased else { return }
+        _ = try? core?.send(RecordBlockedRequests(pageID: id, startsDocument: startsDocument, hosts: hosts))
     }
 
     // MARK: - Actions - Engines

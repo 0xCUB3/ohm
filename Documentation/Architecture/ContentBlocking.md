@@ -173,8 +173,18 @@ the core declares around them on both engines.
 Both engines count what they stop for the shield. WebKit tells the page of each
 load a rule blocks. Chromium's filter counts requests by host for the document
 they belong to, and the binding presents them (`RequestsBlocked`) a few times a
-second at most, starting afresh with each new document. The Mac keeps the page's
-count, and a 30-day total that holds numbers alone and leaves private pages out.
+second at most, starting afresh with each new document. The Mac hands both to the core
+(`RecordBlockedRequests`), which counts them for the page by registrable domain
+and publishes the count (`PageBlockingChanged`).
+
+The core also keeps what the Mac's Privacy Report shows (`GetPrivacyReport`):
+for each profile and day of the last 30, how many requests to each tracker's
+domain were blocked on each website's domain, in the device store
+(`PrivacyReportLedger`). It never holds an address, never syncs, and records
+nothing for a private window. Since it names the websites visited, it goes with
+the history: clearing history, a Space's retention, removing a site's last
+address and deleting a Space take it along. A range that starts within a day
+clears that whole day.
 
 Element hiding on Chromium pages goes through the cosmetic bridge below, since
 Chromium applies no hiding rules of its own.

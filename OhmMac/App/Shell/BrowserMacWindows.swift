@@ -299,6 +299,17 @@ final class BrowserMacWindows {
         application.openSettings(destination, for: space, in: windowID)
     }
 
+    /// Opens the privacy report of `space`, in place of one open for another.
+    func openPrivacyReport(for space: SpaceModel, in browser: BrowserStore) {
+        controllers.first { $0.kind == .privacyReport }?.window.close()
+        show(
+            .privacyReport,
+            content: { _ in
+                BrowserPrivacyReportView(browser: browser, space: space, access: application.spaceAccess)
+            },
+            closed: { [weak self] controller in self?.forget(controller) })
+    }
+
     // MARK: - Quick Windows
 
     /// Presents a compact popup Quick Window for `request`, claiming the

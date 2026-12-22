@@ -82,4 +82,21 @@ internal sealed class SiteDomain {
     }
 
     #endregion
+
+    #region Actions - Naming
+
+    /// The registrable domain of `host`, as `example.co.uk` for
+    /// `ads.example.co.uk`, or the host itself for an IP address or a host of
+    /// one label.
+    public static string Registrable(string host) {
+        ArgumentNullException.ThrowIfNull(host);
+        string name = host.ToLowerInvariant().TrimEnd('.');
+        if (Uri.CheckHostName(name.Trim('[', ']')) is not UriHostNameType.Dns) return name;
+        if (name.StartsWith("www.", StringComparison.Ordinal)) name = name["www.".Length..];
+        string[] labels = name.Split('.');
+        int kept = labels.Length > 2 && IsPublicSuffix($"{labels[^2]}.{labels[^1]}") ? 3 : 2;
+        return labels.Length <= kept ? name : string.Join('.', labels[^kept..]);
+    }
+
+    #endregion
 }

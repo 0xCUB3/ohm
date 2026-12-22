@@ -104,6 +104,15 @@ internal sealed class Page {
     /// The icon the engine last reported for the document the page shows.
     public PageIcon? Icon { get; private set; }
 
+    /// The requests the content filter stopped of the document the page
+    /// shows, by registrable domain.
+    private readonly Dictionary<string, int> blocked = [];
+
+    /// What the content filter stopped of the document the page shows.
+    public PageBlocking Blocking => blocked.Count == 0 ? PageBlocking.None : new(blocked.Values.Sum(),
+        [.. blocked.Select(entry => new BlockedTracker(entry.Key, entry.Value))
+            .OrderByDescending(tracker => tracker.Requests).ThenBy(tracker => tracker.Domain, StringComparer.Ordinal)]);
+
     /// What the page's engine last reported it shows, with the address the
     /// core asked it to load since.
     private PageSnapshot shown = PageSnapshot.Blank;
@@ -417,6 +426,16 @@ internal sealed class Page {
         isRecorded = false;
         record = null;
         if (!sameDocument) Icon = null;
+    }
+
+    /// Counts the requests the content filter stopped of the page's document,
+    /// by domain, from nothing for a new document. Answers whether the count
+    /// changed.
+    public bool Block(bool startsDocument, IReadOnlyDictionary<string, int> requests) {
+        bool changes = requests.Count > 0 || startsDocument && blocked.Count > 0;
+        if (startsDocument) blocked.Clear();
+        foreach (var (domain, count) in requests) blocked[domain] = blocked.GetValueOrDefault(domain) + count;
+        return changes;
     }
 
     /// A navigation finished at `url`, titled `title`, at `now`. Answers

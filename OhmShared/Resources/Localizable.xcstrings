@@ -7,6 +7,78 @@
     "%@ group" : {
 
     },
+    "%@ was blocked on %lld websites" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@ was blocked on %2$lld website"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%1$@ was blocked on %2$lld websites"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld requests blocked" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld request blocked"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld requests blocked"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld trackers blocked on this page" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld tracker blocked on this page"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld trackers blocked on this page"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld, collapsed" : {
+
+    },
+    "%lld, expanded" : {
+
+    },
     "Add to Group" : {
 
     },
@@ -14,6 +86,9 @@
 
     },
     "Archive Tabs" : {
+
+    },
+    "Blocking is off on this site" : {
 
     },
     "Collapses this group" : {
@@ -46,6 +121,34 @@
     "Groups" : {
 
     },
+    "Ohm blocked %lld trackers in the last 30 days." : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Ohm blocked %lld tracker in the last 30 days."
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Ohm blocked %lld trackers in the last 30 days."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Last 30 days" : {
+
+    },
+    "Most contacted tracker" : {
+
+    },
     "Move to Group" : {
 
     },
@@ -55,10 +158,31 @@
     "New Group" : {
 
     },
+    "No trackers blocked on this page" : {
+
+    },
+    "No trackers blocked yet" : {
+
+    },
+    "Number of trackers" : {
+
+    },
+    "Ohm prevents trackers from following you across websites." : {
+
+    },
+    "Privacy Report" : {
+
+    },
     "Remove from Group" : {
 
     },
     "Rename Group" : {
+
+    },
+    "Requests" : {
+
+    },
+    "Seen on websites" : {
 
     },
     "Show group color borders" : {
@@ -67,10 +191,25 @@
     "Show group tab counts" : {
 
     },
+    "This Space is locked" : {
+
+    },
     "Tint Group Name" : {
 
     },
+    "Tracker" : {
+
+    },
+    "Trackers blocked" : {
+
+    },
+    "Trackers on This Webpage" : {
+
+    },
     "Ungroup" : {
+
+    },
+    "Websites that contacted trackers" : {
 
     },
     "·" : {

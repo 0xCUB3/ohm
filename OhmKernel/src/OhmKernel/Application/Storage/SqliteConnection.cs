@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+
 using OhmKernel.Contracts;
 using OhmKernel.Domain;
 
@@ -154,6 +156,7 @@ internal sealed partial class SqliteConnection : IDisposable {
         SyncsWithICloud = ReadSyncsWithICloud(),
         SiteControlTopActions = ReadSiteControlTopActions(),
         SiteZoom = ReadSiteZoom(),
+        PrivacyReport = ReadPrivacyReport(),
         Extensions = ReadExtensions(),
         Appearance = ReadAppearance()
     };
@@ -375,6 +378,22 @@ internal sealed partial class SqliteConnection : IDisposable {
                 choices.Add(new(profile, host, factor));
         });
         return choices;
+    }
+
+    /// What Ohm blocked, by profile and day. A row that does not read is left
+    /// out.
+    private ImmutableDictionary<PrivacyReportDay, ImmutableDictionary<PrivacyReportPair, int>> ReadPrivacyReport() {
+        var days = new Dictionary<PrivacyReportDay, ImmutableDictionary<PrivacyReportPair, int>.Builder>();
+        Rows("SELECT profile, day, website, tracker, requests FROM device_privacy_report", statement => {
+            var pair = new PrivacyReportPair(Sqlite.ColumnText(statement, 2), Sqlite.ColumnText(statement, 3));
+            long requests = Sqlite.sqlite3_column_int64(statement, 4);
+            if (Identity(statement, 0) is not { } profile || pair.Website.Length == 0 || pair.Tracker.Length == 0
+                || requests is <= 0 or > int.MaxValue) return;
+            var day = new PrivacyReportDay(profile, (int)Sqlite.sqlite3_column_int64(statement, 1));
+            if (!days.TryGetValue(day, out var pairs)) days[day] = pairs = ImmutableDictionary.CreateBuilder<PrivacyReportPair, int>();
+            pairs[pair] = (int)requests;
+        });
+        return days.ToImmutableDictionary(day => day.Key, day => day.Value.ToImmutable());
     }
 
     /// Each profile's extensions, by profile. One that does not read is left
@@ -708,6 +727,30 @@ internal sealed partial class SqliteConnection : IDisposable {
                 Checked(Sqlite.sqlite3_bind_double(statement, 3, choice.Factor));
                 Checked(Sqlite.sqlite3_bind_int64(statement, 4, index));
             });
+    }
+
+    /// What Ohm blocked, by profile and day: only the days `written` does not
+    /// already hold are rewritten, and the ones that went are removed.
+    internal void WritePrivacyReport(ImmutableDictionary<PrivacyReportDay, ImmutableDictionary<PrivacyReportPair, int>> days,
+        ImmutableDictionary<PrivacyReportDay, ImmutableDictionary<PrivacyReportPair, int>>? written) {
+        if (written is null) Execute("DELETE FROM device_privacy_report");
+        foreach (var (day, pairs) in written ?? days.Clear())
+            if (!ReferenceEquals(days.GetValueOrDefault(day), pairs))
+                Insert("DELETE FROM device_privacy_report WHERE profile = ? AND day = ?", statement => {
+                    Bind(statement, 1, Spelling(day.ProfileId));
+                    Checked(Sqlite.sqlite3_bind_int64(statement, 2, day.Day));
+                });
+        foreach (var (day, pairs) in days) {
+            if (ReferenceEquals(written?.GetValueOrDefault(day), pairs)) continue;
+            foreach (var (pair, requests) in pairs)
+                Insert("INSERT INTO device_privacy_report(profile, day, website, tracker, requests) VALUES(?,?,?,?,?)", statement => {
+                    Bind(statement, 1, Spelling(day.ProfileId));
+                    Checked(Sqlite.sqlite3_bind_int64(statement, 2, day.Day));
+                    Bind(statement, 3, pair.Website);
+                    Bind(statement, 4, pair.Tracker);
+                    Checked(Sqlite.sqlite3_bind_int64(statement, 5, requests));
+                });
+        }
     }
 
     /// Each profile's extensions, as one document.

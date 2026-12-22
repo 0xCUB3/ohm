@@ -9,9 +9,6 @@ struct BrowserPageRequestsBlocked: BrowserPageEngineEvent {
     // MARK: - Actions - Page
 
     func apply(to page: BrowserPage) {
-        if startsDocument { page.blockedRequests.reset() }
-        for blocked in hosts {
-            page.blockedRequests.record(blocked.host, count: Int(blocked.count), isPrivate: page.isPrivateBrowsing)
-        }
+        page.corePage.recordBlocked(hosts, startsDocument: startsDocument)
     }
 }

@@ -112,6 +112,7 @@ internal sealed partial class Device {
         keptPermissions.Restore(records.SitePermissions);
         keptEngines.Restore(records.SiteEngines);
         keptSiteZoom.Restore(records.SiteZoom);
+        privacyReport.Restore(records.PrivacyReport);
         extensions = records.Extensions.ToImmutableDictionary();
         defaultEngine = records.DefaultEngine;
         shortcuts = records.Shortcuts;
@@ -382,6 +383,9 @@ internal sealed partial class Device {
                 Agents = records.Agents.Forgetting(spaceId),
                 Downloads = [.. records.Downloads.Where(download => download.SpaceId != spaceId)],
                 SiteZoom = erasing is null ? records.SiteZoom : [.. records.SiteZoom.Where(choice => !erasing.Contains(choice.ProfileId))],
+                PrivacyReport = erasing is null
+                    ? records.PrivacyReport
+                    : records.PrivacyReport.RemoveRange(records.PrivacyReport.Keys.Where(day => erasing.Contains(day.ProfileId))),
                 Extensions = erasing is null ? records.Extensions : extensions.RemoveRange(erasing)
             };
         }
@@ -406,6 +410,7 @@ internal sealed partial class Device {
         SyncsWithICloud = syncsWithICloud,
         SiteControlTopActions = chosenSiteControlTopActions?.Actions ?? [],
         SiteZoom = [.. keptSiteZoom.Choices],
+        PrivacyReport = privacyReport.Days,
         Extensions = extensions,
         Appearance = appearance
     };

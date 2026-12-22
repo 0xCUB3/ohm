@@ -30,14 +30,16 @@ public sealed record SweepExpiredRecords(Guid WorkspaceId) : SessionIntent(Works
 
     #region Actions - Routing
 
-    /// Sweeps the session, and when the sweep ran, the download records of
-    /// the profiles its Spaces browse in, under the same throttle.
+    /// Sweeps the session, and when the sweep ran, the download records and
+    /// the privacy report of the profiles its Spaces browse in, under the same
+    /// throttle.
     internal override void Commit(OhmApp app, ChangeFeed changes) {
         var workspace = app.Device.Workspace(WorkspaceId);
         var last = workspace.LastSweep;
         base.Commit(app, changes);
         if (workspace.LastSweep is not { } sweep || ReferenceEquals(sweep, last)) return;
         app.Downloads.Expire(workspace.Current.Spaces, sweep.At, changes);
+        app.Device.ExpirePrivacyReport(workspace.Current.Spaces, sweep.At);
     }
 
     #endregion

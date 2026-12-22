@@ -704,6 +704,7 @@ enum Change: Sendable {
     case navigationRecorded(NavigationRecorded)
     case offeredPageAdopted(OfferedPageAdopted)
     case offeredWindowAdopted(OfferedWindowAdopted)
+    case pageBlockingChanged(PageBlockingChanged)
     case pageChanged(PageChanged)
     case pageOpened(PageOpened)
     case pagePreferencesChanged(PagePreferencesChanged)
@@ -910,6 +911,11 @@ enum Change: Sendable {
     /// The `OfferedWindowAdopted` this change carries, or nil for another member.
     var offeredWindowAdopted: OfferedWindowAdopted? {
         if case .offeredWindowAdopted(let value) = self { value } else { nil }
+    }
+
+    /// The `PageBlockingChanged` this change carries, or nil for another member.
+    var pageBlockingChanged: PageBlockingChanged? {
+        if case .pageBlockingChanged(let value) = self { value } else { nil }
     }
 
     /// The `PageChanged` this change carries, or nil for another member.
@@ -3483,6 +3489,7 @@ extension Change {
         case .navigationRecorded(let change): change.apply(to: state)
         case .offeredPageAdopted(let change): change.apply(to: state)
         case .offeredWindowAdopted(let change): change.apply(to: state)
+        case .pageBlockingChanged(let change): change.apply(to: state)
         case .pageChanged(let change): change.apply(to: state)
         case .pageOpened(let change): change.apply(to: state)
         case .pagePreferencesChanged(let change): change.apply(to: state)
@@ -3573,6 +3580,7 @@ extension Change {
         case .navigationRecorded(let change): change.apply(to: core, in: &batch)
         case .offeredPageAdopted(let change): change.apply(to: core, in: &batch)
         case .offeredWindowAdopted(let change): change.apply(to: core, in: &batch)
+        case .pageBlockingChanged(let change): change.apply(to: core, in: &batch)
         case .pageChanged(let change): change.apply(to: core, in: &batch)
         case .pageOpened(let change): change.apply(to: core, in: &batch)
         case .pagePreferencesChanged(let change): change.apply(to: core, in: &batch)
@@ -3663,6 +3671,7 @@ extension Change {
         case .navigationRecorded(let change): change.note(in: &receipts)
         case .offeredPageAdopted(let change): change.note(in: &receipts)
         case .offeredWindowAdopted(let change): change.note(in: &receipts)
+        case .pageBlockingChanged(let change): change.note(in: &receipts)
         case .pageChanged(let change): change.note(in: &receipts)
         case .pageOpened(let change): change.note(in: &receipts)
         case .pagePreferencesChanged(let change): change.note(in: &receipts)
@@ -4588,8 +4597,8 @@ struct BlockElement: Intent, Equatable, Sendable {
 }
 
 struct BlockedHost: Equatable, Sendable {
-    let host: String
-    let count: Int
+    var host: String
+    var count: Int
 }
 
 struct BlockedPopupNotice: Equatable, Sendable {
@@ -4623,6 +4632,11 @@ struct BlockedPopupTransition: Query, Equatable, Sendable {
 
 struct BlockedPopupTransitioned: Equatable, Sendable {
     let state: BlockedPopupPageState?
+}
+
+struct BlockedTracker: Equatable, Sendable {
+    let domain: String
+    let requests: Int
 }
 
 struct BookmarksHaveNoLinks: Equatable, Sendable {
@@ -7689,6 +7703,13 @@ struct GetFilterLists: Query, Equatable, Sendable {
 
 }
 
+struct GetPrivacyReport: Query, Equatable, Sendable {
+    typealias Answer = PrivacyReport
+
+    let workspaceID: UUID
+    let spaceID: UUID
+}
+
 struct GetSiteContentBlocking: Query, Equatable, Sendable {
     typealias Answer = [SiteContentBlocking]
 
@@ -9456,6 +9477,18 @@ struct PageArea: Equatable, Sendable {
     var height: Double
 }
 
+struct PageBlocking: Equatable, Sendable {
+    static let none = PageBlocking(requests: 0, trackers: [])
+
+    let requests: Int
+    let trackers: [BlockedTracker]
+}
+
+struct PageBlockingChanged: CoreChange, Equatable, Sendable {
+    let pageID: UUID
+    let blocking: PageBlocking
+}
+
 struct PageBlocksContent: EngineQuestion, Equatable, Sendable {
     typealias Answer = Bool
 
@@ -10648,6 +10681,19 @@ struct PrintHostPage: Equatable, Sendable {
     let pageID: UUID
 }
 
+struct PrivacyReport: Equatable, Sendable {
+    let requests: Int
+    let contactedPercent: Int
+    let websites: [PrivacyReportEntry]
+    let trackers: [PrivacyReportEntry]
+}
+
+struct PrivacyReportEntry: Equatable, Sendable {
+    let domain: String
+    let related: [String]
+    let requests: Int
+}
+
 struct PrivateSpaceCannotLock: Equatable, Sendable {
     let workspaceID: UUID
 
@@ -10910,6 +10956,12 @@ struct RecentTabs: Query, Equatable, Sendable {
     typealias Answer = RecentTabList
 
     let windowID: UUID
+}
+
+struct RecordBlockedRequests: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+    let startsDocument: Bool
+    let hosts: [BlockedHost]
 }
 
 struct RecordCloudFields: Intent, CloudTransportIntent, Equatable, Sendable {

@@ -202,6 +202,17 @@ internal sealed class DevicePart {
         (records, other) => records.SiteZoom.SequenceEqual(other.SiteZoom),
         (store, records, _) => store.WriteSiteZoom(records.SiteZoom));
 
+    /// What Ohm blocked, by profile and day. A day is replaced only when it
+    /// changed, so it is the same only when it is the one written, and only
+    /// the days that changed are rewritten.
+    public static readonly DevicePart PrivacyReport = new(
+        [
+            "CREATE TABLE IF NOT EXISTS device_privacy_report (profile TEXT NOT NULL, day INTEGER NOT NULL, website TEXT NOT NULL, "
+                + "tracker TEXT NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY (profile, day, website, tracker))"
+        ],
+        (records, other) => ReferenceEquals(records.PrivacyReport, other.PrivacyReport),
+        (store, records, written) => store.WritePrivacyReport(records.PrivacyReport, written?.PrivacyReport));
+
     /// Each profile's extensions, one document a profile. A library is
     /// replaced only when it changed, so it is the same only when it is the
     /// one written.
@@ -220,8 +231,8 @@ internal sealed class DevicePart {
     public static IReadOnlyList<DevicePart> All { get; } = [
         Windows, Reopening, SitePermissions, SiteEngines, DefaultEngine, Shortcuts, Links, SetupDraft, SetupCompleted, Adoptions,
         TabGroups, PaletteMemories, SearchCatalog, Agents, ReopeningPages, LaunchedRelease, ContentBlockingLevel, FilterListChoices,
-        BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, Extensions,
-        Appearance
+        BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, PrivacyReport,
+        Extensions, Appearance
     ];
 
     #endregion
