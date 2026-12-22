@@ -18,18 +18,15 @@
                 case .unpacking:
                     waiting(progress: nil)
                 case .failed(let reason):
-                    ContentUnavailableView {
-                        Text("Couldn't Get Chromium")
-                    } description: {
-                        Text(reason)
-                    } actions: {
-                        Button("Try Again", action: retry)
-                    }
+                    OrbitPageFailureCardView(
+                        title: String(localized: "Couldn't Get Chromium"), symbol: "arrow.down.circle",
+                        message: reason, onRetry: retry)
                 case .missing, .ready:
                     Color.clear
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
         }
 
         private func waiting(progress: Double?) -> some View {

@@ -105,7 +105,9 @@
                 throw Failure(errorDescription: String(localized: "This copy of Ohm came without Chromium."))
             }
             let (bytes, response) = try await URLSession.shared.bytes(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw Failure(errorDescription: String(localized: "It can't be downloaded right now. Try again later."))
+            }
             let staging = root.appending(path: "incoming-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: staging) }
             let archive = try await Self.receive(bytes, of: package, in: staging) { [weak self] part in

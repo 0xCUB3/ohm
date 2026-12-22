@@ -45,6 +45,9 @@ protocol BrowserPageEngineAdapter: EngineHostedPage {
     /// Releases everything `attach` installed. The page is going away.
     func detach(from page: BrowserPage)
 
+    /// Whether the engine is there to draw the page, or its view says why not.
+    var canDraw: Bool { get }
+
     /// Whether the engine's view can stay on screen a moment after the page
     /// leaves the engine; see `leaveView(in:)`.
     var leavesViewBehind: Bool { get }
@@ -64,6 +67,7 @@ protocol BrowserPageEngineAdapter: EngineHostedPage {
 }
 
 extension BrowserPageEngineAdapter {
+    var canDraw: Bool { true }
     var leavesViewBehind: Bool { false }
     func leaveView(in cover: BrowserPageEngineCover) {}
 }

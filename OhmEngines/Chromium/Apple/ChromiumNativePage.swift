@@ -33,6 +33,8 @@
         weak var linkDrag: BrowserLinkDragController?
         private var host: (any OhmMacShell)? { engine?.host }
         var engineStore: ChromiumEngineStore? { engine?.store }
+        /// False while the engine is on its way to this Mac.
+        var canDraw: Bool { engineStore.map { $0.state == .ready } ?? true }
         private var created = false
         /// Whether the engine shows the page now, as this page last asked it
         /// to, so a surface that joins its window and its host at once, or a
@@ -488,7 +490,7 @@
         /// A Chromium page shown again composes a new frame before it draws
         /// anything; see `BrowserNativePageSurfaceLifecycle`. One waiting for the
         /// engine to arrive says so instead.
-        var holdsReplacedPageUntilDrawn: Bool { page?.engineStore.map { $0.state == .ready } ?? true }
+        var holdsReplacedPageUntilDrawn: Bool { page?.canDraw ?? true }
         /// Leaving a host changes nothing for the page by itself: the page
         /// hides when its view leaves the window, and a view moving to another
         /// host in the window stays shown, or hides, as `didAttach(to:)` finds

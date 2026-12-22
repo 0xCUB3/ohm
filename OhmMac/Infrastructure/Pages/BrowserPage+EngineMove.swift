@@ -106,9 +106,9 @@ extension BrowserPage {
     /// The page moved to a new engine under `cover`, which goes once the page
     /// painted there, or after a while whatever happened.
     func arriveOnNewEngine(under cover: BrowserPageEngineCover?) {
-        engineCover = cover
+        engineCover = engineAdapter.canDraw ? cover : nil
         enginePlacement = nil
-        guard let cover else { return }
+        guard let cover = engineCover else { return }
         Task { [weak self] in
             try? await Task.sleep(for: Self.coverLimit)
             guard self?.engineCover === cover else { return }
