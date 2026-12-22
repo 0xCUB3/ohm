@@ -42,6 +42,7 @@ public enum DeviceLinkRouteDialer {
         localIdentity: DeviceIdentity,
         expectedPeerFingerprint: String?,
         preSharedSecret: Data? = nil,
+        asksToLink: Bool = false,
         lanTransport: any LinkTransport,
         directTransport: any LinkTransport,
         bonjourHeadStart: Duration = defaultBonjourHeadStart,
@@ -68,6 +69,7 @@ public enum DeviceLinkRouteDialer {
             localIdentity: localIdentity,
             expectedPeerFingerprint: expectedPeerFingerprint,
             preSharedSecret: preSharedSecret,
+            asksToLink: asksToLink,
             timeout: handshakeTimeout ?? attemptTimeout
         )
         return EstablishedLink(channel: channel, route: winningPipe.route)
@@ -184,6 +186,7 @@ public enum DeviceLinkRouteDialer {
         localIdentity: DeviceIdentity,
         expectedPeerFingerprint: String?,
         preSharedSecret: Data?,
+        asksToLink: Bool,
         timeout: Duration
     ) async throws -> SecureChannel {
         let wentSilent = Mutex(false)
@@ -199,7 +202,8 @@ public enum DeviceLinkRouteDialer {
                 localIdentity: localIdentity,
                 isInitiator: true,
                 expectedPeerFingerprint: expectedPeerFingerprint,
-                preSharedSecret: preSharedSecret
+                preSharedSecret: preSharedSecret,
+                asksToLink: asksToLink
             )
             if Task.isCancelled {
                 await channel.close()

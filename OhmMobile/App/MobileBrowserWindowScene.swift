@@ -96,7 +96,7 @@ struct MobileBrowserWindowScene: View {
                 Button(String(localized: "Link")) {
                     pendingPairInviteURL = nil
                     let deviceLink = ohm.activate().deviceLink
-                    Task { await deviceLink.link(using: url.absoluteString) }
+                    deviceLink.link(withInvite: url.absoluteString)
                 }
             } message: { url in
                 if let hostName = OhmDeviceLinkBridge.inviteHostName(from: url) {

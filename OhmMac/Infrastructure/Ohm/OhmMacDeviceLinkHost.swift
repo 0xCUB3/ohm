@@ -23,6 +23,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private let ask: @MainActor () -> AskSessionStore?
     private let accessApprovals = BrowserAgentApprovals()
     private var pendingAccessRequests: Set<String> = []
+    private let linkRequestPanel = DeviceLinkRequestPanel()
     private var server: DeviceLinkHostServer?
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
@@ -86,15 +87,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             grantedScope: OhmDeviceLinkBridge.scope(for: access)
         )
         guard let url = invite.toUniversalURL() else { return nil }
-        return BrowserDeviceInvite(url: url, code: invite.formattedCode, expiresAt: invite.expiresAt, access: access)
+        return BrowserDeviceInvite(url: url, expiresAt: invite.expiresAt)
     }
 
     func broadcastSyncChanged() async {
         await server?.broadcastSyncChanged()
-    }
-
-    func cancelPairing() async {
-        await server?.cancelPairingCeremony()
     }
 
     func revoke(_ id: UUID) async {
@@ -185,7 +182,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             onPeerPaired: { [weak self] device in
                 await self?.bridge.remember(device)
                 await self?.bridge.peerSyncEngine?.reauthorizePeer(device.id, syncGranted: device.syncGranted)
-            })
+            },
+            onLinkRequest: { [weak self] id, request in await self?.ask(about: request, id: id) })
         await server.register(
             TabsLinkCapability(
                 fetchShareableTabs: { [weak self] in await self?.shareableTabs() ?? [] },
@@ -273,6 +271,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 }
             ))
         return server
+    }
+
+    /// Shows a device's request to link, or takes the one with `id` off the screen.
+    private func ask(about request: DeviceLinkRequest?, id: UUID) {
+        guard let request else { return linkRequestPanel.close(id) }
+        linkRequestPanel.show(request) { [weak self] connects in
+            Task { await self?.server?.answerLinkRequest(id, connects: connects) }
+        }
     }
 
     // MARK: - Actions - Tabs

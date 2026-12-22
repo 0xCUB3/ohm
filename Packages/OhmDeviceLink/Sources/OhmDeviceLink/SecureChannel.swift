@@ -86,6 +86,8 @@ private struct HandshakeHelloBody: Codable, Sendable {
     let identityPublicKey: Data
     let ephemeralPublicKey: Data
     let nonce: Data
+    /// Set by a device that asks to link by comparing a number.
+    let asksToLink: Bool?
 }
 
 /// Host's second handshake message binding `body` and the host's signature over the transcript hash.
@@ -105,6 +107,32 @@ public struct AuthenticatedPeer: Sendable, Equatable {
     public let kind: DeviceKind
     public let publicKeyData: Data
     public let fingerprint: String
+
+    /// The name the device gave itself, fit to show.
+    public var displayName: String {
+        let cleaned = Self.displayName(name)
+        return cleaned.isEmpty ? (kind.isMac ? "Mac" : kind.rawValue) : cleaned
+    }
+
+    /// `raw`, text another device chose, on one line, without quotes, control,
+    /// formatting or private characters, and at most 64 characters long. It
+    /// loses its digits when it has enough of them to pass for the number two
+    /// screens compare.
+    public static func displayName(_ raw: String) -> String {
+        var cleaned = raw.unicodeScalars.compactMap { scalar -> UnicodeScalar? in
+            if "\"\u{201C}\u{201D}".unicodeScalars.contains(scalar) || scalar.properties.isWhitespace { return " " }
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned:
+                return nil
+            default: return scalar
+            }
+        }
+        let digits = cleaned.count { $0.properties.numericType != nil }
+        if digits > 4 { cleaned.removeAll { $0.properties.numericType != nil } }
+        let words = String(String.UnicodeScalarView(cleaned)).split(separator: " ").joined(separator: " ")
+        return String(String.UnicodeScalarView(words.unicodeScalars.prefix(64)))
+            .trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// End-to-end encrypted, replay-protected bidirectional channel layered above any `LinkPipe`.
@@ -130,11 +158,24 @@ public actor SecureChannel {
     private var isSending = false
     private var sendWaiters: [CheckedContinuation<Void, Never>] = []
     public nonisolated let peer: AuthenticatedPeer
+    /// Whether the device that opened the channel asks to link by comparing a number.
+    public nonisolated let asksToLink: Bool
+    /// Whether an invite's secret went into the keys.
+    public nonisolated let usesSecret: Bool
+    let transcriptHash: Data
+    /// Whether the person confirmed the number on this device.
+    var confirmedLink = false
 
     // MARK: - Initializers
 
-    private init(pipe: any LinkPipe, sendKey: SymmetricKey, recvKey: SymmetricKey, peer: AuthenticatedPeer) {
+    private init(
+        pipe: any LinkPipe, sendKey: SymmetricKey, recvKey: SymmetricKey, peer: AuthenticatedPeer, asksToLink: Bool,
+        usesSecret: Bool, transcriptHash: Data
+    ) {
         self.pipe = pipe
+        self.asksToLink = asksToLink
+        self.usesSecret = usesSecret
+        self.transcriptHash = transcriptHash
         self.sendKey = sendKey
         self.recvKey = recvKey
         self.peer = peer
@@ -146,7 +187,8 @@ public actor SecureChannel {
     /// - Parameters:
     ///   - isInitiator: `true` for the dialing client, `false` for the accepting host.
     ///   - expectedPeerFingerprint: When reconnecting to an already-paired peer, pins its exact P-256 fingerprint.
-    ///   - preSharedSecret: Optional pairing secret / 6-digit code mixed into the transcript and HKDF keys.
+    ///   - preSharedSecret: Optional invite secret mixed into the transcript and HKDF keys.
+    ///   - asksToLink: Whether the dialing client asks to link by comparing a number, which takes no secret.
     ///   - resolvePSK: Optional host-side resolver invoked after receiving the client's `Hello1` fingerprint so
     ///     already-paired peers can reconnect with an empty `Data()` secret even while a pairing invite is active.
     public static func establish(
@@ -155,6 +197,7 @@ public actor SecureChannel {
         isInitiator: Bool,
         expectedPeerFingerprint: String? = nil,
         preSharedSecret: Data? = nil,
+        asksToLink: Bool = false,
         resolvePSK: (@Sendable (_ peerFingerprint: String) async -> Data)? = nil
     ) async throws -> SecureChannel {
         let ephemeralPrivate = Curve25519.KeyAgreement.PrivateKey()
@@ -168,7 +211,8 @@ public actor SecureChannel {
             deviceKind: localIdentity.kind,
             identityPublicKey: localIdentity.publicKeyData,
             ephemeralPublicKey: ephemeralPubData,
-            nonce: nonce
+            nonce: nonce,
+            asksToLink: isInitiator && asksToLink ? true : nil
         )
 
         let encoder = JSONEncoder()
@@ -209,7 +253,7 @@ public actor SecureChannel {
                     publicKeyData: hello2.body.identityPublicKey
                 )
             else {
-                throw DeviceLinkError.handshakeFailed("invalid host signature or wrong pairing code")
+                throw DeviceLinkError.handshakeFailed("invalid host signature or invite")
             }
 
             let clientSig = try localIdentity.sign(
@@ -232,7 +276,9 @@ public actor SecureChannel {
             }
 
             let resolvedPSK: Data? =
-                if let resolvePSK {
+                if hello1.asksToLink == true {
+                    nil
+                } else if let resolvePSK {
                     await resolvePSK(remoteFingerprint)
                 } else {
                     preSharedSecret
@@ -258,7 +304,7 @@ public actor SecureChannel {
                     publicKeyData: hello1.identityPublicKey
                 )
             else {
-                throw DeviceLinkError.handshakeFailed("invalid client signature or wrong pairing code")
+                throw DeviceLinkError.handshakeFailed("invalid client signature or invite")
             }
             remoteBody = hello1
         }
@@ -303,7 +349,10 @@ public actor SecureChannel {
             pipe: pipe,
             sendKey: isInitiator ? initToResp : respToInit,
             recvKey: isInitiator ? respToInit : initToResp,
-            peer: peer
+            peer: peer,
+            asksToLink: (isInitiator ? localBody : remoteBody).asksToLink == true,
+            usesSecret: !pskDigest.isEmpty,
+            transcriptHash: transcriptHash
         )
     }
 
@@ -346,8 +395,10 @@ public actor SecureChannel {
         try await pipe.sendFrame(frame)
     }
 
-    public func receive() async throws -> LinkWireMessage {
-        let frame = try await pipe.receiveFrame()
+    /// The next message. Past `timeout`, the channel closes.
+    public func receive(timeout: Duration? = nil) async throws -> LinkWireMessage {
+        let frame =
+            if let timeout { try await pipe.receiveFrame(timeout: timeout) } else { try await pipe.receiveFrame() }
         guard frame.count > 8 + 28 else {
             throw DeviceLinkError.invalidFrame("frame too short")
         }
@@ -437,6 +488,7 @@ public actor SecureChannel {
         appendLengthPrefixed(body.identityPublicKey, to: &out)
         appendLengthPrefixed(body.ephemeralPublicKey, to: &out)
         appendLengthPrefixed(body.nonce, to: &out)
+        if body.asksToLink == true { appendLengthPrefixed(Data("asksToLink".utf8), to: &out) }
         return out
     }
 

@@ -1985,7 +1985,7 @@ private actor FaultInjectingLinkPipe: LinkPipe {
     }
 }
 
-private final class InMemoryListenerTransport: LinkListenerTransport, @unchecked Sendable {
+final class InMemoryListenerTransport: LinkListenerTransport, @unchecked Sendable {
     let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
     private let lock = NSLock()
     private var continuation: AsyncThrowingStream<any LinkPipe, Error>.Continuation?
@@ -2022,7 +2022,7 @@ private final class InMemoryListenerTransport: LinkListenerTransport, @unchecked
 }
 
 /// Minimal lock-guarded box so `@Sendable` handlers can record calls for assertions.
-private final class LockedBox<Value: Sendable>: @unchecked Sendable {
+final class LockedBox<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Value
     init(_ value: Value) { stored = value }

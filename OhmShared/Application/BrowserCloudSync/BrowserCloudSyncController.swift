@@ -18,6 +18,12 @@ final class BrowserCloudSyncController {
     /// How long after launch the app starts sync, past its first frame.
     static let launchDelay: Duration = .seconds(2)
 
+    #if os(macOS)
+        private static let signInRequest = String(localized: "Sign in to iCloud in System Settings to sync.")
+    #else
+        private static let signInRequest = String(localized: "Sign in to iCloud in Settings to sync.")
+    #endif
+
     // MARK: - Variables
 
     let containerIdentifier: String?
@@ -43,19 +49,41 @@ final class BrowserCloudSyncController {
     }
 
     var phase: CloudSyncPhase { status.phase }
+    /// How the two copies compare while the person has to choose one.
+    var conflict: CloudContentComparison? { status.conflict }
 
-    var lastSuccessAt: Date? { status.lastSuccessAt }
-    var requiresAppUpdate: Bool { status.requiresAppUpdate }
-    var cloudDataWasRemoved: Bool { status.cloudDataRemoved }
-    var conflict: BrowserCloudSyncConflictSummary? { status.conflict.map(BrowserCloudSyncConflictSummary.init) }
-
-    /// What the error line says: a failure in the platform's own words, or
-    /// the words for the reason the core found, which for this device's
-    /// unsaved changes are what the platform knows of them.
-    var errorDescription: String? {
-        guard let problem = status.problem else { return status.failureMessage }
-        guard problem.reportsError else { return nil }
-        return problem.message.map { String(localized: $0) } ?? localErrorDescription
+    /// How sync stands in one line, with what to do when it needs the person,
+    /// or nil while it is off.
+    var standing: (text: String, needsAttention: Bool)? {
+        guard status.isEnabled else { return nil }
+        if conflict != nil {
+            return (
+                String(
+                    localized:
+                        "Your iCloud account changed. Keep what’s on this device, or use what’s in iCloud?"),
+                true
+            )
+        }
+        if status.problem == .notConfigured || status.problem == .entitlementMissing {
+            return (String(localized: "This copy of Ohm can’t use iCloud."), true)
+        }
+        if let failure = status.problem == .localChangesUnsaved ? localErrorDescription : status.failureMessage {
+            return (failure, true)
+        }
+        if status.phase == .waitingForAccount {
+            return switch status.account {
+            case .noAccount: (Self.signInRequest, true)
+            case .restricted: (String(localized: "This device doesn’t allow iCloud."), true)
+            default: (String(localized: "Can’t reach iCloud right now. Ohm will try again."), false)
+            }
+        }
+        if status.requiresAppUpdate {
+            return (String(localized: "Update Ohm to sync newer changes from your other devices."), true)
+        }
+        if status.cloudDataRemoved {
+            return (String(localized: "Ohm’s iCloud data was removed from another device."), false)
+        }
+        return (String(localized: status.phase.title), false)
     }
 
     /// Why this device's changes cannot reach sync: the core could not stage
@@ -121,18 +149,8 @@ final class BrowserCloudSyncController {
         await run(StartCloudSync())
     }
 
-    func syncNow() async {
-        await run(RequestCloudSync())
-    }
-
     func localChangesDidStage() async {
         await run(NotifyCloudLocalChanges())
-    }
-
-    /// Called only after the settings confirmation. A full pull merges content;
-    /// it never chooses either side as an authoritative replacement.
-    func pullFromICloud() async {
-        await run(RequestCloudPull())
     }
 
     func resolveUsingThisDevice(matching token: UUID? = nil) async {

@@ -1117,6 +1117,18 @@
       "category": "fixed",
       "message": "The space behind the clock takes the page's own background, so a white page no longer has a black top.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "apple-link-by-number",
+      "category": "improved",
+      "message": "Connect an iPhone, iPad or Mac to your Mac without typing a code. Choose the Mac, and it asks you by itself. Check that both screens show the same number, then choose Connect on both.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "apple-icloud-one-switch",
+      "category": "improved",
+      "message": "iCloud sync is one switch, with one line that says how it stands and what to do when it needs you.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

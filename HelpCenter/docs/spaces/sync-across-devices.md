@@ -1,6 +1,6 @@
 ---
 title: Sync Ohm across devices
-description: Use iCloud to synchronize durable Spaces and resolve a device-versus-cloud conflict safely.
+description: Sync Spaces through iCloud, and connect your devices to a Mac running Ohm.
 slug: /sync-across-devices
 keywords: [iCloud, CloudKit, sync, conflict, Mac, iPad, iPhone]
 ---
@@ -19,9 +19,18 @@ Password values never enter CloudKit. Private Spaces and transient Quick Window 
 
 ## Check status
 
-The Devices page shows whether iCloud is available and whether Ohm has pending records. Apple does not expose the Apple Account email to Ohm, so confirm the account directly in System Settings if two devices do not meet.
+The line under **Sync with iCloud** says how sync stands, and what to do when it needs you. Apple does not expose the Apple Account email to Ohm, so confirm the account directly in System Settings if two devices do not meet.
 
-## Resolve a conflict
+A second device merges its Spaces and tabs with the ones in iCloud on its own.
 
-If Ohm finds different local and cloud histories, it pauses instead of merging or overwriting silently. Choose **Keep This Device** only when its copy should replace iCloud. Choose **Replace This Device with iCloud** only when the cloud copy should replace this device. Read the confirmation carefully because the selected copy becomes authoritative for subsequent sync.
+## After the iCloud account changes
 
+When the signed-in Apple Account changes and iCloud holds different Spaces and tabs, Ohm asks which to keep. **Keep This Device** replaces what is in iCloud. **Use iCloud** replaces what is on this device. Read the confirmation carefully, because the other copy is gone afterwards.
+
+## Connect to a Mac
+
+1. On the Mac, open **Settings → Devices** and turn on **Allow linked devices**.
+2. On the iPhone, iPad or other Mac, open **Settings → Devices**, choose **Connect to a Mac**, and pick the Mac. Both devices need to be on the same Wi-Fi.
+3. The Mac asks about the device. Check that both screens show the same number, then choose **Connect** on both. If the numbers differ, choose **Cancel**.
+
+For a Mac that is not nearby, choose **Copy Invite Link** in its **Settings → Devices** and paste the link on the other device within two minutes.

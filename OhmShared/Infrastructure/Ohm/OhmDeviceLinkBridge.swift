@@ -24,15 +24,38 @@ final class OhmDeviceLinkBridge {
     enum Failure: LocalizedError {
         case unreadableInvite
         case addressWithoutInvite
+        case spentInvite
         case unknownDevice
         case staysOnItsMac
+        /// The Mac couldn't be reached, or stopped answering.
+        case outOfReach(String)
+        /// The Mac's Ohm links only by a code it could never take.
+        case outOfDate(String)
+        case refused(LinkRefusal, by: String)
 
         var errorDescription: String? {
             switch self {
             case .unreadableInvite: String(localized: "That isn’t an Ohm invite.")
-            case .addressWithoutInvite: String(localized: "Use an invite link or select a nearby Mac to pair.")
+            case .addressWithoutInvite: String(localized: "Use an invite link, or choose a nearby Mac.")
+            case .spentInvite:
+                String(localized: "That invite link was already used or replaced. Copy a new one on the Mac.")
             case .unknownDevice: String(localized: "That device is no longer paired.")
             case .staysOnItsMac: String(localized: "Accounts, keys and paths stay on the Mac they belong to.")
+            case .outOfReach(let mac):
+                String(
+                    localized:
+                        "Can’t reach “\(mac)”. On that Mac, open Ohm Settings > Devices and turn on Allow linked devices. Both devices need to be on the same Wi-Fi."
+                )
+            case .outOfDate(let mac): String(localized: "Update Ohm on “\(mac)”, then try again.")
+            case .refused(.busy, let mac):
+                String(
+                    localized:
+                        "“\(mac)” is asking about another device. Cancel it there if it isn’t yours, then try again.")
+            case .refused(.canceled, let mac): String(localized: "Canceled on “\(mac)”.")
+            case .refused(.expired, _): String(localized: "That took longer than two minutes. Try again.")
+            case .refused(.tooOften, let mac):
+                String(localized: "“\(mac)” was asked too often. Wait a few minutes, then try again.")
+            case .refused(.inviteOnly, let mac): String(localized: "Use an invite link to connect to “\(mac)”.")
             }
         }
     }
@@ -42,7 +65,6 @@ final class OhmDeviceLinkBridge {
     private static let connectTimeout: Duration = .seconds(6)
     /// A device that took the connection answers at once, unless its Ohm is held up.
     private static let handshakeTimeout: Duration = .seconds(4)
-    private static let maxInviteHostNameLength = 64
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
 
     // MARK: - Variables
@@ -214,26 +236,8 @@ final class OhmDeviceLinkBridge {
         guard let invite = DeviceInvitePayload.fromUniversalURL(url), !invite.isExpired(now: now) else {
             return nil
         }
-        let cleaned = invite.hostName.unicodeScalars.compactMap { scalar -> UnicodeScalar? in
-            if scalar == "\"" || scalar == "\u{201C}" || scalar == "\u{201D}"
-                || scalar == "\u{0009}" || scalar == "\u{000A}" || scalar == "\u{000D}"
-                || scalar.properties.isWhitespace
-            {
-                return " "
-            }
-            switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned:
-                return nil
-            default:
-                return scalar
-            }
-        }
-        let normalized = String(String.UnicodeScalarView(cleaned))
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
-            .prefix(maxInviteHostNameLength)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return normalized.isEmpty ? nil : normalized
+        let name = AuthenticatedPeer.displayName(invite.hostName)
+        return name.isEmpty ? nil : name
     }
 
     /// Pairs with the Mac an invite link, QR payload or address names.
@@ -247,11 +251,15 @@ final class OhmDeviceLinkBridge {
                 publicKeyData: Data(base64Encoded: invite.publicKeyBase64) ?? Data(), grantedScope: .approve,
                 syncGranted: grantSync,
                 routes: invite.allRoutes)
-            return try await pair(device, preSharedSecret: invite.preSharedSecretData)
+            do {
+                return try await pair(device, preSharedSecret: invite.preSharedSecretData)
+            } catch  where Self.wasRefused(error) {
+                throw Failure.spentInvite
+            }
         case .directRoute?:
             // A host drops a device that dials it without a pairing secret.
             throw Failure.addressWithoutInvite
-        case .pairingCode?, nil:
+        case nil:
             throw Failure.unreadableInvite
         }
     }
@@ -408,13 +416,37 @@ final class OhmDeviceLinkBridge {
         )
     }
 
-    /// Pairs with nearby device `id` using the six-digit `code` it shows.
-    func link(nearby id: String, code: String) async throws -> BrowserLinkedDevice {
-        guard let candidate = candidates[id] else { throw Failure.unknownDevice }
+    /// Links with nearby Mac `id` once the person confirmed one number on both
+    /// screens. `compare` shows the number, with what to call when it is confirmed here.
+    func link(
+        nearby id: String, compare: (_ number: String, _ confirm: @escaping @Sendable () async -> Void) -> Void
+    ) async throws -> BrowserLinkedDevice {
+        guard let mac = candidates[id] else { throw Failure.unknownDevice }
         let device = LinkedDevice(
-            name: candidate.name, kind: candidate.kind, publicKeyFingerprint: "", grantedScope: .approve,
-            routes: [candidate.route])
-        return try await pair(device, preSharedSecret: DeviceInvitePayload.codeOnlyPSK(code))
+            name: mac.name, kind: mac.kind, publicKeyFingerprint: "", grantedScope: .approve, routes: [mac.route])
+        let established: DeviceLinkRouteDialer.EstablishedLink
+        do {
+            established = try await establish(device, preSharedSecret: nil, asksToLink: true)
+        } catch {
+            try Task.checkCancellation()
+            throw Self.wasRefused(error) ? Failure.outOfDate(mac.name) : Failure.outOfReach(mac.name)
+        }
+        let channel = established.channel
+        do {
+            try await withTaskCancellationHandler {
+                compare(try await channel.askToLink()) { try? await channel.confirmLink() }
+                try await channel.waitUntilLinked()
+            } onCancel: {
+                Task { await channel.close() }
+            }
+            try Task.checkCancellation()
+            return try await keep(device, over: await open(established))
+        } catch {
+            await channel.close()
+            try Task.checkCancellation()
+            if let refusal = error as? LinkRefusal { throw Failure.refused(refusal, by: mac.name) }
+            throw error is DeviceLinkError ? Failure.outOfReach(mac.name) : error
+        }
     }
 
     /// Devices advertising Device Link nearby, while the stream is read.
@@ -425,7 +457,10 @@ final class OhmDeviceLinkBridge {
                 for await list in BonjourLinkDiscovery(localDeviceID: deviceID).candidates() {
                     self?.candidates = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                     continuation.yield(
-                        list.map { BrowserNearbyDevice(id: $0.id, name: $0.name, symbol: $0.kind.symbolName) })
+                        list.map {
+                            BrowserNearbyDevice(
+                                id: $0.id, name: AuthenticatedPeer.displayName($0.name), symbol: $0.kind.symbolName)
+                        })
                 }
                 continuation.finish()
             }
@@ -440,13 +475,19 @@ final class OhmDeviceLinkBridge {
             await link.session.close()
             throw CancellationError()
         }
+        return try await keep(device, over: link)
+    }
+
+    /// Keeps the device `link` reached, with what `device` says of its access and routes.
+    private func keep(_ device: LinkedDevice, over link: Link) async throws -> BrowserLinkedDevice {
+        let epoch = closeEpoch
         let peer = await link.session.channel.peer
         guard closeEpoch == epoch else {
             await link.session.close()
             throw CancellationError()
         }
         let paired = LinkedDevice(
-            id: peer.deviceID, name: peer.name, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
+            id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
             publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope,
             syncGranted: device.syncGranted, routes: device.routes)
         // Reauthorize and install the freshly paired link before `remember(paired)` notifies
@@ -663,8 +704,14 @@ final class OhmDeviceLinkBridge {
     }
 
     private func dial(_ device: LinkedDevice, preSharedSecret: Data?) async throws -> Link {
-        // Pin the Mac's key whenever it is known; pairing with a nearby Mac's
-        // code pins it on first contact.
+        await open(try await establish(device, preSharedSecret: preSharedSecret))
+    }
+
+    private func establish(
+        _ device: LinkedDevice, preSharedSecret: Data?, asksToLink: Bool = false
+    ) async throws -> DeviceLinkRouteDialer.EstablishedLink {
+        // Pin the Mac's key whenever it is known; linking with a nearby Mac
+        // pins it once the person compared the numbers.
         let pinned = device.publicKeyData.isEmpty ? nil : device.publicKeyFingerprint
         let identity = await identity()
         let routes: [OhmCore.LinkRoute]
@@ -686,17 +733,21 @@ final class OhmDeviceLinkBridge {
                 lanTransport = made
                 return made
             }()
-        let established = try await DeviceLinkRouteDialer.dial(
+        return try await DeviceLinkRouteDialer.dial(
             routes: routes,
             localIdentity: identity,
             expectedPeerFingerprint: pinned,
             preSharedSecret: preSharedSecret,
+            asksToLink: asksToLink,
             lanTransport: lan,
             directTransport: directTransport,
             attemptTimeout: Self.connectTimeout,
             handshakeTimeout: Self.handshakeTimeout
         )
-        let peerID = await established.channel.peer.deviceID
+    }
+
+    private func open(_ established: DeviceLinkRouteDialer.EstablishedLink) async -> Link {
+        let peerID = established.channel.peer.deviceID
         // A client serves nothing, so the Mac can't call into it.
         let session = LinkSession(
             channel: established.channel,

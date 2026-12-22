@@ -209,12 +209,12 @@ struct OhmDeviceLinkTests {
     }
 
     @Test(
-        "Pairing ceremony enforces 3-attempt lockout, 2-min TTL expiry, QR universal link round-trip, and universal input parser"
+        "An invite link round-trips, expires, and is told apart from an address"
     )
     func pairingCeremonyAndUniversalParser() throws {
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let t0 = Date(timeIntervalSince1970: 1_700_000_000)
-        var ceremony = ActivePairingCeremony(
+        let ceremony = ActivePairingCeremony(
             identity: hostID,
             routes: [LinkRoute(kind: .tailscaleHTTPS, endpoint: "https://mini.tailnet.ts.net")],
             now: t0
@@ -226,42 +226,15 @@ struct OhmDeviceLinkTests {
         let decoded = try #require(DeviceInvitePayload.fromUniversalURL(url))
         #expect(decoded == ceremony.invite)
 
-        // Universal paste parser recognizes invite link, Tailscale HTTPS, and bare 6-digit code!
+        // Universal paste parser recognizes an invite link and a Tailscale HTTPS address.
         #expect(UniversalLinkInputParser.parse(url.absoluteString) == .invite(ceremony.invite))
         if case .directRoute(let route)? = UniversalLinkInputParser.parse("https://mini.tailnet.ts.net") {
             #expect(route.kind == .tailscaleHTTPS)
         } else {
             Issue.record("Expected Tailscale direct route")
         }
-        #expect(UniversalLinkInputParser.parse("482 917") == .pairingCode("482917"))
-
-        // Expiry check (> 120s)
-        do {
-            try ceremony.validateCode(ceremony.invite.code, now: t0.addingTimeInterval(125))
-            Issue.record("Expired code must be rejected")
-        } catch let err as DeviceLinkError {
-            #expect(err == .pairingExpired)
-        }
-
-        // 3 wrong attempts lock out the ceremony permanently!
-        for attempt in 1...3 {
-            do {
-                try ceremony.validateCode(
-                    "000000" == ceremony.invite.code ? "111111" : "000000", now: t0.addingTimeInterval(10))
-                Issue.record("Wrong code must fail")
-            } catch let err as DeviceLinkError {
-                if attempt == 3 {
-                    #expect(err == .pairingLockedOut)
-                }
-            }
-        }
-        // Even the real code fails once locked out!
-        do {
-            try ceremony.validateCode(ceremony.invite.code, now: t0.addingTimeInterval(12))
-            Issue.record("Locked-out ceremony must reject even valid code")
-        } catch let err as DeviceLinkError {
-            #expect(err == .pairingLockedOut)
-        }
+        #expect(!ceremony.invite.isExpired(now: t0.addingTimeInterval(119)))
+        #expect(ceremony.invite.isExpired(now: t0.addingTimeInterval(120)))
     }
 
     @Test("SecureChannel rejects replayed ciphertext even when counter prefix is rewritten to the next expected value")

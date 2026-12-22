@@ -230,7 +230,7 @@ public actor LinkSession {
                     }
                 case .ping(let date):
                     try await channel.send(.pong(date))
-                case .pong:
+                case .pong, .link:
                     break
                 case .goodbye:
                     gate.revokePeer()

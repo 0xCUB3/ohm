@@ -24,7 +24,7 @@ struct OhmDaemonMain {
                   ohmd [--pair] [--name <host-name>]
 
                 OPTIONS:
-                  --pair                Start a pairing ceremony and print the universal invite link & code
+                  --pair                Start a pairing ceremony and print an invite link
                   --name <host-name>    Override the advertised Mac name (defaults to local hostname)
                 """)
             return
@@ -46,7 +46,6 @@ struct OhmDaemonMain {
                 do {
                     let reply = try serviceManager.callControl(["action": "pair"], timeoutSeconds: 5)
                     if reply["ok"] as? Bool == true {
-                        if let code = reply["code"] as? String { print("Pairing code: \(code)") }
                         if let url = reply["url"] as? String { print("Invite link:  \(url)") }
                         fflush(stdout)
                         return
@@ -167,7 +166,6 @@ struct OhmDaemonMain {
             let port = await server.waitUntilListeningPortReady(timeout: .seconds(2))
             let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
             let invite = await server.startPairingCeremony(routes: routes)
-            print("Pairing code: \(invite.formattedCode)")
             if let url = invite.toUniversalURL() {
                 print("Invite link:  \(url.absoluteString)")
             }
@@ -1356,7 +1354,6 @@ private actor DaemonLocalControlServer {
             let invite = await server.startPairingCeremony(routes: routes)
             var reply: [String: Any] = [
                 "ok": true,
-                "code": invite.formattedCode,
                 "url": invite.toUniversalURL()?.absoluteString ?? "",
                 "routes": routes.map { route -> [String: Any] in
                     var obj: [String: Any] = ["kind": route.kind.rawValue, "endpoint": route.endpoint]

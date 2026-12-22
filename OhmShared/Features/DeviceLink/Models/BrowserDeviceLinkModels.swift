@@ -47,13 +47,10 @@ struct BrowserNearbyDevice: Identifiable, Hashable, Sendable {
     let symbol: String
 }
 
-/// The invite a hosting Mac shows while it pairs: a link and QR payload, and
-/// the six-digit code to type instead.
+/// The invite link a hosting Mac makes for a device that isn't nearby.
 struct BrowserDeviceInvite: Hashable, Sendable {
     let url: URL
-    let code: String
     let expiresAt: Date
-    var access: BrowserDeviceLinkAccess = .askAndTabs
 }
 
 /// A tab a paired device shares.
@@ -65,10 +62,14 @@ struct BrowserRemoteTab: Identifiable, Hashable, Sendable {
     let isActive: Bool
 }
 
-/// Where Device Link is.
-enum BrowserDeviceLinkLifecycle: Hashable, Sendable {
+/// Where linking this device to a Mac is. A device that links goes back to
+/// `idle`, and the Mac is among the linked ones.
+enum BrowserDeviceLinking: Hashable, Sendable {
     case idle
-    case linking
+    /// The person picks a nearby Mac.
+    case choosing
+    /// Connecting to `mac`, then, with a number, comparing it on both screens.
+    case comparing(mac: String, number: String?)
     case failed(String)
 }
 
@@ -82,9 +83,8 @@ protocol BrowserDeviceLinkHosting: AnyObject {
     func start() async throws
     /// Stops listening and closes every device's link.
     func stop() async
-    /// Starts a two-minute pairing ceremony and answers its invite.
+    /// Makes an invite link, good once and for two minutes.
     func beginPairing(grantsPeerSync: Bool, access: BrowserDeviceLinkAccess) async -> BrowserDeviceInvite?
-    func cancelPairing() async
     /// Ends device `id`'s link at once.
     func revoke(_ id: UUID) async
     /// Applies `access` to device `id`'s open link.

@@ -55,7 +55,7 @@ Set up the providers Ask uses, what agents may do and on which websites, when As
 
 ### Devices
 
-Turn on **Sync with iCloud**, link other devices with a pairing code or invite, choose what each may do, and sync directly between them. See [Sync Ohm across devices](../spaces/sync-across-devices.md).
+Turn on **Sync with iCloud**, connect to a Mac by checking a number on both screens, choose what each may do, and sync directly between them. See [Sync Ohm across devices](../spaces/sync-across-devices.md).
 
 ### Shortcuts
 

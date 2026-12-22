@@ -500,7 +500,6 @@ struct OhmCLI {
                     if asJSON {
                         print(OhmJSONPretty.string(reply))
                     } else {
-                        if let code = reply["code"] as? String { print("Pairing code: \(code)") }
                         if let url = reply["url"] as? String, !url.isEmpty { print("Invite link:  \(url)") }
                         if let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
                             let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""
@@ -713,7 +712,6 @@ struct OhmCLI {
                 if asJSON {
                     print(OhmJSONPretty.string(reply))
                 } else {
-                    if let code = reply["code"] as? String { print("Pairing code: \(code)") }
                     if let url = reply["url"] as? String { print("Invite link:  \(url)") }
                     if let ts = (reply["tailscaleDNS"] as? String) ?? (reply["tailscaleIPv4"] as? String) {
                         let port = (reply["listeningPort"] as? Int).map { ":\($0)" } ?? ""

@@ -582,14 +582,11 @@ final class OhmMacExternalAgentHost {
                 if enableSync && !deviceLink.isPeerSyncEnabled {
                     await deviceLink.setPeerSyncEnabled(true)
                 }
-                guard let device = await deviceLink.link(using: inviteURL, grantSync: enableSync) else {
-                    let message: String
-                    if case .failed(let detail) = deviceLink.lifecycle {
-                        message = detail
-                    } else {
-                        message = "Pairing failed."
-                    }
-                    return ["ok": false, "error": message]
+                let device: BrowserLinkedDevice
+                do {
+                    device = try await deviceLink.link(using: inviteURL, grantSync: enableSync)
+                } catch {
+                    return ["ok": false, "error": error.localizedDescription]
                 }
                 var deviceObj: [String: Any] = [
                     "id": device.id.uuidString,
@@ -632,14 +629,12 @@ final class OhmMacExternalAgentHost {
             if grantsPeerSync && !deviceLink.isPeerSyncEnabled {
                 await deviceLink.setPeerSyncEnabled(true)
             }
-            await deviceLink.beginPairing(grantsPeerSync: grantsPeerSync, access: access)
-            guard let invite = deviceLink.invite else {
+            guard let invite = await deviceLink.makeInvite(grantsPeerSync: grantsPeerSync, access: access) else {
                 return ["ok": false, "error": "Could not create a pairing invite."]
             }
             await deviceLink.refreshTailscaleStatus()
             var reply: [String: Any] = [
                 "ok": true,
-                "code": invite.code,
                 "url": invite.url.absoluteString,
                 "expiresAt": iso.string(from: invite.expiresAt),
                 "peerSyncEnabled": deviceLink.isPeerSyncEnabled,

@@ -28,9 +28,9 @@ final class DeviceLinkSessionStore {
 
     private(set) var paired: [BrowserLinkedDevice] = []
     private(set) var nearby: [BrowserNearbyDevice] = []
-    private(set) var lifecycle = BrowserDeviceLinkLifecycle.idle
-    /// The invite this Mac shows while it pairs.
-    private(set) var invite: BrowserDeviceInvite?
+    private(set) var linking = BrowserDeviceLinking.idle
+    /// Why the last change to hosting or to a linked device didn't go through.
+    private(set) var problem: String?
     private(set) var isHosting = false
     private(set) var isPeerSyncEnabled = false
     private(set) var isSyncingPeers = false
@@ -49,6 +49,8 @@ final class DeviceLinkSessionStore {
     @ObservationIgnored let bridge: OhmDeviceLinkBridge
     @ObservationIgnored private let hosting: (any BrowserDeviceLinkHosting)?
     @ObservationIgnored private var browsing: Task<Void, Never>?
+    @ObservationIgnored private var linkingTask: Task<Void, Never>?
+    @ObservationIgnored private var confirmNumber: (@Sendable () async -> Void)?
     @ObservationIgnored private var debouncedSyncTask: Task<Void, Never>?
     @ObservationIgnored private var debouncedBroadcastTask: Task<Void, Never>?
     @ObservationIgnored private var periodicSyncTask: Task<Void, Never>?
@@ -115,7 +117,7 @@ final class DeviceLinkSessionStore {
     func setSyncGranted(_ granted: Bool, for id: UUID) async {
         guard bridge.setSyncGranted(granted, for: id) else {
             if let persistenceError = bridge.lastError {
-                lifecycle = .failed(persistenceError.localizedDescription)
+                problem = persistenceError.localizedDescription
             }
             return
         }
@@ -241,41 +243,80 @@ final class DeviceLinkSessionStore {
         return (components.scheme?.lowercased() == "ohm" && host == "pair") || host == "pair.ohm.app"
     }
 
-    /// Pairs with the Mac whose invite link or scanned QR payload `input` is.
+    /// Links with the Mac whose invite link `input` is.
     @discardableResult
-    func link(using input: String, grantSync: Bool = false) async -> BrowserLinkedDevice? {
-        guard Self.isInviteLink(input) else {
-            lifecycle = .failed(
-                String(localized: "That isn’t an Ohm invite link. Copy the whole ohm://pair link from the Mac."))
-            return nil
+    func link(using input: String, grantSync: Bool = false) async throws -> BrowserLinkedDevice {
+        guard Self.isInviteLink(input) else { throw OhmDeviceLinkBridge.Failure.unreadableInvite }
+        let device = try await bridge.link(using: input, grantSync: grantSync)
+        if isPeerSyncEnabled && device.syncGranted {
+            startPeerSyncBackgroundTasks()
+            _ = await syncNow(peerID: device.id)
         }
-        lifecycle = .linking
-        do {
-            let device = try await bridge.link(using: input, grantSync: grantSync)
-            lifecycle = .idle
-            if isPeerSyncEnabled && device.syncGranted {
-                startPeerSyncBackgroundTasks()
-                _ = await syncNow(peerID: device.id)
-            }
-            return device
-        } catch {
-            lifecycle = .failed(error.localizedDescription)
-            return nil
+        return device
+    }
+
+    /// Has the person pick a nearby Mac to link with. Looking makes the system
+    /// ask for local network access, so nothing looks before this.
+    func startLinking() {
+        linkingTask?.cancel()
+        linking = .choosing
+        guard browsing == nil else { return }
+        let stream = bridge.nearbyDevices()
+        browsing = Task { [weak self] in
+            for await devices in stream { self?.nearby = devices }
         }
     }
 
-    /// Pairs with nearby device `id` using the six-digit code it shows.
-    @discardableResult
-    func link(nearby id: String, code: String) async -> BrowserLinkedDevice? {
-        lifecycle = .linking
-        do {
-            let device = try await bridge.link(nearby: id, code: code)
-            lifecycle = .idle
-            return device
-        } catch {
-            lifecycle = .failed(error.localizedDescription)
-            return nil
+    /// Links with `mac` once the person confirmed the number here and there.
+    func link(with mac: BrowserNearbyDevice) {
+        link(to: mac.name) { store in
+            _ = try await store.bridge.link(nearby: mac.id) { number, confirm in
+                guard !Task.isCancelled else { return }
+                store.confirmNumber = confirm
+                store.linking = .comparing(mac: mac.name, number: number)
+            }
         }
+    }
+
+    /// Links with the Mac that made the pasted or opened invite link.
+    func link(withInvite input: String) {
+        let mac = URL(string: input).flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) }
+        link(to: mac ?? String(localized: "your Mac")) { try await $0.link(using: input) }
+    }
+
+    /// The person saw the same number on the Mac.
+    func confirmLinking() {
+        guard let confirmNumber else { return }
+        Task { await confirmNumber() }
+    }
+
+    /// Leaves linking where it is, and has the Mac take its question away.
+    func stopLinking() {
+        linkingTask?.cancel()
+        finishLinking(.idle)
+    }
+
+    private func link(to mac: String, _ body: @escaping @MainActor (DeviceLinkSessionStore) async throws -> Void) {
+        linkingTask?.cancel()
+        linking = .comparing(mac: mac, number: nil)
+        linkingTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                try await body(self)
+                if !Task.isCancelled { self.finishLinking(.idle) }
+            } catch {
+                if !Task.isCancelled { self.finishLinking(.failed(error.localizedDescription)) }
+            }
+        }
+    }
+
+    private func finishLinking(_ outcome: BrowserDeviceLinking) {
+        linkingTask = nil
+        confirmNumber = nil
+        browsing?.cancel()
+        browsing = nil
+        nearby = []
+        linking = outcome
     }
 
     /// Forgets device `id` and ends its link.
@@ -287,35 +328,18 @@ final class DeviceLinkSessionStore {
         await hosting?.revoke(id)
         await closing?.value
         if let persistenceError {
-            lifecycle = .failed(persistenceError.localizedDescription)
+            problem = persistenceError.localizedDescription
         }
     }
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
         guard bridge.setAccess(access, for: id) else {
             if let persistenceError = bridge.lastError {
-                lifecycle = .failed(persistenceError.localizedDescription)
+                problem = persistenceError.localizedDescription
             }
             return
         }
         await hosting?.setAccess(access, for: id)
-    }
-
-    /// Looks for Device Link on the local network until `stopBrowsingNearby`.
-    func startBrowsingNearby() {
-        guard browsing == nil else { return }
-        let stream = bridge.nearbyDevices()
-        browsing = Task { [weak self] in
-            for await devices in stream {
-                self?.nearby = devices
-            }
-        }
-    }
-
-    func stopBrowsingNearby() {
-        browsing?.cancel()
-        browsing = nil
-        nearby = []
     }
 
     // MARK: - Actions - Hosting
@@ -327,12 +351,11 @@ final class DeviceLinkSessionStore {
         if isOn {
             do {
                 try await hosting.start()
-                lifecycle = .idle
+                problem = nil
             } catch {
-                lifecycle = .failed(error.localizedDescription)
+                problem = error.localizedDescription
             }
         } else {
-            invite = nil
             await hosting.stop()
         }
         isHosting = hosting.isHosting
@@ -343,22 +366,19 @@ final class DeviceLinkSessionStore {
     /// launch, and closes every link this device dialed.
     func suspendHosting() async {
         stopPeerSyncBackgroundTasks()
-        invite = nil
+        stopLinking()
         await hosting?.stop()
         await bridge.closeAll()
         isHosting = false
     }
 
-    /// Shows a fresh invite for two minutes while this Mac hosts. Pairing
-    /// never turns hosting on: the person allows linked devices first.
-    func beginPairing(grantsPeerSync: Bool = false, access: BrowserDeviceLinkAccess = .askAndTabs) async {
-        guard let hosting, hosting.isHosting else { return }
-        invite = await hosting.beginPairing(grantsPeerSync: grantsPeerSync, access: access)
-    }
-
-    func cancelPairing() async {
-        invite = nil
-        await hosting?.cancelPairing()
+    /// Makes an invite link while this Mac hosts, good once and for two
+    /// minutes. It never turns hosting on: the person allows linked devices first.
+    func makeInvite(grantsPeerSync: Bool = false, access: BrowserDeviceLinkAccess = .askAndTabs) async
+        -> BrowserDeviceInvite?
+    {
+        guard let hosting, hosting.isHosting else { return nil }
+        return await hosting.beginPairing(grantsPeerSync: grantsPeerSync, access: access)
     }
 
     // MARK: - Actions - Tabs

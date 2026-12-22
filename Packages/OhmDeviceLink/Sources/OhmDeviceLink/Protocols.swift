@@ -12,7 +12,6 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
     case privateSpaceBlocked
     case unknownCapability(String)
     case pairingExpired
-    case pairingLockedOut
     case invalidInvite(String)
     case transportClosed
     case invalidFrame(String)
@@ -42,8 +41,7 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
             return "This device link was revoked on the host Mac. Pair the device again in Ohm Settings → Devices."
         case .privateSpaceBlocked: return "Private Spaces never cross device boundaries"
         case .unknownCapability(let cap): return "Unsupported device capability: \(cap)"
-        case .pairingExpired: return "Pairing code expired — generate a fresh code"
-        case .pairingLockedOut: return "Too many wrong codes — generate a new pairing code"
+        case .pairingExpired: return "That invite link expired. Copy a new one on the Mac."
         case .invalidInvite(let msg): return "Invalid link invite: \(msg)"
         case .transportClosed:
             return
@@ -274,6 +272,7 @@ public enum LinkWireMessage: Codable, Sendable, Equatable {
     case ping(Date)
     case pong(Date)
     case goodbye(reason: String)
+    case link(LinkRequestMessage)
 }
 
 /// Interprocess exclusive `flock` wrapper protecting shared `paired.json` read-modify-write cycles

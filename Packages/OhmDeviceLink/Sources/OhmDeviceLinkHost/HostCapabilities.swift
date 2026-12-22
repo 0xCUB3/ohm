@@ -384,6 +384,10 @@ public actor DeviceLinkHostServer {
     private var pendingHandshakes: [UUID: Task<Void, Never>] = [:]
     private var activePairing: ActivePairingCeremony?
     private var activePairingID: UUID?
+    private var desk = LinkRequestDesk()
+    /// The device this Mac asks about, the access the question names, and the
+    /// record it keeps once both screens agreed.
+    private var asking: (id: UUID, channel: SecureChannel, scope: DeviceLinkScope, linked: LinkedDevice?)?
     private var listenerTask: Task<Void, Never>?
     private var listenerTaskID: UUID?
     private var hostingGeneration: UInt64 = 0
@@ -391,19 +395,23 @@ public actor DeviceLinkHostServer {
     private var lookupPeer: @Sendable (String) async -> LinkedDevice?
     private var lookupTrustDial: @Sendable () async -> TrustDialMode
     private var onPeerPaired: @Sendable (LinkedDevice) async -> Void
+    /// Shows a device's request to link, or, with none, takes the one with that ID off the screen.
+    private let onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)?
 
     public init(
         identity: DeviceIdentity,
         transport: any LinkListenerTransport,
         lookupPeer: @escaping @Sendable (String) async -> LinkedDevice?,
         lookupTrustDial: @escaping @Sendable () async -> TrustDialMode,
-        onPeerPaired: @escaping @Sendable (LinkedDevice) async -> Void
+        onPeerPaired: @escaping @Sendable (LinkedDevice) async -> Void,
+        onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)? = nil
     ) {
         self.identity = identity
         self.transport = transport
         self.lookupPeer = lookupPeer
         self.lookupTrustDial = lookupTrustDial
         self.onPeerPaired = onPeerPaired
+        self.onLinkRequest = onLinkRequest
     }
 
     public var isHosting: Bool { listenerTask != nil }
@@ -440,14 +448,10 @@ public actor DeviceLinkHostServer {
         return ceremony.invite
     }
 
-    public func cancelPairingCeremony() {
-        activePairing = nil
-        activePairingID = nil
-    }
-
     public func startHosting() {
         guard listenerTask == nil else { return }
         hostingGeneration &+= 1
+        desk = LinkRequestDesk()
         let stream = transport.listen(
             serviceName: identity.name,
             deviceKind: identity.kind,
@@ -476,12 +480,14 @@ public actor DeviceLinkHostServer {
         listenerTaskID = nil
         listenerTask?.cancel()
         listenerTask = nil
+        let asked = asking?.id
         let handshakes = Array(pendingHandshakes.values)
         pendingHandshakes.removeAll()
         for task in handshakes {
             task.cancel()
         }
         await transport.stopListening()
+        if let asked { await closeLinkRequest(asked, .canceled) }
         let sessions = Array(activeSessions.values)
         activeSessions.removeAll()
         for entry in sessions {
@@ -690,9 +696,12 @@ public actor DeviceLinkHostServer {
 
             let peer = channel.peer
             let grantedScope: DeviceLinkScope
-            if let existing = await lookupPeer(peer.fingerprint) {
+            if channel.asksToLink {
+                guard let linked = await askPerson(about: channel) else { return }
+                grantedScope = linked.grantedScope
+            } else if let existing = await lookupPeer(peer.fingerprint) {
                 grantedScope = existing.grantedScope
-            } else if pairingSecret != nil,
+            } else if channel.usesSecret,
                 let pairingID,
                 activePairingID == pairingID,
                 activePairing?.invite.isExpired() == false,
@@ -706,7 +715,7 @@ public actor DeviceLinkHostServer {
                 activePairingID = nil
                 let linked = LinkedDevice(
                     id: peer.deviceID,
-                    name: peer.name,
+                    name: peer.displayName,
                     kind: peer.kind,
                     publicKeyFingerprint: peer.fingerprint,
                     publicKeyData: peer.publicKeyData,
@@ -783,6 +792,96 @@ public actor DeviceLinkHostServer {
         } catch {
             await pipe.close()
         }
+    }
+
+    // MARK: - Actions - Requests to Link
+
+    /// Notes that the person confirmed the number of the request `id`, or canceled it.
+    public func answerLinkRequest(_ id: UUID, connects: Bool) async {
+        guard let asking, asking.id == id, asking.linked == nil else { return }
+        guard connects else {
+            desk.close(id, canceled: true)
+            return await closeLinkRequest(id, .canceled)
+        }
+        do { try await agree(.person, to: id) } catch { await closeLinkRequest(id) }
+    }
+
+    /// Asks the person about the device on `channel`, and answers its record
+    /// once both screens agreed and it said it is ready. Nothing is kept before.
+    private func askPerson(about channel: SecureChannel) async -> LinkedDevice? {
+        let id = UUID()
+        let peer = channel.peer
+        guard let onLinkRequest else { return await refuse(channel, .inviteOnly) }
+        let scope = await lookupPeer(peer.fingerprint)?.grantedScope ?? .approve
+        if let refusal = desk.open(id, for: peer.fingerprint) { return await refuse(channel, refusal) }
+        asking = (id, channel, scope, nil)
+        let expiresAt = Date().addingTimeInterval(LinkRequestDesk.lifetime)
+        let expiry = Task { [weak self] in
+            try await Task.sleep(for: .seconds(LinkRequestDesk.lifetime))
+            await self?.closeLinkRequest(id, .expired)
+        }
+        defer { expiry.cancel() }
+        do {
+            let number = try await channel.takeLinkRequest()
+            guard asking?.id == id else { return nil }
+            desk.ask()
+            await onLinkRequest(
+                id,
+                DeviceLinkRequest(
+                    id: id, deviceName: peer.displayName, deviceKind: peer.kind, scope: scope, number: number,
+                    expiresAt: expiresAt))
+            // Closing the request takes a question off the screen that wasn't there yet.
+            guard asking?.id == id else {
+                await onLinkRequest(id, nil)
+                return nil
+            }
+            guard case .confirmed = try await channel.receiveLinkMessage() else { throw LinkRefusal.canceled }
+            try await agree(.device, to: id)
+            guard case .ready = try await channel.receiveLinkMessage(), let linked = asking?.linked, asking?.id == id
+            else { throw LinkRefusal.canceled }
+            asking = nil
+            desk.close(id)
+            return linked
+        } catch {
+            await closeLinkRequest(id)
+            return nil
+        }
+    }
+
+    /// Keeps the device once both screens agreed, and tells it so. The question
+    /// goes first, so nobody can cancel a device that is already kept.
+    private func agree(_ party: LinkRequestDesk.Party, to id: UUID) async throws {
+        guard desk.agree(id, party) else { return }
+        await onLinkRequest?(id, nil)
+        guard let peer = asking?.channel.peer else { return }
+        let known = await lookupPeer(peer.fingerprint)
+        guard let asked = asking, asked.id == id else { return }
+        let device = LinkedDevice(
+            id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
+            publicKeyData: peer.publicKeyData, grantedScope: asked.scope, syncGranted: known?.syncGranted ?? false,
+            routes: [])
+        asking?.linked = device
+        await onPeerPaired(device)
+        guard await lookupPeer(peer.fingerprint) != nil else { throw DeviceLinkError.transportClosed }
+        try await asked.channel.send(.link(.linked))
+    }
+
+    private func refuse(_ channel: SecureChannel, _ refusal: LinkRefusal) async -> LinkedDevice? {
+        try? await channel.send(.link(.refused(refusal)))
+        await channel.close()
+        return nil
+    }
+
+    /// Ends the request `id` without going on, telling a device that isn't kept
+    /// why. It stops counting before anything waits, so no answer still on its
+    /// way links the device.
+    private func closeLinkRequest(_ id: UUID, _ refusal: LinkRefusal? = nil) async {
+        guard let asked = asking, asked.id == id else { return }
+        asking = nil
+        desk.close(id)
+        await onLinkRequest?(id, nil)
+        if let refusal, asked.linked == nil { try? await asked.channel.send(.link(.refused(refusal))) }
+        await asked.channel.close()
     }
 
     private static func scopeCeiling(for trustDial: TrustDialMode) -> DeviceLinkScope {
