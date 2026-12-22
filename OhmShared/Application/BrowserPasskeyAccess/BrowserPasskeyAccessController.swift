@@ -46,13 +46,6 @@ final class BrowserPasskeyAccessController {
         status = evaluatedStatus()
     }
 
-    /// Navigation may check capability, but only an explicit user action may
-    /// request browser-wide access to saved accounts. The system can return an
-    /// undetermined state again after a relaunch or a keychain availability change.
-    func prepareForBrowsing() async {
-        refreshStatus()
-    }
-
     func requestAccess() async {
         if let authorizationTask {
             status = evaluatedStatus(authorizationState: await authorizationTask.value)

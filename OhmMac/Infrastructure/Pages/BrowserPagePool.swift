@@ -77,9 +77,6 @@ final class BrowserPagePool:
     /// The certificate exceptions every window pool of this store family
     /// shares, by profile.
     @ObservationIgnored let serverTrustOverrides: BrowserServerTrustOverrideStore
-    /// The app's passkey access, refreshed as pages navigate. Nil where no
-    /// composition supplied one.
-    @ObservationIgnored private let passkeyAccess: BrowserPasskeyAccessController?
     @ObservationIgnored private let workspaceKind: WorkspaceKind
     @ObservationIgnored let usesEphemeralWebsiteDataStores: Bool
     @ObservationIgnored private let pageZoomPreferences: BrowserDefaultPageZoomStore
@@ -125,7 +122,6 @@ final class BrowserPagePool:
             (any BrowserHostedWebNotificationCentering)? = nil,
         mediaSessionStore: BrowserMediaSessionStore? = nil,
         downloadCenter: BrowserDownloadCenter? = nil,
-        passkeyAccess: BrowserPasskeyAccessController? = nil,
         loadHTTPAuthenticationCredential:
             @escaping HTTPAuthenticationCredentialLoader = { _, _ in nil },
         saveHTTPAuthenticationCredential:
@@ -153,7 +149,6 @@ final class BrowserPagePool:
             )
         self.runtimeStore = owner
         self.serverTrustOverrides = serverTrustOverrides ?? BrowserServerTrustOverrideStore()
-        self.passkeyAccess = passkeyAccess
         self.permissionCenter = permissionCenter
         self.hostedNotificationCenter = hostedNotificationCenter
         self.mediaSessionStore = workspaceKind.isPrivate ? nil : mediaSessionStore
@@ -323,7 +318,7 @@ final class BrowserPagePool:
 
             permissionCenter: permissionCenter,
             hostedNotificationCenter: hostedNotificationCenter, mediaSessionStore: mediaSessionStore,
-            downloadCenter: downloadCenter, passkeyAccess: passkeyAccess,
+            downloadCenter: downloadCenter,
             loadHTTPAuthenticationCredential: { [weak browser] protectionSpace, spaceID in
                 try await browser?.httpAuthenticationCredential(for: protectionSpace, in: spaceID)
             },
@@ -932,7 +927,6 @@ final class BrowserPagePool:
             downloadCenter: downloadCenter,
             permissionCenter: permissionCenter,
             hostedNotificationCenter: hostedNotificationCenter,
-            passkeyAccess: passkeyAccess,
             serverTrustOverrides: serverTrustOverrides,
             mediaSessionStore: tabID == nil ? nil : mediaSessionStore,
             spaceID: space.id,

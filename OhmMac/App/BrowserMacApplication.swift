@@ -22,7 +22,7 @@ final class BrowserMacApplication {
     let privateChrome: BrowserChromeState
     let privateTransientBrowsing: BrowserTransientBrowsingCoordinator
     let spaceAccess: BrowserSpaceAccessController
-    /// The app's one passkey controller: pages refresh it and settings show it.
+    /// The app's one passkey controller, for when the system gives Ohm its passkeys.
     let passkeyAccess: BrowserPasskeyAccessController
     /// Ohm Vault: Keychain-backed passkeys, agent access policies, CXF import, and audit log.
     let vault: OhmAgentVaultController
@@ -207,7 +207,6 @@ final class BrowserMacApplication {
             permissionCenter: permissionCenter,
             hostedNotificationCenter: hostedNotificationCenter,
             mediaSessionStore: mediaSessions,
-            passkeyAccess: passkeyAccess,
             loadHTTPAuthenticationCredential: { protectionSpace, spaceID in
                 try await browser.httpAuthenticationCredential(
                     for: protectionSpace,
@@ -240,7 +239,6 @@ final class BrowserMacApplication {
             browser: privateBrowser,
             workspaceKind: .private,
             permissionCenter: permissionCenter,
-            passkeyAccess: passkeyAccess,
             openModifiedLink: { url, spaceID, selecting in
                 privateBrowser.openModifiedLink(url, in: spaceID, selecting: selecting)
             },
@@ -370,7 +368,6 @@ final class BrowserMacApplication {
             shortcuts: shortcuts, softwareUpdates: softwareUpdates
         )
         .environment(softwareUpdates)
-        .environment(passkeyAccess)
         .environment(vault)
         .environment(ohm)
         .environment(browser.core)
@@ -389,7 +386,6 @@ final class BrowserMacApplication {
             shortcuts: shortcuts
         )
         .environment(softwareUpdates)
-        .environment(passkeyAccess)
         .environment(vault)
         .environment(privateBrowser.core)
         .environment(privateBrowser.core.engines)

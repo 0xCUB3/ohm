@@ -46,7 +46,6 @@ private final class BrowserMobileApplication {
     let filterLists: BrowserFilterListUpdater
     let pages: MobileBrowserPageStore
     let spaceAccess: BrowserSpaceAccessController
-    let passkeyAccess: BrowserPasskeyAccessController
     let vault: OhmAgentVaultController
     let shortcuts: BrowserShortcutStore
     let permissionCenter: BrowserSitePermissionCenter
@@ -142,7 +141,6 @@ private final class BrowserMobileApplication {
         self.pages = pages
         self.spaceAccess = spaceAccess
         downloadNotices.open = { [weak pages] download in pages?.openDownload(download.id, in: .quickLook) }
-        passkeyAccess = BrowserPasskeyAccessController(core: core)
         let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
         vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
@@ -196,7 +194,6 @@ private final class BrowserMobileApplication {
             privateDownloads: privateDownloads
         )
         .environment(cloudSync)
-        .environment(passkeyAccess)
         .environment(vault)
         .environment(ohm)
         .onContinueUserActivity("ASCredentialExchangeActivity") { activity in

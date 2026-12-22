@@ -188,8 +188,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored var isAwaitingPopupNavigation = false
 
     @ObservationIgnored let dialogPresenter: BrowserDialogPresenter
-    /// The app's passkey access, refreshed when a secure page commits.
-    @ObservationIgnored let passkeyAccess: BrowserPasskeyAccessController?
     @ObservationIgnored let fileUploadAccess = BrowserFileUploadAccess()
     @ObservationIgnored var downloadCenter: BrowserDownloadCenter
     /// Where the person started the download the page's engine reports next,
@@ -312,7 +310,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         permissionCenter: BrowserSitePermissionCenter,
         hostedNotificationCenter:
             (any BrowserHostedWebNotificationCentering)? = nil,
-        passkeyAccess: BrowserPasskeyAccessController? = nil,
         recoverNotificationSystemAuthorization:
             (@MainActor () async -> Void)? = nil,
         serverTrustOverrides: BrowserServerTrustOverrideStore = BrowserServerTrustOverrideStore(),
@@ -341,7 +338,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
         self.dialogPresenter = dialogPresenter
         self.downloadCenter = downloadCenter
-        self.passkeyAccess = passkeyAccess
         self.permissionCenter = permissionCenter
         self.hostedNotificationCenter = hostedNotificationCenter
         self.recoverNotificationSystemAuthorization =

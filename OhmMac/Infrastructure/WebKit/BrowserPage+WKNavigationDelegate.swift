@@ -57,13 +57,6 @@ extension BrowserPage: WKNavigationDelegate {
         navigationHistory.documentDidCommit(in: webView.backForwardList)
         refreshNavigationState()
         webKitAdapter?.webKitPage.resetAutomaticDownloads()
-        Task { [weak self] in
-            guard let self, let passkeyAccess = self.passkeyAccess,
-                self.webKitView?.url?.webScheme?.isSecure == true,
-                self.webKitView?.window?.isKeyWindow == true, NSApp.isActive
-            else { return }
-            await passkeyAccess.prepareForBrowsing()
-        }
     }
 
     /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
