@@ -70,3 +70,7 @@ __pycache__/
 # Local investigation and submission artifacts
 /Documentation/Audits/
 /Documentation/Launch/
+
+# Benchmark output, written by Scripts/Benchmarks
+/Scripts/Benchmarks/latest_*.json
+/Scripts/Benchmarks/browser_comparison.html

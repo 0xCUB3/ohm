@@ -212,9 +212,6 @@ targetTemplates:
       - sdk: UserNotifications.framework
       - sdk: WebKit.framework
       - sdk: Security.framework
-      # Tidy's on-device model arrives with macOS 26; older systems run without it.
-      - sdk: FoundationModels.framework
-        weak: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.chromium-ui
@@ -295,9 +292,6 @@ targets:
       - sdk: UserNotifications.framework
       - sdk: WebKit.framework
       - sdk: Security.framework
-      # Tidy's on-device model arrives with macOS 26; older systems run without it.
-      - sdk: FoundationModels.framework
-        weak: true
     settings:
       base:
         OHM_NATIVE_CORE_ENTITLEMENTS: OhmNative/Apple/Composition/ControlPlane.entitlements
@@ -371,9 +365,6 @@ targets:
       - sdk: UserNotifications.framework
       - sdk: WebKit.framework
       - sdk: Security.framework
-      # Tidy's on-device model arrives with macOS 26; older systems run without it.
-      - sdk: FoundationModels.framework
-        weak: true
     settings:
       base:
         OHM_MAC_ENTITLEMENTS: OhmMac/Configuration/Ohm.entitlements

@@ -80,23 +80,6 @@ public enum DeviceLinkScope: String, Codable, Sendable, Hashable, CaseIterable, 
     }
 }
 
-/// Plain-English reach state shown in the UI — hides raw transport/IP/port plumbing.
-public enum DeviceReachability: String, Codable, Sendable, Hashable {
-    case nearby
-    case away
-    case asleep
-    case unreachable
-
-    public var displayLabel: String {
-        switch self {
-        case .nearby: return "Nearby"
-        case .away: return "Away"
-        case .asleep: return "Asleep"
-        case .unreachable: return "Can't reach"
-        }
-    }
-}
-
 public enum LinkRouteKind: String, Codable, Sendable, Hashable {
     case bonjourLAN
     case tailscaleTCP
@@ -120,7 +103,7 @@ public struct LinkRoute: Codable, Sendable, Hashable {
 }
 
 /// Compact persisted identity for a paired peer. Stale approvals and other devices' tab titles
-/// are intentionally kept out of this struct and live only in ephemeral `DeviceLiveState`.
+/// are intentionally kept out of this struct.
 public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public let id: UUID
     public var name: String
@@ -237,40 +220,5 @@ public struct ShareableTab: Identifiable, Codable, Sendable, Hashable {
         self.urlString = urlString
         self.isActive = isActive
         self.lastActiveAt = lastActiveAt
-    }
-}
-
-/// Ephemeral in-memory live state for a linked peer (never persisted in snapshots).
-public struct DeviceLiveState: Sendable, Equatable {
-    public var reachability: DeviceReachability
-    public var activeRouteKind: LinkRouteKind?
-    public var memoryFootprintMB: Int
-    public var reclaimableMB: Int
-    public var shareableTabs: [ShareableTab]
-    public var runningAgents: [RemoteAgentSummary]
-    public var pendingApprovals: [RemoteApprovalRequest]
-    public var previewPorts: [RemotePreviewPort]
-    public var updatedAt: Date
-
-    public init(
-        reachability: DeviceReachability = .asleep,
-        activeRouteKind: LinkRouteKind? = nil,
-        memoryFootprintMB: Int = 0,
-        reclaimableMB: Int = 0,
-        shareableTabs: [ShareableTab] = [],
-        runningAgents: [RemoteAgentSummary] = [],
-        pendingApprovals: [RemoteApprovalRequest] = [],
-        previewPorts: [RemotePreviewPort] = [],
-        updatedAt: Date = Date()
-    ) {
-        self.reachability = reachability
-        self.activeRouteKind = activeRouteKind
-        self.memoryFootprintMB = memoryFootprintMB
-        self.reclaimableMB = reclaimableMB
-        self.shareableTabs = shareableTabs
-        self.runningAgents = runningAgents
-        self.pendingApprovals = pendingApprovals
-        self.previewPorts = previewPorts
-        self.updatedAt = updatedAt
     }
 }

@@ -62,8 +62,8 @@ by SHA-256. It is not shipped with Crest, and it is deleted when Tidy is
 turned off.
 
 Beyond these, the apps link only Apple platform frameworks supplied by the macOS
-and iOS SDKs: AuthenticationServices, CloudKit, FoundationModels,
-LocalAuthentication, Security, SwiftUI, and WebKit.
+and iOS SDKs: AuthenticationServices, CloudKit, LocalAuthentication,
+Security, SwiftUI, and WebKit.
 
 ## Development and release tooling
 

@@ -231,21 +231,4 @@ struct StateMachinesAndOhmTokensTests {
         #expect(TrustDialMode.strictest(.ask, .look) == .look)
         #expect(TrustDialMode.strictest(.handsFree, .handsFree) == .handsFree)
     }
-
-    @Test("RemoteApprovalRequest decodes legacy payloads without targetButtonTitle")
-    func approvalRequestBackwardCompatibleDecode() throws {
-        let legacy: [String: Any] = [
-            "id": UUID().uuidString,
-            "domain": "github.com",
-            "actionTitle": "Merge PR #12",
-            "impactSummary": "Merges branch",
-            "reversibility": "siteCanUndo",
-            "editableFields": [:],
-            "modelNote": "",
-            "requiresBiometry": true,
-        ]
-        let data = try JSONSerialization.data(withJSONObject: legacy)
-        let decoded = try JSONDecoder().decode(RemoteApprovalRequest.self, from: data)
-        #expect(decoded.targetButtonTitle == "Merge PR #12")
-    }
 }

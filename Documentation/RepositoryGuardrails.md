@@ -89,10 +89,6 @@ python3 Scripts/release_note_catalog.py --pull-request origin/main
 python3 Scripts/release_note_catalog.py
 ```
 
-`Scripts/convert-version-bump.py` turns a branch made under the earlier
-per-version rules, with its version bump and entries in version files, into
-one fragment.
-
 `Scripts/export-release-history.py` turns the notes, the release tags and the
 version history into one JSON file. The product site,
 [ohm-browser/ohm.invalid](https://github.com/ohm-browser/ohm.invalid),
