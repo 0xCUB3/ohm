@@ -598,7 +598,7 @@ struct OrbitMacShellView: View {
             if canShowAskDrawer {
                 OrbitAgentBeadsButton(
                     ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-                    currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
+                    currentSpaceID: model.browser.shownSpace?.id)
                 navigationButton("Open Ask in Tab", symbol: "sparkles", action: openAskTab)
                 navigationButton("Ask", symbol: "sidebar.right", action: toggleAskDrawer)
                     .help("Toggle Ask Sidebar (⌥⌘A)")

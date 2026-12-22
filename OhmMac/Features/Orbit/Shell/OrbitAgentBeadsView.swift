@@ -82,17 +82,15 @@ final class OrbitAgentBeadsController {
 struct OrbitAgentBeadsButton: View {
     let ohm: OhmIntelligenceHost?
     let controller: OrbitAgentBeadsController
-    var activeDrawerThreadID: UUID? = nil
-    var currentSpaceID: UUID? = nil
-    var isOnAskTab: Bool = false
+    let activeDrawerThreadID: UUID?
+    let currentSpaceID: UUID?
 
     private var ask: AskSessionStore? {
         ohm?.intelligence?.ask
     }
 
     private var statusThreads: [BrowserAskThread] {
-        guard !isOnAskTab else { return [] }
-        return controller.statusThreads(in: ask, currentSpaceID: currentSpaceID)
+        controller.statusThreads(in: ask, currentSpaceID: currentSpaceID)
     }
 
     private var blockedThreads: [BrowserAskThread] {
@@ -100,7 +98,7 @@ struct OrbitAgentBeadsButton: View {
     }
 
     private var urgentThread: BrowserAskThread? {
-        guard !isOnAskTab, !controller.isCardPresented,
+        guard !controller.isCardPresented,
             let id = controller.urgentApprovalThreadID,
             activeDrawerThreadID != id,
             let thread = statusThreads.first(where: { $0.id == id && $0.pendingApproval != nil })
@@ -110,7 +108,7 @@ struct OrbitAgentBeadsButton: View {
 
     /// Whether a chat calls for it.
     var isShown: Bool {
-        !isOnAskTab && (!statusThreads.isEmpty || controller.isCardPresented)
+        !statusThreads.isEmpty || controller.isCardPresented
     }
 
     private var isPopoverPresented: Binding<Bool> {
@@ -159,18 +157,15 @@ struct OrbitAgentBeadsButton: View {
         }
         // The toolbar has the button only while it shows, which an approval can be the reason for.
         .onChange(of: blockedThreads.first?.pendingApproval?.id, initial: true) { _, approvalID in
-            if !isOnAskTab, let approvalID, approvalID != controller.lastAutoPoppedApprovalID,
+            if let approvalID, approvalID != controller.lastAutoPoppedApprovalID,
                 let blocked = blockedThreads.first,
                 activeDrawerThreadID != blocked.id
             {
                 controller.lastAutoPoppedApprovalID = approvalID
                 if !controller.isCardPresented { controller.urgentApprovalThreadID = blocked.id }
-            } else if approvalID == nil || isOnAskTab {
+            } else if approvalID == nil {
                 controller.urgentApprovalThreadID = nil
             }
-        }
-        .onChange(of: isOnAskTab) { _, onAsk in
-            if onAsk { controller.close() }
         }
     }
 

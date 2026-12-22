@@ -51,7 +51,7 @@ final class BrowserToolbarState {
     var activityButton: OrbitAgentBeadsButton {
         OrbitAgentBeadsButton(
             ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-            currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
+            currentSpaceID: model.browser.shownSpace?.id)
     }
 
     /// How narrow and how wide the address field may be. In Compact the tabs around it have all the room between

@@ -490,11 +490,8 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     }
 
     /// Adds an item that asks the focused text view's own find for `action`.
-    private func textFinder(
-        _ title: String, _ action: NSTextFinder.Action, key: String = "", modifiers: NSEvent.ModifierFlags = .command,
-        in menu: NSMenu
-    ) {
-        standard(title, #selector(NSResponder.performTextFinderAction(_:)), key: key, modifiers: modifiers, in: menu)
+    private func textFinder(_ title: String, _ action: NSTextFinder.Action, in menu: NSMenu) {
+        standard(title, #selector(NSResponder.performTextFinderAction(_:)), in: menu)
         menu.items.last?.tag = action.rawValue
     }
 
