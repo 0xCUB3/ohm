@@ -133,14 +133,19 @@ final class BrowserWindowToolbar: NSObject {
         }
     }
 
-    /// Lets Ask give up its width before the page above which the address field is.
+    /// Lets Ask give up its width before the page above which the address field is, and take its room from the
+    /// page as it opens. By default AppKit widens the content past a narrow window's edges for that, and the
+    /// sidebar's button goes to the overflow menu until it is done.
     private func limitPage() {
-        let page = (askSplit?.delegate as? NSSplitViewController)?.splitViewItems.first
+        guard let panes = (askSplit?.delegate as? NSSplitViewController)?.splitViewItems, let page = panes.first,
+            let ask = panes.last
+        else { return }
         let width =
             state.style == .items
             ? BrowserToolbarState.minimumPageWidth(besideSidebar: state.showsSidebar)
             : NSSplitViewItem.unspecifiedDimension
-        if let page, page.minimumThickness != width { page.minimumThickness = width }
+        if page.minimumThickness != width { page.minimumThickness = width }
+        if ask.collapseBehavior != .useConstraints { ask.collapseBehavior = .useConstraints }
     }
 
     private func refresh(_ item: NSToolbarItem) {
