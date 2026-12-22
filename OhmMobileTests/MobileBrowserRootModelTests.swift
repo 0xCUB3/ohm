@@ -62,6 +62,43 @@ final class MobileBrowserRootModelTests: XCTestCase {
         XCTAssertEqual(paused(), ["open.example"])
     }
 
+    func testTabSearchAndAskNameNoTabOfALockedOrOtherSpace() async throws {
+        var space = makeSpace(index: 55)
+        space.settings.accessPolicy = .deviceOwnerAuthentication
+        var other = makeSpace(index: 56)
+        space.tabs = [
+            .init(
+                id: UUID(fixed: 551), title: "Tides", url: URL(string: "https://tides.example/today"),
+                placement: .current)
+        ]
+        other.tabs = [
+            .init(
+                id: UUID(fixed: 561), title: "Tides", url: URL(string: "https://tides.example/elsewhere"),
+                placement: .current)
+        ]
+        let access = BrowserSpaceAccessController(authenticator: MobileRootDeviceAuthenticator())
+        let model = makeFixture(
+            spaces: [space, other], selectedSpaceID: space.id, startupBehavior: .lastActiveTab, spaceAccess: access
+        ).model
+        let mine = try XCTUnwrap(space.tabs.first)
+        let theirs = try XCTUnwrap(other.tabs.first)
+        let host = try XCTUnwrap(mine.url.flatMap(URL.init(string:))?.host())
+        XCTAssertEqual(model.tabs(matching: host).map(\.id), [], "The Space starts locked.")
+        XCTAssertEqual(model.tabSources([mine.id]).map(\.id), [])
+
+        let unlocked = await access.unlock(try XCTUnwrap(model.browser.spaceModel(space.id)))
+        XCTAssertTrue(unlocked)
+
+        XCTAssertTrue(model.tabs(matching: host).contains { $0.id == mine.id })
+        XCTAssertFalse(model.tabs(matching: "http").contains { $0.id == theirs.id })
+        XCTAssertEqual(model.tabs(matching: "\(host) no-such-word").map(\.id), [])
+        XCTAssertEqual(model.tabSources([mine.id, theirs.id]).map(\.id), [mine.id])
+
+        access.lock(space.id)
+        XCTAssertEqual(model.tabs(matching: host).map(\.id), [])
+        XCTAssertEqual(model.tabSources([mine.id]).map(\.id), [])
+    }
+
     private func makeFixture(
         spaces: [SpaceState.Seed],
         selectedSpaceID: UUID,

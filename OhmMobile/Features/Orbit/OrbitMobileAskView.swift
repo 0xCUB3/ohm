@@ -98,6 +98,7 @@ struct OrbitMobileAskView: View {
             if let ask = model.askStore, let id = model.presentation.threadID {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: id) { model.shownChat?.id == id }
             }
+            OrbitMobileAskTabs(model: model)
             OrbitMobilePromptOptions(model: model)
             HStack(alignment: .bottom, spacing: 8) {
                 OrbitMobilePromptField(model: model, followsPresentation: false)

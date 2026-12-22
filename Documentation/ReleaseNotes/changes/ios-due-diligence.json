@@ -171,6 +171,14 @@
       "platforms": [
         "ios"
       ]
+    },
+    {
+      "id": "ios-ask-mention-tabs",
+      "category": "new",
+      "message": "Type @ in Ask on iPhone and iPad to attach open tabs to your prompt.",
+      "platforms": [
+        "ios"
+      ]
     }
   ]
 }

@@ -85,14 +85,7 @@ struct OrbitAskComposerView: View {
     private var showsSuggestions: Bool {
         (isCommandQuery || mention != nil) && !suggestionsDismissed && isComposerFocused
     }
-    /// The word after the `@` the caret ends, which looks for a tab to attach.
-    private var mention: (range: Range<String.Index>, query: String)? {
-        let text = draftText
-        let end = String.Index(utf16Offset: caretOffset, in: text)
-        let start = text[..<end].lastIndex(where: \.isWhitespace).map(text.index(after:)) ?? text.startIndex
-        guard start < end, text[start] == "@" else { return nil }
-        return (start..<end, String(text[text.index(after: start)..<end]))
-    }
+    private var mention: BrowserAskMention? { BrowserAskMention(in: draftText, caret: caretOffset) }
     private var targetHostID: UUID? { host?.id }
     private var hostProviders: [BrowserAskProvider] { ask.providers(for: targetHostID) }
     private var resolvedModelSelection: ModelSelection {

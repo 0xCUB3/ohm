@@ -19,21 +19,8 @@ extension BrowserRootModel {
         return BrowserAskPageContext(link: link, title: tab.displayTitle, tabID: id, spaceID: space.id)
     }
 
-    /// The shown Space's tabs that match `query`, ranked as the command palette ranks them, open ones first. The
-    /// tab on screen is among them, which a palette tied to the window leaves out.
     func askTabs(matching query: String) -> [OrbitPaletteNavigationItem] {
-        guard !browser.isPrivateBrowsing, let space = browser.shownSpace, !lockedSpaceIDs.contains(space.id) else {
-            return []
-        }
-        let origin = PaletteOrigin(
-            windowID: browser.windowID, spaceID: space.id, tabID: nil, pageID: nil, surface: .detached)
-        return [PaletteScope.tabs, .saved].flatMap { scope in
-            let matches = PaletteMatches(
-                origin: origin, text: query, narrowing: .paletteScopeFilter(PaletteScopeFilter(scope: scope)),
-                allowsCompletion: false, pasteboard: nil, remote: nil, pageFacts: nil)
-            return ((try? browser.core.query(matches))?.groups ?? []).flatMap(\.rows)
-        }
-        .compactMap { OrbitPaletteNavigationItem.map($0, favicons: browser.core.state.favicons, includeFolders: false) }
+        browser.askTabs(matching: query, lockedSpaceIDs: lockedSpaceIDs)
     }
 
     /// Tab `id` as a prompt names it beside its page.

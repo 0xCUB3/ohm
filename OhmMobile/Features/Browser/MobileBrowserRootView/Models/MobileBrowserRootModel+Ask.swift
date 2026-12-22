@@ -174,9 +174,15 @@ extension MobileBrowserRootModel {
         if let page, askStore.omitsPage(for: thread.id) == prompt.attachesPage {
             askStore.setOmitsPage(!prompt.attachesPage, address: page.address, for: thread.id)
         }
+        var context = prompt.attachesPage ? page : nil
+        let tabs = tabSources(askStore.attachedTabs(for: thread.id)).filter { $0.id != context?.tabID }
+        if !tabs.isEmpty {
+            context = context ?? BrowserAskPageContext(link: nil, title: "")
+            context?.sources = tabs
+        }
         let isSubmitted = askStore.submit(
             prompt: prompt.text, steer: prompt.steers, in: thread.id,
-            page: prompt.attachesPage ? page : nil,
+            page: context,
             boundTabID: isAskTab ? nil : prompt.tabID, spaceID: prompt.spaceID)
         guard isSubmitted else {
             send(.refused(prompt.id))
@@ -233,6 +239,7 @@ extension MobileBrowserRootModel {
     private func startChat(in askStore: AskSessionStore, on macID: UUID) -> BrowserAskThread {
         let thread = askStore.startThread(on: macID, select: false)
         askStore.bindThread(thread.id, toTab: nil, spaceID: browser.shownSpace?.id)
+        moveAttachedTabs(to: thread.id, in: askStore)
         return askStore.thread(thread.id) ?? thread
     }
 

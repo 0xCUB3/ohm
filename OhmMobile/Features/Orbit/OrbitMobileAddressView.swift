@@ -236,6 +236,7 @@ struct OrbitMobileAddressView: View {
                 Group {
                     OrbitMobileAskOfflineNotice(model: model)
                     queuedPrompts
+                    OrbitMobileAskTabs(model: model).padding(.horizontal, 8)
                     if !model.pairedMacs.isEmpty { OrbitMobilePromptOptions(model: model) }
                 }
                 .opacity(isOpen ? 1 : 0)
@@ -326,6 +327,7 @@ struct OrbitMobileAddressView: View {
     /// The chat under the field, once there is one to show.
     private func regularConversation(height: CGFloat) -> some View {
         VStack(spacing: 8) {
+            OrbitMobileAskTabs(model: model).padding(.horizontal, 16)
             if !model.pairedMacs.isEmpty {
                 HStack(spacing: 8) {
                     OrbitMobilePromptOptions(model: model)

@@ -17,7 +17,7 @@ struct OrbitMobilePromptField: View {
 
     private var prompt: LocalizedStringKey {
         if isRunning { return "Queue a follow-up…" }
-        return model.shownChat?.turns.isEmpty == false ? "Follow up…" : "Ask anything…"
+        return model.shownChat?.turns.isEmpty == false ? "Follow up…" : "Ask anything, @ for tabs"
     }
 
     // MARK: - Body
@@ -32,7 +32,11 @@ struct OrbitMobilePromptField: View {
         .focused($isFocused)
         .onKeyPress(keys: [.return], phases: .down) { press in
             guard press.modifiers.isEmpty else { return .ignored }
-            model.sendPrompt()
+            if let tab = model.mentionedTabs.first {
+                model.attachMentionedTab(tab.id)
+            } else {
+                model.sendPrompt()
+            }
             return .handled
         }
         .onChange(of: model.presentation.isFieldFocused, initial: true) { _, focused in
