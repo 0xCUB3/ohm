@@ -47,10 +47,6 @@ struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
     /// The fields the core chose for the fill.
     let fields: BrowserCredentialFillFields
 
-    /// Whether the prompt shows only when the Space has logins for the site,
-    /// as a username field's does.
-    let isQuietWithoutLogins: Bool
-
     /// What the site asks of a password Ohm makes for the new password field.
     let requirements: PasswordRequirements
 
@@ -75,7 +71,6 @@ struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
         requestedAt: Date,
         fieldRect: BrowserCredentialFieldRect? = nil,
         fields: BrowserCredentialFillFields = .none,
-        isQuietWithoutLogins: Bool = false,
         requirements: PasswordRequirements = .none,
         codeFields: OneTimeCodeFields? = nil,
         autofill: BrowserAutofillOffer? = nil,
@@ -90,7 +85,6 @@ struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
         self.requestedAt = requestedAt
         self.fieldRect = fieldRect
         self.fields = fields
-        self.isQuietWithoutLogins = isQuietWithoutLogins
         self.requirements = requirements
         self.codeFields = codeFields
         self.autofill = autofill
@@ -113,7 +107,6 @@ struct BrowserCredentialFillRequest: Identifiable, Equatable, Sendable {
             requestedAt: requestedAt,
             fieldRect: fieldRect,
             fields: fields,
-            isQuietWithoutLogins: isQuietWithoutLogins,
             requirements: requirements,
             codeFields: codeFields,
             autofill: autofill,

@@ -8,7 +8,7 @@ final class BrowserStoreTests: XCTestCase {
 
     func testPrivateBrowsingIsEphemeralAndCannotUseOhmPasswords() async throws {
         let store = BrowserStore.privateBrowsing(core: .hostingPages())
-        let originalSpaceID = store.selectedSpaceID
+        let originalSpaceID = try XCTUnwrap(store.selectedSpaceID)
         let originalProfileID = try XCTUnwrap(store.shownSpace?.profileID)
         let originalTabID = try XCTUnwrap(store.shownTab?.id)
         let url = try XCTUnwrap(URL(string: "https://private.ohm.test/account"))
@@ -27,14 +27,15 @@ final class BrowserStoreTests: XCTestCase {
             try XCTUnwrap(store.shownSpace)
                 .settings.credentialPreferences.syncsOhmPasswordsWithICloud
         )
-        let privateSuggestions = try await store.credentialSuggestions(for: url)
+        let privateSuggestions = try await store.credentialSuggestions(for: url, in: originalSpaceID)
         XCTAssertTrue(privateSuggestions.isEmpty)
 
         do {
             _ = try await store.saveCredential(
                 username: "private-user",
                 password: "private-secret",
-                for: url
+                for: url,
+                in: originalSpaceID
             )
             XCTFail("Private browsing must not save a Ohm Password")
         } catch {

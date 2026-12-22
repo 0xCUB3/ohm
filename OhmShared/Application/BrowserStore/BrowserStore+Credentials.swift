@@ -17,32 +17,18 @@ extension BrowserStore {
 // MARK: - Lookup
 
 extension BrowserStore {
-    func credentialSuggestions(for url: URL) async throws -> [CredentialDescriptor] {
-        try await credentialSuggestions(for: url, in: try requireShownSpaceID())
-    }
-
-    /// The passwords the Space's group keeps: the ones its primary keeps for
-    /// the group and the ones each Sub-Space saved before it joined.
-    func savedCredentialDescriptors(in spaceID: UUID) async throws -> [CredentialDescriptor] {
-        _ = try requireSpace(spaceID)
-        return try await groupDescriptors(of: spaceID) { try await credentialVault.descriptors(in: $0) }
-    }
-
-    /// The passwords the Space's group keeps, with how many more no longer
-    /// read back, which every list and suggestion leaves out: one read of
-    /// each vault.
+    /// The passwords the Space's group keeps, with what each keeps beside it:
+    /// one read of each vault.
     func savedCredentialInventory(in spaceID: UUID) async throws -> CredentialInventory {
         _ = try requireSpace(spaceID)
         var descriptors: [CredentialDescriptor] = []
-        var unreadableCount = 0
         var extras: [UUID: BrowserCredentialExtrasSummary] = [:]
         for vault in credentialSpaceIDs(of: spaceID) {
             let inventory = try await credentialVault.inventory(in: vault)
             descriptors += inventory.descriptors
-            unreadableCount += inventory.unreadableCount
             extras.merge(inventory.extras) { kept, _ in kept }
         }
-        return CredentialInventory(descriptors: descriptors, unreadableCount: unreadableCount, extras: extras)
+        return CredentialInventory(descriptors: descriptors, extras: extras)
     }
 
     /// Every login the Space's group keeps, secrets included, for an import
@@ -79,10 +65,6 @@ extension BrowserStore {
         }
     }
 
-    func credential(id: UUID) async throws -> BrowserCredential? {
-        try await credential(id: id, in: try requireShownSpaceID())
-    }
-
     /// The password `id` names among the ones the Space's group keeps.
     func credential(id: UUID, in spaceID: UUID) async throws -> BrowserCredential? {
         _ = try requireSpace(spaceID)
@@ -115,11 +97,6 @@ extension BrowserStore {
     private func requireSpace(_ spaceID: UUID) throws -> SpaceModel {
         guard let space = spaceModel(spaceID) else { throw CredentialVaultError.missingSpace }
         return space
-    }
-
-    private func requireShownSpaceID() throws -> UUID {
-        guard let spaceID = shownSpace?.id else { throw CredentialVaultError.missingSpace }
-        return spaceID
     }
 
     /// What `read` answers for each vault of the group of `spaceID`, the
@@ -159,26 +136,6 @@ extension BrowserStore {
     }
 }
 
-// MARK: - Generated passwords and system Passwords
-
-extension BrowserStore {
-    /// Whether this launch can offer saved passwords to the system's Passwords
-    /// app. A core that refuses the platform's facts reports it unsupported.
-    var systemPasswordWriteThroughAvailability: SystemPasswordWriteThroughAvailability {
-        (try? core.query(BrowserSystemPasswordWriteThroughSystem.facts()))?.availability ?? .unsupportedPlatform
-    }
-
-    /// Whether a save prompt in a Space with these preferences goes on to
-    /// offer the password to the system's Passwords app. A core that cannot
-    /// answer does not offer it.
-    func offersSystemPasswordWriteThrough(for preferences: CredentialPreferences) -> Bool {
-        let offer = SystemPasswordOffer(
-            spaceOffersSystemPasswords: preferences.alsoOffersSaveToSystemPasswords,
-            availability: systemPasswordWriteThroughAvailability, isPrivateBrowsing: isPrivateBrowsing)
-        return (try? core.query(offer))?.offers ?? false
-    }
-}
-
 // MARK: - Preferences
 
 extension BrowserStore {
@@ -215,43 +172,6 @@ extension BrowserStore {
         sendSpaceSettings(
             SetCredentialPreferences(
                 workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID, preferences: preferences))
-    }
-
-    func setOhmPasswordSynchronization(
-        _ isSynchronizable: Bool,
-        in spaceID: UUID
-    ) async throws {
-        // The vault write and its preference belong to the store that owns
-        // the Space's credential settings, which may be a borrowed source.
-        let owner = profileSettingsBrowser
-        guard owner === self else {
-            try await owner.setOhmPasswordSynchronization(isSynchronizable, in: spaceID)
-            return
-        }
-        let space = try requireSpace(spaceID)
-        guard space.settings.credentialPreferences.syncsOhmPasswordsWithICloud != isSynchronizable else {
-            return
-        }
-        let assignment = BrowserSpaceRuntimeAssignment(space: space)
-
-        for vault in credentialSpaceIDs(of: spaceID) {
-            try await credentialVault.setSynchronizable(isSynchronizable, in: vault)
-        }
-        guard let current = spaceModel(matching: assignment)?.settings.credentialPreferences else {
-            throw CredentialVaultError.missingSpace
-        }
-        let preferences = CredentialPreferences(
-            isEnabled: current.isEnabled, syncsOhmPasswordsWithICloud: isSynchronizable,
-            alsoOffersSaveToSystemPasswords: current.alsoOffersSaveToSystemPasswords,
-            neverSavedSites: current.neverSavedSites)
-        // The native credential operation completed for this profile. Persist
-        // its corresponding policy through the same session authority.
-        let sent = SetCredentialPreferences(workspaceID: family.workspaceID, spaceID: spaceID, preferences: preferences)
-        if !family.send(sent, from: self),
-            spaceModel(spaceID)?.settings.credentialPreferences != preferences
-        {
-            throw CredentialVaultError.preferenceUpdateFailed
-        }
     }
 
 }
@@ -368,27 +288,6 @@ extension BrowserStore {
             }
         }
         return try await task.value
-    }
-
-    @discardableResult
-    func saveCredential(
-        username: String,
-        password: String,
-        for url: URL,
-        displayName: String? = nil,
-        isSynchronizable: Bool? = nil,
-        now: Date = Date()
-    ) async throws -> CredentialDescriptor {
-        try await saveCredential(
-            username: username,
-            password: password,
-            for: url,
-            in: try requireShownSpaceID(),
-            displayName: displayName,
-            replacing: nil,
-            isSynchronizable: isSynchronizable,
-            now: now
-        )
     }
 
     @discardableResult
@@ -513,34 +412,6 @@ extension BrowserStore {
         return descriptor
     }
 
-    func deleteCredential(id: UUID) async throws {
-        try await deleteCredential(id: id, in: try requireShownSpaceID())
-    }
-
-    /// Rewrites, in place, each login of the Space's group whose site an
-    /// earlier build stored in a spelling no page has, such as `127.1`, in
-    /// the one pages use, so it fills again. Returns whether any changed.
-    @discardableResult
-    func respellCredentials(in spaceID: UUID) async throws -> Bool {
-        let descriptors = try await savedCredentialDescriptors(in: spaceID)
-        let saved = descriptors.map { SavedCredentialOrigin(id: $0.id, origin: $0.origin) }
-        guard !saved.isEmpty, let respellings = try? core.query(CredentialsToRespell(saved: saved)).respelled,
-            !respellings.isEmpty
-        else { return false }
-        for respelling in respellings {
-            guard let credential = try await credential(id: respelling.id, in: spaceID) else { continue }
-            let old = credential.descriptor
-            let descriptor = CredentialDescriptor(
-                id: old.id, spaceID: old.spaceID, origin: respelling.origin, scope: old.scope, username: old.username,
-                displayName: old.displayName, createdAt: old.createdAt, updatedAt: old.updatedAt,
-                lastUsedAt: old.lastUsedAt, isSynchronizable: old.isSynchronizable, sites: old.sites,
-                passwordChangedAt: old.passwordChangedAt)
-            try await credentialVault.save(
-                BrowserCredential(descriptor: descriptor, password: credential.password), in: old.spaceID)
-        }
-        return true
-    }
-
     /// Deletes the password `id` names from whichever vault of the Space's
     /// group keeps it.
     func deleteCredential(id: UUID, in spaceID: UUID) async throws {
@@ -583,13 +454,6 @@ extension BrowserStore {
             try await credentialVault.saveExtras(extras, for: descriptor, in: vaultID)
         }
         return descriptor
-    }
-
-    func deleteUnreadableCredentials(in spaceID: UUID) async throws {
-        _ = try requireSpace(spaceID)
-        for vault in credentialSpaceIDs(of: spaceID) {
-            try await credentialVault.deleteUnreadableCredentials(in: vault)
-        }
     }
 
     private func performCredentialSave(

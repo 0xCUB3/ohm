@@ -46,10 +46,6 @@ final class BrowserCredentialPageState<FillTarget> {
     private(set) var fillRequest: BrowserCredentialFillRequest?
     private(set) var saveCandidate: BrowserCredentialSaveCandidate?
 
-    /// A candidate the person answered Not Now to, kept while the page stays
-    /// on its site, so the key in the address field can offer it again.
-    private(set) var heldSaveCandidate: BrowserCredentialSaveCandidate?
-
     /// The login chosen on the username step, for the password step after it,
     /// once and only shortly after.
     @ObservationIgnored private var chosenAccount: BrowserCredentialChosenAccount?
@@ -62,7 +58,6 @@ final class BrowserCredentialPageState<FillTarget> {
             guard passwordsHandledElsewhere else { return }
             dismissFillRequest()
             dismissSaveCandidate()
-            heldSaveCandidate = nil
         }
     }
 
@@ -259,9 +254,6 @@ final class BrowserCredentialPageState<FillTarget> {
 
     func didChangeTopLevelURL(to url: URL?) {
         let currentOrigin = url.flatMap(CredentialOrigin.init(url:))
-        if let held = heldSaveCandidate, currentOrigin != held.topLevelOrigin {
-            heldSaveCandidate = nil
-        }
         guard let hint = pendingUsernameHint,
             let currentOrigin,
             currentOrigin != hint.topLevelOrigin
@@ -280,7 +272,6 @@ final class BrowserCredentialPageState<FillTarget> {
     func reset() {
         dismissFillRequest()
         dismissSaveCandidate()
-        heldSaveCandidate = nil
         chosenAccount = nil
         clearUsernameHint()
     }
@@ -416,7 +407,6 @@ extension BrowserCredentialPageState: CredentialCapturePerformer {
             fieldRect: decision.anchorsToField ? message.fieldRect : nil,
             fields: BrowserCredentialFillFields(
                 username: usernameField, password: form.currentPassword, newPasswords: form.newPasswords),
-            isQuietWithoutLogins: decision.quietWithoutLogins,
             // A new password follows the rules of the field it goes into,
             // even when the username field beside it asked for it.
             requirements: message.field(at: passwordKind == .new ? form.newPasswords.first : message.focusedField).map {
@@ -464,7 +454,6 @@ extension BrowserCredentialPageState: CredentialCapturePerformer {
         )
         dismissFillRequest()
         clearUsernameHint()
-        heldSaveCandidate = nil
         pendingSaveCandidate = candidate
         let lifetime = decision.candidateLifetime
         candidateExpirationTask = Task { @MainActor [weak self] in

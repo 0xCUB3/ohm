@@ -197,38 +197,6 @@ final class BrowserCredentialTests: XCTestCase {
         )
     }
 
-    func testKeychainVaultMigratesSynchronizationWithoutChangingTheSecretOrNamespace() async throws {
-        let spaceID = UUID()
-        let origin = try XCTUnwrap(
-            CredentialOrigin(url: try XCTUnwrap(URL(string: "https://example.com")))
-        )
-        let itemStore = RecordingCredentialKeychainStore()
-        let vault = KeychainCredentialVault(store: itemStore, servicePrefix: "test.ohm")
-        let credential = makeCredential(
-            spaceID: spaceID,
-            origin: origin,
-            username: "person",
-            password: "unchanged-secret"
-        )
-
-        try await vault.save(credential, in: spaceID)
-        try await vault.setSynchronizable(true, in: spaceID)
-
-        let service = CredentialKeychainNamespace.service(for: spaceID, prefix: "test.ohm")
-        let storedItemResult = await itemStore.storedItem(
-            service: service,
-            account: credential.descriptor.id.uuidString.lowercased()
-        )
-        let storedItem = try XCTUnwrap(storedItemResult)
-        let storedDescriptor = try JSONDecoder().decode(
-            CredentialDescriptor.self,
-            from: storedItem.metadata
-        )
-        XCTAssertTrue(storedItem.isSynchronizable)
-        XCTAssertTrue(storedDescriptor.isSynchronizable)
-        XCTAssertEqual(String(data: storedItem.secret, encoding: .utf8), "unchanged-secret")
-    }
-
     func testKeychainVaultFailsClosedForCrossSpaceMetadata() async throws {
         let work = UUID()
         let personal = UUID()
@@ -256,8 +224,6 @@ final class BrowserCredentialTests: XCTestCase {
 
         let offered = try await vault.descriptors(matching: origin, in: work)
         XCTAssertTrue(offered.isEmpty, "Cross-Space metadata must never be offered")
-        let unreadableCount = try await vault.unreadableCredentialCount(in: work)
-        XCTAssertEqual(unreadableCount, 1)
         do {
             _ = try await vault.credential(id: hostileDescriptor.id, in: work)
             XCTFail("Expected malformed cross-Space metadata to fail closed")
@@ -266,7 +232,7 @@ final class BrowserCredentialTests: XCTestCase {
         }
     }
 
-    func testBrowserStoreScopesSuggestionsAndSecretLookupToTheSelectedSpace() async throws {
+    func testBrowserStoreScopesSuggestionsAndSecretLookupToTheirSpace() async throws {
         let vault = InMemoryCredentialVault()
         let store = BrowserStore(
             seed: .preview,
@@ -277,37 +243,24 @@ final class BrowserCredentialTests: XCTestCase {
         let personal = try XCTUnwrap(spaces.dropFirst().first)
         let url = try XCTUnwrap(URL(string: "https://accounts.example.com/sign-in"))
 
-        store.selectSpace(work.id)
         let workDescriptor = try await store.saveCredential(
-            username: "same-user",
-            password: "work-secret",
-            for: url
-        )
-
-        store.selectSpace(personal.id)
+            username: "same-user", password: "work-secret", for: url, in: work.id)
         let personalDescriptor = try await store.saveCredential(
-            username: "same-user",
-            password: "personal-secret",
-            for: url
-        )
-        let personalSuggestions = try await store.credentialSuggestions(for: url)
-        let personalInventory = try await store.savedCredentialDescriptors(in: personal.id)
-        let personalSecret = try await store.credential(id: personalDescriptor.id)
-        let workSecretFromPersonal = try await store.credential(id: workDescriptor.id)
-        XCTAssertEqual(personalSuggestions, [personalDescriptor])
-        XCTAssertEqual(personalInventory, [personalDescriptor])
-        XCTAssertEqual(personalSecret?.password, "personal-secret")
-        XCTAssertNil(workSecretFromPersonal)
+            username: "same-user", password: "personal-secret", for: url, in: personal.id)
 
-        store.selectSpace(work.id)
-        let workSuggestions = try await store.credentialSuggestions(for: url)
-        let workInventory = try await store.savedCredentialDescriptors(in: work.id)
-        let workSecret = try await store.credential(id: workDescriptor.id)
-        let personalSecretFromWork = try await store.credential(id: personalDescriptor.id)
-        XCTAssertEqual(workSuggestions, [workDescriptor])
-        XCTAssertEqual(workInventory, [workDescriptor])
-        XCTAssertEqual(workSecret?.password, "work-secret")
-        XCTAssertNil(personalSecretFromWork)
+        for (space, mine, secret, other) in [
+            (work.id, workDescriptor, "work-secret", personalDescriptor),
+            (personal.id, personalDescriptor, "personal-secret", workDescriptor),
+        ] {
+            let suggested = try await store.credentialSuggestions(for: url, in: space)
+            XCTAssertEqual(suggested, [mine])
+            let kept = try await store.savedCredentialInventory(in: space)
+            XCTAssertEqual(kept.descriptors, [mine])
+            let credential = try await store.credential(id: mine.id, in: space)
+            XCTAssertEqual(credential?.password, secret)
+            let elsewhere = try await store.credential(id: other.id, in: space)
+            XCTAssertNil(elsewhere)
+        }
     }
 
     func testBrowserStoreDoesNotSuggestOrSavePasswordsOnHTTP() async throws {
@@ -317,13 +270,15 @@ final class BrowserCredentialTests: XCTestCase {
         )
         let insecureURL = try XCTUnwrap(URL(string: "http://example.com/login"))
 
-        let insecureSuggestions = try await store.credentialSuggestions(for: insecureURL)
+        let spaceID = try XCTUnwrap(store.selectedSpaceID)
+        let insecureSuggestions = try await store.credentialSuggestions(for: insecureURL, in: spaceID)
         XCTAssertEqual(insecureSuggestions, [])
         do {
             _ = try await store.saveCredential(
                 username: "person",
                 password: "secret",
-                for: insecureURL
+                for: insecureURL,
+                in: spaceID
             )
             XCTFail("Expected insecure password storage to be rejected")
         } catch {

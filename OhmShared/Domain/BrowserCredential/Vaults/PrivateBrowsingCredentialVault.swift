@@ -19,10 +19,6 @@ actor PrivateBrowsingCredentialVault: CredentialVault {
         []
     }
 
-    func unreadableCredentialCount(in spaceID: UUID) async throws -> Int {
-        0
-    }
-
     func credential(
         id: UUID,
         in spaceID: UUID
@@ -34,19 +30,9 @@ actor PrivateBrowsingCredentialVault: CredentialVault {
         throw CredentialVaultError.unavailableInPrivateBrowsing
     }
 
-    func replaceAll(_ credentials: [BrowserCredential], in spaceID: UUID) async throws {
-        throw CredentialVaultError.unavailableInPrivateBrowsing
-    }
-
-    func setSynchronizable(_ isSynchronizable: Bool, in spaceID: UUID) async throws {
-        throw CredentialVaultError.unavailableInPrivateBrowsing
-    }
-
     func delete(id: UUID, in spaceID: UUID) async throws {}
 
     func deleteAll(in spaceID: UUID) async throws {}
-
-    func deleteUnreadableCredentials(in spaceID: UUID) async throws {}
 
     func extras(id: UUID, in spaceID: UUID) async throws -> BrowserCredentialExtras? {
         nil

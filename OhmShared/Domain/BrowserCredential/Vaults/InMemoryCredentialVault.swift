@@ -26,7 +26,7 @@ actor InMemoryCredentialVault: CredentialVault {
 
     func inventory(in spaceID: UUID) -> CredentialInventory {
         CredentialInventory(
-            descriptors: descriptors(in: spaceID), unreadableCount: 0,
+            descriptors: descriptors(in: spaceID),
             extras: extrasBySpace[spaceID, default: [:]].mapValues(\.summary))
     }
 
@@ -44,11 +44,6 @@ actor InMemoryCredentialVault: CredentialVault {
         )
     }
 
-    /// Every credential this vault holds reads back.
-    func unreadableCredentialCount(in spaceID: UUID) -> Int {
-        0
-    }
-
     func credential(id: UUID, in spaceID: UUID) -> BrowserCredential? {
         credentialsBySpace[spaceID]?[id]
     }
@@ -63,27 +58,6 @@ actor InMemoryCredentialVault: CredentialVault {
         credentialsBySpace[spaceID, default: [:]][credential.descriptor.id] = credential
     }
 
-    func replaceAll(_ credentials: [BrowserCredential], in spaceID: UUID) throws {
-        for credential in credentials where credential.descriptor.spaceID != spaceID {
-            throw CredentialVaultError.spaceMismatch(
-                expected: spaceID,
-                actual: credential.descriptor.spaceID
-            )
-        }
-        credentialsBySpace[spaceID] = Dictionary(
-            uniqueKeysWithValues: credentials.map { ($0.descriptor.id, $0) }
-        )
-        extrasBySpace[spaceID] = extrasBySpace[spaceID]?.filter { credentialsBySpace[spaceID]?[$0.key] != nil }
-    }
-
-    func setSynchronizable(_ isSynchronizable: Bool, in spaceID: UUID) {
-        guard var credentials = credentialsBySpace[spaceID] else { return }
-        for id in credentials.keys {
-            credentials[id]?.descriptor.isSynchronizable = isSynchronizable
-        }
-        credentialsBySpace[spaceID] = credentials
-    }
-
     func delete(id: UUID, in spaceID: UUID) {
         credentialsBySpace[spaceID]?[id] = nil
         extrasBySpace[spaceID]?[id] = nil
@@ -96,8 +70,6 @@ actor InMemoryCredentialVault: CredentialVault {
         credentialsBySpace[spaceID] = nil
         extrasBySpace[spaceID] = nil
     }
-
-    func deleteUnreadableCredentials(in spaceID: UUID) {}
 
     func extras(id: UUID, in spaceID: UUID) -> BrowserCredentialExtras? {
         extrasBySpace[spaceID]?[id]

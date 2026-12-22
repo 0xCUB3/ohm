@@ -74,24 +74,6 @@ struct CredentialKeychainCodec {
         return BrowserCredential(descriptor: descriptor, password: password)
     }
 
-    func migratedItem(
-        from item: CredentialKeychainItem,
-        isSynchronizable: Bool,
-        expectedSpaceID: UUID
-    ) throws -> CredentialKeychainItem {
-        var descriptor = try descriptor(
-            from: item,
-            expectedSpaceID: expectedSpaceID
-        )
-        descriptor.isSynchronizable = isSynchronizable
-        return CredentialKeychainItem(
-            account: item.account,
-            metadata: try encoder.encode(descriptor),
-            secret: item.secret,
-            isSynchronizable: isSynchronizable
-        )
-    }
-
     private func descriptor(
         account: String,
         metadata: Data,

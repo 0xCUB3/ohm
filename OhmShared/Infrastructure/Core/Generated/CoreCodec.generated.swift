@@ -7176,19 +7176,6 @@ extension CredentialRecordLimitReached {
     }
 }
 
-extension CredentialRespellings {
-    init(from reader: inout WireReader) throws(WireError) {
-        let respelledCount = try reader.readCount()
-        var respelled: [SavedCredentialOrigin] = []
-        respelled.reserveCapacity(respelledCount)
-        for _ in 0..<respelledCount {
-            let respelledElement = try SavedCredentialOrigin(from: &reader)
-            respelled.append(respelledElement)
-        }
-        self.init(respelled: respelled)
-    }
-}
-
 extension CredentialSave {
     func encode(into writer: inout WireWriter) {
         if let present0 = matchID {
@@ -7307,25 +7294,6 @@ extension CredentialsFillingPage {
 
     static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> CredentialFills {
         let answer = try CredentialFills(from: &reader)
-        return answer
-    }
-}
-
-extension CredentialsToRespell {
-    func encode(into writer: inout WireWriter) {
-        writer.writeCount(saved.count)
-        for element0 in saved {
-            element0.encode(into: &writer)
-        }
-    }
-
-    func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(42)
-        encode(into: &writer)
-    }
-
-    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> CredentialRespellings {
-        let answer = try CredentialRespellings(from: &reader)
         return answer
     }
 }
@@ -20120,19 +20088,6 @@ extension Saved {
     }
 }
 
-extension SavedCredentialOrigin {
-    init(from reader: inout WireReader) throws(WireError) {
-        let id = try reader.readUUID()
-        let origin = try CredentialOrigin(from: &reader)
-        self.init(id: id, origin: origin)
-    }
-
-    func encode(into writer: inout WireWriter) {
-        writer.writeUUID(id)
-        origin.encode(into: &writer)
-    }
-}
-
 extension SavedSiteZoom {
     func encode(into writer: inout WireWriter) {
         writer.writeUUID(pageID)
@@ -26134,57 +26089,6 @@ extension SyncVersion {
     }
 }
 
-extension SystemPasswordOffer {
-    func encode(into writer: inout WireWriter) {
-        writer.writeBool(spaceOffersSystemPasswords)
-        availability.encode(into: &writer)
-        writer.writeBool(isPrivateBrowsing)
-    }
-
-    func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(188)
-        encode(into: &writer)
-    }
-
-    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> SystemPasswordOfferDecision {
-        let answer = try SystemPasswordOfferDecision(from: &reader)
-        return answer
-    }
-}
-
-extension SystemPasswordOfferDecision {
-    init(from reader: inout WireReader) throws(WireError) {
-        let offers = try reader.readBool()
-        self.init(offers: offers)
-    }
-}
-
-extension SystemPasswordWriteThrough {
-    func encode(into writer: inout WireWriter) {
-        writer.writeBool(isMobilePlatform)
-        writer.writeBool(supportsSystemPasswordSaving)
-        writer.writeBool(hasManagedBrowserCapability)
-        writer.writeBool(isLaunchIsolated)
-    }
-
-    func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(189)
-        encode(into: &writer)
-    }
-
-    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> SystemPasswordWriteThroughSupport {
-        let answer = try SystemPasswordWriteThroughSupport(from: &reader)
-        return answer
-    }
-}
-
-extension SystemPasswordWriteThroughSupport {
-    init(from reader: inout WireReader) throws(WireError) {
-        let availability = try SystemPasswordWriteThroughAvailability(from: &reader)
-        self.init(availability: availability)
-    }
-}
-
 extension TabAlreadyExists {
     init(from reader: inout WireReader) throws(WireError) {
         let tabID = try reader.readUUID()
@@ -28450,20 +28354,6 @@ extension SpaceAccessPolicy {
         let rawValue = try reader.readEnum()
         guard let value = SpaceAccessPolicy(rawValue: rawValue) else {
             throw WireError.malformed("Unknown SpaceAccessPolicy \(rawValue)")
-        }
-        self = value
-    }
-
-    func encode(into writer: inout WireWriter) {
-        writer.writeEnum(rawValue)
-    }
-}
-
-extension SystemPasswordWriteThroughAvailability {
-    init(from reader: inout WireReader) throws(WireError) {
-        let rawValue = try reader.readEnum()
-        guard let value = SystemPasswordWriteThroughAvailability(rawValue: rawValue) else {
-            throw WireError.malformed("Unknown SystemPasswordWriteThroughAvailability \(rawValue)")
         }
         self = value
     }

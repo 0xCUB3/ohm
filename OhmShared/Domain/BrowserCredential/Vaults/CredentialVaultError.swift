@@ -11,8 +11,6 @@ enum CredentialVaultError: Error, Equatable, Sendable {
     case malformedStoredCredential
     /// The login a change names is no longer saved.
     case missingCredential
-    case atomicReplacementRestoreFailed
-    case preferenceUpdateFailed
     /// The portable core could not answer a save decision. Nothing is saved.
     case saveDecisionUnavailable
 

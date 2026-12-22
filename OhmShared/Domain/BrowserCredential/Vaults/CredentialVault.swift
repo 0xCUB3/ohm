@@ -2,11 +2,10 @@ import Foundation
 
 // MARK: - Types
 
-/// A Space's saved passwords as settings lists them, how many more no longer
-/// read back, and what each login keeps beside its password.
+/// A Space's saved passwords as settings lists them, and what each login keeps
+/// beside its password.
 struct CredentialInventory: Sendable {
     let descriptors: [CredentialDescriptor]
-    let unreadableCount: Int
     var extras: [UUID: BrowserCredentialExtrasSummary] = [:]
 }
 
@@ -26,11 +25,8 @@ protocol CredentialVault: Sendable {
         matching protectionSpace: BrowserHTTPAuthenticationProtectionSpace,
         in spaceID: UUID
     ) async throws -> [CredentialDescriptor]
-    /// How many of the Space's items no longer read back. The listings above
-    /// leave them out, so the rest of the Space stays usable.
-    func unreadableCredentialCount(in spaceID: UUID) async throws -> Int
-    /// The Space's readable descriptors and its unreadable count together, as
-    /// `descriptors(in:)` and `unreadableCredentialCount(in:)` answer them.
+    /// The Space's descriptors, as `descriptors(in:)` answers them, with what
+    /// each login keeps beside its password.
     func inventory(in spaceID: UUID) async throws -> CredentialInventory
 
     func credential(id: UUID, in spaceID: UUID) async throws -> BrowserCredential?
@@ -38,14 +34,8 @@ protocol CredentialVault: Sendable {
     /// read together for an import to compare or an export to carry.
     func records(in spaceID: UUID) async throws -> [CredentialVaultRecord]
     func save(_ credential: BrowserCredential, in spaceID: UUID) async throws
-    /// Replaces one Space's complete credential inventory as one logical mutation.
-    /// Implementations restore the prior inventory if any replacement write fails.
-    func replaceAll(_ credentials: [BrowserCredential], in spaceID: UUID) async throws
-    func setSynchronizable(_ isSynchronizable: Bool, in spaceID: UUID) async throws
     func delete(id: UUID, in spaceID: UUID) async throws
     func deleteAll(in spaceID: UUID) async throws
-    /// Removes the items `unreadableCredentialCount(in:)` counts.
-    func deleteUnreadableCredentials(in spaceID: UUID) async throws
 
     /// The notes and code the login `id` keeps beside its password, or nil
     /// when it keeps none.
@@ -60,9 +50,7 @@ extension CredentialVault {
     // MARK: - Actions - Reading
 
     func inventory(in spaceID: UUID) async throws -> CredentialInventory {
-        CredentialInventory(
-            descriptors: try await descriptors(in: spaceID),
-            unreadableCount: try await unreadableCredentialCount(in: spaceID))
+        CredentialInventory(descriptors: try await descriptors(in: spaceID))
     }
 
     func records(in spaceID: UUID) async throws -> [CredentialVaultRecord] {

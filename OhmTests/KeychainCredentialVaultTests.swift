@@ -5,99 +5,6 @@ import XCTest
 
 @MainActor
 final class KeychainCredentialVaultTests: XCTestCase {
-    func testAtomicReplacementRestoresTheOriginalInventoryWhenAWriteFails() async throws {
-        let spaceID = UUID()
-        let firstDescriptor = descriptor(
-            id: UUID(),
-            spaceID: spaceID,
-            username: "first"
-        )
-        let secondDescriptor = descriptor(
-            id: UUID(),
-            spaceID: spaceID,
-            username: "second"
-        )
-        let first = try keychainItem(
-            descriptor: firstDescriptor,
-            password: "first-original"
-        )
-        let second = try keychainItem(
-            descriptor: secondDescriptor,
-            password: "second-original"
-        )
-        let store = FailingMigrationCredentialKeychainStore(
-            items: [first, second],
-            failingAccount: second.account
-        )
-        let vault = KeychainCredentialVault(
-            store: store,
-            servicePrefix: "test.ohm"
-        )
-        var synchronizedFirst = firstDescriptor
-        synchronizedFirst.isSynchronizable = true
-        var synchronizedSecond = secondDescriptor
-        synchronizedSecond.isSynchronizable = true
-
-        do {
-            try await vault.replaceAll(
-                [
-                    BrowserCredential(
-                        descriptor: synchronizedFirst,
-                        password: "first-replacement"
-                    ),
-                    BrowserCredential(
-                        descriptor: synchronizedSecond,
-                        password: "second-replacement"
-                    ),
-                ],
-                in: spaceID
-            )
-            XCTFail("Expected the replacement write to fail")
-        } catch {
-            XCTAssertEqual(error as? TestCredentialKeychainError, .injectedFailure)
-        }
-
-        let restoredItems = await store.storedItems
-        XCTAssertEqual(restoredItems, [first, second])
-    }
-
-    /// A replacement writes only the passwords that change and removes what
-    /// it leaves out last, never clearing the Space, so a stop partway keeps
-    /// every password the person keeps.
-    func testAReplacementWritesWhatChangedAndRemovesWhatItLeavesOutLast() async throws {
-        let spaceID = UUID()
-        let kept = descriptor(id: UUID(), spaceID: spaceID, username: "kept")
-        let changed = descriptor(id: UUID(), spaceID: spaceID, username: "changed")
-        let leftOut = descriptor(id: UUID(), spaceID: spaceID, username: "left-out")
-        let added = descriptor(id: UUID(), spaceID: spaceID, username: "added")
-        let keptItem = try keychainItem(descriptor: kept, password: "kept")
-        let changedItem = try keychainItem(descriptor: changed, password: "changed")
-        let leftOutItem = try keychainItem(descriptor: leftOut, password: "left-out")
-        let store = FailingMigrationCredentialKeychainStore(items: [keptItem, changedItem, leftOutItem])
-        let vault = KeychainCredentialVault(store: store, servicePrefix: "test.ohm")
-
-        try await vault.replaceAll(
-            [
-                BrowserCredential(descriptor: kept, password: "kept"),
-                BrowserCredential(descriptor: changed, password: "changed-again"),
-                BrowserCredential(descriptor: added, password: "added"),
-            ],
-            in: spaceID
-        )
-
-        let addedItem = try keychainItem(descriptor: added, password: "added")
-        let operations = await store.operations
-        XCTAssertEqual(
-            operations,
-            [.upsert(changedItem.account), .upsert(addedItem.account), .delete(leftOutItem.account)]
-        )
-        let storedItems = await store.storedItems
-        XCTAssertEqual(
-            storedItems,
-            [keptItem, try keychainItem(descriptor: changed, password: "changed-again"), addedItem]
-        )
-    }
-
     /// Synchronizable descriptors reach builds on other devices that read a
     /// Space only as `{"rawValue": UUID}`. What this build writes decodes
     /// with that older shape, and what an older build wrote reads here.
@@ -117,8 +24,7 @@ final class KeychainCredentialVaultTests: XCTestCase {
         let olderItem = CredentialKeychainItem(
             account: item.account, metadata: try JSONEncoder().encode(older), secret: item.secret,
             isSynchronizable: true)
-        let vault = KeychainCredentialVault(
-            store: FailingMigrationCredentialKeychainStore(items: [olderItem]), servicePrefix: "test.ohm")
+        let vault = await vault(holding: [olderItem], in: spaceID)
         let read = try await vault.descriptors(in: spaceID)
         XCTAssertEqual(read, [written])
     }
@@ -130,8 +36,7 @@ final class KeychainCredentialVaultTests: XCTestCase {
         let written = descriptor(id: UUID(), spaceID: spaceID, username: "person", origin: origin)
         let item = try CredentialKeychainCodec().item(
             for: BrowserCredential(descriptor: written, password: "secret"), expectedSpaceID: spaceID)
-        let vault = KeychainCredentialVault(
-            store: FailingMigrationCredentialKeychainStore(items: [item]), servicePrefix: "test.ohm")
+        let vault = await vault(holding: [item], in: spaceID)
 
         let read = try await vault.descriptors(in: spaceID)
         XCTAssertEqual(read, [written])
@@ -155,34 +60,26 @@ final class KeychainCredentialVaultTests: XCTestCase {
     }
 
     /// An item that no longer reads back is left out of the Space's listings
-    /// instead of failing them, keeps its place through a replacement and an
-    /// iCloud change, and goes only when asked.
-    func testAnUnreadableItemIsLeftOutKeptAndRemovedOnRequest() async throws {
+    /// instead of failing them, and keeps its place as others change.
+    func testAnUnreadableItemIsLeftOutAndKept() async throws {
         let spaceID = UUID()
         let readable = descriptor(id: UUID(), spaceID: spaceID, username: "person")
-        let readableItem = try keychainItem(descriptor: readable, password: "secret")
         let unreadable = descriptor(
             id: UUID(), spaceID: spaceID, username: "zone",
             origin: CredentialOrigin(scheme: "https", host: "fe80::1%en0", port: 443))
         let unreadableItem = try keychainItem(descriptor: unreadable, password: "zone-secret")
-        let store = FailingMigrationCredentialKeychainStore(items: [readableItem, unreadableItem])
-        let vault = KeychainCredentialVault(store: store, servicePrefix: "test.ohm")
+        let store = InMemoryCredentialKeychainStore()
+        let vault = await vault(over: store, holding: [unreadableItem], in: spaceID)
 
+        try await vault.save(BrowserCredential(descriptor: readable, password: "secret"), in: spaceID)
         let listed = try await vault.descriptors(in: spaceID)
         XCTAssertEqual(listed, [readable])
-        let unreadableCount = try await vault.unreadableCredentialCount(in: spaceID)
-        XCTAssertEqual(unreadableCount, 1)
+        let inventory = try await vault.inventory(in: spaceID)
+        XCTAssertEqual(inventory.descriptors, [readable])
 
-        try await vault.replaceAll([BrowserCredential(descriptor: readable, password: "changed")], in: spaceID)
-        try await vault.setSynchronizable(true, in: spaceID)
-        let keptItems = await store.storedItems
-        XCTAssertEqual(keptItems.map(\.account), [readableItem.account, unreadableItem.account])
-        XCTAssertEqual(keptItems.map(\.isSynchronizable), [true, false])
-
-        try await vault.deleteUnreadableCredentials(in: spaceID)
-        let remainingItems = await store.storedItems
-        XCTAssertEqual(remainingItems.map(\.account), [readableItem.account])
-        XCTAssertEqual(String(data: remainingItems[0].secret, encoding: .utf8), "changed")
+        try await vault.delete(id: readable.id, in: spaceID)
+        let kept = await store.items(in: CredentialKeychainNamespace.service(for: spaceID, prefix: "test.ohm"))
+        XCTAssertEqual(kept, [unreadableItem])
     }
 
     /// What a login keeps beside its password lives in a companion item: the
@@ -262,6 +159,16 @@ final class KeychainCredentialVaultTests: XCTestCase {
         XCTAssertEqual(movedExtras, extras)
     }
 
+    private func vault(
+        over store: InMemoryCredentialKeychainStore = InMemoryCredentialKeychainStore(),
+        holding items: [CredentialKeychainItem], in spaceID: UUID
+    ) async -> KeychainCredentialVault {
+        for item in items {
+            await store.upsert(item, in: CredentialKeychainNamespace.service(for: spaceID, prefix: "test.ohm"))
+        }
+        return KeychainCredentialVault(store: store, servicePrefix: "test.ohm")
+    }
+
     private func descriptor(
         id: UUID,
         spaceID: UUID,
@@ -297,10 +204,6 @@ final class KeychainCredentialVaultTests: XCTestCase {
     }
 }
 
-private enum TestCredentialKeychainError: Error, Equatable {
-    case injectedFailure
-}
-
 /// The credential descriptor as builds before S6.2 coded it, with the Space in
 /// its ID wrapper.
 private struct PreS62CredentialDescriptor: Codable {
@@ -318,77 +221,4 @@ private struct PreS62CredentialDescriptor: Codable {
     let updatedAt: Date
     let lastUsedAt: Date?
     let isSynchronizable: Bool
-}
-
-private actor FailingMigrationCredentialKeychainStore: CredentialKeychainStoring {
-    enum Operation: Equatable {
-        case upsert(String)
-        case delete(String)
-        case deleteAll
-    }
-
-    private var itemsByAccount: [String: CredentialKeychainItem]
-    private var accountOrder: [String]
-    private let failingAccount: String?
-    private var hasInjectedFailure = false
-    private(set) var operations: [Operation] = []
-
-    init(
-        items: [CredentialKeychainItem],
-        failingAccount: String? = nil
-    ) {
-        itemsByAccount = Dictionary(
-            uniqueKeysWithValues: items.map { ($0.account, $0) }
-        )
-        accountOrder = items.map(\.account)
-        self.failingAccount = failingAccount
-    }
-
-    var storedItems: [CredentialKeychainItem] {
-        accountOrder.compactMap { itemsByAccount[$0] }
-    }
-
-    func descriptorItems(in _: String) -> [CredentialKeychainDescriptorItem] {
-        storedItems.map {
-            CredentialKeychainDescriptorItem(
-                account: $0.account,
-                metadata: $0.metadata,
-                isSynchronizable: $0.isSynchronizable
-            )
-        }
-    }
-
-    func items(in _: String) -> [CredentialKeychainItem] { storedItems }
-
-    func item(
-        account: String,
-        in _: String
-    ) -> CredentialKeychainItem? {
-        itemsByAccount[account]
-    }
-
-    func upsert(_ item: CredentialKeychainItem, in _: String) throws {
-        operations.append(.upsert(item.account))
-        if item.account == failingAccount,
-            item.isSynchronizable,
-            !hasInjectedFailure
-        {
-            hasInjectedFailure = true
-            throw TestCredentialKeychainError.injectedFailure
-        }
-        if itemsByAccount[item.account] == nil, !accountOrder.contains(item.account) {
-            accountOrder.append(item.account)
-        }
-        itemsByAccount[item.account] = item
-    }
-
-    func delete(account: String, in _: String) {
-        operations.append(.delete(account))
-        itemsByAccount[account] = nil
-    }
-
-    func deleteAll(in _: String) {
-        operations.append(.deleteAll)
-        itemsByAccount.removeAll()
-    }
 }

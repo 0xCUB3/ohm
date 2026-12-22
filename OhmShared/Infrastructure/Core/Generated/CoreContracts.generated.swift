@@ -4518,10 +4518,6 @@ struct CredentialRecordLimitReached: Equatable, Sendable {
     let limit: Int
 }
 
-struct CredentialRespellings: Equatable, Sendable {
-    let respelled: [SavedCredentialOrigin]
-}
-
 struct CredentialSave: Query, Equatable, Sendable {
     typealias Answer = CredentialSavePlan
 
@@ -4570,12 +4566,6 @@ struct CredentialsFillingPage: Query, Equatable, Sendable {
 
     let page: CredentialOrigin
     let saved: [CredentialOrigin]
-}
-
-struct CredentialsToRespell: Query, Equatable, Sendable {
-    typealias Answer = CredentialRespellings
-
-    let saved: [SavedCredentialOrigin]
 }
 
 struct CurrentTabsOnly: Equatable, Sendable {
@@ -9260,11 +9250,6 @@ struct Saved: CoreChange, Equatable, Sendable {
     let revision: Int64
 }
 
-struct SavedCredentialOrigin: Equatable, Sendable, Identifiable {
-    var id: UUID
-    var origin: CredentialOrigin
-}
-
 struct SavedSiteZoom: Query, Equatable, Sendable {
     typealias Answer = SiteZoomPreference
 
@@ -11303,31 +11288,6 @@ struct SyncVersion: Equatable, Sendable {
     var deviceID: UUID
 }
 
-struct SystemPasswordOffer: Query, Equatable, Sendable {
-    typealias Answer = SystemPasswordOfferDecision
-
-    let spaceOffersSystemPasswords: Bool
-    let availability: SystemPasswordWriteThroughAvailability
-    let isPrivateBrowsing: Bool
-}
-
-struct SystemPasswordOfferDecision: Equatable, Sendable {
-    let offers: Bool
-}
-
-struct SystemPasswordWriteThrough: Query, Equatable, Sendable {
-    typealias Answer = SystemPasswordWriteThroughSupport
-
-    let isMobilePlatform: Bool
-    let supportsSystemPasswordSaving: Bool
-    let hasManagedBrowserCapability: Bool
-    let isLaunchIsolated: Bool
-}
-
-struct SystemPasswordWriteThroughSupport: Equatable, Sendable {
-    let availability: SystemPasswordWriteThroughAvailability
-}
-
 struct TabAlreadyExists: Equatable, Sendable {
     let tabID: UUID
 }
@@ -12381,14 +12341,6 @@ enum SitePermissionVerdict: Int, CaseIterable, Sendable {
 enum SpaceAccessPolicy: Int, CaseIterable, Sendable {
     case open = 0
     case deviceOwnerAuthentication = 1
-}
-
-enum SystemPasswordWriteThroughAvailability: Int, CaseIterable, Sendable {
-    case available = 0
-    case unsupportedPlatform = 1
-    case isolatedLaunch = 2
-    case systemVersionRequired = 3
-    case managedBrowserCapabilityRequired = 4
 }
 
 enum TabSavedImageChange: Int, CaseIterable, Sendable {
@@ -46024,11 +45976,13 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportGroup {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportPlan {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportPreview {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRespellings {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowCaution {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowFlaw {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowFlawCount {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowRejection {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowWarning {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialsToRespell {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CustomDeveloperViewport {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CustomDeveloperViewportReading {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DateMonthFormat {}
@@ -46173,6 +46127,7 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum RoutedExtensionReview {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum RoutedPrompt {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SavedAddressReturn {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SavedCredentialOrigin {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SearchProviderPreview {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectedRoot {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectedTab {}
@@ -46238,6 +46193,11 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingInstall {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingMatch {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StudioLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordOffer {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordOfferDecision {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordWriteThrough {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordWriteThroughAvailability {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SystemPasswordWriteThroughSupport {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TabContextMenu {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TabPreviewLabel {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TaskbarCommands {}

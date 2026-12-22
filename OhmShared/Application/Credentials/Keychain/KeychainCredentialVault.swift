@@ -2,9 +2,8 @@ import Foundation
 
 /// Ohm's saved passwords in the Keychain, one service per Space. Listing a
 /// Space leaves out an item that no longer reads back, so one bad item never
-/// makes the rest of the Space unreadable; `unreadableCredentialCount(in:)`
-/// reports what was left out, and only `deleteUnreadableCredentials(in:)`
-/// removes it. Writes take turns: the actor answers other calls while a write
+/// makes the rest of the Space unreadable, and nothing removes it. Writes take
+/// turns: the actor answers other calls while a write
 /// waits on the Keychain, and a write never reads or restores over what
 /// another is halfway through changing. What a login keeps beside its
 /// password, its notes and code key, lives in a companion item under the
@@ -62,13 +61,6 @@ actor KeychainCredentialVault: CredentialVault {
         .sorted(by: Self.descriptorOrder)
     }
 
-    func unreadableCredentialCount(in spaceID: UUID) async throws -> Int {
-        try await store.descriptorItems(in: service(for: spaceID))
-            .count { !reads($0, in: spaceID) }
-    }
-
-    /// One read of the Space's service answers both, where settings asked the
-    /// Keychain for the whole service twice.
     func inventory(in spaceID: UUID) async throws -> CredentialInventory {
         let items = try await store.descriptorItems(in: service(for: spaceID))
         let descriptors = items.compactMap { try? codec.descriptor(from: $0, expectedSpaceID: spaceID) }
@@ -82,7 +74,6 @@ actor KeychainCredentialVault: CredentialVault {
         try await tendCompanions(companions, logins: items, in: spaceID)
         return CredentialInventory(
             descriptors: descriptors.sorted(by: Self.descriptorOrder),
-            unreadableCount: items.count - descriptors.count,
             extras: extras)
     }
 
@@ -135,109 +126,6 @@ actor KeychainCredentialVault: CredentialVault {
         }
     }
 
-    /// Makes the Space hold `credentials`: writes each one that differs from
-    /// what the Space holds, then removes what they leave out. Removing comes
-    /// last, so a stop partway leaves every password the person keeps, as it
-    /// was or as replaced. A failure undoes exactly what the replacement did.
-    func replaceAll(
-        _ credentials: [BrowserCredential],
-        in spaceID: UUID
-    ) async throws {
-        let service = service(for: spaceID)
-        let replacementItems = try credentials.map {
-            try codec.item(for: $0, expectedSpaceID: spaceID)
-        }
-        let replacementAccounts = Set(replacementItems.map(\.account))
-        guard replacementAccounts.count == replacementItems.count else {
-            throw CredentialVaultError.malformedStoredCredential
-        }
-        try await writing {
-            let originalItems = try await store.items(in: service)
-            let originals = Dictionary(originalItems.map { ($0.account, $0) }) { first, _ in first }
-            let changedItems = replacementItems.filter { originals[$0.account] != $0 }
-            // An item that no longer reads back is in no inventory a caller can
-            // name, so a replacement keeps it.
-            let leftOutItems = originalItems.filter {
-                !replacementAccounts.contains($0.account) && reads($0, in: spaceID)
-            }
-            var written: [CredentialKeychainItem] = []
-            var removed: [CredentialKeychainItem] = []
-            do {
-                for item in changedItems {
-                    try await store.upsert(item, in: service)
-                    written.append(item)
-                }
-                for item in leftOutItems {
-                    try await store.delete(account: item.account, in: service)
-                    removed.append(item)
-                }
-                // A login that went takes its notes and code with it.
-                for item in removed {
-                    try? await removeCompanion(of: item.account, in: spaceID)
-                }
-            } catch {
-                do {
-                    for item in written.reversed() {
-                        if let original = originals[item.account] {
-                            try await store.upsert(original, in: service)
-                        } else {
-                            try await store.delete(account: item.account, in: service)
-                        }
-                    }
-                    for item in removed {
-                        try await store.upsert(item, in: service)
-                    }
-                } catch {
-                    throw CredentialVaultError.atomicReplacementRestoreFailed
-                }
-                throw error
-            }
-        }
-    }
-
-    func setSynchronizable(
-        _ isSynchronizable: Bool,
-        in spaceID: UUID
-    ) async throws {
-        let service = service(for: spaceID)
-        try await writing {
-            let originalItems = try await store.items(in: service)
-            let extrasService = extrasService(for: spaceID)
-            var migratedOriginalItems: [CredentialKeychainItem] = []
-            var migratedOriginalCompanions: [CredentialKeychainItem] = []
-
-            do {
-                for item in originalItems
-                where item.isSynchronizable != isSynchronizable && reads(item, in: spaceID) {
-                    let migratedItem = try codec.migratedItem(
-                        from: item,
-                        isSynchronizable: isSynchronizable,
-                        expectedSpaceID: spaceID
-                    )
-                    try await store.upsert(migratedItem, in: service)
-                    migratedOriginalItems.append(item)
-                }
-                // A login's notes and code follow it into or out of iCloud.
-                for item in try await store.items(in: extrasService)
-                where item.isSynchronizable != isSynchronizable && isCompanion(item) {
-                    try await store.upsert(
-                        codec.migratedExtrasItem(from: item, isSynchronizable: isSynchronizable), in: extrasService)
-                    migratedOriginalCompanions.append(item)
-                }
-            } catch {
-                // What moved goes back, logins and companions alike, so the
-                // Space keeps the iCloud choice it had and a retry moves all.
-                for originalItem in migratedOriginalItems.reversed() {
-                    try? await store.upsert(originalItem, in: service)
-                }
-                for originalCompanion in migratedOriginalCompanions.reversed() {
-                    try? await store.upsert(originalCompanion, in: extrasService)
-                }
-                throw error
-            }
-        }
-    }
-
     func delete(id: UUID, in spaceID: UUID) async throws {
         let account = codec.account(for: id)
         try await writing {
@@ -250,16 +138,6 @@ actor KeychainCredentialVault: CredentialVault {
         try await writing {
             try await store.deleteAll(in: service(for: spaceID))
             try await store.deleteAll(in: extrasService(for: spaceID))
-        }
-    }
-
-    func deleteUnreadableCredentials(in spaceID: UUID) async throws {
-        let service = service(for: spaceID)
-        try await writing {
-            for item in try await store.descriptorItems(in: service) where !reads(item, in: spaceID) {
-                try await store.delete(account: item.account, in: service)
-                try await removeCompanion(of: item.account, in: spaceID)
-            }
         }
     }
 
@@ -415,14 +293,6 @@ actor KeychainCredentialVault: CredentialVault {
         }
         let filling = Set(zip(others, othersFill).filter(\.1).map(\.0.0))
         return descriptors.filter { $0.origins.contains(origin) || filling.contains($0.id) }
-    }
-
-    private func reads(_ item: CredentialKeychainDescriptorItem, in spaceID: UUID) -> Bool {
-        (try? codec.descriptor(from: item, expectedSpaceID: spaceID)) != nil
-    }
-
-    private func reads(_ item: CredentialKeychainItem, in spaceID: UUID) -> Bool {
-        (try? codec.descriptor(from: item, expectedSpaceID: spaceID)) != nil
     }
 
     private func service(for spaceID: UUID) -> String {

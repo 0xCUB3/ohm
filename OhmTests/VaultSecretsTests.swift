@@ -139,18 +139,18 @@ final class VaultSecretsTests: XCTestCase {
 
         fixture.secrets.forgetApprovals()
         fixture.authenticator.approves = false
-        let descriptors = try await fixture.browser.savedCredentialDescriptors(in: fixture.spaceID)
+        let descriptors = try await fixture.browser.savedCredentialInventory(in: fixture.spaceID).descriptors
         let items = descriptors.map { VaultListItem($0, extras: nil) }
         do {
             try await fixture.secrets.delete(items, in: fixture.spaceID, browser: fixture.browser)
             XCTFail("Deleted without approval")
         } catch {}
-        let kept = try await fixture.browser.savedCredentialDescriptors(in: fixture.spaceID)
+        let kept = try await fixture.browser.savedCredentialInventory(in: fixture.spaceID).descriptors
         XCTAssertEqual(kept.count, 1)
 
         fixture.authenticator.approves = true
         try await fixture.secrets.delete(items, in: fixture.spaceID, browser: fixture.browser)
-        let left = try await fixture.browser.savedCredentialDescriptors(in: fixture.spaceID)
+        let left = try await fixture.browser.savedCredentialInventory(in: fixture.spaceID).descriptors
         XCTAssertTrue(left.isEmpty)
     }
 
