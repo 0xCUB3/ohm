@@ -95,6 +95,19 @@ public sealed record SiteContentBlocking(Guid SpaceId, SiteOrigin Origin);
 /// may block, leaving the element an empty box.
 public sealed record PageResource(PageResourceKind Kind, string Url);
 
+/// The scriptlets a document runs before its own scripts, as one script for
+/// each world they run in, empty for none: `Page` in the page's own, where
+/// they change what its scripts see, and `Isolated` in one of Ohm's that the
+/// page's scripts cannot reach, where they change its elements and storage.
+public sealed record DocumentScriptlets(string Page, string Isolated) {
+    #region Static Variables
+
+    /// The answer for a document that runs none.
+    public static DocumentScriptlets None { get; } = new("", "");
+
+    #endregion
+}
+
 /// What a document of a page that blocks hides beyond what its engine blocks
 /// itself: style rules, one `selector{display:none!important}` per line; the
 /// filter lists' procedural filters and actions for the document, each as the

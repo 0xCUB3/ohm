@@ -177,7 +177,9 @@ final class BrowserContentBlockingTests: XCTestCase {
 
     func testScriptletsStayInstalledAcrossPagesOfOneSite() throws {
         var sources = ["https://a.example/one": "a();", "https://a.example/two": "a();", "https://b.example/": "b();"]
-        let session = BrowserPageScriptletSession { sources[$0.absoluteString] ?? "" }
+        let session = BrowserPageScriptletSession { _, document in
+            DocumentScriptlets(page: sources[document.absoluteString] ?? "", isolated: "")
+        }
         let controller = WKUserContentController()
         let before = WKUserScript(source: "before();", injectionTime: .atDocumentStart, forMainFrameOnly: false)
         controller.addUserScript(before)
@@ -211,12 +213,41 @@ final class BrowserContentBlockingTests: XCTestCase {
         XCTAssertTrue(controller.userScripts.elementsEqual([before, after], by: ===))
     }
 
+    func testFramesRunTheirHostsScriptletsUnderThePagesSite() throws {
+        // The page's site decides whether a frame runs any, not the frame's.
+        let session = BrowserPageScriptletSession { site, document in
+            site.host() == "off.example"
+                ? .none : DocumentScriptlets(page: "page('\(document.host()!)');", isolated: "isolated();")
+        }
+        let controller = WKUserContentController()
+        let other = WKUserScript(source: "other();", injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        controller.addUserScript(other)
+        let site = URL(string: "https://a.example/")!
+        let frame = URL(string: "https://video.example/embed/1")!
+
+        session.navigating(to: site, in: controller)
+        let main = Array(controller.userScripts.dropFirst())
+        XCTAssertEqual(main.map(\.isForMainFrameOnly), [true, true])
+        session.navigatingFrame(to: frame, in: controller)
+        session.navigatingFrame(to: URL(string: "https://video.example/embed/2")!, in: controller)
+        let framed = Array(controller.userScripts.dropFirst(3))
+        XCTAssertEqual(framed.map(\.isForMainFrameOnly), [false, false])
+        XCTAssertTrue(framed.allSatisfy { $0.source.contains("location.hostname === 'video.example'") })
+
+        // A navigation takes the frames' scripts away and leaves the rest.
+        session.navigating(to: site, in: controller)
+        XCTAssertTrue(controller.userScripts.elementsEqual([other] + main, by: ===))
+        session.navigating(to: URL(string: "https://off.example/")!, in: controller)
+        session.navigatingFrame(to: frame, in: controller)
+        XCTAssertTrue(controller.userScripts.elementsEqual([other], by: ===))
+    }
+
     func testScriptletsDifferingOnlyInUnicodeNormalizationReplaceTheScript() throws {
         // Swift's String equality holds these the same; JavaScript does not.
         let composed = "label('caf\u{00E9}');"
         let decomposed = "label('cafe\u{0301}');"
         var source = composed
-        let session = BrowserPageScriptletSession { _ in source }
+        let session = BrowserPageScriptletSession { _, _ in DocumentScriptlets(page: source, isolated: "") }
         let controller = WKUserContentController()
         let url = URL(string: "https://a.example/")!
 

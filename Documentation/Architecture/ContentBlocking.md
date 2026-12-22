@@ -44,7 +44,8 @@ The resources that scriptlets and redirect filters name are downloaded the same
 way, from uBlock Origin's own release, which
 `Scripts/control-plane/ublock-resources` converts into the engine's format and
 publishes as a release asset. They are data the engine loads, not part of
-Ohm's binary. Without them the engine runs no scriptlets: requests are still
+Ohm's binary. Ohm's own scriptlets, which its baseline rules name, come with
+them (`ohm-scriptlets.mjs`). Without them the engine runs no scriptlets: requests are still
 blocked and elements hidden, but ads a page's own data carries, as YouTube's do,
 still play. A maintainer releases them with
 `ublock_resources.py publish`, and `ublock_resources.py published --require`
@@ -58,6 +59,12 @@ on iPhone and iPad, and Chromium's for Chromium.
 Until the first list arrives, Ohm's own baseline rules block third-party
 loads from well-known advertising and analytics hosts. They stay beside the
 lists afterwards.
+
+YouTube needs a rule of Ohm's own. It holds the stream of a video back for
+several seconds when it was asked for with ads that then never play. uBlock
+Origin's lists notice the stall and load the video again another way, so each
+one starts late. Ohm's baseline asks for every video that other way from the
+start, as YouTube's own previews do.
 
 ## Level and sites
 
@@ -115,8 +122,11 @@ address and is weighed on every load a page makes, which slowed pages that load
 as they go several times over. The person's few rules stay, because WebKit
 applies them before a page first renders, in a sheet the page can neither
 reach nor outrank. A main-frame navigation also installs the site's scriptlets
-(`PageScriptlets`) as one user script in the page's own world, at document
-start, in place of the previous site's (`BrowserPageScriptletSession`).
+(`PageScriptlets`) at document start, in place of the previous site's
+(`BrowserPageScriptletSession`): one user script in the page's own world, and
+one in a world of Ohm's own for the scriptlets uBlock Origin keeps away from
+the page. A frame's navigation adds its host's the same way, for the frames of
+that host alone, while the page's own site still decides whether Ohm blocks.
 WebKit cannot replace a response, so a redirect filter is left out and its
 request allowed. An isolated launch compiles into a store of its own under the
 temporary folder.
@@ -151,7 +161,8 @@ each main-frame commit the binding asks the core for the site's scriptlets
 (`PageInjectedScript`) and hands them to the committing frame through
 Chromium's `js_injection` component, which the patch wires into the renderer:
 the frame runs them in the page's own world as the document starts, before its
-own scripts. uBlock Origin's scriptlets share a `scriptletGlobals` object, which
+own scripts. The scriptlets that need a world of their own do nothing there.
+uBlock Origin's scriptlets share a `scriptletGlobals` object, which
 the core declares around them on both engines.
 
 Element hiding on Chromium pages goes through the cosmetic bridge below, since

@@ -237,7 +237,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The element picker the page's bar shows while the person picks
     /// something to block.
     @ObservationIgnored let elementPicker = BrowserElementPicker()
-    /// Runs the content filter's scriptlets in a WebKit page's own world.
+    /// Runs the content filter's scriptlets in a WebKit page's documents.
     @ObservationIgnored private(set) lazy var scriptlets = BrowserPageScriptletSession(
         core: downloadCenter.core, spaceID: spaceID)
     @ObservationIgnored let profileID: UUID

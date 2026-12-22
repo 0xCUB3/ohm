@@ -6382,6 +6382,13 @@ struct DocumentCosmetics: Query, Equatable, Sendable {
     let resources: [PageResource]
 }
 
+struct DocumentScriptlets: Equatable, Sendable {
+    static let none = DocumentScriptlets(page: "", isolated: "")
+
+    let page: String
+    let isolated: String
+}
+
 struct DownloadApprovalAsked: CoreChange, Equatable, Sendable {
     let promptID: UUID
     let downloadID: UUID
@@ -9808,10 +9815,11 @@ struct PageScriptEvaluated: Equatable, Sendable {
 }
 
 struct PageScriptlets: Query, Equatable, Sendable {
-    typealias Answer = String
+    typealias Answer = DocumentScriptlets
 
     let spaceID: UUID
-    let url: String
+    let siteURL: String
+    let documentURL: String
 }
 
 struct PageSecurityFacts: Equatable, Sendable {

@@ -9,6 +9,14 @@ namespace OhmKernel.Application;
 /// Native engine content filter compilation, cosmetic queries, and scriptlets
 /// for `FilterLibrary`.
 internal sealed partial class FilterLibrary {
+    #region Static Variables
+
+    /// The worlds a scriptlet runs in, as `generate.mjs` names them.
+    private const string PageWorld = "page";
+    private const string IsolatedWorld = "isolated";
+
+    #endregion
+
     #region Variables
 
     /// The compiled filter in force, or null, for tests.
@@ -89,16 +97,23 @@ internal sealed partial class FilterLibrary {
         return collapse;
     }
 
-    /// The scriptlets the filter runs in a page's own world at `url`, before
-    /// the page's scripts, as one script; empty for none, or before the filter
-    /// is compiled. uBlock's scriptlets share state through a
-    /// `scriptletGlobals` object their runner declares, so the script declares
-    /// it too, in a function of its own that keeps their names off the page.
-    public string Scriptlets(string url, bool protectedPage = false) {
+    /// The scriptlets the filter runs in a document at `url`, before the
+    /// page's scripts, as one script for each world they run in; empty for
+    /// none, or before the filter is compiled. uBlock's scriptlets share state
+    /// through a `scriptletGlobals` object their runner declares, so the script
+    /// declares it too, in a function of its own that keeps their names off the
+    /// page, beside the `scriptletWorld` each scriptlet checks: the engine
+    /// answers every world's scriptlets together.
+    public DocumentScriptlets Scriptlets(string url, bool protectedPage = false) {
         ArgumentNullException.ThrowIfNull(url);
         var script = Reading((current, _) => current?.ResourcesFor(url).InjectedScript ?? "", protectedPage);
-        return script.Length == 0 ? "" : $"(function () {{\nconst scriptletGlobals = {{}};\n{script}\n}})();\n";
+        return new(InWorld(PageWorld, script), InWorld(IsolatedWorld, script));
     }
+
+    /// `script` as `world` runs it, or empty when no scriptlet in it runs there.
+    private static string InWorld(string world, string script) =>
+        script.Contains($"scriptletWorld !== '{world}'", StringComparison.Ordinal)
+            ? $"(function () {{\nconst scriptletGlobals = {{}};\nconst scriptletWorld = '{world}';\n{script}\n}})();\n" : "";
 
     /// What `use` answers from the engine in force, which a rebuild that
     /// replaces it meanwhile frees only after `use` is done, and whether a

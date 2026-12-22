@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x3d, 0x6f, 0x9d, 0x09, 0xd6, 0x41, 0xa8, 0xe7, 0x2e, 0x03, 0x53, 0xf6, 0x78, 0x3e, 0x3c, 0xfe, 0xf2, 0x1f, 0x42, 0x56, 0x50, 0xeb, 0x62, 0x58, 0x56, 0x13, 0x6b, 0x14, 0xbe, 0x63, 0x68, 0x61);
+export const fingerprint = Uint8Array.of(0x1d, 0x84, 0x22, 0x54, 0x69, 0xf7, 0x0b, 0x21, 0x77, 0xf0, 0x6a, 0x1f, 0xab, 0x5c, 0xd3, 0x05, 0x62, 0x7c, 0x04, 0xf1, 0xcf, 0x28, 0xfd, 0x71, 0xb2, 0x73, 0x59, 0x03, 0xcb, 0x9f, 0xdb, 0x47);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0x5f, 0xb6, 0x33, 0x57, 0x41, 0x4c, 0xb0, 0xcd, 0x72, 0xd1, 0xbb, 0xf5, 0x64, 0x3a, 0xec, 0xfa, 0xc3, 0x03, 0x04, 0x7b, 0x3b, 0x81, 0xa7, 0x88, 0x9d, 0xca, 0xa2, 0x2f, 0xc9, 0x24, 0x2d, 0xc3);
 
@@ -15406,6 +15406,14 @@ export function DocumentCosmetics(fields: Omit<DocumentCosmetics, "$kind">): Doc
     return { $kind: "DocumentCosmetics", ...fields };
 }
 
+export interface DocumentScriptlets {
+    readonly page: string;
+    readonly isolated: string;
+}
+export const DocumentScriptletsStatics = Object.freeze({
+    none: Object.freeze({ page: "", isolated: "" }),
+});
+
 export interface DownloadApprovalAsked {
     readonly $kind: "DownloadApprovalAsked";
     readonly promptId: string;
@@ -20175,7 +20183,8 @@ export function PageScriptEvaluated(fields: Omit<PageScriptEvaluated, "$kind">):
 export interface PageScriptlets {
     readonly $kind: "PageScriptlets";
     readonly spaceId: string;
-    readonly url: string;
+    readonly siteUrl: string;
+    readonly documentUrl: string;
 }
 export function PageScriptlets(fields: Omit<PageScriptlets, "$kind">): PageScriptlets {
     return { $kind: "PageScriptlets", ...fields };
@@ -28733,7 +28742,7 @@ export interface QueryAnswers {
     PageBlocksElements: boolean;
     PageContentMenu: PageContentMenuAnswer;
     PageHistoryEntries: PageHistoryList;
-    PageScriptlets: string;
+    PageScriptlets: DocumentScriptlets;
     PageSiteControls: SiteControlsContent;
     PageSpellingAtLaunch: boolean;
     PaletteLimiting: PalettePreferences;
@@ -32773,7 +32782,7 @@ export function readQueryAnswer<Q extends Query>(question: Q, reader: WireReader
         case "PageBlocksElements": return (reader.readBool()) as unknown as AnswerOfQuery<Q>;
         case "PageContentMenu": return (readPageContentMenuAnswer(reader)) as unknown as AnswerOfQuery<Q>;
         case "PageHistoryEntries": return (readPageHistoryList(reader)) as unknown as AnswerOfQuery<Q>;
-        case "PageScriptlets": return (reader.readString()) as unknown as AnswerOfQuery<Q>;
+        case "PageScriptlets": return (readDocumentScriptlets(reader)) as unknown as AnswerOfQuery<Q>;
         case "PageSiteControls": return (readSiteControlsContent(reader)) as unknown as AnswerOfQuery<Q>;
         case "PageSpellingAtLaunch": return (reader.readBool()) as unknown as AnswerOfQuery<Q>;
         case "PaletteLimiting": return (readPalettePreferences(reader)) as unknown as AnswerOfQuery<Q>;
@@ -33453,7 +33462,7 @@ export function writeQueryAnswer<Q extends Query>(question: Q, writer: WireWrite
         }
         case "PageScriptlets": {
             const answer = value as QueryAnswers["PageScriptlets"];
-            writer.writeString(answer);
+            writeDocumentScriptlets(writer, answer);
             break;
         }
         case "PageSiteControls": {
@@ -41064,6 +41073,16 @@ export function writeDocumentCosmetics(writer: WireWriter, value: DocumentCosmet
     }
 }
 
+export function readDocumentScriptlets(reader: WireReader): DocumentScriptlets {
+    const page = reader.readString();
+    const isolated = reader.readString();
+    return { page, isolated };
+}
+export function writeDocumentScriptlets(writer: WireWriter, value: DocumentScriptlets): void {
+    writer.writeString(value.page);
+    writer.writeString(value.isolated);
+}
+
 export function readDownloadApprovalAsked(reader: WireReader): DownloadApprovalAsked {
     const promptId = reader.readGuid();
     const downloadId = reader.readGuid();
@@ -48411,12 +48430,14 @@ export function writePageScriptEvaluated(writer: WireWriter, value: PageScriptEv
 
 export function readPageScriptlets(reader: WireReader): PageScriptlets {
     const spaceId = reader.readGuid();
-    const url = reader.readString();
-    return { $kind: "PageScriptlets", spaceId, url };
+    const siteUrl = reader.readString();
+    const documentUrl = reader.readString();
+    return { $kind: "PageScriptlets", spaceId, siteUrl, documentUrl };
 }
 export function writePageScriptlets(writer: WireWriter, value: PageScriptlets): void {
     writer.writeGuid(value.spaceId);
-    writer.writeString(value.url);
+    writer.writeString(value.siteUrl);
+    writer.writeString(value.documentUrl);
 }
 
 export function readPageSecurityFacts(reader: WireReader): PageSecurityFacts {

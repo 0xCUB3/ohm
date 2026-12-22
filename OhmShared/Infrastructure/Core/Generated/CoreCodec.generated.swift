@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0x3d, 0x6f, 0x9d, 0x09, 0xd6, 0x41, 0xa8, 0xe7, 0x2e, 0x03, 0x53, 0xf6, 0x78, 0x3e, 0x3c, 0xfe, 0xf2, 0x1f, 0x42, 0x56, 0x50, 0xeb, 0x62, 0x58, 0x56, 0x13, 0x6b, 0x14, 0xbe, 0x63, 0x68, 0x61
+        0x1d, 0x84, 0x22, 0x54, 0x69, 0xf7, 0x0b, 0x21, 0x77, 0xf0, 0x6a, 0x1f, 0xab, 0x5c, 0xd3, 0x05, 0x62, 0x7c, 0x04, 0xf1, 0xcf, 0x28, 0xfd, 0x71, 0xb2, 0x73, 0x59, 0x03, 0xcb, 0x9f, 0xdb, 0x47
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -12244,6 +12244,19 @@ extension DocumentCosmetics {
     static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> CosmeticFilters {
         let answer = try CosmeticFilters(from: &reader)
         return answer
+    }
+}
+
+extension DocumentScriptlets {
+    init(from reader: inout WireReader) throws(WireError) {
+        let page = try reader.readString()
+        let isolated = try reader.readString()
+        self.init(page: page, isolated: isolated)
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeString(page)
+        writer.writeString(isolated)
     }
 }
 
@@ -24688,13 +24701,15 @@ extension PageScriptEvaluated {
 extension PageScriptlets {
     init(from reader: inout WireReader) throws(WireError) {
         let spaceID = try reader.readUUID()
-        let url = try reader.readString()
-        self.init(spaceID: spaceID, url: url)
+        let siteURL = try reader.readString()
+        let documentURL = try reader.readString()
+        self.init(spaceID: spaceID, siteURL: siteURL, documentURL: documentURL)
     }
 
     func encode(into writer: inout WireWriter) {
         writer.writeUUID(spaceID)
-        writer.writeString(url)
+        writer.writeString(siteURL)
+        writer.writeString(documentURL)
     }
 
     func encodeQuery(into writer: inout WireWriter) {
@@ -24702,8 +24717,8 @@ extension PageScriptlets {
         encode(into: &writer)
     }
 
-    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> String {
-        let answer = try reader.readString()
+    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> DocumentScriptlets {
+        let answer = try DocumentScriptlets(from: &reader)
         return answer
     }
 }

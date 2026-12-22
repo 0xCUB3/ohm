@@ -12,7 +12,7 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0x3d, 0x6f, 0x9d, 0x09, 0xd6, 0x41, 0xa8, 0xe7, 0x2e, 0x03, 0x53, 0xf6, 0x78, 0x3e, 0x3c, 0xfe, 0xf2, 0x1f, 0x42, 0x56, 0x50, 0xeb, 0x62, 0x58, 0x56, 0x13, 0x6b, 0x14, 0xbe, 0x63, 0x68, 0x61
+        0x1d, 0x84, 0x22, 0x54, 0x69, 0xf7, 0x0b, 0x21, 0x77, 0xf0, 0x6a, 0x1f, 0xab, 0x5c, 0xd3, 0x05, 0x62, 0x7c, 0x04, 0xf1, 0xcf, 0x28, 0xfd, 0x71, 0xb2, 0x73, 0x59, 0x03, 0xcb, 0x9f, 0xdb, 0x47
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
@@ -7519,7 +7519,7 @@ public static class ContractCodec {
                 break;
             case PageScriptlets question:
                 var answer120 = answers.Query(question);
-                writer.WriteString(answer120);
+                WriteDocumentScriptlets(writer, answer120);
                 break;
             case PageSiteControls question:
                 var answer121 = answers.Query(question);
@@ -14654,6 +14654,20 @@ public static class ContractCodec {
         foreach (var itemResources in value.Resources) {
             WritePageResource(writer, itemResources);
         }
+    }
+
+    public static DocumentScriptlets ReadDocumentScriptlets(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return new DocumentScriptlets(
+            reader.ReadString(),
+            reader.ReadString());
+    }
+
+    public static void WriteDocumentScriptlets(WireWriter writer, DocumentScriptlets value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        writer.WriteString(value.Page);
+        writer.WriteString(value.Isolated);
     }
 
     public static DownloadApprovalAsked ReadDownloadApprovalAsked(WireReader reader) {
@@ -23684,6 +23698,7 @@ public static class ContractCodec {
         ArgumentNullException.ThrowIfNull(reader);
         return new PageScriptlets(
             reader.ReadGuid(),
+            reader.ReadString(),
             reader.ReadString());
     }
 
@@ -23691,7 +23706,8 @@ public static class ContractCodec {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(value);
         writer.WriteGuid(value.SpaceId);
-        writer.WriteString(value.Url);
+        writer.WriteString(value.SiteUrl);
+        writer.WriteString(value.DocumentUrl);
     }
 
     public static PageSecurityFacts ReadPageSecurityFacts(WireReader reader) {

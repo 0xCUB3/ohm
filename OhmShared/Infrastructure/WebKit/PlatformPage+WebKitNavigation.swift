@@ -80,6 +80,10 @@ extension BrowserPlatformPage {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
             prepareForNavigation(to: navigationAction.request.url)
+        } else if navigationAction.targetFrame != nil, let url = navigationAction.request.url,
+            webKitPage?.ownsUserContentController == true
+        {
+            scriptlets.navigatingFrame(to: url, in: webView.configuration.userContentController)
         }
         decisionHandler(.allow)
     }

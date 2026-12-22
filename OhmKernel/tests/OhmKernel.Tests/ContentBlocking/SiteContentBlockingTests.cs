@@ -117,7 +117,8 @@ public sealed partial class BrowserContractsTests {
             Assert.False(app.Query(new ContentBlockingApplies(otherSpace, null)));
             Assert.Equal(CosmeticFilters.None,
                 app.Query(new DocumentCosmetics(space, "https://news.example/", "https://news.example/", true, [], [], [])));
-            Assert.Equal("", app.Query(new PageScriptlets(space, "https://news.example/")));
+            Assert.Equal(DocumentScriptlets.None,
+                app.Query(new PageScriptlets(space, "https://news.example/", "https://news.example/")));
         }
         {
             // The device keeps the level and the lists beneath it.

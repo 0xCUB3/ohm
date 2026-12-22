@@ -119,11 +119,11 @@ internal sealed partial class FilterLibrary {
     /// The uBlock Origin release whose scriptlets and redirect resources the
     /// filter loads, as Ohm publishes them for download, and how they are
     /// named on the device and on the wire.
-    private const string ResourcesRelease = "ublock-resources-1.75.4";
+    private const string ResourcesRelease = "ublock-resources-1.75.4-worlds";
     /// The SHA-256 of the resources `Scripts/control-plane/ublock-resources`
     /// builds for that release, which the core requires before it loads them:
     /// code it runs in pages comes only from a reviewed pin.
-    private const string ResourcesSHA256 = "e9cbfd34a2708f446a114dc17e8aba8e772541c0999b4a29950df0368fa3ad09";
+    private const string ResourcesSHA256 = "baac1f376baaf3156c6b5292ceb6b1512227fb6db9896b4f0e9ef300a0515b3b";
     private const string ResourcesName = "resources";
     internal static readonly Guid ResourcesId = new("6f0b8c52-3d1e-4f7a-9a51-7c2d4e8b1f30");
     public const string PublishedResourcesUrl =
@@ -163,10 +163,15 @@ internal sealed partial class FilterLibrary {
     /// Ohm's own rules: third-party loads from well-known advertising and
     /// analytics hosts, which block before any list arrives and beside them,
     /// and video players that leave their place in the page to float over it
-    /// as the reader scrolls on.
+    /// as the reader scrolls on. YouTube holds a video back when its ads never
+    /// play, so its player asks for videos as its previews do, and asks for the
+    /// player's answer apart from the page's, whose stream the lists' own
+    /// scriptlets would hold until it ends.
     private const string BaselineRules = """
         ! Title: Ohm baseline
         ##.jw-flag-floating .jw-wrapper
+        www.youtube.com##+js(ohm-youtube-player-request)
+        www.youtube.com##+js(set, ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false)
         ||doubleclick.net^$third-party
         ||googleadservices.com^$third-party
         ||googlesyndication.com^$third-party
