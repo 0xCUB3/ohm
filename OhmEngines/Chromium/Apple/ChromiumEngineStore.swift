@@ -78,8 +78,9 @@
         // MARK: - Actions
 
         /// Calls `ready` once the engine is on this Mac. A failure stays in
-        /// `state` until the person tries again.
-        func prepare(_ ready: @escaping @MainActor () -> Void) {
+        /// `state` until the person tries again, whatever else asks for it.
+        func prepare(retrying: Bool = false, _ ready: @escaping @MainActor () -> Void) {
+            if case .failed = state, !retrying { return }
             guard let package, state != .ready else {
                 markUsed()
                 return ready()
@@ -158,14 +159,21 @@
 
         @concurrent
         private nonisolated static func unpack(_ archive: URL, in folder: URL) async throws {
-            let tar = Process()
-            tar.executableURL = URL(filePath: "/usr/bin/tar")
-            tar.arguments = ["-xJf", archive.path, "-C", folder.path]
-            try tar.run()
-            tar.waitUntilExit()
-            guard tar.terminationStatus == 0 else {
+            guard try run("/usr/bin/tar", "-xJf", archive.path, "-C", folder.path) else {
                 throw Failure(errorDescription: String(localized: "There may not be enough space on this Mac."))
             }
+            // What the browser saves is marked as downloaded, which macOS then
+            // asks the person about. This is a part of the app, by its checksum.
+            _ = try run("/usr/bin/xattr", "-dr", "com.apple.quarantine", folder.path)
+        }
+
+        private nonisolated static func run(_ tool: String, _ arguments: String...) throws -> Bool {
+            let process = Process()
+            process.executableURL = URL(filePath: tool)
+            process.arguments = arguments
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus == 0
         }
 
         // MARK: - Actions - Folders

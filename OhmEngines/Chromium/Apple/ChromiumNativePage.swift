@@ -414,7 +414,7 @@
             }
             guard waitingView == nil else { return }
             let view = NSHostingView(
-                rootView: ChromiumEngineWaitingView(store: store) { ChromiumComposition.runtime?.requestStart() })
+                rootView: ChromiumEngineWaitingView(store: store) { ChromiumComposition.runtime?.requestStart(retrying: true) })
             view.frame = bounds
             view.autoresizingMask = [.width, .height]
             addSubview(view)

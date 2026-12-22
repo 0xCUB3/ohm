@@ -95,9 +95,9 @@
         // MARK: - Actions - Runtime
 
         /// Starts Chromium, once it is on this Mac.
-        func requestStart() {
+        func requestStart(retrying: Bool = false) {
             guard binding == nil, !startRequested else { return }
-            store.prepare { [weak self] in self?.start() }
+            store.prepare(retrying: retrying) { [weak self] in self?.start() }
         }
 
         /// Ends the native launch loop. The launcher then enters Chromium's
