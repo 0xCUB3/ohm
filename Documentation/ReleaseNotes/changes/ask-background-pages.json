@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-background-pages-live",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Pages Ask works on in the background respond just as they do in front, so menus, forms and pages that load as you scroll no longer need the tab to be shown."
+    }
+  ]
+}

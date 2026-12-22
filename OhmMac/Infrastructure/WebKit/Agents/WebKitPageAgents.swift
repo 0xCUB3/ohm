@@ -42,6 +42,10 @@ final class WebKitPageAgents {
     /// page's life; its posts go nowhere once no handler listens.
     private var observed: Set<UUID> = []
     private var handlers: [UUID: WebKitAgentActivityHandler] = [:]
+    /// Where each page an agent holds lives while no window shows it.
+    private var stages: [UUID: WebKitAgentStage] = [:]
+    /// How many of an agent's scripts and inputs run in each page now, or ended a moment ago.
+    private var acting: [UUID: Int] = [:]
 
     // MARK: - Initializers
 
@@ -55,7 +59,9 @@ final class WebKitPageAgents {
     func evaluate(_ request: EvaluatePageScript) -> Bool {
         guard let page = pages.page(request.pageID) else { return false }
         let world = request.world == .page ? WKContentWorld.page : Self.agentWorld
+        beginActing(in: request.pageID)
         Task { @MainActor [weak self] in
+            defer { self?.endActing(in: request.pageID) }
             let answer: PageScriptEvaluated
             do {
                 let value = try await page.webView.callAsyncJavaScript(
@@ -160,24 +166,46 @@ final class WebKitPageAgents {
 
     // MARK: - Actions - Rendering
 
-    /// WebKit keeps rendering a page no window shows; one that was never
-    /// shown takes the size an agent asks for, so its layout and captures
-    /// have one.
+    /// Keeps the page live for the agent as though a window showed it, on a
+    /// stage of its own at the size the agent asks for, until the agent lets
+    /// it go; see `WebKitAgentStage`.
     func hold(_ request: HoldPageRendering) -> Bool {
-        guard let page = pages.page(request.pageID) else { return false }
-        guard request.held else { return true }
-        guard request.width >= 1, request.height >= 1 else { return false }
-        if page.webView.window == nil, page.webView.frame.isEmpty {
-            page.webView.frame = CGRect(x: 0, y: 0, width: request.width, height: request.height)
+        guard request.held else {
+            stages.removeValue(forKey: request.pageID)?.end()
+            return pages.page(request.pageID) != nil
+        }
+        guard let page = pages.page(request.pageID), request.width >= 1, request.height >= 1 else { return false }
+        if stages[request.pageID] == nil {
+            stages[request.pageID] = WebKitAgentStage(
+                for: page.webView, size: CGSize(width: request.width, height: request.height))
         }
         return true
+    }
+
+    // MARK: - Actions - Acting
+
+    /// Whether an agent, not the person, is what the page `pageID` answers to
+    /// now, so what it opens never comes to the front.
+    func isActing(in pageID: UUID) -> Bool { acting[pageID] != nil }
+
+    private func beginActing(in pageID: UUID) { acting[pageID, default: 0] += 1 }
+
+    /// A page may open another a moment after the press that asked for it.
+    private func endActing(in pageID: UUID) {
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard let self, let count = acting[pageID] else { return }
+            acting[pageID] = count > 1 ? count - 1 : nil
+        }
     }
 
     // MARK: - Mutators
 
     private func synthesize(_ pageID: UUID, _ inputID: UUID, _ input: [String: Any]) -> Bool {
         guard let page = pages.page(pageID) else { return false }
+        beginActing(in: pageID)
         Task { @MainActor [weak self] in
+            defer { self?.endActing(in: pageID) }
             let delivered =
                 (try? await page.webView.callAsyncJavaScript(
                     Self.inputSource, arguments: ["input": input], in: nil, contentWorld: Self.agentWorld))

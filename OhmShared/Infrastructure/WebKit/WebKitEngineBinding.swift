@@ -250,8 +250,12 @@ final class WebKitEngineBinding: EngineBinding {
         let url = request.url.map(\.absoluteString).flatMap { $0.isEmpty ? nil : $0 } ?? "about:blank"
         offers[offerID] = Offer(popup: popup, space: space, sourcePageID: opener.id, request: request)
         defer { offers[offerID] = nil }
+        var foreground = foreground
         #if os(macOS)
-            let window = popup.wantsWindow ? source?.spaceID : nil
+            // What an agent's press opens never takes the person's window.
+            let isAgents = enginePages.agents.isActing(in: opener.id)
+            if isAgents { foreground = false }
+            let window = popup.wantsWindow && !isAgents ? source?.spaceID : nil
         #else
             let window: UUID? = nil
         #endif
