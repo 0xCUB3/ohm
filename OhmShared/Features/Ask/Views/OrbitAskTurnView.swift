@@ -57,7 +57,8 @@ struct OrbitAskTurnView: View {
     @State private var accessRequestNote: String?
 
     private var isSteered: Bool { turn.isSteered || isSteeredTurn }
-    private var showsTimeline: Bool { turn.state.isRunning || turn.hasWorkLog }
+    /// A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
+    private var showsTimeline: Bool { turn.hasWorkLog || (turn.state.isRunning && turn.reply.isEmpty) }
 
     private var showsUserActions: Bool {
         #if os(iOS)

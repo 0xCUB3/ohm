@@ -575,6 +575,7 @@ private struct OrbitAskTabContent: View {
         Menu("More actions", systemImage: "ellipsis") {
             threadActions
         }
+        .menuStyle(.button)
         .menuIndicator(.hidden)
         .help("More actions")
         .accessibilityIdentifier("orbit-ask-overflow-menu")
