@@ -44,9 +44,11 @@ final class OhmMacExternalAgentHost {
             return (result.logs + [result.valueJSON]).joined(separator: "\n")
         }
 
-        /// Lets go of every page as the connection ends, and closes the tabs that were only its own.
+        /// Lets go of every page as the connection ends. The tabs it opened are the person's to keep, as it was told
+        /// they would be; one a script only borrowed closes.
         func end() {
             bridge.release()
+            if !bridge.isRunningScript { bridge.keepOwnTabs() }
             bridge.closeOwnTabs()
         }
     }

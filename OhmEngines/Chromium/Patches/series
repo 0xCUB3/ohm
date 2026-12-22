@@ -20,3 +20,4 @@ content-filter.patch
 navigation-keeps-last-frame.patch
 history-swipe-to-opener.patch
 engine-outside-app.patch
+downloads-marked.patch

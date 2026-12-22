@@ -610,5 +610,9 @@
   "content/browser/sandbox_parameters_mac.mm": {
     "before": "89391bb034f9415b785ff00d9dbca127dd9605e0515c27479fc08370c0ac0ede",
     "after": "fa1a58e36144a69ad30255040d58f44f6fb568d2a6018a1b99f7aca50098e1f6"
+  },
+  "components/services/quarantine/quarantine_mac.mm": {
+    "before": "1d98af9881f0228df4b19a2bffa712df05ba2e8618f026bf306e549426018787",
+    "after": "2963545e1f60177785274593327c03829cf81c6e8ffa3ee300c2e87f88dfef0d"
   }
 }

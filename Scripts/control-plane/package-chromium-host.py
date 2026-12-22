@@ -226,7 +226,7 @@ def name_engine_helpers(frameworks, product_name):
             {"CFBundleDisplayName": f"{product_name} Helper{suffix}"}, fmt=plistlib.FMT_BINARY))
 
 
-def name_product_in_localized_info(resources, product_name):
+def name_product_in_localized_info(resources, product_name, own_keys=()):
     """The engine's localized Info.plist strings supply the text macOS shows
     in camera, microphone, location, Bluetooth and passkey prompts, and they
     name Chromium. Name the product there instead and drop Chromium's version
@@ -235,6 +235,9 @@ def name_product_in_localized_info(resources, product_name):
         values = json.loads(subprocess.check_output(
             ["plutil", "-convert", "json", "-o", "-", str(strings)]))
         values.pop("CFBundleGetInfoString", None)
+        # What the product says itself isn't covered by the engine's text.
+        for key in own_keys:
+            values.pop(key, None)
         for key, value in values.items():
             if key.endswith("UsageDescription"):
                 for name in ENGINE_PRODUCT_NAMES:
@@ -562,6 +565,10 @@ def main():
         # Apple Event (the updater's relaunch, the Dock's Quit, a logout) found
         # no application to quit; without it, AppKit handles the quit itself.
         info.pop("NSAppleScriptEnabled", None)
+        # Chromium has macOS mark all it writes as downloaded, which its helper
+        # processes inherit: a program Ask's agent builds would then not run.
+        # Both engines mark what the person downloads themselves.
+        info.pop("LSFileQuarantineEnabled", None)
         info.pop("OSAScriptingDefinition", None)
         if "OhmCloudKitContainerIdentifier" in ohm_info:
             info["OhmCloudKitContainerIdentifier"] = ohm_info["OhmCloudKitContainerIdentifier"]
@@ -598,7 +605,8 @@ def main():
         remove_engine_alerts_helper(frameworks)
         identify_engine_helpers(frameworks, engine_identity, identity)
         name_engine_helpers(frameworks, info["CFBundleDisplayName"])
-        name_product_in_localized_info(resources, info["CFBundleDisplayName"])
+        name_product_in_localized_info(resources, info["CFBundleDisplayName"], [
+            key for key in ohm_info if args.product and key.endswith("UsageDescription")])
     if args.product:
         if args.languages:
             keep_languages(frameworks, args.languages.split(","))

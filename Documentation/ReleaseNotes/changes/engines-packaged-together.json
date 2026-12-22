@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "mac-packaged-app-agent-programs",
+      "category": "internal",
+      "message": "The two-engine package lets programs built by Ask's agents run, says why it wants the local network in Ohm's words, and offers WebKit when Chromium can't be fetched.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-agent-tabs-kept-after-it-leaves",
+      "category": "fixed",
+      "message": "Tabs a command line agent opened for you stay open after it disconnects.",
+      "platforms": ["mac"]
+    }
+  ]
+}

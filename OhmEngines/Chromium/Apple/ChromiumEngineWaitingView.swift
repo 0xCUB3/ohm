@@ -22,7 +22,12 @@
                 case .failed(let reason):
                     OrbitPageFailureCardView(
                         title: String(localized: "Couldn't Get Chromium"), symbol: "arrow.down.circle",
-                        message: reason, onRetry: retry)
+                        message: reason, onRetry: retry
+                    )
+                    .safeAreaInset(edge: .bottom) {
+                        Button("Open with WebKit", action: leave)
+                            .padding(.bottom, 40)
+                    }
                 case .missing:
                     Button("Get Chromium", action: retry)
                 case .ready:

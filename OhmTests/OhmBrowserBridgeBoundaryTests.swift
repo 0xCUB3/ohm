@@ -381,9 +381,9 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     }
 
     /// Each `ohm` command is a connection of its own, so what one opens is an ordinary tab the next one finds. A script's
-    /// borrowed tab never becomes one, and an agent that stays connected keeps its tabs to itself and closes them as it
-    /// hangs up.
-    func testATabOneCommandOpensIsThereForTheNextAndALastingAgentsGoWithIt() async throws {
+    /// borrowed tab never becomes one, and an agent that stays connected keeps its tabs to itself until it hangs up,
+    /// which leaves them to the person.
+    func testATabOneCommandOpensIsThereForTheNextAndALastingAgentLeavesItsOwn() async throws {
         guard BrowserLaunchEnvironment.current.requiresIsolation else {
             return XCTFail("Only an isolated run may listen, or the test would take the person's own socket.")
         }
@@ -465,8 +465,10 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let others = try await ohm("browser_tabs")
         XCTAssertFalse(others.contains(own.id.uuidString))
         Darwin.close(connection)
-        try await waitUntil("the agent's tab to close") { space.tabs.model(own.id) == nil }
-        XCTAssertEqual(Set(space.tabs.models.map(\.id)), left)
+        try await waitUntil("the agent's tab to become the person's") {
+            space.tabs.model(own.id)?.placement.isPersons == true
+        }
+        XCTAssertEqual(Set(space.tabs.models.map(\.id)), left.union([own.id]))
     }
 
     // MARK: - Actions - Password suggestions
