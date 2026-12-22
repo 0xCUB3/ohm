@@ -377,10 +377,14 @@ struct OrbitSettingsView: View {
                 }
             } detail: {
                 let activeSection = splitSelection ?? .general
-                iosSectionView(for: activeSection)
-                    .navigationTitle(activeSection.title)
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar { doneToolbar }
+                // A stack of its own, so what a section leads to has a way back on iPad.
+                NavigationStack {
+                    iosSectionView(for: activeSection)
+                        .navigationTitle(activeSection.title)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { doneToolbar }
+                }
+                .id(activeSection)
             }
             .onAppear {
                 if horizontalSizeClass == .regular, splitSelection == nil {

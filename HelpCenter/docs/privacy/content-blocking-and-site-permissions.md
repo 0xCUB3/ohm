@@ -25,7 +25,7 @@ Under **Your Lists**, subscribe to any other list by its address; it stays up to
 
 To hide something the lists miss, choose **Hide Elements** from the shield in the Mac's toolbar, from the **Page** menu or by right-clicking the page, or from the page menu in the address bar on iPhone and iPad. Click or tap what you want to hide, and it goes at once. Press and drag away from it to take in something bigger. Undo brings the last one back, and **Done** keeps the rest hidden: Ohm adds the rules to My Filters for that site. To bring something back later, open the shield on Mac, or **Ad Blocker** in the page menu on iPhone and iPad, and choose **Show** beside it, or choose **Show Hidden Elements** from the Page menu for all of it.
 
-When a site doesn’t work with blocking, choose **Turn Off Blocking on** the site from the page’s actions, or assign **Toggle Content Blocking** a shortcut. The site stays unblocked in every Space until you turn blocking on again from the same place or from **Sites with Blocking Off** in Settings → Ad Blocking. Turned off from a private window, it stays unblocked only until Ohm quits.
+When a site doesn’t work with blocking, choose **Turn Off Blocking on** the site from the page’s actions, or assign **Toggle Content Blocking** a shortcut. The site stays unblocked in every Space until you turn blocking on again from the same place or from **Sites with Blocking Off** in Settings → Ad Blocking, which leaves out sites you turned it off for in a Space that is locked now. Turned off from a private window, it stays unblocked only until Ohm quits.
 
 On Chromium pages, a content-blocking extension you install works alongside the lists. Extensions do not run on WebKit pages.
 

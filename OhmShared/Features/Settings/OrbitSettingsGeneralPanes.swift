@@ -697,27 +697,18 @@ struct OrbitSpacesSettingsPane: View {
                 Section {
                     ForEach(browser.spaceModels) { space in
                         let isLocked = spaceAccess.isLocked(space)
-                        HStack(spacing: 10) {
-                            Image(systemName: space.settings.symbol)
-                                .frame(width: 20)
-                                .foregroundStyle(.secondary)
-                            Text(space.settings.name)
-                                .fontWeight(.medium)
-                            if isLocked {
-                                Image(systemName: "lock.fill")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                        Group {
+                            if browser.isPrivateBrowsing {
+                                // A private Space keeps nothing, so there is nothing to set.
+                                spaceRow(space, isLocked: isLocked)
+                            } else {
+                                NavigationLink {
+                                    OrbitMobileSpaceSettings(browser: browser, space: space, spaceAccess: spaceAccess)
+                                } label: {
+                                    spaceRow(space, isLocked: isLocked)
+                                }
                             }
-                            if browser.selectedSpaceID == space.id {
-                                Text("Active")
-                                    .font(.caption2)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(.secondary.opacity(0.16), in: Capsule())
-                            }
-                            Spacer()
                         }
-                        .contentShape(Rectangle())
                         .contextMenu {
                             spaceActionMenuItems(for: space)
                         }
@@ -778,6 +769,30 @@ struct OrbitSpacesSettingsPane: View {
                     }
                 }
             }
+        }
+
+        private func spaceRow(_ space: SpaceModel, isLocked: Bool) -> some View {
+            HStack(spacing: 10) {
+                Image(systemName: space.settings.symbol)
+                    .frame(width: 20)
+                    .foregroundStyle(.secondary)
+                Text(space.settings.name)
+                    .fontWeight(.medium)
+                if isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if browser.selectedSpaceID == space.id {
+                    Text("Active")
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(.secondary.opacity(0.16), in: Capsule())
+                }
+                Spacer()
+            }
+            .contentShape(Rectangle())
         }
 
         @ViewBuilder

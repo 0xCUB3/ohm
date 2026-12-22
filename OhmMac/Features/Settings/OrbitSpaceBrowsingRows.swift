@@ -68,7 +68,7 @@ struct OrbitSpaceBrowsingRows: View {
     private func coreMenu(
         _ item: SettingsItem, _ title: LocalizedStringResource, on tab: SettingsSpaceTab
     ) -> some View {
-        let options = options(of: item, on: tab)
+        let options = browser.settingsOptions(of: item, on: tab, in: space)
         return OrbitSettingsPopUp(
             title,
             selection: Binding(
@@ -79,15 +79,6 @@ struct OrbitSpaceBrowsingRows: View {
         ) {
             ForEach(options.indices, id: \.self) { Text(verbatim: options[$0].title).tag(Optional($0)) }
         }
-    }
-
-    private func options(of item: SettingsItem, on tab: SettingsSpaceTab) -> [SettingsOption] {
-        let page = try? browser.core.query(
-            SettingsSpaceTabContent(
-                tab: tab, workspaceID: browser.family.workspaceID, spaceID: space.id, systemFeatures: []))
-        let row = page?.sections.lazy.flatMap(\.rows).first { $0.item == item }
-        guard case .settingsMenuControl(let menu) = row?.control else { return [] }
-        return menu.options
     }
 
     // MARK: - Actions - Downloads

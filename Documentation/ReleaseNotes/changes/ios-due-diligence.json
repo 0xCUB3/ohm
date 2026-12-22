@@ -122,6 +122,39 @@
       "platforms": [
         "ios"
       ]
+    },
+    {
+      "id": "ios-status-bar-follows-page",
+      "category": "fixed",
+      "message": "The time and battery on iPhone and iPad stay visible over light pages in private windows and with Dark appearance.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ios-space-retention",
+      "category": "new",
+      "message": "Choose how long each Space keeps history, archived tabs and its download list, and when it archives unused tabs, in Spaces settings on iPhone and iPad.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ipad-settings-way-back",
+      "category": "fixed",
+      "message": "Pages inside a section of Settings on iPad have a way back.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "no-star-on-pages",
+      "category": "fixed",
+      "message": "A tab that went from the Start Page to a site without an icon shows the site's letter instead of the Start Page's star.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
     }
   ]
 }

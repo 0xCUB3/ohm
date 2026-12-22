@@ -144,6 +144,16 @@ extension BrowserStore {
         return owner.family.send(intent, from: owner)
     }
 
+    /// The choices the core offers for `item` of `space`'s settings on `tab`,
+    /// or none where it isn't a menu.
+    func settingsOptions(of item: SettingsItem, on tab: SettingsSpaceTab, in space: SpaceModel) -> [SettingsOption] {
+        let page = try? core.query(
+            SettingsSpaceTabContent(tab: tab, workspaceID: family.workspaceID, spaceID: space.id, systemFeatures: []))
+        let row = page?.sections.lazy.flatMap(\.rows).first { $0.item == item }
+        guard case .settingsMenuControl(let menu) = row?.control else { return [] }
+        return menu.options
+    }
+
     /// Sets a Space's browsing preferences through the core: when it cleans up
     /// current tabs, how it blocks content and how long it keeps what it
     /// browses, only when they differ from what the read model holds. What the
