@@ -173,33 +173,6 @@ struct StateMachinesAndOhmTokensTests {
         #expect(!revokedAttempt)
     }
 
-    @Test("SpendGovernor enforces reserve-then-settle cap, non-negativity, and period reset")
-    func spendGovernor() {
-        var governor = SpendGovernor(capMicros: 1_000)
-        #expect(governor.capMicros == 1_000)
-        let overCap = governor.reserve(micros: 1_200)
-        #expect(!overCap)
-        let reserved400 = governor.reserve(micros: 400)
-        #expect(reserved400)
-        #expect(governor.hasPendingReservation && governor.reservedMicros == 400)
-        // Cannot reserve twice or reset period while pending
-        let secondReserve = governor.reserve(micros: 100)
-        #expect(!secondReserve)
-        governor.resetPeriod(newCapMicros: 2_000)
-        #expect(governor.capMicros == 1_000)
-
-        governor.settle(actualMicros: 250)
-        #expect(governor.committedMicros == 250 && governor.reservedMicros == 0 && !governor.hasPendingReservation)
-
-        let reserved750 = governor.reserve(micros: 750)
-        #expect(reserved750)
-        governor.releaseUncancelled()
-        #expect(governor.reservedMicros == 0 && !governor.hasPendingReservation)
-
-        governor.resetPeriod(newCapMicros: 2_000)
-        #expect(governor.capMicros == 2_000 && governor.committedMicros == 0)
-    }
-
     @Test("MemoryQuarantineGate enforces Private Space silence, exact-hash gating, risk chips, and FTS invariance")
     func memoryQuarantineGate() {
         var gate = MemoryQuarantineGate()

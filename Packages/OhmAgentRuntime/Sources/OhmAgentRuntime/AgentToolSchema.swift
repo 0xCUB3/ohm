@@ -337,86 +337,6 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
     public var errorDescription: String? { description }
 }
 
-public struct SpendReservation: Sendable, Equatable, Codable {
-    public let id: UUID
-    public let reservedMicros: Int64
-
-    public init(id: UUID = UUID(), reservedMicros: Int64) {
-        self.id = id
-        self.reservedMicros = reservedMicros
-    }
-}
-
-public enum SpendLedgerError: Error, Sendable, Equatable {
-    case monthlyCapExceeded(requestedMicros: Int64, remainingMicros: Int64)
-    case negativeAmount
-}
-
-public actor SpendLedger {
-    public private(set) var governor: SpendGovernor
-    private var activeReservations: [UUID: Int64] = [:]
-
-    public init(monthlyCapMicros: Int64 = 20_000_000) {
-        self.governor = SpendGovernor(capMicros: Int(max(0, monthlyCapMicros)))
-    }
-
-    public var monthlyCapMicros: Int64 { Int64(governor.capMicros) }
-    public var spentMicros: Int64 { Int64(governor.committedMicros) }
-    public var reservedMicros: Int64 { Int64(governor.reservedMicros) }
-    public var remainingMicros: Int64 {
-        Int64(max(0, governor.capMicros - governor.committedMicros - governor.reservedMicros))
-    }
-
-    public func reserve(estimatedMicros: Int64) throws -> SpendReservation {
-        guard estimatedMicros >= 0 else { throw SpendLedgerError.negativeAmount }
-        let remaining = remainingMicros
-        guard estimatedMicros <= remaining else {
-            throw SpendLedgerError.monthlyCapExceeded(requestedMicros: estimatedMicros, remainingMicros: remaining)
-        }
-        let oldTotal = activeReservations.values.reduce(0, +)
-        let newTotal = oldTotal + estimatedMicros
-        if newTotal > 0 {
-            if governor.hasPendingReservation { governor.releaseUncancelled() }
-            guard governor.reserve(micros: Int(newTotal)) else {
-                if oldTotal > 0 { _ = governor.reserve(micros: Int(oldTotal)) }
-                throw SpendLedgerError.monthlyCapExceeded(requestedMicros: estimatedMicros, remainingMicros: remaining)
-            }
-        }
-        let res = SpendReservation(reservedMicros: estimatedMicros)
-        activeReservations[res.id] = estimatedMicros
-        return res
-    }
-
-    public func settle(reservation: SpendReservation, actualMicros: Int64) {
-        guard activeReservations.removeValue(forKey: reservation.id) != nil else { return }
-        let remainingReserved = activeReservations.values.reduce(0, +)
-        let safeActual = max(0, actualMicros)
-        if !governor.hasPendingReservation && safeActual > 0 {
-            _ = governor.reserve(micros: Int(min(safeActual, remainingMicros)))
-        }
-        governor.settle(actualMicros: Int(safeActual))
-        if remainingReserved > 0 {
-            let capHeadroom = max(0, governor.capMicros - governor.committedMicros)
-            let nextReserve = min(Int(remainingReserved), capHeadroom)
-            if nextReserve > 0 { _ = governor.reserve(micros: nextReserve) }
-        }
-    }
-
-    public func release(reservation: SpendReservation) {
-        guard activeReservations.removeValue(forKey: reservation.id) != nil else { return }
-        governor.releaseUncancelled()
-        let remainingReserved = activeReservations.values.reduce(0, +)
-        if remainingReserved > 0 { _ = governor.reserve(micros: Int(remainingReserved)) }
-    }
-
-    @discardableResult
-    public func resetPeriod(newCapMicros: Int64) -> Bool {
-        guard !governor.hasPendingReservation, activeReservations.isEmpty else { return false }
-        governor.resetPeriod(newCapMicros: Int(max(0, newCapMicros)))
-        return true
-    }
-}
-
 // MARK: - Lean Tool Catalog
 
 public enum AgentToolCatalog {
@@ -721,7 +641,6 @@ public actor AgentToolDispatcher {
 
     public let bridge: (any OhmBrowserBridge)?
     public let memoryVault: MemoryVault?
-    public let spendLedger: SpendLedger
     public let artifactsDirectory: URL
     public let workspaceService: OhmWorkspaceService
     /// What Ohm tells this dispatcher's agent, or nil for the current pack.
@@ -772,7 +691,6 @@ public actor AgentToolDispatcher {
     public init(
         bridge: (any OhmBrowserBridge)? = nil,
         memoryVault: MemoryVault? = nil,
-        spendLedger: SpendLedger = SpendLedger(),
         artifactsDirectory: URL = FileManager.default.temporaryDirectory.appendingPathComponent(
             "ohm-artifacts", isDirectory: true),
         workspaceService: OhmWorkspaceService? = nil,
@@ -782,7 +700,6 @@ public actor AgentToolDispatcher {
     ) {
         self.bridge = bridge
         self.memoryVault = memoryVault
-        self.spendLedger = spendLedger
         self.artifactsDirectory = artifactsDirectory
         self.workspaceService = workspaceService ?? OhmWorkspaceService()
         self.allowedToolNames = allowedToolNames

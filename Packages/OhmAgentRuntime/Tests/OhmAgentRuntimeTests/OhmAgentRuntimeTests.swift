@@ -212,20 +212,6 @@ struct OhmAgentRuntimeCoreTests {
         #expect(!(await dispatcher.dispatch(call)).isError)
     }
 
-    @Test("SpendLedger enforces hard monthly cap with reserve, settle, and release")
-    func spendLedgerCap() async throws {
-        let ledger = SpendLedger(monthlyCapMicros: 1_000)
-        let r1 = try await ledger.reserve(estimatedMicros: 600)
-        #expect(await ledger.remainingMicros == 400)
-        await #expect(throws: SpendLedgerError.self) { _ = try await ledger.reserve(estimatedMicros: 500) }
-        await ledger.settle(reservation: r1, actualMicros: 350)
-        #expect(await ledger.spentMicros == 350)
-        #expect(await ledger.remainingMicros == 650)
-        let r2 = try await ledger.reserve(estimatedMicros: 650)
-        await ledger.release(reservation: r2)
-        #expect(await ledger.remainingMicros == 650)
-    }
-
     @Test("Lean AgentToolCatalog keeps workspace tools off external MCP and removes speculative tools")
     func leanCatalogBoundaries() {
         #expect(AgentToolCatalog.mcpToolNames.isDisjoint(with: AgentToolCatalog.workspaceToolNames))
