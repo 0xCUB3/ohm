@@ -113,8 +113,8 @@ final class VaultFullAccessTests: XCTestCase {
         XCTAssertEqual(owner.asked, 0)
         let unchosen = await policy()
         XCTAssertEqual(unchosen, .whileUnlocked)
-        XCTAssertTrue(vault.stillAllows(login, in: spaceID, isAsk: true))
-        XCTAssertFalse(vault.stillAllows(login, in: spaceID, isAsk: false))
+        XCTAssertTrue(vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: true))
+        XCTAssertFalse(vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: false))
 
         for choice in [VaultAgentPolicy.never, .ask] {
             vault.setSpaceDefaultPolicy(choice, for: spaceID)
@@ -124,16 +124,20 @@ final class VaultFullAccessTests: XCTestCase {
             vault.setCredentialPolicy(choice, for: login, in: spaceID)
             let ofLogin = await policy()
             XCTAssertEqual(ofLogin, choice, "The login's own choice")
+            XCTAssertFalse(
+                vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: true),
+                "Chosen after Ask was let through without asking")
+            XCTAssertEqual(vault.stillAllows(login, in: spaceID, under: .ask, isAsk: true), choice == .ask)
             vault.setCredentialPolicy(nil, for: login, in: spaceID)
         }
 
         vault.isDeviceUnlocked = { false }
-        XCTAssertFalse(vault.stillAllows(login, in: spaceID, isAsk: true), "A locked Mac")
+        XCTAssertFalse(vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: true), "A locked Mac")
         vault.isDeviceUnlocked = { true }
         isFullAccess = false
         let afterLeaving = await policy()
         XCTAssertEqual(afterLeaving, .never)
-        XCTAssertFalse(vault.stillAllows(login, in: spaceID, isAsk: true))
+        XCTAssertFalse(vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: true))
     }
 
     /// The page hears that the person was verified only while their one approval stands.
@@ -149,7 +153,7 @@ final class VaultFullAccessTests: XCTestCase {
             let tab = UUID()
             vault.armPasskeyAssertion(
                 tabID: tab, credentialID: passkey.id, rpId: "example.com", origin: "https://example.com",
-                preAuthorized: true, isAsk: true)
+                preAuthorized: true, isAsk: true, under: .whileUnlocked)
             return await vault.handleWebAuthnMessage(
                 [
                     "kind": "get", "rpId": "example.com", "challenge": VaultBase64URL.encode(Data("c".utf8)),

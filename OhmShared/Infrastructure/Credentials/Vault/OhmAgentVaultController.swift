@@ -28,6 +28,8 @@ final class OhmAgentVaultController {
         let preAuthorizedUserVerified: Bool
         /// Whether Ask asked, for whom Full Access can stand in for a choice the person never made.
         let isAsk: Bool
+        /// The policy it was let through under.
+        let policy: VaultAgentPolicy
         let expiresAt: Date
     }
 
@@ -169,9 +171,15 @@ final class OhmAgentVaultController {
     }
 
     /// Whether what let an agent use a login or passkey still does, asked again as its secret is about to
-    /// be used.
-    func stillAllows(_ credentialID: UUID, in spaceID: UUID, isAsk: Bool, kept: VaultAgentPolicy? = nil) -> Bool {
-        if let choice = policyChoice(for: credentialID, in: spaceID, kept: kept) { return choice != .never }
+    /// be used. One the person set to Ask meanwhile needs an approval that `allowed`, the policy it was let
+    /// through under, may not have asked for.
+    func stillAllows(
+        _ credentialID: UUID, in spaceID: UUID, under allowed: VaultAgentPolicy, isAsk: Bool,
+        kept: VaultAgentPolicy? = nil
+    ) -> Bool {
+        if let choice = policyChoice(for: credentialID, in: spaceID, kept: kept) {
+            return choice != .never && (choice != .ask || allowed == .ask)
+        }
         return isAsk && fullAccess.stands && isDeviceUnlocked()
     }
 
@@ -358,7 +366,8 @@ final class OhmAgentVaultController {
         origin: String,
         preAuthorized: Bool = true,
         preAuthorizedUserVerified: Bool = false,
-        isAsk: Bool = false
+        isAsk: Bool = false,
+        under policy: VaultAgentPolicy = .ask
     ) -> Bool {
         guard let canonicalOrigin = Self.canonicalOriginString(from: origin),
             !canonicalOrigin.isEmpty
@@ -372,6 +381,7 @@ final class OhmAgentVaultController {
             preAuthorized: preAuthorized,
             preAuthorizedUserVerified: preAuthorizedUserVerified,
             isAsk: isAsk,
+            policy: policy,
             expiresAt: Date().addingTimeInterval(Self.armedPasskeyTTL)
         )
         return true
@@ -381,7 +391,9 @@ final class OhmAgentVaultController {
         tabID: UUID,
         rpId: String,
         origin: String? = nil
-    ) -> (credentialID: UUID, preAuthorized: Bool, preAuthorizedUserVerified: Bool, isAsk: Bool)? {
+    ) -> (
+        credentialID: UUID, preAuthorized: Bool, preAuthorizedUserVerified: Bool, isAsk: Bool, policy: VaultAgentPolicy
+    )? {
         guard let armed = armedPasskeysByTab[tabID] else { return nil }
         if armed.expiresAt < Date() {
             armedPasskeysByTab[tabID] = nil
@@ -395,7 +407,9 @@ final class OhmAgentVaultController {
             return nil
         }
         armedPasskeysByTab[tabID] = nil
-        return (armed.credentialID, armed.preAuthorized, armed.preAuthorizedUserVerified, armed.isAsk)
+        return (
+            armed.credentialID, armed.preAuthorized, armed.preAuthorizedUserVerified, armed.isAsk, armed.policy
+        )
     }
 
     // MARK: - Actions - Policy Enforcement
@@ -418,6 +432,8 @@ final class OhmAgentVaultController {
         #endif
     }
 
+    /// Lets an agent use a login once its policy does, and answers the policy it was let through under.
+    @discardableResult
     func enforceAgentPolicy(
         credentialID: UUID,
         in spaceID: UUID,
@@ -427,7 +443,7 @@ final class OhmAgentVaultController {
         action: VaultAuditEntry.Action,
         isAsk: Bool = false,
         askApproval: (@MainActor () async -> Bool)? = nil
-    ) async throws {
+    ) async throws -> VaultAgentPolicy {
         let policy = await agentPolicy(for: credentialID, in: spaceID, isAsk: isAsk)
         switch policy {
         case .never:
@@ -461,6 +477,7 @@ final class OhmAgentVaultController {
         case .always:
             break
         }
+        return policy
     }
 
     // MARK: - Actions - Inventory & Summaries
@@ -689,12 +706,15 @@ final class OhmAgentVaultController {
                 return ["fallback": true]
             }
             var overrides = policyOverridesSnapshot(for: candidates.map(\.id), in: spaceID)
-            // Full Access is looked at again as the page asks: one the person left since lets nothing sign.
+            // What let the agent through is looked at again as the page asks: Full Access the person left
+            // since, or a login they set to Never or Ask, signs nothing on the strength of it.
             if let armed, let passkey = candidates.first(where: { $0.id == armed.credentialID }),
-                policyChoice(for: passkey.id, in: spaceID, kept: passkey.agentPolicy) == nil
+                !stillAllows(
+                    passkey.id, in: spaceID, under: armed.policy, isAsk: armed.isAsk, kept: passkey.agentPolicy)
             {
-                overrides[passkey.id] =
-                    stillAllows(passkey.id, in: spaceID, isAsk: armed.isAsk) ? .whileUnlocked : .never
+                overrides[passkey.id] = .never
+            } else if let armed, armed.policy == .whileUnlocked {
+                overrides[armed.credentialID] = .whileUnlocked
             }
             let policies = overrides
             let context = VirtualAuthenticatorContext(
