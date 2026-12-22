@@ -8,6 +8,16 @@ import WebKit
 @Observable
 @MainActor
 final class WebKitExtensionProfile {
+    // MARK: - Types
+
+    /// What an extension's button shows for one tab.
+    struct Action {
+        let icon: NSImage?
+        let badge: String
+        let label: String
+        let isEnabled: Bool
+    }
+
     // MARK: - Static Variables
 
     private static let manifestName = "extensions.json"
@@ -70,6 +80,9 @@ final class WebKitExtensionProfile {
         // A fixed address keeps what its own pages stored between launches.
         if let base = URL(string: "\(Self.pageScheme)://\(record.id)/") { context.baseURL = base }
         current.grant(to: context)
+        // WebKit takes a store kept only in memory for private browsing. The
+        // browser's private pages never get this controller.
+        context.hasAccessToPrivateData = !controller.configuration.isPersistent
         try controller.load(context)
         contexts[record.id] = context
         if web.hasBackgroundContent { context.loadBackgroundContent { _ in } }
@@ -195,6 +208,16 @@ final class WebKitExtensionProfile {
     }
 
     func actionChanged() { revision &+= 1 }
+
+    /// The button of an extension for the tab showing in `pool`'s window.
+    func action(of extensionID: String, in pool: BrowserPagePool?) -> Action? {
+        _ = revision
+        return contexts[extensionID]?.action(for: activeTab(in: pool)).map {
+            Action(
+                icon: $0.icon(for: CGSize(width: 32, height: 32)), badge: $0.badgeText, label: $0.label,
+                isEnabled: $0.isEnabled)
+        }
+    }
 
     // MARK: - Actions - Windows
 

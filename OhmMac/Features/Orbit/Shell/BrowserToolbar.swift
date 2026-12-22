@@ -66,7 +66,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
         navigationSpacer
         ToolbarItem(id: "blocking", placement: .navigation) {
             Group {
-                BrowserBlockingMenu(model: model)
+                BrowserBlockingButton(model: model)
             }
             .environment(\.colorScheme, scheme)
         }
@@ -213,7 +213,7 @@ struct BrowserLocationButton: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            if inSidebar { BrowserBlockingMenu(model: model) }
+            if inSidebar { BrowserBlockingButton(model: model) }
             Button {
                 model.chrome.openLocation(location)
             } label: {

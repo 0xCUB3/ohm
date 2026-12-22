@@ -37,7 +37,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
     private let recoverGeolocationSystemAuthorization: BrowserGeolocationCoordinator.RecoverSystemAuthorization?
     private weak var page: BrowserPage?
     private var observations: Set<AnyCancellable> = []
-    private var topColor: WebKitTopColorSampler?
+    private(set) var topColor: WebKitTopColorSampler?
     private var credentialMessageProxy: BrowserScriptMessageProxy?
     private var webAuthnMessageProxy: BrowserScriptMessageProxy?
     private var linkContextMessageProxy: BrowserScriptMessageProxy?

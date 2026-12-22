@@ -43,6 +43,8 @@ extension BrowserPage: WKNavigationDelegate {
             return
         }
         if let url = webView.url { webKitAdapter?.reporter?.committed(url) }
+        webKitAdapter?.topColor?.committed()
+        blockedRequests.reset()
         zoomSession.committed(webView.url)
         linkHover?.didCommitNavigation()
         linkDrag?.didFinishNavigation()
@@ -61,6 +63,18 @@ extension BrowserPage: WKNavigationDelegate {
             else { return }
             await passkeyAccess.prepareForBrowsing()
         }
+    }
+
+    /// WebKit names this only privately. A system without it reports nothing, and the page shows no count.
+    @objc(_webView:contentRuleListWithIdentifier:performedAction:forURL:)
+    func webView(
+        _ webView: WKWebView, contentRuleListWithIdentifier identifier: String, performedAction action: NSObject,
+        forURL url: URL
+    ) {
+        guard action.responds(to: NSSelectorFromString("blockedLoad")),
+            action.value(forKey: "blockedLoad") as? Bool == true
+        else { return }
+        blockedRequests.record(url, isPrivate: isPrivateBrowsing)
     }
 
     func webView(

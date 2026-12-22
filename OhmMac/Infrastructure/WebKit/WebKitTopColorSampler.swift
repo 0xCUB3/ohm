@@ -3,7 +3,8 @@ import Combine
 import WebKit
 
 /// Reads the color along the top of a page as it is drawn, whatever draws it,
-/// so a compact toolbar can blend into a page that declares no theme color.
+/// so a compact toolbar can blend into it. A site shows its last color as
+/// soon as its page arrives, and the first paint corrects it.
 @MainActor
 final class WebKitTopColorSampler {
     // MARK: - Static Variables
@@ -14,6 +15,9 @@ final class WebKitTopColorSampler {
     private static let tolerance = 10
     /// A page settles this long after it finishes loading or moves within itself.
     private static let settling: Duration = .milliseconds(250)
+    private static let maximumSites = 200
+    /// The last color of each site a page of this launch showed. Never saved.
+    private static var colors: [String: NSColor] = [:]
 
     // MARK: - Variables
 
@@ -21,6 +25,8 @@ final class WebKitTopColorSampler {
     private let receive: @MainActor (NSColor?) -> Void
     private var changes: AnyCancellable?
     private var sampling: Task<Void, Never>?
+    /// Private pages leave no color behind.
+    private var remembers: Bool { webView?.configuration.websiteDataStore.isPersistent == true }
 
     // MARK: - Initializers
 
@@ -31,26 +37,42 @@ final class WebKitTopColorSampler {
             .sink { [weak self] loading, url in
                 MainActor.assumeIsolated {
                     guard !loading, url != nil else { return }
-                    self?.sample()
+                    self?.sample(after: Self.settling)
                 }
             }
     }
 
     deinit { sampling?.cancel() }
 
+    // MARK: - Actions - Navigation
+
+    /// A new document arrived, which has drawn nothing yet.
+    func committed() {
+        guard remembers, let host = webView?.url?.host(), let color = Self.colors[host] else { return }
+        receive(color)
+    }
+
+    /// The document drew for the first time.
+    func painted() { sample(after: .zero) }
+
     // MARK: - Actions - Sampling
 
-    private func sample() {
+    private func sample(after delay: Duration) {
         sampling?.cancel()
         sampling = Task { [weak self] in
-            try? await Task.sleep(for: Self.settling)
+            if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled, let self, let webView = self.webView, webView.bounds.width > 1 else { return }
             let configuration = WKSnapshotConfiguration()
             configuration.rect = CGRect(x: 0, y: 0, width: webView.bounds.width, height: 1)
             guard let image = try? await webView.takeSnapshot(configuration: configuration), !Task.isCancelled else {
                 return
             }
-            self.receive(Self.color(of: image))
+            let color = Self.color(of: image)
+            if self.remembers, let host = webView.url?.host() {
+                if Self.colors.count >= Self.maximumSites { Self.colors.removeAll() }
+                Self.colors[host] = color
+            }
+            self.receive(color)
         }
     }
 

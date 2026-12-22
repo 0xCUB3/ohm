@@ -376,7 +376,7 @@ struct OrbitMacShellView: View {
             // The hosted window's titlebar is transparent and takes no toolbar background of its own.
             .background {
                 (tint ?? .clear).ignoresSafeArea()
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: accent)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
                 TitlebarAppearance(scheme: accent?.toolbarScheme)
             }
             .orbitOptionDoubleTap {
@@ -709,7 +709,9 @@ struct OrbitMacShellView: View {
                 }
             }
         }
-        .toolbar(id: "browser") {
+        // AppKit mirrors item changes between toolbars that share an identifier. A private window's
+        // items come and go differently, and mirroring one it already has raises an exception.
+        .toolbar(id: model.browser.isPrivateBrowsing ? "browser.private" : "browser") {
             if usesToolbar {
                 BrowserToolbar(
                     model: model, layout: $layout, sidebar: showsSidebar,

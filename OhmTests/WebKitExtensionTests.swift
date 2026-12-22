@@ -90,16 +90,11 @@ final class WebKitExtensionTests: XCTestCase {
     func testEachProfileKeepsItsOwnExtensionsBetweenLaunches() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("source")
-        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
-        try Data(
-            #"{"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["https://example.com/*"]}"#
-                .utf8
-        ).write(to: source.appendingPathComponent("manifest.json"))
-        let archive = root.appendingPathComponent("sample.zip")
-        let zip = try Process.run(
-            URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-c", "-k", source.path, archive.path])
-        zip.waitUntilExit()
+        let archive = try archive(
+            [
+                "manifest.json":
+                    #"{"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["https://example.com/*"]}"#
+            ], in: root)
         let delegate = Delegate()
         func profile(_ name: String) -> WebKitExtensionProfile {
             WebKitExtensionProfile(
@@ -130,5 +125,76 @@ final class WebKitExtensionTests: XCTestCase {
         let removed = profile("first")
         await removed.start()
         XCTAssertTrue(removed.records.isEmpty)
+    }
+
+    // MARK: - Actions - Pages
+
+    /// `strict-dynamic` makes WebKit refuse an extension's script without an
+    /// event, which left Return YouTube Dislike waiting on YouTube.
+    func testAnExtensionsListedScriptsRunOnceUnderAStrictPagePolicy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archive = try archive(
+            [
+                "manifest.json": #"""
+                {"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["https://example.com/*"],
+                 "content_scripts":[{"matches":["https://example.com/*"],"js":["content.js"]}],
+                 "web_accessible_resources":[{"resources":["listed.js"],"matches":["https://example.com/*"]}]}
+                """#,
+                "content.js": #"""
+                const root = document.documentElement;
+                root.dataset.content = Number(root.dataset.content || 0) + 1;
+                function add(file, done) {
+                  const script = document.createElement("script");
+                  script.src = chrome.runtime.getURL(file);
+                  script.onload = () => { root.dataset[file.split(".")[0]] += " load"; done?.(); };
+                  script.onerror = () => { root.dataset[file.split(".")[0]] = "error"; done?.(); };
+                  document.head.append(script);
+                }
+                add("listed.js", () => add("unlisted.js"));
+                """#,
+                "listed.js": "document.documentElement.dataset.listed = 'ran as ' + window.pageOwned;",
+                "unlisted.js": "document.documentElement.dataset.unlisted = 'ran';",
+            ], in: root)
+        let delegate = Delegate()
+        let profile = WebKitExtensionProfile(
+            id: UUID(), folder: root.appendingPathComponent("profile"), store: .nonPersistent(), delegate: delegate,
+            pools: { [] })
+        let web = try await WKWebExtension(resourceBaseURL: archive)
+        try await profile.install(
+            WebKitExtensionRecord(id: String(repeating: "c", count: 32), granting: web), from: archive)
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.webExtensionController = profile.controller
+        WebKitExtensionPageScripts.install(in: configuration.userContentController)
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.loadHTMLString(
+            """
+            <head><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-a' 'strict-dynamic'">
+            <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'nonce-a'">
+            <script nonce="a">window.pageOwned = "page"</script></head>
+            """, baseURL: URL(string: "https://example.com/")!)
+
+        var found: [String: String] = [:]
+        for _ in 0..<50 where found["unlisted"] == nil {
+            try await Task.sleep(for: .milliseconds(100))
+            let value = try? await webView.evaluateJavaScript("Object.assign({}, document.documentElement.dataset)")
+            found = value as? [String: String] ?? [:]
+        }
+        XCTAssertEqual(found, ["content": "1", "listed": "ran as page load", "unlisted": "error"])
+    }
+
+    // MARK: - Helpers
+
+    private func archive(_ files: [String: String], in root: URL) throws -> URL {
+        let source = root.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        for (name, text) in files { try Data(text.utf8).write(to: source.appendingPathComponent(name)) }
+        let archive = root.appendingPathComponent("sample.zip")
+        let zip = try Process.run(
+            URL(fileURLWithPath: "/usr/bin/ditto"), arguments: ["-c", "-k", source.path, archive.path])
+        zip.waitUntilExit()
+        return archive
     }
 }

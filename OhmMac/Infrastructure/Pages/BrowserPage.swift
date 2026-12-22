@@ -115,6 +115,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored private var isContentFullscreenStorage = false
     var faviconData: Data?
     var themeColor: NSColor?
+    @ObservationIgnored let blockedRequests = BrowserBlockedRequests()
     /// The color drawn along the top of the page, when it is one color from side to side.
     var sampledTopColor: NSColor?
     /// Documents the page committed and finished.

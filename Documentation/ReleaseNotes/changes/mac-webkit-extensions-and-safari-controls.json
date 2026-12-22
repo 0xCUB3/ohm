@@ -47,6 +47,30 @@
       "category": "new",
       "message": "Ask in the address field lists recent chats. Press Option-Up or Option-Down to choose a Mac.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "mac-shield-popover",
+      "category": "new",
+      "message": "Click the shield to see what was blocked on the page and over the last 30 days.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-permission-guide",
+      "category": "new",
+      "message": "Drag Ohm straight into System Settings when it needs Accessibility or Screen Recording.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-private-window-toolbar",
+      "category": "fixed",
+      "message": "Opening a page in a private window no longer quits Ohm when another window is open.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "scriptlet-resources-recovery",
+      "category": "fixed",
+      "message": "Ad blocking recovers within the hour after a failed update.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

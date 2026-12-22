@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import WebKit
 
 /// The icons of the shown Space's extensions, in the toolbar or the sidebar.
 struct WebKitExtensionActions: View {
@@ -17,7 +16,8 @@ struct WebKitExtensionActions: View {
         {
             let shown = profile.records.filter { $0.enabled && $0.pinned && profile.contexts[$0.id] != nil }
             if !shown.isEmpty {
-                HStack(spacing: 2) {
+                // With the toolbar's own insets, this gives each icon the 36 points the system's take.
+                HStack(spacing: 16) {
                     ForEach(shown) { record in
                         WebKitExtensionActionButton(
                             record: record, profile: profile, store: store, space: space, model: model)
@@ -39,22 +39,16 @@ private struct WebKitExtensionActionButton: View {
     let model: BrowserRootModel
     @Environment(\.browserMacWindows) private var windows
 
-    private var action: WKWebExtension.Action? {
-        _ = profile.revision
-        return profile.contexts[record.id]?.action(for: profile.activeTab(in: model.pages))
-    }
-
     var body: some View {
-        let action = action
-        let badge = action?.badgeText ?? ""
+        let action = profile.action(of: record.id, in: model.pages)
         Button {
             model.chrome.dismissCommandPalette()
             store.perform(record.id, in: model.pages)
         } label: {
-            WebKitExtensionIcon(image: action?.icon(for: CGSize(width: 32, height: 32)), size: 16)
-                .frame(width: 28, height: 28)
+            WebKitExtensionIcon(image: action?.icon, size: 16)
+                .frame(width: 20, height: 28)
                 .overlay(alignment: .bottomTrailing) {
-                    if !badge.isEmpty {
+                    if let badge = action?.badge, !badge.isEmpty {
                         Text(verbatim: badge)
                             .font(.system(size: 8, weight: .bold))
                             .foregroundStyle(.white)

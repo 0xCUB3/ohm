@@ -160,6 +160,19 @@ public sealed partial class FilterLibraryTests {
         Assert.Equal(held, refused.UpdatedAt);
     }
 
+    /// Without the resources no scriptlet runs, so a server that was down for
+    /// long is asked again within the hour it comes back.
+    [Fact]
+    public void ResourcesTheDeviceNeverHadAreAskedForAgainWithinTheHour() {
+        var library = new Library();
+        for (int failure = 0; failure < 8; failure++) {
+            Assert.Contains(library.Filters.Due(), fetch => fetch.Id == FilterLibrary.ResourcesId);
+            library.Filters.Failed(FilterLibrary.ResourcesId);
+            Assert.DoesNotContain(library.Filters.Due(), fetch => fetch.Id == FilterLibrary.ResourcesId);
+            library.Clock.Now += TimeSpan.FromHours(1);
+        }
+    }
+
     [Fact]
     public void TheBaselineBlocksUntilListsArriveAndEveryCompiledListEndsWithTheExceptions() {
         var library = new Library();

@@ -6,5 +6,6 @@ struct BrowserPageContentPainted: BrowserPageEngineEvent {
 
     func apply(to page: BrowserPage) {
         page.hasPaintedContent = true
+        page.webKitAdapter?.topColor?.painted()
     }
 }

@@ -110,6 +110,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
 
     func prepare(_ configuration: WKWebViewConfiguration, for profileID: UUID, store: WKWebsiteDataStore) {
         configuration.webExtensionController = profile(profileID, store: store).controller
+        WebKitExtensionPageScripts.install(in: configuration.userContentController)
         storefront.install(in: configuration.userContentController)
     }
 
