@@ -339,6 +339,9 @@ windows and builds the menu bar from the core's `ShortcutMenu` layout.
 `OhmChromiumUI` compiles Ohm's shared and macOS UI. Its deferred engine
 starts Chromium on the first Chromium page or explicit extension action;
 a WebKit-only session never loads the Chromium framework or its services.
+Until then its runtime answers for it what it can tell without it: that it
+keeps nothing for a private profile, or for one it has no folder for, so closing
+a private window or listing website data starts nothing.
 Once requested, Chromium stays initialized until Ohm quits. Its
 `ohm_chromium_ui_start` callback attaches `ChromiumMacUI` and supplies the
 engine binding and page-request table to the application's existing core.

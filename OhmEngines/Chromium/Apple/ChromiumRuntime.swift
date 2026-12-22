@@ -52,6 +52,46 @@
             ChromiumComposition.extensions.chromiumStarted()
         }
 
+        // MARK: - Actions - Profiles
+
+        /// Whether Chromium may keep something on disk for the profile
+        /// `profileID`: it has a folder, `Ohm-` and its identity, in the
+        /// engine's user data folder, which a launch names with
+        /// `--user-data-dir` or which is Ohm's own in the home folder, or that
+        /// folder does not read.
+        private static func mayKeep(_ profileID: UUID) -> Bool {
+            let named = CommandLine.arguments.last { $0.hasPrefix("--user-data-dir=/") }
+                .map { String($0.dropFirst("--user-data-dir=".count)) }
+            let home = ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()
+            let root = named ?? home + "/Library/Application Support/Ohm/Chromium"
+            guard FileManager.default.fileExists(atPath: root) else { return false }
+            guard let profiles = try? FileManager.default.contentsOfDirectory(atPath: root) else { return true }
+            return profiles.contains { $0.caseInsensitiveCompare("Ohm-\(profileID.uuidString)") == .orderedSame }
+        }
+
+        /// What Chromium would answer `command` without having run: that it
+        /// keeps nothing for a private profile, or for one it has no folder
+        /// for. Nil when only a running Chromium can answer.
+        private func answerWithoutStarting(_ command: EngineCommand) -> (any EngineEvent)? {
+            let keepsNothing: (UUID, Bool) -> Bool = { profileID, ephemeral in
+                ephemeral || !Self.mayKeep(profileID)
+            }
+            switch command {
+            case .eraseProfileData(let erase) where keepsNothing(erase.profileID, erase.ephemeral):
+                return DataErased(erasureID: erase.erasureID, erased: true)
+            case .eraseSiteData(let erase) where keepsNothing(erase.profileID, erase.ephemeral):
+                return DataErased(erasureID: erase.erasureID, erased: true)
+            case .eraseBrowsingData(let erase) where keepsNothing(erase.profileID, erase.ephemeral):
+                return DataErased(erasureID: erase.erasureID, erased: true)
+            case .readSiteData(let read) where keepsNothing(read.profileID, read.ephemeral):
+                return SiteDataRead(readingID: read.readingID, sites: [], read: true)
+            case .readSiteCookies(let read) where keepsNothing(read.profileID, false):
+                return SiteCookiesRead(readingID: read.readingID, cookies: [])
+            default:
+                return nil
+            }
+        }
+
         // MARK: - Actions - Runtime
 
         /// Ends the native launch loop. The launcher then enters Chromium's
@@ -72,6 +112,17 @@
 
         fileprivate func run(_ bytes: [UInt8]) {
             guard let binding else {
+                // Closing a private window or listing website data never starts
+                // Chromium for a profile it keeps nothing for.
+                var reader = WireReader(bytes)
+                if !startRequested, let command = try? EngineCommand(from: &reader),
+                    let answer = answerWithoutStarting(command)
+                {
+                    var writer = WireWriter()
+                    answer.encodeEngineEvent(into: &writer)
+                    _ = writer.bytes.withUnsafeBufferPointer { report?(app, engineID, $0.baseAddress, $0.count) }
+                    return
+                }
                 commands.append(bytes)
                 requestStart()
                 return
