@@ -73,7 +73,9 @@ struct OrbitAIMemorySettingsPane: View {
                 VStack(spacing: 0) {
                     if !macs.macs.isEmpty { scopeRows(macs) }
                     OrbitProviderSettingsPane(
-                        ask: ask, settingsScope: macs.scope, focusedProviderID: $focusedProviderID)
+                        ask: ask, settingsScope: macs.scope, focusedProviderID: $focusedProviderID
+                    )
+                    .id(macs.scope)
                     OrbitSettingsForm {
                         permissionRows(macs)
                         if macs.scope == .thisMac, let memory = ohm?.intelligence?.memory { memoryRows(memory) }
