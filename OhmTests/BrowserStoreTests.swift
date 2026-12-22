@@ -110,7 +110,7 @@ final class BrowserStoreTests: XCTestCase {
         let harness = try await BrowserStoredSessionHarness.uploaded(
             seed: .preview, syncDeviceID: UUID(uuidString: "00000000-0000-0000-0000-000000000011")!)
         let store = harness.store
-        let vault = try XCTUnwrap(store.credentialVault as? InMemoryCredentialVault)
+        let vault = store.credentialVault
         let deletedSpace = try XCTUnwrap(store.spaceModels.first)
         let retainedSpace = try XCTUnwrap(
             store.spaceModels.first { $0.id != deletedSpace.id }
@@ -134,10 +134,10 @@ final class BrowserStoreTests: XCTestCase {
         XCTAssertNil(store.spaceModel(deletedSpace.id))
         XCTAssertEqual(store.selectedSpaceID, retainedSpace.id)
         XCTAssertTrue(store.deletingSpaceIDs.isEmpty)
-        let deletedDescriptors = await vault.descriptors(
+        let deletedDescriptors = try await vault.descriptors(
             in: deletedSpace.id
         )
-        let retainedDescriptors = await vault.descriptors(
+        let retainedDescriptors = try await vault.descriptors(
             in: retainedSpace.id
         )
         XCTAssertTrue(deletedDescriptors.isEmpty)

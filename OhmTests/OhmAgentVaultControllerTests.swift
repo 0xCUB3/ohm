@@ -1186,7 +1186,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let controller = OhmAgentVaultController(isolated: true, defaults: defaults)
-        let vault = InMemoryCredentialVault()
+        let vault = KeychainCredentialVault.inMemory()
         let browser = BrowserStore(seed: SessionState.Seed.preview, credentialVault: vault)
         try browser.addSpace()
         let spaces = browser.spaceModels

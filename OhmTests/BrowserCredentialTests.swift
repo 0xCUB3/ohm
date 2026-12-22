@@ -70,7 +70,7 @@ final class BrowserCredentialTests: XCTestCase {
         seed.spaces[0].settings.credentialPreferences = CredentialPreferences(
             isEnabled: false, syncsOhmPasswordsWithICloud: true, alsoOffersSaveToSystemPasswords: false,
             neverSavedSites: [])
-        let vault = InMemoryCredentialVault()
+        let vault = KeychainCredentialVault.inMemory()
         let store = BrowserStore(
             seed: seed,
             credentialVault: vault
@@ -233,7 +233,7 @@ final class BrowserCredentialTests: XCTestCase {
     }
 
     func testBrowserStoreScopesSuggestionsAndSecretLookupToTheirSpace() async throws {
-        let vault = InMemoryCredentialVault()
+        let vault = KeychainCredentialVault.inMemory()
         let store = BrowserStore(
             seed: .preview,
             credentialVault: vault
@@ -266,7 +266,7 @@ final class BrowserCredentialTests: XCTestCase {
     func testBrowserStoreDoesNotSuggestOrSavePasswordsOnHTTP() async throws {
         let store = BrowserStore(
             seed: .preview,
-            credentialVault: InMemoryCredentialVault()
+            credentialVault: KeychainCredentialVault.inMemory()
         )
         let insecureURL = try XCTUnwrap(URL(string: "http://example.com/login"))
 
@@ -297,7 +297,7 @@ final class BrowserCredentialTests: XCTestCase {
             primaryID: primary.id, sharedProfileID: primary.ownProfileID, modifiedAt: Date(timeIntervalSince1970: 1_000)
         )
         let subSpace = seed.spaces[1]
-        let vault = InMemoryCredentialVault()
+        let vault = KeychainCredentialVault.inMemory()
         let store = BrowserStore(seed: seed, credentialVault: vault)
         let url = try XCTUnwrap(URL(string: "https://accounts.ohm.test/login"))
 

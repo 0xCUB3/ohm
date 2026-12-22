@@ -11,8 +11,8 @@ import Foundation
 actor KeychainCredentialVault: CredentialVault {
     // MARK: - Variables
 
-    nonisolated let store: any CredentialKeychainStoring
-    nonisolated let servicePrefix: String
+    private let store: any CredentialKeychainStoring
+    private let servicePrefix: String
     private let codec = CredentialKeychainCodec()
     /// Whether passwords saved for each origin fill a page at the first, in
     /// order, which the core answers in production.
@@ -33,6 +33,12 @@ actor KeychainCredentialVault: CredentialVault {
         self.store = store
         self.servicePrefix = servicePrefix
         self.fills = fills
+    }
+
+    /// A vault that keeps its passwords in memory, for launches and windows
+    /// that save nothing.
+    static func inMemory() -> KeychainCredentialVault {
+        KeychainCredentialVault(store: InMemoryCredentialKeychainStore(), servicePrefix: "memory")
     }
 
     // MARK: - Actions - Reading

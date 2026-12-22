@@ -350,7 +350,8 @@ final class VaultTransferTests: XCTestCase {
         fixture.controller.spaceLockChecker = { _ in false }
         exporter.onRequest = {}
         let privateBrowser = BrowserStore(
-            seed: SessionState.Seed.preview, credentialVault: InMemoryCredentialVault(), workspaceKind: .private)
+            seed: SessionState.Seed.preview, credentialVault: KeychainCredentialVault.inMemory(),
+            workspaceKind: .private)
         let privateSpaceID = try XCTUnwrap(privateBrowser.selectedSpaceID)
         await exports.export(from: privateSpaceID, browser: privateBrowser, through: exporter)
         XCTAssertEqual(exporter.requests, 1)

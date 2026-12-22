@@ -65,14 +65,14 @@ extension BrowserStore {
     ) -> BrowserStore {
         if launchEnvironment.presentsDesktopComparison {
             return BrowserStore(
-                credentialVault: InMemoryCredentialVault(), workspaceKind: .practice,
+                credentialVault: KeychainCredentialVault.inMemory(), workspaceKind: .practice,
                 family: BrowserStoreFamily(startingAs: .practice, in: core), core: core)
         }
         // The fixture opens as a seed, which the core repairs and never saves
         // or syncs: only the session the core keeps in its file syncs.
         return BrowserStore(
             seed: isolatedFixtureSeed(for: launchEnvironment) ?? .firstInstall,
-            credentialVault: InMemoryCredentialVault(), core: core)
+            credentialVault: KeychainCredentialVault.inMemory(), core: core)
     }
 
     private static func persistentIsolatedLaunch(
@@ -92,7 +92,7 @@ extension BrowserStore {
         // passwords in memory while the rest of its store persists.
         let credentialVault: any CredentialVault =
             launchEnvironment.usesInMemoryCredentialVault
-            ? InMemoryCredentialVault() : KeychainCredentialVault(core: core, servicePrefix: namespace)
+            ? KeychainCredentialVault.inMemory() : KeychainCredentialVault(core: core, servicePrefix: namespace)
         return production(
             stored: stored, core: core, favicons: favicons, credentialVault: credentialVault)
     }

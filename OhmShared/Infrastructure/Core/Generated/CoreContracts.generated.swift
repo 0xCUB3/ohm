@@ -5451,18 +5451,6 @@ struct EvaluatePageScript: PageRequest, Equatable, Sendable {
     let world: PageScriptWorld
 }
 
-struct ExistingCredential: Equatable, Sendable, Identifiable {
-    var id: UUID
-    var origin: CredentialOrigin
-    var username: String
-    var isWebForm: Bool
-    var updatedAt: Double
-    var lastUsedAt: Double?
-    var password: String
-    var note: String?
-    var oneTimeCodeLink: String?
-}
-
 struct ExitPictureInPicture: Equatable, Sendable {
     let pageID: UUID
 }
@@ -5484,16 +5472,6 @@ struct ExportPage: PageRequest, Equatable, Sendable {
 
 struct ExportPageAsPdf: Equatable, Sendable {
     let pageID: UUID
-}
-
-struct ExportedCredential: Equatable, Sendable, Identifiable {
-    var id: UUID
-    var origin: CredentialOrigin
-    var username: String
-    var displayName: String?
-    var password: String
-    var note: String
-    var oneTimeCodeLink: String?
 }
 
 struct ExtensionAction: Equatable, Sendable, Identifiable {
@@ -11958,28 +11936,6 @@ extension AuthenticationCredential: CustomStringConvertible, CustomDebugStringCo
 
     var debugDescription: String { description }
     var customMirror: Mirror { Mirror(self, children: ["username": "<redacted>", "password": "<redacted>"], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension ExistingCredential: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "ExistingCredential(id: <redacted>, origin: <redacted>, username: <redacted>, isWebForm: <redacted>, updatedAt: <redacted>, lastUsedAt: <redacted>, password: <redacted>, note: <redacted>, oneTimeCodeLink: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension ExportedCredential: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "ExportedCredential(id: <redacted>, origin: <redacted>, username: <redacted>, displayName: <redacted>, password: <redacted>, note: <redacted>, oneTimeCodeLink: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }
 
 /// Holds a password, itself or in its fields, so its text names none: it shows
@@ -46022,8 +45978,10 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DropTargets {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DurationTextStyle {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum EditedLook {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExistingCredential {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExportFormat {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExportWorkspace {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExportedCredential {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExportedDocument {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionActionLabel {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionActionMenu {}

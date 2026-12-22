@@ -37,10 +37,6 @@ final class BrowserStore {
     @ObservationIgnored let credentialVault: any CredentialVault
     @ObservationIgnored weak var agentVault: OhmAgentVaultController?
 
-    /// Where this window's addresses and payment cards live: supplied by the
-    /// credential vault itself so storage stays polymorphic.
-    @ObservationIgnored private(set) lazy var autofillVault: BrowserAutofillVault =
-        (credentialVault as? any BrowserAutofillVaultProviding)?.makeAutofillVault() ?? .inMemory
     @ObservationIgnored var credentialSaveOperations: [BrowserCredentialSaveKey: BrowserCredentialSaveOperation] = [:]
     @ObservationIgnored let linkPreferences: BrowserLinkPreferenceStore
     @ObservationIgnored var pendingMovedTabActivation: BrowserTabRuntimeAssignment?
@@ -87,7 +83,7 @@ final class BrowserStore {
         images: [UUID: Data] = [:],
         showing spaceID: UUID? = nil,
         tabs: [UUID: UUID] = [:],
-        credentialVault: any CredentialVault = InMemoryCredentialVault(),
+        credentialVault: any CredentialVault = KeychainCredentialVault.inMemory(),
         workspaceKind: WorkspaceKind = .persistent,
         linkPreferences: BrowserLinkPreferenceStore? = nil,
         core: OhmKernel = OhmKernel()

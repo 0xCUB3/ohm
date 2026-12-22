@@ -17,7 +17,7 @@
             showing spaceID: UUID? = nil,
             tabs: [UUID: UUID] = [:],
             workspaceKind: WorkspaceKind = .persistent,
-            credentialVault: any CredentialVault = InMemoryCredentialVault(),
+            credentialVault: any CredentialVault = KeychainCredentialVault.inMemory(),
             core: OhmKernel = .hostingPages()
         ) -> BrowserStore {
             BrowserStore(

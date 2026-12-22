@@ -67,7 +67,7 @@ final class BrowserPeekModelTests: XCTestCase {
         let browser = BrowserStore(
             seed: SessionState.Seed(spaces: [source, destination]),
             showing: source.id, tabs: [source.id: sourceTabID],
-            credentialVault: InMemoryCredentialVault(),
+            credentialVault: KeychainCredentialVault.inMemory(),
             workspaceKind: workspaceKind,
             core: .hostingPages()
         )
