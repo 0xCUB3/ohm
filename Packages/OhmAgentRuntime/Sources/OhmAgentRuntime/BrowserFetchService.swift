@@ -142,7 +142,7 @@ public enum BrowserFetchService {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
-            guard WatchProbe.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url),
+            guard FetchTargetPolicy.isResolvedTargetAllowed(initialURL: initialURL, candidateURL: request.url),
                 BrowserFetchService.isOriginAllowed(request.url, allowedOrigins: allowedOrigins)
             else {
                 blocked.withLock { $0 = true }
@@ -164,7 +164,7 @@ public enum BrowserFetchService {
                     continue
                 }
                 guard let remoteAddress = transaction.remoteAddress, !remoteAddress.isEmpty,
-                    WatchProbe.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL)
+                    FetchTargetPolicy.isAllowedResolvedIPAddress(remoteAddress, initialURL: initialURL)
                 else {
                     blocked.withLock { $0 = true }
                     task.cancel()
@@ -376,7 +376,7 @@ public enum BrowserFetchService {
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Blocked private or disallowed host")
         }
-        if !(await WatchProbe.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)) {
+        if !(await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)) {
             return FetchedPage(
                 url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
                 truncated: false, error: "Blocked private or disallowed host")
@@ -404,7 +404,7 @@ public enum BrowserFetchService {
                     url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
                     text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")
             }
-            if !(await WatchProbe.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: finalURL)) {
+            if !(await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: finalURL)) {
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
                     text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")

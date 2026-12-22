@@ -1,7 +1,5 @@
 import CoreGraphics
 import Foundation
-import Network
-import Synchronization
 import Testing
 
 @testable import OhmPageProbe
@@ -133,182 +131,8 @@ struct OhmPageProbeTests {
         #expect(diff.contains("+ [e3] link \"Docs\""))
     }
 
-    @Test("WatchProbe handles HTTP JSON, HTML, DOM extract, needsSignin, stability, and 2-probe debounce")
-    func watchProbeLifecycle() async throws {
-        let url = try #require(URL(string: "https://shop.example/product/1"))
-        let stepBox = StepCounter()
-
-        let probe = WatchProbe(
-            httpFetcher: { targetURL in
-                let step = stepBox.next()
-                if targetURL.path.contains("json") {
-                    let price = step <= 2 ? 99.0 : 79.0
-                    let data = Data("{\"product\":{\"price\":\(price)}}".utf8)
-                    return WatchHTTPResponse(statusCode: 200, finalURL: targetURL, body: data)
-                }
-                if targetURL.path.contains("unauth") {
-                    return WatchHTTPResponse(statusCode: 401, finalURL: targetURL, body: Data())
-                }
-                if targetURL.path.contains("redirect") {
-                    let loginURL = URL(string: "https://shop.example/login?next=/account")!
-                    return WatchHTTPResponse(statusCode: 200, finalURL: loginURL, body: Data("<html>Login</html>".utf8))
-                }
-                if targetURL.path.contains("pwform") {
-                    return WatchHTTPResponse(
-                        statusCode: 200,
-                        finalURL: targetURL,
-                        body: Data("<html><form><input type=\"password\" name=\"pw\"></form></html>".utf8)
-                    )
-                }
-                if targetURL.path.contains("ratelimit") {
-                    return WatchHTTPResponse(statusCode: 429, finalURL: targetURL, body: Data())
-                }
-                return WatchHTTPResponse(
-                    statusCode: 200,
-                    finalURL: targetURL,
-                    body: Data("<html><body><span id=\"stock\">In Stock</span></body></html>".utf8)
-                )
-            },
-            domExtractor: { targetURL, _ in
-                WatchDOMSnapshot(finalURL: targetURL, extractedText: "42 items", hasPasswordForm: false)
-            }
-        )
-
-        // 1. 3-sample creation stability
-        var state = WatchProbeState()
-        let obsA = try #require(WatchObservation.from(rawValue: "$99.00", kind: .number))
-        let stable1 = state.recordCreationSample(obsA)
-        let stable2 = state.recordCreationSample(obsA)
-        let stable3 = state.recordCreationSample(obsA)
-        #expect(!stable1)
-        #expect(!stable2)
-        #expect(stable3)
-        #expect(state.isStable)
-
-        // 2. 2-probe change debounce + threshold alert on JSON probe
-        let jsonURL = try #require(URL(string: "https://shop.example/api/json"))
-        let jsonRule = WatchRule(
-            url: jsonURL,
-            extraction: .httpJSON(keyPath: "product.price"),
-            valueKind: .number,
-            threshold: .lessThan(85)
-        )
-        let first = await probe.probe(rule: jsonRule, state: &state)  // step 1 -> 99 (unchanged)
-        if case .unchanged(let obs) = first {
-            #expect(obs.normalized == "99")
-        } else {
-            Issue.record("Expected unchanged")
-        }
-        let second = await probe.probe(rule: jsonRule, state: &state)  // step 2 -> 99 (unchanged)
-        if case .unchanged(let obs) = second {
-            #expect(obs.normalized == "99")
-        } else {
-            Issue.record("Expected unchanged")
-        }
-        let third = await probe.probe(rule: jsonRule, state: &state)  // step 3 -> 79 (1st change -> debounced)
-        #expect(third == .unchanged(obsA))
-        let fourth = await probe.probe(rule: jsonRule, state: &state)  // step 4 -> 79 (2nd change -> threshold!)
-        if case .threshold(let obs) = fourth {
-            #expect(obs.numericValue == 79)
-        } else {
-            Issue.record("Expected .threshold outcome, got \(fourth)")
-        }
-
-        // 3. Deterministic needsSignin & blocked detection
-        var dummyState = WatchProbeState()
-        let unauthRule = WatchRule(
-            url: URL(string: "https://shop.example/unauth")!, extraction: .httpHTML(pattern: "#stock"), valueKind: .text
-        )
-        if case .needsSignin = await probe.probe(rule: unauthRule, state: &dummyState) {
-        } else {
-            Issue.record("Expected needsSignin on 401")
-        }
-
-        let redirectRule = WatchRule(
-            url: URL(string: "https://shop.example/redirect")!, extraction: .httpHTML(pattern: "#stock"),
-            valueKind: .text)
-        if case .needsSignin = await probe.probe(rule: redirectRule, state: &dummyState) {
-        } else {
-            Issue.record("Expected needsSignin on login redirect")
-        }
-
-        let pwRule = WatchRule(
-            url: URL(string: "https://shop.example/pwform")!, extraction: .httpHTML(pattern: "#stock"), valueKind: .text
-        )
-        if case .needsSignin = await probe.probe(rule: pwRule, state: &dummyState) {
-        } else {
-            Issue.record("Expected needsSignin on password form")
-        }
-
-        let rateRule = WatchRule(
-            url: URL(string: "https://shop.example/ratelimit")!, extraction: .httpHTML(pattern: "#stock"),
-            valueKind: .text)
-        if case .blocked(let status) = await probe.probe(rule: rateRule, state: &dummyState) {
-            #expect(status == 429)
-        } else {
-            Issue.record("Expected blocked on 429")
-        }
-
-        // 4. HTML #id extraction & DOM extraction
-        var htmlState = WatchProbeState()
-        let htmlRule = WatchRule(url: url, extraction: .httpHTML(pattern: "#stock"), valueKind: .enum)
-        if case .unchanged(let obs) = await probe.probe(rule: htmlRule, state: &htmlState) {
-            #expect(obs.normalized == "in_stock")
-        } else {
-            Issue.record("Expected unchanged HTML enum observation")
-        }
-
-        var domState = WatchProbeState()
-        let domRule = WatchRule(url: url, extraction: .domExtract(selector: ".count"), valueKind: .number)
-        if case .unchanged(let obs) = await probe.probe(rule: domRule, state: &domState) {
-            #expect(obs.numericValue == 42)
-        } else {
-            Issue.record("Expected unchanged DOM number observation")
-        }
-    }
-
-    @Test(
-        "WatchProbe avoids false-positive needsSignin when target extracted, handles Int64 overflow safely, and enforces SSRF/size caps"
-    )
-    func watchProbeHardening() async throws {
-        // 1. Page with header password form AND successfully extracted target must NOT flag needsSignin.
-        let mixedProbe = WatchProbe(
-            httpFetcher: { targetURL in
-                WatchHTTPResponse(
-                    statusCode: 200,
-                    finalURL: targetURL,
-                    body: Data(
-                        "<html><form><input type=\"password\" name=\"pw\"></form><span id=\"stock\">In Stock</span></html>"
-                            .utf8)
-                )
-            },
-            domExtractor: { targetURL, _ in
-                WatchDOMSnapshot(finalURL: targetURL, extractedText: "In Stock", hasPasswordForm: true)
-            }
-        )
-        var s1 = WatchProbeState()
-        let htmlRule = WatchRule(
-            url: URL(string: "https://shop.example/item")!, extraction: .httpHTML(pattern: "#stock"), valueKind: .text)
-        let htmlOutcome = await mixedProbe.probe(rule: htmlRule, state: &s1)
-        #expect(htmlOutcome == .unchanged(WatchObservation(kind: .text, rawValue: "In Stock", normalized: "In Stock")))
-
-        var s2 = WatchProbeState()
-        let domRule = WatchRule(
-            url: URL(string: "https://shop.example/item")!, extraction: .domExtract(selector: "#stock"),
-            valueKind: .text)
-        let domOutcome = await mixedProbe.probe(rule: domRule, state: &s2)
-        #expect(domOutcome == .unchanged(WatchObservation(kind: .text, rawValue: "In Stock", normalized: "In Stock")))
-
-        // 2. Out-of-range and non-finite doubles must NEVER trap on Int64 conversion.
-        let huge = WatchObservation.from(rawValue: "999999999999999999999999999999", kind: .number)
-        #expect(huge?.kind == .text)
-        #expect(huge?.normalized == "999999999999999999999999999999")
-
-        let infStr = String(repeating: "9", count: 400)
-        let infObs = WatchObservation.from(rawValue: infStr, kind: .number)
-        #expect(infObs?.kind == .text)
-
-        // 3. SSRF scope classifier blocks loopback/link-local/RFC1918 redirects from public URLs, while allowing loopback->loopback.
+    @Test("FetchTargetPolicy keeps a public fetch off loopback, link-local and private addresses")
+    func fetchTargetPolicy() {
         let publicURL = URL(string: "https://shop.example/product")!
         for blocked in [
             "http://127.0.0.1/admin",
@@ -329,45 +153,32 @@ struct OhmPageProbeTests {
             "http://[64:ff9b::169.254.169.254]/",
             "file:///etc/passwd",
         ] {
-            #expect(!WatchProbe.isTargetURLAllowed(initialURL: publicURL, candidateURL: URL(string: blocked)))
+            #expect(!FetchTargetPolicy.isTargetURLAllowed(initialURL: publicURL, candidateURL: URL(string: blocked)))
         }
         #expect(
-            WatchProbe.isTargetURLAllowed(
+            FetchTargetPolicy.isTargetURLAllowed(
                 initialURL: URL(string: "http://127.0.0.1:8080/a")!,
                 candidateURL: URL(string: "http://localhost:8080/b")!
             ))
         #expect(
-            !WatchProbe.isTargetURLAllowed(
+            !FetchTargetPolicy.isTargetURLAllowed(
                 initialURL: URL(string: "http://127.0.0.1:8080/a")!,
                 candidateURL: URL(string: "http://169.254.169.254/latest/meta-data")!
             ))
         for blockedIP in ["169.254.169.254", "100.64.0.1", "127.0.0.1"] {
-            #expect(!WatchProbe.isAllowedResolvedIPAddress(blockedIP, initialURL: publicURL))
+            #expect(!FetchTargetPolicy.isAllowedResolvedIPAddress(blockedIP, initialURL: publicURL))
         }
-        #expect(WatchProbe.isAllowedResolvedIPAddress("93.184.216.34", initialURL: publicURL))
+        #expect(FetchTargetPolicy.isAllowedResolvedIPAddress("93.184.216.34", initialURL: publicURL))
+    }
 
-        // Canonical origin normalization
+    @Test("ProbeScript.originString normalizes hosts, ports and opaque origins")
+    func canonicalOrigins() {
         #expect(ProbeScript.originString(for: URL(string: "https://Example.COM:443/a")) == "https://example.com")
         #expect(ProbeScript.originString(for: URL(string: "http://Example.COM:80/a")) == "http://example.com")
         #expect(ProbeScript.originString(scheme: "https", host: "::1", port: 8443) == "https://[::1]:8443")
         #expect(ProbeScript.originString(for: URL(string: "about:blank")) == "null")
         #expect(ProbeScript.originString(scheme: "null", host: "example.com", port: nil) == nil)
         #expect(ProbeScript.originString(scheme: "", host: "example.com", port: nil) == nil)
-
-        // 4. Live defaultHTTPFetcher blocks redirect to 169.254.169.254 and enforces 2 MB response size cap.
-        let server = try WatchTestHTTPServer()
-        let baseURL = try await server.start()
-        defer { server.stop() }
-
-        await #expect(throws: Error.self) {
-            _ = try await WatchProbe.defaultHTTPFetcher(url: baseURL.appendingPathComponent("ssrf-redirect"))
-        }
-        await #expect(throws: Error.self) {
-            _ = try await WatchProbe.defaultHTTPFetcher(url: baseURL.appendingPathComponent("huge-body"))
-        }
-        let okRes = try await WatchProbe.defaultHTTPFetcher(url: baseURL.appendingPathComponent("loopback-redirect"))
-        #expect(okRes.statusCode == 200)
-        #expect(String(decoding: okRes.body, as: UTF8.self) == "ok")
     }
 
     @Test(
@@ -457,101 +268,6 @@ struct OhmPageProbeTests {
         #expect(hoverScript.contains("applyHoverAction"))
         #expect(hoverScript.contains("pointerover"))
         #expect(hoverScript.contains("mouseenter"))
-    }
-}
-
-private final class WatchTestHTTPServer: @unchecked Sendable {
-    private let listener: NWListener
-    private let queue = DispatchQueue(label: "ohm.watch.test.http")
-    private var port: UInt16 = 0
-
-    init() throws {
-        let params = NWParameters.tcp
-        params.allowLocalEndpointReuse = true
-        self.listener = try NWListener(using: params, on: .any)
-    }
-
-    func start() async throws -> URL {
-        let portValue: UInt16 = try await withCheckedThrowingContinuation { continuation in
-            let resumed = Mutex(false)
-            listener.stateUpdateHandler = { [weak self] state in
-                switch state {
-                case .ready:
-                    guard
-                        resumed.withLock({
-                            if $0 { return false }
-                            $0 = true
-                            return true
-                        })
-                    else { return }
-                    continuation.resume(returning: self?.listener.port?.rawValue ?? 0)
-                case .failed(let error):
-                    guard
-                        resumed.withLock({
-                            if $0 { return false }
-                            $0 = true
-                            return true
-                        })
-                    else { return }
-                    continuation.resume(throwing: error)
-                default:
-                    break
-                }
-            }
-            listener.newConnectionHandler = { connection in
-                connection.start(queue: self.queue)
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
-                    let req = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    let firstLine = req.components(separatedBy: "\r\n").first ?? ""
-                    let path = firstLine.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-                    let responseData: Data
-                    if path == "/ssrf-redirect" {
-                        let hdr =
-                            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        responseData = Data(hdr.utf8)
-                    } else if path == "/loopback-redirect" {
-                        let hdr =
-                            "HTTP/1.1 302 Found\r\nLocation: /ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        responseData = Data(hdr.utf8)
-                    } else if path == "/huge-body" {
-                        let body = Data(repeating: 0x41, count: WatchProbe.maxResponseBodyBytes + 65_536)
-                        let hdr = "HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                        var out = Data(hdr.utf8)
-                        out.append(body)
-                        responseData = out
-                    } else {
-                        let body = Data("ok".utf8)
-                        let hdr = "HTTP/1.1 200 OK\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
-                        var out = Data(hdr.utf8)
-                        out.append(body)
-                        responseData = out
-                    }
-                    connection.send(
-                        content: responseData,
-                        completion: .contentProcessed { _ in
-                            connection.cancel()
-                        })
-                }
-            }
-            listener.start(queue: queue)
-        }
-        self.port = portValue
-        return URL(string: "http://127.0.0.1:\(portValue)")!
-    }
-
-    func stop() {
-        listener.cancel()
-    }
-}
-
-private final class StepCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = 0
-    func next() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        value += 1
-        return value
     }
 }
 
