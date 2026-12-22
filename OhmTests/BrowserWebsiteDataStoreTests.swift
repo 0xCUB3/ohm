@@ -89,7 +89,8 @@ final class BrowserWebsiteDataStoreTests: XCTestCase {
                 secure: true, httpOnly: httpOnly, sameSite: sameSite, partition: partition)
         }
         // Whole seconds, and within the 400 days an engine keeps any cookie.
-        let expiry = Date(timeIntervalSinceReferenceDate: (Date.now.timeIntervalSinceReferenceDate + 2_592_000).rounded())
+        let expiry = Date(
+            timeIntervalSinceReferenceDate: (Date.now.timeIntervalSinceReferenceDate + 2_592_000).rounded())
         let site = [
             cookie("session", "example.com"),
             cookie("__Host-id", "www.example.com", hostOnly: true, sameSite: .strict),
