@@ -10,6 +10,9 @@ struct OrbitMobileTabCard: View {
     private static let closeShare: CGFloat = 0.5
     /// A card under the finger lifts off the others it passes over.
     private static let liftedScale: CGFloat = 1.06
+    /// The shape of a card, which is the page's on a phone held either way.
+    private static let uprightShape: CGFloat = 0.67
+    private static let sidewaysShape: CGFloat = 2.16
 
     // MARK: - Variables
 
@@ -23,6 +26,7 @@ struct OrbitMobileTabCard: View {
     let close: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var drag: CGFloat = 0
     @State private var frame = CGRect.zero
     /// Whether the finger has sent the card out. Closing its tab cancels the
@@ -60,7 +64,9 @@ struct OrbitMobileTabCard: View {
 
     private var face: some View {
         Color(uiColor: .secondarySystemGroupedBackground)
-            .aspectRatio(0.67, contentMode: .fit)
+            .aspectRatio(
+                verticalSizeClass == .compact ? Self.sidewaysShape : Self.uprightShape, contentMode: .fit
+            )
             .overlay(alignment: .top) {
                 if let picture {
                     Image(uiImage: picture).resizable().scaledToFill()

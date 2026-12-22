@@ -18,9 +18,12 @@ struct OrbitMobileTabOverview: View {
     let togglePrivateBrowsing: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var slide = OrbitMobileSpaceSlide.Direction()
 
     private var browser: BrowserStore { model.browser }
+    /// A phone on its side has the overview's two bars in one row.
+    private var barIsOnTop: Bool { verticalSizeClass == .compact }
 
     // MARK: - Body
 
@@ -63,12 +66,22 @@ struct OrbitMobileTabOverview: View {
         )
         .safeAreaBar(edge: .top, spacing: 0) { topBar }
         .safeAreaBar(edge: .bottom, spacing: 0) {
-            Color.clear.frame(height: OrbitMobileOverviewBar.height)
+            if !barIsOnTop { Color.clear.frame(height: OrbitMobileOverviewBar.height) }
         }
-        .accessibilityAddTraits(.isModal)
+        .accessibilityElement(children: .contain)
         .accessibilityAction(.escape) { model.send(.close) }
-        .onAppear { if let page = model.selectedPage { model.tabPictures.capture(page) } }
+        .onAppear(perform: pictureShownPage)
+        // A page still loading as the tabs came up has its picture once it has loaded.
+        .onChange(of: model.selectedPage?.live.isLoading == true) { _, isLoading in
+            if !isLoading { pictureShownPage() }
+        }
         .onDisappear { frames.forgetAll() }
+    }
+
+    // MARK: - Actions - Pictures
+
+    private func pictureShownPage() {
+        if let page = model.selectedPage { model.tabPictures.capture(page) }
     }
 
     // MARK: - Actions - Bars
@@ -76,6 +89,7 @@ struct OrbitMobileTabOverview: View {
     private var topBar: some View {
         GlassEffectContainer {
             HStack {
+                if barIsOnTop { moreMenu.glassEffect(.regular.interactive(), in: .circle) }
                 if hasDownloads {
                     Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
                         .frame(width: Self.controlSize, height: Self.controlSize)
@@ -83,14 +97,15 @@ struct OrbitMobileTabOverview: View {
                         .glassEffect(.regular.interactive(), in: .circle)
                 }
                 Spacer()
-                moreMenu
-                    .glassEffect(.regular.interactive(), in: .circle)
+                if !barIsOnTop { moreMenu.glassEffect(.regular.interactive(), in: .circle) }
             }
         }
+        .frame(height: barIsOnTop ? OrbitMobileOverviewBar.height - 8 : nil)
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
         .font(.title3)
         .padding(.horizontal, 16)
+        .padding(.top, barIsOnTop ? 8 : 0)
         .padding(.bottom, 8)
     }
 
@@ -128,6 +143,7 @@ struct OrbitMobileOverviewBar: View {
     let model: MobileBrowserRootModel
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Namespace private var selection
 
     private var browser: BrowserStore { model.browser }
@@ -135,28 +151,53 @@ struct OrbitMobileOverviewBar: View {
     // MARK: - Body
 
     var body: some View {
-        HStack(spacing: 12) {
-            Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
-                .font(.title3)
-                .frame(width: Self.controlSize, height: Self.controlSize)
-                .contentShape(.circle)
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-            Spacer(minLength: 0)
-            spaceSwitcher
-            Spacer(minLength: 0)
-            Button("Done", systemImage: "checkmark") { model.send(.close) }
-                .font(.title3.weight(.medium))
-                .foregroundStyle(.white)
-                .frame(width: Self.controlSize, height: Self.controlSize)
-                .contentShape(.circle)
-                .buttonStyle(.plain)
-                .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
+        Group {
+            if verticalSizeClass == .compact {
+                // The menu of the overview itself is at the leading edge.
+                ZStack {
+                    spaceSwitcher.padding(.horizontal, 2 * Self.controlSize + 24)
+                    HStack(spacing: 12) {
+                        Spacer(minLength: 0)
+                        newTabButton
+                        doneButton
+                    }
+                }
+                .padding(.horizontal, 16)
+            } else {
+                HStack(spacing: 12) {
+                    newTabButton
+                    Spacer(minLength: 0)
+                    spaceSwitcher
+                    Spacer(minLength: 0)
+                    doneButton
+                }
+                .frame(maxWidth: OrbitMobileTokens.iphoneBarWidth - 8)
+            }
         }
         .labelStyle(.iconOnly)
-        .frame(maxWidth: OrbitMobileTokens.iphoneBarWidth - 8)
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
+    }
+
+    // MARK: - Actions - Buttons
+
+    private var newTabButton: some View {
+        Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
+            .font(.title3)
+            .frame(width: Self.controlSize, height: Self.controlSize)
+            .contentShape(.circle)
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+    }
+
+    private var doneButton: some View {
+        Button("Done", systemImage: "checkmark") { model.send(.close) }
+            .font(.title3.weight(.medium))
+            .foregroundStyle(.white)
+            .frame(width: Self.controlSize, height: Self.controlSize)
+            .contentShape(.circle)
+            .buttonStyle(.plain)
+            .glassEffect(.regular.tint(.accentColor).interactive(), in: .circle)
     }
 
     // MARK: - Actions - Spaces

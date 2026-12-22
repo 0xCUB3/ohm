@@ -1,0 +1,110 @@
+{
+  "entries": [
+    {
+      "id": "iphone-start-page-under-status-bar",
+      "category": "fixed",
+      "message": "The Start Page of a new tab on iPhone no longer starts under the status bar.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ios-address-voiceover",
+      "category": "fixed",
+      "message": "VoiceOver reaches everything again while you edit an address, look through your tabs or peek at a link on iPhone and iPad.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ios-ad-blocker-sheet",
+      "category": "new",
+      "message": "The page menu on iPhone and iPad opens the Ad Blocker, which lists the trackers blocked on the page and what you've hidden there, and leads to a Privacy Report of the last 30 days.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ios-hide-elements-in-page-menu",
+      "category": "improved",
+      "message": "Hide Elements is in the page menu on iPhone and iPad.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ios-ask-permissions-beside-the-prompt",
+      "category": "new",
+      "message": "See and change how far Ask goes on its own on your Mac right above the prompt on iPhone and iPad.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ios-website-permissions-list",
+      "category": "new",
+      "message": "Change or remove what a website may do in Privacy settings on iPhone and iPad.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "paused-sites-of-locked-spaces",
+      "category": "fixed",
+      "message": "Ad Blocker settings no longer name the sites you paused in a locked Space.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ipad-toolbar-contrast",
+      "category": "fixed",
+      "message": "The iPad toolbar stays readable over light pages in dark mode and dark pages in light mode, and the sidebar keeps its own color.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ios-tab-pictures",
+      "category": "improved",
+      "message": "The tab view on iPhone uses much less memory, and a page that was still loading gets its picture once it has loaded.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "ios-ask-larger-text",
+      "category": "fixed",
+      "message": "Ask's messages and replies follow your text size on iPhone and iPad.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "iphone-landscape-tab-view",
+      "category": "fixed",
+      "message": "On an iPhone on its side, the tab view shows wide cards that fit, with its buttons in one row.",
+      "platforms": [
+        "ios"
+      ]
+    },
+    {
+      "id": "hide-elements-panel-in-reach",
+      "category": "fixed",
+      "message": "The Hide Elements panel stays on screen as you move it, and its buttons keep their words on one line.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "iphone-landscape-one-ask",
+      "category": "fixed",
+      "message": "An iPhone on its side shows one Ask button in the toolbar.",
+      "platforms": [
+        "ios"
+      ]
+    }
+  ]
+}

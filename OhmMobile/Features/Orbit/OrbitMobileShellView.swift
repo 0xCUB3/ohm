@@ -304,6 +304,9 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 model.reconcileChat()
             }
             .onChange(of: scenePhase) { _, phase in if phase == .background { model.send(.sceneChanged) } }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) {
+                _ in model.tabPictures.forgetAll()
+            }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 model.send(.keyboardChanged(isShown: true))
             }

@@ -320,6 +320,7 @@ struct OrbitUnboxedTabListView: View {
     var onFindOnPage: ((TabStateModel) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -507,10 +508,14 @@ struct OrbitUnboxedTabListView: View {
     /// its new place and size when the one beside it closes.
     private func openTabCards(lockedSpaceIDs: Set<UUID>) -> some View {
         let tabs = Self.openTabs(in: space)
+        // Cards on a phone on its side are as wide as its pages.
+        let isSideways = verticalSizeClass == .compact
         let columns = [
             tabs.count == 1
-                ? GridItem(.fixed(268), alignment: .top)
-                : GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16, alignment: .top)
+                ? GridItem(.fixed(isSideways ? 420 : 268), alignment: .top)
+                : GridItem(
+                    .adaptive(minimum: isSideways ? 260 : 150, maximum: isSideways ? 420 : 240), spacing: 16,
+                    alignment: .top)
         ]
         return LazyVGrid(columns: columns, spacing: 20) {
             ForEach(tabs) { tabCard($0, lockedSpaceIDs: lockedSpaceIDs) }

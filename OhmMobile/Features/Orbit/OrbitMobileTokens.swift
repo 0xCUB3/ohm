@@ -454,6 +454,7 @@ struct OrbitMobilePeekOverlay: View {
                     }
                 }
                 .transition(.opacity.combined(with: .scale(scale: CGFloat(DesignMotion.entranceScale))))
+                .accessibilityElement(children: .contain)
                 .accessibilityAddTraits(.isModal)
                 .task(id: request.id) { prepareLease(for: request, in: space) }
             }

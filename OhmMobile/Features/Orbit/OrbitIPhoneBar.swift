@@ -336,7 +336,8 @@ struct OrbitIPhoneBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(page.live.isLoading ? "Stop" : "Reload")
-        } else if canAsk {
+        } else if canAsk, !isOnTop {
+            // Along the top the bar has a button for Ask of its own.
             Button {
                 hapticCount += 1
                 model.startAsking()

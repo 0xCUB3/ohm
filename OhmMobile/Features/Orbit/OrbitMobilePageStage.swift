@@ -52,8 +52,10 @@ struct OrbitMobilePageStage: View {
     private func page(in slot: OrbitMobileTabSwipe.Slot) -> some View {
         let isShown = slot.side == 0
         let isLocked = model.selectedSpaceIsLocked
+        // A tab on the Start Page or in Ask may have a page in memory that shows
+        // nothing, and lays out as if it had none.
         let page: MobileBrowserPage? =
-            isLocked
+            isLocked || slot.tab?.surface != .webPage
             ? nil : isShown ? model.selectedPage : slot.tab.flatMap { model.pages.swipePreviewPage(for: $0.id) }
         let isAsk = slot.tab?.nativeView == .ask && model.presentation.conversation != nil
         // A page back on screen takes WebKit a moment to draw again, and one

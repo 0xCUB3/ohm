@@ -113,6 +113,9 @@ struct OrbitMobileAddressView: View {
         Group {
             if isCompact { compactBody } else { regularBody }
         }
+        // One modal, rather than a trait on every part of it, which would
+        // leave VoiceOver only the last one.
+        .accessibilityElement(children: .contain)
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { model.send(.close) }
         .onKeyPress(.escape) {

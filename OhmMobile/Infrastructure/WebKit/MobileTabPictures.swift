@@ -16,8 +16,13 @@ final class MobileTabPictures {
 
     // MARK: - Static Variables
 
+    /// Wide enough to stand in for a page while WebKit draws it again.
     private static let width: CGFloat = 360
+    /// The width of a card, which is all an older picture has to fill.
+    private static let cardWidth: CGFloat = 180
     private static let capacity = 40
+    /// How many of the latest pictures keep their full width.
+    private static let fullCapacity = 4
 
     // MARK: - Variables
 
@@ -66,10 +71,32 @@ final class MobileTabPictures {
         order.removeAll { pictures[$0] == nil }
     }
 
+    /// Drops every picture, when the system runs short of memory.
+    func forgetAll() {
+        generation += 1
+        pictures = [:]
+        order = []
+    }
+
     private func keep(_ picture: Picture, for tabID: UUID) {
         pictures[tabID] = picture
         order.removeAll { $0 == tabID }
         order.append(tabID)
         while order.count > Self.capacity { pictures[order.removeFirst()] = nil }
+        if order.count > Self.fullCapacity { shrinkPicture(of: order[order.count - Self.fullCapacity - 1]) }
+    }
+
+    /// Makes an older picture small. A page's picture takes some 10 MB at its
+    /// full width, and a quarter of that as a card.
+    private func shrinkPicture(of tabID: UUID) {
+        guard let picture = pictures[tabID], picture.image.size.width > Self.cardWidth else { return }
+        let size = CGSize(
+            width: Self.cardWidth, height: picture.image.size.height * Self.cardWidth / picture.image.size.width)
+        picture.image.prepareThumbnail(of: size) { [weak self] small in
+            Task { @MainActor in
+                guard let self, let small, self.pictures[tabID]?.image === picture.image else { return }
+                self.pictures[tabID] = Picture(image: small, spaceID: picture.spaceID)
+            }
+        }
     }
 }
