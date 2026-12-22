@@ -125,9 +125,11 @@ final class MobilePageAutofillTests: XCTestCase {
         XCTAssertTrue(offers(in: site))
         XCTAssertFalse(offers(in: host, isFrame: true))
         XCTAssertFalse(offers(in: host))
-        XCTAssertFalse(offers(in: site, .new))
+        XCTAssertTrue(offers(in: site, .new))
+        XCTAssertFalse(offers(in: host, isFrame: true, .new))
         access.lock(space.id)
         XCTAssertFalse(offers(in: site))
+        XCTAssertFalse(offers(in: site, .new))
     }
 
     // MARK: - Actions - Saving
@@ -164,6 +166,28 @@ final class MobilePageAutofillTests: XCTestCase {
         XCTAssertEqual(questions.count, 4)
         saved = try await savedPasswords()
         XCTAssertEqual(saved, ["second"])
+    }
+
+    func testAStrongPasswordIsSavedOnceUnderTheUsernameItsFormSends() async throws {
+        page.autofill.askToSave = { _, _ in XCTFail("A password Ohm made is saved already") }
+        try await focusField(Self.document.replacing("current-password", with: "new-password"), "#password")
+        try await waitUntil("the suggestion") { self.page.autofill.suggestsPassword }
+        XCTAssertTrue(page.autofill.accounts.isEmpty)
+
+        await page.autofill.takeStrongPassword()
+
+        let made = try XCTUnwrap(page.autofill.strongPassword)
+        let values = try await fieldValues()
+        XCTAssertEqual(values, ["", made.password])
+        XCTAssertGreaterThanOrEqual(made.password.count, 12)
+        XCTAssertFalse(page.autofill.suggestsPassword)
+
+        await page.autofill.offerSaving(try candidate("newcomer", password: made.password))
+        let origin = try candidate("any").origin
+        let saved = try await browser.credentialSuggestions(for: origin, in: space.id)
+        XCTAssertEqual(saved.map(\.username), ["newcomer"])
+        let kept = try await savedPasswords()
+        XCTAssertEqual(kept, [made.password])
     }
 
     func testNothingIsSavedFromAnotherSitesFrameOrOnceTheSpaceLocks() async throws {
@@ -246,13 +270,15 @@ final class MobilePageAutofillTests: XCTestCase {
             in: spaceID ?? space.id)
     }
 
-    private func focusField() async throws {
+    private func focusField(_ document: String = MobilePageAutofillTests.document, _ field: String = "#email")
+        async throws
+    {
         let address = try XCTUnwrap(URL(string: "https://login.ohm.test/"))
-        page.webView.loadSimulatedRequest(URLRequest(url: address), responseHTML: Self.document)
+        page.webView.loadSimulatedRequest(URLRequest(url: address), responseHTML: document)
         try await waitUntil("the form") {
             try await self.page.webView.evaluateJavaScript("document.querySelector('#email') !== null") as? Bool == true
         }
-        _ = try await page.webView.evaluateJavaScript("document.querySelector('#email').focus(); 0")
+        _ = try await page.webView.evaluateJavaScript("document.querySelector('\(field)').focus(); 0")
     }
 
     private func fieldValues() async throws -> [String]? {

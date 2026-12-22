@@ -4,8 +4,8 @@ import UIKit
 /// Offers the logins the page's Space keeps for a focused sign-in field, in a
 /// bar above the keyboard, and fills the one the person takes once they proved
 /// who they are. The system's own AutoFill stays in the keyboard, and the bar
-/// shows only where Ohm keeps a login for the site. A password the page signed
-/// in with is offered to be saved.
+/// shows only where Ohm keeps a login for the site, or offers a strong password
+/// for a new one. A password the page signed in with is offered to be saved.
 ///
 /// The page reports its fields and nothing more, and every rule is checked
 /// again when a login fills.
@@ -43,6 +43,11 @@ final class MobilePageAutofill {
         }
     /// The logins offered for the focused field, best first.
     private(set) var accounts: [AutofillAccount] = []
+    /// Whether the focused field takes a new password, which Ohm offers to make.
+    private(set) var suggestsPassword = false
+    /// The strong password the page's form holds until it is sent, with the
+    /// login it is already saved as.
+    var strongPassword: (login: CredentialDescriptor, password: String)?
     private var requestID: UUID?
     private var candidateID: UUID?
     private var bar: UIView?
@@ -83,11 +88,14 @@ final class MobilePageAutofill {
 
     private func offer(_ request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
         guard let page, let frame = page.credentialState.fillTarget(for: request.id)?.frame else { return hide() }
-        let logins = (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
+        let isNew = request.passwordKind == .new
+        let logins =
+            isNew ? [] : (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
         let holdsFocus = await holdsFocus(in: frame, marks: true)
         guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
-        guard holdsFocus, !logins.isEmpty else { return hide() }
+        guard holdsFocus, isNew || !logins.isEmpty else { return hide() }
         accounts = AutofillAccount.ranked(logins.map { AutofillAccount($0) }, for: request)
+        suggestsPassword = isNew
         show()
         while !Task.isCancelled {
             try? await Task.sleep(for: Self.watchInterval)
@@ -112,7 +120,7 @@ final class MobilePageAutofill {
     /// may: the field is in another site's frame or asks for something else,
     /// the window is private, or the Space is locked or keeps no passwords.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore? {
-        guard request.passwordKind == .current, request.codeFields == nil, request.autofill == nil,
+        guard request.codeFields == nil, request.autofill == nil,
             !request.isCrossOriginFrame, request.origin == request.topLevelOrigin
         else { return nil }
         return openStore
@@ -148,6 +156,37 @@ final class MobilePageAutofill {
             BrowserNoticeCenter.shared.post(
                 BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
         }
+    }
+
+    /// Makes a password to the site's rules, saves it, then fills it into the
+    /// form's new password fields. It is saved first, so no form ever holds a
+    /// password the person can't find again. Asking twice for one form
+    /// replaces the first.
+    func takeStrongPassword() async {
+        guard !isFilling, let request = page?.credentialState.fillRequest, request.passwordKind == .new else { return }
+        isFilling = true
+        defer { isFilling = false }
+        do {
+            try await fillStrongPassword(for: request)
+            hide()
+        } catch {
+            BrowserNoticeCenter.shared.post(
+                BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
+        }
+    }
+
+    private func fillStrongPassword(for request: BrowserCredentialFillRequest) async throws {
+        guard let page, let browser = store(offering: request), let url = URL(string: request.origin.description)
+        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
+        let recipe = try browser.core.query(StrongPassword(requirements: request.requirements, style: .grouped))
+        guard let password = recipe.drawPassword() else { throw BrowserCredentialFillError.formChanged }
+        let earlier = strongPassword.flatMap { $0.login.origins.contains(request.origin) ? $0.login : nil }
+        let username = await page.credentialFormUsername(for: request.id) ?? ""
+        guard store(offering: request) === browser else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
+        let login = try await browser.saveCredential(
+            username: username, password: password, for: url, in: page.spaceID, replacing: earlier)
+        strongPassword = (login, password)
+        try await page.fillGeneratedPassword(password, for: request.id)
     }
 
     /// The vault is asked again for the site and the Space, so a login that
@@ -191,7 +230,10 @@ final class MobilePageAutofill {
         guard let webView = page?.webView else { return }
         bar?.removeFromSuperview()
         let content = UIHostingConfiguration {
-            MobileAutofillBar(accounts: accounts) { [weak self] account in Task { await self?.take(account) } }
+            MobileAutofillBar(
+                accounts: accounts, suggestsPassword: suggestsPassword,
+                take: { [weak self] account in Task { await self?.take(account) } },
+                takeStrongPassword: { [weak self] in Task { await self?.takeStrongPassword() } })
         }
         .margins(.all, 0)
         let view = content.makeContentView()
@@ -209,40 +251,39 @@ final class MobilePageAutofill {
     /// Takes the bar away.
     func hide() {
         accounts = []
+        suggestsPassword = false
         bar?.removeFromSuperview()
         bar = nil
     }
 }
 
-/// The offered logins side by side, best first; more than fit scroll.
+/// The offered logins side by side, best first; more than fit scroll. A new
+/// password's field has a strong password in their place.
 private struct MobileAutofillBar: View {
     // MARK: - Variables
 
     let accounts: [AutofillAccount]
+    let suggestsPassword: Bool
     let take: (AutofillAccount) -> Void
+    let takeStrongPassword: () -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(accounts, id: \.id) { account in
-                    Button {
+                    capsule(account.mark.symbol) {
                         take(account)
                     } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: account.mark.symbol).font(.body.weight(.semibold))
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(verbatim: account.title).font(.subheadline.weight(.medium))
-                                Text(verbatim: account.mark.name).font(.caption).foregroundStyle(.secondary)
-                            }
-                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(verbatim: account.title).font(.subheadline.weight(.medium))
+                            Text(verbatim: account.mark.name).font(.caption).foregroundStyle(.secondary)
                         }
-                        .padding(.horizontal, 14)
-                        .frame(height: 46)
-                        .contentShape(.capsule)
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .accessibilityHint("Fills this page")
+                }
+                if suggestsPassword {
+                    capsule("key.fill", action: takeStrongPassword) {
+                        Text("Suggest New Password").font(.subheadline.weight(.medium))
+                    }
                 }
             }
             .padding(.horizontal, 12)
@@ -252,5 +293,22 @@ private struct MobileAutofillBar: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel("AutoFill")
         .accessibilityIdentifier("ohm-autofill-bar")
+    }
+
+    private func capsule(
+        _ symbol: String, action: @escaping () -> Void, @ViewBuilder label: () -> some View
+    ) -> some View {
+        Button(action: action) { [label = label()] in
+            HStack(spacing: 9) {
+                Image(systemName: symbol).font(.body.weight(.semibold))
+                label.lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 46)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityHint("Fills this page")
     }
 }
