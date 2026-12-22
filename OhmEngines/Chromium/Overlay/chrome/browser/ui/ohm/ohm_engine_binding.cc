@@ -334,11 +334,15 @@ bool EngineBinding::BlocksContent(const engine::Guid& page, const GURL& url) {
   return Ask(engine::PageBlocksContent{.page_id = page, .url = url.spec()}).value_or(false);
 }
 
-std::string EngineBinding::InjectedScript(const engine::Guid& page, const GURL& url) {
-  if (!url.SchemeIsHTTPOrHTTPS() || url.spec().size() > kLinkBytes) {
+engine::DocumentScriptlets EngineBinding::InjectedScript(const engine::Guid& page,
+                                                         const GURL& site,
+                                                         const GURL& document) {
+  if (!site.SchemeIsHTTPOrHTTPS() || !document.SchemeIsHTTPOrHTTPS() || site.spec().size() > kLinkBytes ||
+      document.spec().size() > kLinkBytes) {
     return {};
   }
-  return Ask(engine::PageInjectedScript{.page_id = page, .url = url.spec()}).value_or(std::string());
+  return Ask(engine::PageInjectedScript{.page_id = page, .site_url = site.spec(), .document_url = document.spec()})
+      .value_or(engine::DocumentScriptlets());
 }
 
 // static
@@ -522,6 +526,52 @@ void EngineBinding::Handle(const engine::EraseBrowsingData& command) {
 
 void EngineBinding::Handle(const engine::ReadSiteData& command) {
   Read(command);
+}
+
+// A page moves between engines with its site's sign-in. The core waits for
+// the answer before it opens the page, so one always comes.
+void EngineBinding::Handle(const engine::ReadSiteCookies& command) {
+  WithStoredData(GuidText(command.profile_id), /*ephemeral=*/false,
+                 base::BindOnce(
+                     [](std::string host, std::vector<std::string> sign_in_hosts,
+                        base::OnceCallback<void(std::vector<engine::SiteCookie>)> answer, Profile* profile, bool) {
+                       if (!profile || profile->IsOffTheRecord()) {
+                         std::move(answer).Run({});
+                         return;
+                       }
+                       ohm::SiteData::ReadCookies(profile, host, sign_in_hosts, std::move(answer));
+                     },
+                     command.host, command.sign_in_hosts,
+                     base::BindOnce(
+                         [](base::WeakPtr<EngineBinding> binding, engine::Guid id, std::vector<engine::SiteCookie> cookies) {
+                           if (binding) {
+                             binding->Report(engine::SiteCookiesRead{.reading_id = id, .cookies = std::move(cookies)});
+                           }
+                         },
+                         weak_factory_.GetWeakPtr(), command.reading_id)));
+}
+
+// The page the cookies are for opens in the profile next, so this creates one
+// the engine does not keep yet.
+void EngineBinding::Handle(const engine::WriteSiteCookies& command) {
+  Profiles().Load(
+      GuidText(command.profile_id), /*is_private=*/false,
+      base::BindOnce(
+          [](GURL url, std::vector<engine::SiteCookie> cookies, base::OnceClosure done, Profile* profile) {
+            if (!profile || profile->IsOffTheRecord()) {
+              std::move(done).Run();
+              return;
+            }
+            ohm::SiteData::WriteCookies(profile, url, cookies, std::move(done));
+          },
+          GURL(command.url), command.cookies,
+          base::BindOnce(
+              [](base::WeakPtr<EngineBinding> binding, engine::Guid id) {
+                if (binding) {
+                  binding->Report(engine::SiteCookiesWritten{.writing_id = id});
+                }
+              },
+              weak_factory_.GetWeakPtr(), command.writing_id)));
 }
 
 void EngineBinding::Handle(const engine::AdoptOfferedPage& command) {

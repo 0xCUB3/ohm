@@ -169,9 +169,10 @@ class EngineBinding {
   // Whether the page `page` blocks ads and trackers in the document at `url`
   // it is about to show, as the core decides; false when it cannot answer.
   bool BlocksContent(const engine::Guid& page, const GURL& url);
-  // The scriptlets the page `page` runs in its own world for the document at
-  // `url`, as the core answers them; empty for none or when it cannot answer.
-  std::string InjectedScript(const engine::Guid& page, const GURL& url);
+  // The scriptlets the document at `document` runs before its own scripts in
+  // the page `page` that shows `site`, as the core answers them; empty for
+  // none or when it cannot answer.
+  engine::DocumentScriptlets InjectedScript(const engine::Guid& page, const GURL& site, const GURL& document);
   // The page that opened `contents`: its opener's, or for a window a link
   // opened without one, as target="_blank" does, the page the link was in.
   // nullptr when no page Ohm follows opened it.
@@ -325,6 +326,8 @@ class EngineBinding {
   void Handle(const engine::EraseSiteData& command);
   void Handle(const engine::EraseBrowsingData& command);
   void Handle(const engine::ReadSiteData& command);
+  void Handle(const engine::ReadSiteCookies& command);
+  void Handle(const engine::WriteSiteCookies& command);
   void Handle(const engine::AdoptOfferedPage& command);
   void Handle(const engine::RejectOfferedPage& command);
   void Handle(const engine::StageNavigation& command);

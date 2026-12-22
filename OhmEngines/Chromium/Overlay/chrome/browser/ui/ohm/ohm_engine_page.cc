@@ -248,7 +248,10 @@ EnginePage::EnginePage(EngineBinding& binding, const engine::CreatePage& creatio
       key_(GuidText(creation.page_id)),
       profile_(GuidText(creation.profile_id)),
       is_private_(creation.is_private),
-      window_(GuidText(creation.window_id)) {}
+      window_(GuidText(creation.window_id)) {
+  request_filter_ = base::MakeRefCounted<PageFilter>(
+      base::BindRepeating(&EnginePage::Blocked, weak_factory_.GetWeakPtr()));
+}
 
 EnginePage::~EnginePage() {
   Stop();
@@ -582,6 +585,8 @@ void EnginePage::DidFinishNavigation(content::NavigationHandle* navigation) {
   // was followed in, so the link still applies.
   if (navigation->HasCommitted() && !navigation->IsSameDocument()) {
     ++navigation_revision_;
+    shown_document_ = request_filter_->document();
+    PresentBlocked(/*starts_document=*/true, std::exchange(blocked_before_commit_, {}));
   }
   // The core's load takes its identity with it, whether it commits, fails or
   // never loads, so no later entry inherits it.
@@ -800,13 +805,42 @@ void EnginePage::DOMContentLoaded(content::RenderFrameHost* frame) {
 // whether the page blocks ads and trackers there, so its request filter
 // applies the answer to every request the document makes.
 void EnginePage::ReadyToCommitNavigation(content::NavigationHandle* navigation) {
-  if (!navigation->IsInPrimaryMainFrame() || navigation->IsSameDocument()) {
+  if (navigation->IsSameDocument()) {
     return;
   }
-  request_filter_->SetBlocks(binding_->BlocksContent(id_, navigation->GetURL()));
-  // The document's scriptlets reach its frame ahead of the commit, for the
-  // address it commits after any redirect.
-  UseScriptlets(navigation, binding_->InjectedScript(id_, navigation->GetURL()));
+  const GURL& url = navigation->GetURL();
+  if (navigation->IsInPrimaryMainFrame()) {
+    const bool blocks = binding_->BlocksContent(id_, url);
+    request_filter_->BeginDocument();
+    request_filter_->SetBlocks(blocks);
+    blocked_before_commit_.clear();
+    BlockInWorkers(*web_contents()->GetBrowserContext(), url::Origin::Create(url), blocks);
+  }
+  // Each document's scriptlets reach its frame ahead of the commit, for the
+  // address it commits after any redirect. The page's own site decides
+  // whether a frame's run.
+  const GURL& site = navigation->IsInMainFrame()
+                         ? url
+                         : navigation->GetRenderFrameHost()->GetOutermostMainFrame()->GetLastCommittedURL();
+  UseScriptlets(navigation, binding_->InjectedScript(id_, site, url));
+}
+
+void EnginePage::Blocked(uint64_t document, const BlockedHosts& hosts) {
+  if (document == shown_document_) {
+    PresentBlocked(/*starts_document=*/false, hosts);
+  } else if (document == request_filter_->document()) {
+    for (const auto& [host, count] : hosts) {
+      blocked_before_commit_[host] += count;
+    }
+  }
+}
+
+void EnginePage::PresentBlocked(bool starts_document, const BlockedHosts& hosts) {
+  std::vector<engine::BlockedHost> blocked;
+  for (const auto& [host, count] : hosts) {
+    blocked.push_back({.host = host, .count = count});
+  }
+  Present(engine::RequestsBlocked{.page_id = id_, .starts_document = starts_document, .hosts = std::move(blocked)});
 }
 
 // A frame of the page's own site asked for a key system this engine does not

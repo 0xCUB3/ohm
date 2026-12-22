@@ -93,6 +93,8 @@ class EnginePage final : public content::WebContentsObserver,
   // Whether the page blocks ads and trackers in the document it shows, which
   // its request filter reads.
   scoped_refptr<PageFilter> RequestFilter() const { return request_filter_; }
+  // The filter stopped `hosts`' requests in the document `document` numbers.
+  void Blocked(uint64_t document, const BlockedHosts& hosts);
   // The page's identity as the platform spells it.
   const std::string& key() const { return key_; }
   const std::string& profile() const { return profile_; }
@@ -337,6 +339,7 @@ class EnginePage final : public content::WebContentsObserver,
   void FetchSharperIcon(const GURL& icon_url, const SkBitmap& artwork);
   void SetIcon(const SkBitmap& bitmap, const GURL& icon_url, const SkBitmap& artwork);
   void UpdateTheme();
+  void PresentBlocked(bool starts_document, const BlockedHosts& hosts);
   void ReportIcon();
   void Report(engine::EngineEvent event);
   engine::PageSnapshot Snapshot() const;
@@ -421,7 +424,11 @@ class EnginePage final : public content::WebContentsObserver,
   std::unique_ptr<PageContent> content_;
   // Whether the page blocks ads and trackers, decided by the core as each of
   // its documents commits.
-  const scoped_refptr<PageFilter> request_filter_ = base::MakeRefCounted<PageFilter>();
+  scoped_refptr<PageFilter> request_filter_;
+  // The filter's number of the document the page shows, and what the filter
+  // stopped in the next one, which has yet to commit.
+  uint64_t shown_document_ = 0;
+  BlockedHosts blocked_before_commit_;
   std::unique_ptr<PageAgent> agent_;
   bool observes_activity_ = false;
   std::unique_ptr<PageStore> store_;

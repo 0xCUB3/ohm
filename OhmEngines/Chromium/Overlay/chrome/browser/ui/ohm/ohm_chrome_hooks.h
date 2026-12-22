@@ -35,6 +35,9 @@ inline constexpr int kContentWorldID = (1 << 29) - 1;
 // The isolated world an agent's scripts run in, just below Ohm's own: the
 // page and Ohm's content bridges never see it.
 inline constexpr int kAgentWorldID = (1 << 29) - 2;
+// The isolated world of the content filter's scriptlets that keep away from
+// the page, below both: they never reach Ohm's bridges or an agent's scripts.
+inline constexpr int kScriptletWorldID = (1 << 29) - 3;
 // Enabled only by the explicitly selected Ohm host command-line switch.
 bool IsEnabled();
 // The platform's BrowserWindow for `browser` was created or destroyed. The

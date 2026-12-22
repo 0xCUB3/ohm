@@ -14,6 +14,7 @@
 #include "base/time/time.h"
 #include "chrome/browser/ui/ohm/ohm_engine_contract.h"
 
+class GURL;
 class Profile;
 class ScopedProfileKeepAlive;
 
@@ -125,6 +126,21 @@ class SiteData final {
   // domain. Data a third party keeps partitioned under a site is that site's,
   // since clearing the site removes it.
   static void Read(Profile* profile, base::OnceCallback<void(std::vector<engine::StoredSite>)> done);
+
+  // Answers the cookies `profile` keeps for the site of `host`, with those
+  // third parties set partitioned under it, and the unpartitioned ones a
+  // request to one of `sign_in_hosts` would carry, and none when it can't.
+  static void ReadCookies(Profile* profile,
+                          const std::string& host,
+                          const std::vector<std::string>& sign_in_hosts,
+                          base::OnceCallback<void(std::vector<engine::SiteCookie>)> done);
+
+  // Keeps `cookies`, for a page about to open at `url`, each in place of the
+  // same cookie `profile` has, and runs `done` once it keeps those it takes.
+  static void WriteCookies(Profile* profile,
+                           const GURL& url,
+                           const std::vector<engine::SiteCookie>& cookies,
+                           base::OnceClosure done);
 };
 
 }  // namespace ohm
