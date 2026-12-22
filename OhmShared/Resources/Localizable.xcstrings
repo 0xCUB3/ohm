@@ -7497,6 +7497,9 @@
     "New Blank Window" : {
 
     },
+    "New Chat from Here" : {
+
+    },
     "New Current Tabs Folder" : {
 
     },
@@ -7911,6 +7914,9 @@
     "Notifications Are Off for Ohm" : {
 
     },
+    "Notify me" : {
+
+    },
     "Now Playing" : {
 
     },
@@ -8012,6 +8018,9 @@
 
     },
     "Only a Sub-Space can be separated." : {
+
+    },
+    "Only when a chat needs me" : {
 
     },
     "Onyx" : {
@@ -11027,6 +11036,9 @@
     "Show All" : {
 
     },
+    "Show All %lld in Finder" : {
+
+    },
     "Show All Downloads" : {
 
     },
@@ -13780,6 +13792,9 @@
 
     },
     "Wheat" : {
+
+    },
+    "When a chat finishes or needs me" : {
 
     },
     "When a Website Uses These Keys" : {

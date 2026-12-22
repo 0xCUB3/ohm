@@ -672,6 +672,22 @@ final class AskSessionStore {
         }
     }
 
+    /// Starts a chat with what thread `id` holds up to its turn `turnID`, and
+    /// shows it. The first one stays as it is, and its agent hears nothing.
+    func branch(_ id: UUID, after turnID: UUID) {
+        guard let thread = thread(id), thread.hostDeviceID == nil,
+            let end = thread.turns.firstIndex(where: { $0.id == turnID }), !thread.turns[end].state.isRunning
+        else { return }
+        var branch = BrowserAskThread(
+            id: UUID(), title: thread.title, workspacePath: thread.workspacePath, providerID: thread.providerID,
+            modelID: thread.modelID, effortID: thread.effortID, turns: thread.turns[...end].map { $0.copied() },
+            spaceID: thread.spaceID)
+        branch.omitsPage = thread.omitsPage
+        threads.insert(branch, at: 0)
+        selectedThreadID = branch.id
+        save()
+    }
+
     /// Starts an empty thread on `hostDeviceID`, or this Mac, working in
     /// `workspacePath`. Pass `select: false` for drawer or background tasks so
     /// the full Ask tab's selected thread is never overwritten. Pass

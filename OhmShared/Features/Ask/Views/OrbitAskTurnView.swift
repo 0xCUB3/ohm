@@ -25,6 +25,9 @@ struct OrbitAskTurnView: View {
     var retryBlocker: String? = nil
     var allowAlways: ((UUID) -> Void)? = nil
     var neverAllow: ((UUID) -> Void)? = nil
+    /// The folder the chat works in, for the files a turn made there.
+    var workspacePath: String? = nil
+    var branch: (() -> Void)? = nil
     var onEditAndResend: ((String) -> Void)? = nil
     var onPickLocalFolder: ((@escaping (String) -> Void) -> Void)? = nil
     var onRevealPath: ((String) -> Void)? = nil
@@ -134,6 +137,12 @@ struct OrbitAskTurnView: View {
                         fontSize: bodyFontSize
                     )
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                    #if os(macOS)
+                        if !isRemoteTurn {
+                            OrbitAskMadeFilesView(turn: turn, workspacePath: workspacePath)
+                        }
+                    #endif
 
                     if !turn.state.isRunning {
                         replyActionRow
@@ -330,6 +339,21 @@ struct OrbitAskTurnView: View {
                     }
                 }
             )
+            #if os(macOS)
+                if let branch {
+                    Button(action: branch) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
+                            .frame(minHeight: 22)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("New Chat from Here")
+                    .accessibilityLabel("New Chat from Here")
+                }
+            #endif
             if showsShareButton {
                 ShareLink(item: turn.reply) {
                     Image(systemName: "square.and.arrow.up")
@@ -855,6 +879,8 @@ extension OrbitAskTurnView {
             retryBlocker: ask.sendBlocker(in: thread),
             allowAlways: isRemoteHost ? nil : { ask.allowAlways($0) },
             neverAllow: isRemoteHost ? nil : { ask.neverAllow($0) },
+            workspacePath: thread.workspacePath,
+            branch: isRemoteTurn || isCompact ? nil : { ask.branch(threadID, after: turnID) },
             onEditAndResend: onEditAndResend,
             onPickLocalFolder: onPickLocalFolder,
             onRevealPath: isRemoteTurn ? nil : onRevealPath,

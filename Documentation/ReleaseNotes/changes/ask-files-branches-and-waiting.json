@@ -1,0 +1,37 @@
+{
+  "entries": [
+    {
+      "id": "ask-files-it-made",
+      "category": "new",
+      "message": "Files Ask makes for you appear under its reply. Click one to look inside, or drag it out.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-new-chat-from-here",
+      "category": "new",
+      "message": "Start a new chat from any reply, and keep the first one as it was.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-timer-skips-waiting",
+      "category": "improved",
+      "message": "The time Ask shows for a task no longer counts the time it waited for you.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ask-notifies-only-when-needed",
+      "category": "new",
+      "message": "Choose to hear from Ask only when a chat needs you.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

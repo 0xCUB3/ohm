@@ -11,6 +11,11 @@ struct OrbitAIMemorySettingsPane: View {
         let mutationGeneration: UInt64
     }
 
+    /// Which of a chat's news macOS tells the person.
+    private enum ChatNews {
+        case all, needed, none
+    }
+
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -22,6 +27,7 @@ struct OrbitAIMemorySettingsPane: View {
         @State private var paysWithoutAsking = OhmAskPayments.areAllowed
         @State private var confirmsPayments = false
         @AppStorage("ohm.ask.notifies") private var notifies = true
+        @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
         let onOpenDevices: () -> Void
@@ -121,6 +127,15 @@ struct OrbitAIMemorySettingsPane: View {
             .padding(.top, OrbitSettingsMetrics.margin)
         }
 
+        private var chatNews: Binding<ChatNews> {
+            Binding {
+                notifies ? notifiesOnlyWhenNeeded ? .needed : .all : .none
+            } set: { news in
+                notifies = news != .none
+                notifiesOnlyWhenNeeded = news == .needed
+            }
+        }
+
         @ViewBuilder
         private func permissionRows(_ macs: OrbitAskMacScope) -> some View {
             let ask = macs.ask
@@ -144,7 +159,11 @@ struct OrbitAIMemorySettingsPane: View {
                 )
             }
             if macs.scope == .thisMac {
-                Toggle("Notify me when a chat finishes or needs me", isOn: $notifies)
+                OrbitSettingsPopUp("Notify me", selection: chatNews) {
+                    Text("When a chat finishes or needs me").tag(ChatNews.all)
+                    Text("Only when a chat needs me").tag(ChatNews.needed)
+                    Text("Never").tag(ChatNews.none)
+                }
             }
             if macs.scope == .thisMac, !ask.trust.trustedSites.isEmpty {
                 OrbitSettingsRow("Trusted sites") {

@@ -696,8 +696,8 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
 
     // MARK: - Actions - Labels
 
-    static func durationLabel(from start: Date, to end: Date) -> String {
-        let total = max(1, Int(end.timeIntervalSince(start).rounded()))
+    private static func durationLabel(_ duration: TimeInterval) -> String {
+        let total = max(1, Int(duration.rounded()))
         if total < 60 { return "\(total)s" }
         let mins = total / 60
         let secs = total % 60
@@ -706,7 +706,7 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
 
     static func headerLabel(for turn: BrowserAskTurn, isSteered: Bool, now: Date = .now) -> String {
         if turn.state.isRunning {
-            let elapsed = durationLabel(from: turn.startedAt, to: now)
+            let elapsed = durationLabel(turn.worked(until: now))
             return isSteered
                 ? String(localized: "Continuing for \(elapsed)")
                 : String(localized: "Working for \(elapsed)")
@@ -714,13 +714,13 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
         if turn.endedByQuit { return String(localized: "Interrupted when Ohm quit") }
         if turn.state == .stopped {
             if let end = turn.finishedAt {
-                let duration = durationLabel(from: turn.startedAt, to: end)
+                let duration = durationLabel(turn.worked(until: end))
                 return String(localized: "You stopped after \(duration)")
             }
             return String(localized: "You stopped")
         }
         if let end = turn.finishedAt {
-            let duration = durationLabel(from: turn.startedAt, to: end)
+            let duration = durationLabel(turn.worked(until: end))
             return isSteered
                 ? String(localized: "Continued for \(duration)")
                 : String(localized: "Worked for \(duration)")

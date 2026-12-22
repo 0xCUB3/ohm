@@ -1,0 +1,80 @@
+import AppKit
+import QuickLook
+import SwiftUI
+
+/// The files a finished turn made, under its reply: a click looks inside, and each drags out as the file itself.
+struct OrbitAskMadeFilesView: View {
+    // MARK: - Static Variables
+
+    private static let maximumShown = 4
+
+    // MARK: - Variables
+
+    let turn: BrowserAskTurn
+    let workspacePath: String?
+
+    @State private var files: [URL] = []
+    @State private var previewed: URL?
+
+    // MARK: - Body
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(files.prefix(Self.maximumShown), id: \.self) { file in
+                row(file)
+            }
+            if files.count > Self.maximumShown {
+                Button("Show All \(files.count) in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting(files)
+                }
+                .buttonStyle(.link)
+                .font(.system(size: 12))
+            }
+        }
+        .quickLookPreview($previewed, in: files)
+        .task(id: turn.finishedAt) {
+            guard turn.finishedAt != nil else { return }
+            let (turn, workspacePath) = (turn, workspacePath)
+            files = await Task.detached(priority: .utility) {
+                BrowserAskMadeFiles(of: turn, workspacePath: workspacePath).urls
+            }.value
+        }
+    }
+
+    // MARK: - Subviews
+
+    /// Opening is left to the preview and to Finder, so a script an agent wrote never runs from here.
+    private func row(_ file: URL) -> some View {
+        Button {
+            previewed = file
+        } label: {
+            HStack(spacing: 8) {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))
+                    .resizable()
+                    .frame(width: 20, height: 20)
+                    .accessibilityHidden(true)
+                Text(verbatim: file.lastPathComponent)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(file.path)
+        .onDrag { NSItemProvider(contentsOf: file) ?? NSItemProvider() }
+        .contextMenu {
+            Group {
+                Button("Quick Look", systemImage: "eye") { previewed = file }
+                Button("Show in Finder", systemImage: "folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([file])
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+        .accessibilityIdentifier("orbit-ask-made-file")
+    }
+}

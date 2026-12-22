@@ -9,6 +9,8 @@ final class OhmAskNotifier {
     // MARK: - Static Variables
 
     static let preferenceKey = "ohm.ask.notifies"
+    /// Whether a chat that finished stays quiet, and only one that waits or failed calls.
+    static let onlyWhenNeededKey = "ohm.ask.notifiesOnlyWhenNeeded"
     nonisolated static let identifierPrefix = "ohm.ask.notification."
 
     // MARK: - Variables
@@ -59,6 +61,7 @@ final class OhmAskNotifier {
 
     private func notify(of id: UUID, state: BrowserAskLifecycleState) async {
         guard UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool ?? true,
+            [.needsInput, .failed].contains(state) || !UserDefaults.standard.bool(forKey: Self.onlyWhenNeededKey),
             let ask, let thread = ask.thread(id), let turn = thread.turns.last,
             // Another device asked, and answers there.
             turn.remoteMessageID == nil,

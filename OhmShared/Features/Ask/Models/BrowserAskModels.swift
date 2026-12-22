@@ -392,20 +392,32 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     }
 
     let host: Host?
-    let id: UUID
+    private(set) var id: UUID
     var prompt: String
     var reply = ""
     var reasoning = ""
     var steps: [BrowserAskStep] = []
     /// Queued pending approvals for this turn so concurrent MCP tool calls
     /// never overwrite or strand an earlier approval.
-    var pendingApprovals: [BrowserAskApproval] = []
+    var pendingApprovals: [BrowserAskApproval] = [] {
+        didSet {
+            if waitingSince == nil, !pendingApprovals.isEmpty {
+                waitingSince = Date()
+            } else if let since = waitingSince, pendingApprovals.isEmpty {
+                waited += Date().timeIntervalSince(since)
+                waitingSince = nil
+            }
+        }
+    }
     var state = BrowserAskTurnState.running
     var providerID: String? = nil
     var modelID: String? = nil
     var modelTitle: String?
     var startedAt = Date()
     var finishedAt: Date? = nil
+    /// How long the turn waited for the person, which isn't its work, and since when it does now.
+    private(set) var waited: TimeInterval = 0
+    private(set) var waitingSince: Date?
     /// The host's message for the reply, for a turn a paired Mac runs.
     var remoteMessageID: UUID?
     /// The page the prompt carried, which Retry sends again.
@@ -482,6 +494,18 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         self.attachments = attachments
     }
 
+    /// How long the turn worked until `end`, without the time it waited for the person.
+    func worked(until end: Date) -> TimeInterval {
+        end.timeIntervalSince(startedAt) - waited - (waitingSince.map { end.timeIntervalSince($0) } ?? 0)
+    }
+
+    /// The turn for another chat, which tells the two apart.
+    func copied() -> BrowserAskTurn {
+        var copy = self
+        copy.id = UUID()
+        return copy
+    }
+
     /// What Continue sends: the word itself in the chat, and what it means to the agent, whose session may have
     /// lost the last moments before Ohm quit.
     static var continuePrompt: String {
@@ -510,7 +534,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
             startedAt
         case host, finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered,
-            attachments, readPage, endedByQuit
+            attachments, readPage, endedByQuit, waited
     }
 }
 
@@ -562,6 +586,7 @@ extension BrowserAskTurn {
         isSteered = try values.decodeIfPresent(Bool.self, forKey: .isSteered) ?? false
         attachments = try values.decodeIfPresent([BrowserAskAttachment].self, forKey: .attachments) ?? []
         endedByQuit = try values.decodeIfPresent(Bool.self, forKey: .endedByQuit) ?? false
+        waited = try values.decodeIfPresent(TimeInterval.self, forKey: .waited) ?? 0
     }
 
     func encode(to encoder: any Encoder) throws {
@@ -594,6 +619,9 @@ extension BrowserAskTurn {
         }
         if endedByQuit {
             try container.encode(endedByQuit, forKey: .endedByQuit)
+        }
+        if waited > 0 {
+            try container.encode(waited, forKey: .waited)
         }
     }
 }

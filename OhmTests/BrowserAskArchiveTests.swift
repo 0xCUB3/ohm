@@ -31,6 +31,74 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testABranchGoesOnFromOneReplyAndLeavesItsChatAlone() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend, remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json")))
+        let first = store.startThread()
+        let spaceID = UUID()
+        store.bindThread(first.id, toTab: UUID(), spaceID: spaceID)
+        for prompt in ["One", "Two"] {
+            store.send(prompt, in: first.id)
+            await backend.waitForRun()
+            backend.emit(.completed("Yes."))
+            backend.finishStream()
+            while store.thread(first.id)?.isRunning == true { await Task.yield() }
+        }
+        let before = try XCTUnwrap(store.thread(first.id))
+
+        store.branch(first.id, after: before.turns[0].id)
+
+        let branch = try XCTUnwrap(store.selectedThreadID.flatMap(store.thread))
+        XCTAssertNotEqual(branch.id, first.id)
+        XCTAssertEqual(branch.turns.map(\.prompt), ["One"])
+        XCTAssertNotEqual(branch.turns[0].id, before.turns[0].id)
+        // It stays behind its Space's lock, and gets no hold on the first chat's tab.
+        XCTAssertEqual(branch.spaceID, spaceID)
+        XCTAssertNil(branch.boundTabID)
+        XCTAssertEqual(store.thread(first.id)?.turns, before.turns)
+    }
+
+    func testTimeSpentWaitingForThePersonIsNotWork() throws {
+        var turn = BrowserAskTurn(id: UUID(), prompt: "Pay", startedAt: Date(timeIntervalSinceNow: -60))
+        turn.pendingApprovals = [BrowserAskApproval(id: UUID(), summary: "Pay", site: "", toolName: "")]
+        // Nothing passes while a card is up.
+        XCTAssertEqual(turn.worked(until: Date(timeIntervalSinceNow: 600)), 60, accuracy: 2)
+        Thread.sleep(forTimeInterval: 0.2)
+        turn.pendingApprovals = []
+        XCTAssertGreaterThanOrEqual(turn.waited, 0.2)
+        let restored = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(turn))
+        XCTAssertEqual(restored.waited, turn.waited, accuracy: 0.001)
+    }
+
+    func testOnlyFilesATurnMadeAreItsFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func write(_ name: String) throws { try Data("x".utf8).write(to: dir.appending(path: name)) }
+        try write("old.txt")
+        Thread.sleep(forTimeInterval: 0.05)
+        var turn = BrowserAskTurn(id: UUID(), prompt: "Make a sheet")
+        Thread.sleep(forTimeInterval: 0.05)
+        for name in ["sheet.csv", "notes.md", ".secret.txt"] { try write(name) }
+        turn.steps = [
+            BrowserAskStep(
+                id: "1", toolName: "Write", detail: dir.appending(path: "sheet.csv").path, kind: .edit,
+                isFinished: true),
+            BrowserAskStep(id: "2", toolName: "Read", detail: dir.appending(path: "old.txt").path, kind: .read),
+        ]
+        turn.reply =
+            "Made `sheet.csv`, [notes](notes.md) and `.secret.txt` from `old.txt`, `gone.pdf` and `/etc/hosts`."
+        let names = BrowserAskMadeFiles(of: turn, workspacePath: dir.path).urls.map(\.lastPathComponent)
+        XCTAssertEqual(names, ["sheet.csv", "notes.md"])
+        XCTAssertEqual(BrowserAskMadeFiles(of: turn, workspacePath: nil).urls.map(\.lastPathComponent), ["sheet.csv"])
+    }
+
+    @MainActor
     func testAPageTakenOutOfAChatIsNeverSentAndStaysOut() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
