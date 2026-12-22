@@ -103,4 +103,4 @@ Choose **Rerun onboarding** to return to Welcome and go through setup again. Com
 
 ## iPhone and iPad
 
-iPhone and iPad keep their own Settings navigation, with the same **Tabs** and **Appearance** pages for the whole device. **Spaces** is a page of its own: choose a Space from its picker to customize it and set its browsing and cleanup choices. **Privacy** also has a Space picker, for clearing that Space’s browsing data and website data. **Passwords** lists Ohm Passwords by Space; authenticate to open or export them, and choose whether eligible credentials sync with iCloud Keychain.
+iPhone and iPad keep their own Settings navigation, with the same **Tabs** and **Appearance** pages for the whole device. **Spaces** is a page of its own: choose a Space from its picker to customize it and set its browsing and cleanup choices. **Privacy** also has a Space picker, for clearing that Space’s browsing data and website data and changing what its websites may do. **Passwords** lists Ohm Passwords by Space; authenticate to open or export them, and choose whether eligible credentials sync with iCloud Keychain.
