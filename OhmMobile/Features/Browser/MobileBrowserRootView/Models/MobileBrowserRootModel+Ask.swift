@@ -71,7 +71,9 @@ extension MobileBrowserRootModel {
     /// Adds the page to the chat on screen or takes it out, which the chat remembers.
     func setAttachesPage(_ attaches: Bool) {
         send(.attachPage(attaches))
-        if let chat = shownChat { askStore?.setOmitsPage(!attaches, for: chat.id) }
+        if let chat = shownChat {
+            askStore?.setOmitsPage(!attaches, address: askPageContext?.address, for: chat.id)
+        }
     }
 
     // MARK: - Actions - Chats
@@ -169,7 +171,9 @@ extension MobileBrowserRootModel {
         let thread = shownChat ?? startChat(in: askStore, on: mac.id)
         let isAskTab = browser.shownTab?.nativeView == .ask
         let page = askPageContext
-        if page != nil { askStore.setOmitsPage(!prompt.attachesPage, for: thread.id) }
+        if let page, askStore.omitsPage(for: thread.id) == prompt.attachesPage {
+            askStore.setOmitsPage(!prompt.attachesPage, address: page.address, for: thread.id)
+        }
         let isSubmitted = askStore.submit(
             prompt: prompt.text, steer: prompt.steers, in: thread.id,
             page: prompt.attachesPage ? page : nil,

@@ -780,6 +780,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var awaitsTitle = false
     /// Whether the person took the page out of the chat, so its prompts say nothing about it.
     var omitsPage = false
+    /// The pages the person took out of the chat, which its agent doesn't read with its own tools either.
+    var takenOut = BrowserAskTakenOut()
     /// The messages waiting for their turn, first to go first.
     var queue: [QueuedAskFollowUp] = []
     /// Whether the queue waits for the person. A chat that isn't running never has one that doesn't.
@@ -983,6 +985,7 @@ extension BrowserAskThread {
         leaseHeldByUser = try values.decodeIfPresent(Bool.self, forKey: .leaseHeldByUser) ?? false
         awaitsTitle = try values.decodeIfPresent(Bool.self, forKey: .awaitsTitle) ?? turns.isEmpty
         omitsPage = try values.decodeIfPresent(Bool.self, forKey: .omitsPage) ?? false
+        takenOut = try values.decodeIfPresent(BrowserAskTakenOut.self, forKey: .takenOut) ?? .init()
         queue = try values.decodeIfPresent([QueuedAskFollowUp].self, forKey: .queue) ?? []
         isQueuePaused = try values.decodeIfPresent(Bool.self, forKey: .isQueuePaused) ?? false
     }
@@ -991,6 +994,14 @@ extension BrowserAskThread {
 /// The page a prompt is about: its address as Super Copy hands it out, and
 /// its title. Only a `BrowserCopiedLink` makes one; a saved turn keeps the
 /// cleaned address so Retry sends the same page.
+/// The pages a person took out of a chat, until they put them back.
+struct BrowserAskTakenOut: Hashable, Sendable, Codable {
+    /// Their tabs on this device.
+    var tabIDs: Set<UUID> = []
+    /// The same pages as `BrowserAskPageContext.fingerprint(of:)` names them, for a paired Mac that runs the chat.
+    var pages: Set<String> = []
+}
+
 struct BrowserAskPageContext: Hashable, Sendable, Codable {
     struct Source: Hashable, Sendable, Codable, Identifiable {
         let id: UUID
@@ -1026,6 +1037,11 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
         self.sources = sources
         address = link?.url?.absoluteString
         self.title = title
+    }
+
+    /// Names the page at `address` to a paired Mac that has it open too, and tells one that hasn't nothing.
+    static func fingerprint(of address: String) -> String {
+        SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Tabs the person attached, which the agent reads itself.
@@ -1129,6 +1145,8 @@ struct BrowserAskTurnRequest: Sendable {
     var personWords = ""
     /// The last of those words: what the person asks for now.
     var personRequest = ""
+    /// The pages the person took out of the chat, for a paired Mac that may have them open too.
+    var takenOutPages: Set<String> = []
 }
 
 /// What a backend reports while a turn runs.

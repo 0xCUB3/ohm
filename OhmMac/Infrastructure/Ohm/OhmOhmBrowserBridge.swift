@@ -144,10 +144,20 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     // MARK: - Actions - Tabs
 
+    /// The tabs the person took out of the chat this bridge works for.
+    lazy var takenOut: @MainActor () -> Set<UUID> = { [unowned self] in
+        isAsk ? application.ohm.intelligence?.ask.takenOut(of: agentID).tabIDs ?? [] : []
+    }
+
+    func takenOutTabs() async -> Set<UUID> { takenOut() }
+
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
         let active = await activeTabID()
+        let takenOut = takenOut()
         return spaces().flatMap { space in
-            space.tabs.models.filter { $0.nativeView == nil && ($0.placement.isPersons || $0.agentID == agentID) }.map {
+            space.tabs.models.filter {
+                $0.nativeView == nil && ($0.placement.isPersons || $0.agentID == agentID) && !takenOut.contains($0.id)
+            }.map {
                 summary(of: $0, in: space, activeID: active)
             }
         } + hiddenCopies.ids.compactMap(copySummary)
@@ -1560,6 +1570,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func page(_ tabID: UUID, reading: Bool = false) throws -> BrowserPage {
         // A step that outlives its turn must not wake the pages the turn let go.
         guard !isReleased, !Task.isCancelled else { throw CancellationError() }
+        // Asked again as each step reaches the page, which the person may have taken out since it was allowed.
+        guard !takenOut().contains(tabID) else { throw AgentDispatchError.tabTakenOut }
         personActivity.start()
         guard let space = self.space(of: tabID),
             let page = hiddenCopies.page(tabID)

@@ -131,6 +131,66 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testATabTakenOutStaysOutUntilThePersonPutsThatTabBack() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        let backend = Self.makeReadyEventStreamBackend()
+        func makeStore() -> AskSessionStore {
+            AskSessionStore(
+                local: backend, remote: StubRemoteAskBackend(receipts: [:]),
+                deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil), archive: archive)
+        }
+        let store = makeStore()
+        let (first, second) = (UUID(), UUID())
+        let address = "https://example.com/first"
+        let page = BrowserAskPageContext(
+            link: BrowserCopiedLink(verbatim: try XCTUnwrap(URL(string: address))), title: "First", tabID: first)
+        store.setOmitsPage(true, tabID: first, address: address, for: nil)
+        let id = store.startThread(select: false, adoptsUnsavedComposer: true).id
+        XCTAssertEqual(store.takenOut(of: nil), .init(), "The next chat starts with every page.")
+        XCTAssertEqual(store.takenOut(of: id).tabIDs, [first])
+        store.send("Hello", in: id)
+        await backend.waitForRun()
+        XCTAssertEqual(
+            backend.requests.last?.takenOutPages, [BrowserAskPageContext.fingerprint(of: address)],
+            "A paired Mac hears which page is out, and not its address.")
+        store.stop(id)
+
+        // Another page going in leaves the first one out, and so does a message about it that waited in the queue.
+        let reopened = makeStore()
+        reopened.setOmitsPage(false, tabID: second, address: "https://example.com/second", for: id)
+        XCTAssertEqual(reopened.takenOut(of: id).tabIDs, [first])
+        reopened.bindThread(id, toTab: first, spaceID: nil)
+        reopened.send("Go on", in: id, page: page)
+        await backend.waitForRun()
+        XCTAssertNil(backend.requests.last?.boundTabID)
+        XCTAssertEqual(reopened.takenOut(of: id).tabIDs, [first])
+        reopened.stop(id)
+
+        // Each way of attaching it lifts that at once.
+        reopened.setAttachedTabs([first], for: id)
+        XCTAssertEqual(reopened.takenOut(of: id).tabIDs, [])
+        reopened.setOmitsPage(true, tabID: first, address: address, for: id)
+        reopened.setAttachedPage(page, for: id)
+        XCTAssertEqual(reopened.takenOut(of: id), .init())
+        reopened.setOmitsPage(true, tabID: first, address: address, for: id)
+        reopened.setOmitsPage(false, tabID: first, address: address, for: id)
+        XCTAssertEqual(reopened.takenOut(of: id), .init())
+
+        // A linked device takes pages out of the chat this Mac runs for it, and puts them back.
+        _ = reopened.hostTurn(
+            sessionID: id, prompt: "From the phone", steer: false, workspacePath: nil, clearWorkspace: false,
+            page: nil, takenOutTabs: [first])
+        XCTAssertEqual(reopened.takenOut(of: id).tabIDs, [first])
+        _ = reopened.hostTurn(
+            sessionID: id, prompt: "With it", steer: false, workspacePath: nil, clearWorkspace: false,
+            page: page, putBackTabs: [first])
+        XCTAssertEqual(reopened.takenOut(of: id).tabIDs, [])
+        reopened.stop(id)
+    }
+
+    @MainActor
     func testAttachedTabsAreNamedToTheAgentAndGoWithOnePrompt() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

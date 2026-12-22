@@ -442,15 +442,33 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return nil
         }
         let requestedTurnID = request.turnID.flatMap(UUID.init(uuidString:))
+        let page = page(request.activeTabURL, title: request.activeTabTitle)
+        let out = Set(request.takenOutPages ?? [])
+        // Every Space's, a locked one's too: it may open while the agent works.
+        let open = out.isEmpty && page == nil ? [] : openPages()
         guard
             let thread = ask()?.hostTurn(
                 sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
                 workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
-                page: page(request.activeTabURL, title: request.activeTabTitle),
-                turnID: requestedTurnID,
-                providerID: request.providerID, modelID: request.modelID, effortID: request.effortID)
+                page: page, turnID: requestedTurnID,
+                providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
+                takenOutTabs: Set(
+                    open.filter { out.contains(BrowserAskPageContext.fingerprint(of: $0.address)) }.map(\.id)),
+                putBackTabs: Set(open.filter { $0.address == page?.address }.map(\.id)))
         else { return nil }
         return detail(thread)
+    }
+
+    /// This Mac's open web pages, by the address a paired device would give them.
+    private func openPages() -> [(id: UUID, address: String)] {
+        let core = application.browser.core
+        return core.state.workspaces.values.filter { !$0.kind.isPrivate }.flatMap(\.spaces.models)
+            .flatMap(\.tabs.models).compactMap { tab in
+                guard let url = tab.url.flatMap(URL.init(string:)), url.webScheme != nil,
+                    let address = core.linkToCopy(url, title: tab.displayTitle).url?.absoluteString
+                else { return nil }
+                return (tab.id, address)
+            }
     }
 
     private func adoptTitle(_ title: String, for id: UUID) {

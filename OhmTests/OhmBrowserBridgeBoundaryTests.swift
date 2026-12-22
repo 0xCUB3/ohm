@@ -185,6 +185,24 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertEqual(space.tabs.models.map(\.id), before)
     }
 
+    // MARK: - Actions - Pages taken out
+
+    /// A tab the person took out of the chat leaves every listing and refuses every tool, until it is back.
+    func testTheBridgeRefusesEveryToolOnATabTakenOutOfTheChat() async throws {
+        let app = try BrowserMacApplication()
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try Self.openTab("https://out.ohm.test/", in: space, of: app.browser)
+        let bridge = OhmOhmBrowserBridge(application: app).hand(for: UUID())
+        var takenOut: Set<UUID> = [tabID]
+        bridge.takenOut = { takenOut }
+
+        await assertOutOfReach(tabID, of: bridge)
+
+        takenOut = []
+        let listed = await bridge.listTabs(includePrivate: false).map(\.id)
+        XCTAssertTrue(listed.contains(tabID))
+    }
+
     // MARK: - Actions - Private windows
 
     /// A private window's tab is never listed, even to an agent that asks for

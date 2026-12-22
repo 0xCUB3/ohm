@@ -278,6 +278,7 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
     case privateSpaceMemoryBlocked
     case privateSpaceReadBlocked
     case tabOutOfScope(tabID: UUID)
+    case tabTakenOut
     case blockedByPolicy(String)
     case declinedByPerson(AgentApprovalRequest)
     case humanDriving
@@ -305,6 +306,9 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
         case .tabOutOfScope(let tabID):
             return
                 "Tab \(tabID.uuidString) is outside this turn's attached tab scope. Attach it or call browser_tabs to pick an attached tab."
+        case .tabTakenOut:
+            return
+                "The user took this page out of the chat. Tell them: “You took this page out of the chat. Attach it to let me read it.”"
         case .blockedByPolicy(let reason):
             return reason
         case .declinedByPerson(let request):
@@ -3018,10 +3022,7 @@ public actor AgentToolDispatcher {
         } else {
             throw AgentDispatchError.noTabSelected
         }
-        let nonPrivateTabs = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
-        guard let tab = nonPrivateTabs.first(where: { $0.id == candidateID }) else {
-            throw AgentDispatchError.privateSpaceReadBlocked
-        }
+        let tab = try await readableTab(candidateID, bridge: bridge)
         guard personRequest != nil else {
             if !attachedTabIDs.isEmpty && !attachedTabIDs.contains(candidateID) {
                 throw AgentDispatchError.tabOutOfScope(tabID: candidateID)
@@ -3031,7 +3032,7 @@ public actor AgentToolDispatcher {
         var gate = AgentTabGate()
         gate.look(
             isOwn: tab.isAgentTab || hiddenCopyIDs.contains(tab.id),
-            isGranted: grantedTabIDs.contains(tab.id) || asksFor(tab), personAskedToSee: asksToSee())
+            isGranted: grantedTabIDs.contains(tab.id) || asksFor(tab), personAskedToSee: asksToSee(), isTakenOut: false)
         if gate.use() { return candidateID }
         guard let context else {
             // With nothing attached the agent may read the person's tabs to find what they mean.
@@ -3055,10 +3056,22 @@ public actor AgentToolDispatcher {
         return candidateID
     }
 
+    /// The open tab `id`, unless it is private or the person took it out of the chat.
+    func readableTab(_ id: UUID, bridge: any OhmBrowserBridge) async throws -> AgentTabSummary {
+        var gate = AgentTabGate()
+        gate.look(
+            isOwn: false, isGranted: false, personAskedToSee: false,
+            isTakenOut: await bridge.takenOutTabs().contains(id))
+        guard gate.read() else { throw AgentDispatchError.tabTakenOut }
+        guard let tab = await bridge.listTabs(includePrivate: false).first(where: { $0.id == id && !$0.isPrivate })
+        else { throw AgentDispatchError.privateSpaceReadBlocked }
+        return tab
+    }
+
     /// Whether a tab the agent may use comes forward.
     private func mayShow() -> Bool {
         var gate = AgentTabGate()
-        gate.look(isOwn: true, isGranted: false, personAskedToSee: asksToSee())
+        gate.look(isOwn: true, isGranted: false, personAskedToSee: asksToSee(), isTakenOut: false)
         return gate.show()
     }
 

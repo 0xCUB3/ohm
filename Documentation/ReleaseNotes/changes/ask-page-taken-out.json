@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-page-taken-out",
+      "category": "improved",
+      "message": "When you take a page out of a chat, Ask can't read or use that tab at all until you attach or mention it again, also in chats from a linked device.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

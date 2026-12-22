@@ -772,6 +772,9 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let providerID: String?
     public let modelID: String?
     public let effortID: String?
+    /// Fingerprints of the pages the person took out of the chat, which its agent doesn't read on the host either.
+    /// Nil from a device that doesn't say.
+    public let takenOutPages: [String]?
 
     public init(
         sessionID: UUID? = nil,
@@ -784,7 +787,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         turnID: String? = nil,
         providerID: String? = nil,
         modelID: String? = nil,
-        effortID: String? = nil
+        effortID: String? = nil,
+        takenOutPages: [String]? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -797,6 +801,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.providerID = providerID
         self.modelID = modelID
         self.effortID = effortID
+        self.takenOutPages = takenOutPages
     }
 
     public init(from decoder: Decoder) throws {

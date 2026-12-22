@@ -121,10 +121,15 @@ struct OrbitAskComposerView: View {
         guard let model, !ask.omitsPage(for: thread?.id), ask.attachedPagesByThreadID[thread?.id] == nil else {
             return nil
         }
-        if let thread, !thread.turns.isEmpty, let tab = thread.boundTabID.flatMap(model.askTab) { return tab }
+        let takenOut = ask.takenOut(of: thread?.id).tabIDs
+        if let thread, !thread.turns.isEmpty, let tab = thread.boundTabID.flatMap(model.askTab),
+            !takenOut.contains(tab.id)
+        {
+            return tab
+        }
         // A chat of one Space never takes up another Space's page by itself.
         guard thread?.spaceID == nil || thread?.spaceID == model.browser.shownSpace?.id else { return nil }
-        return shownWebTab
+        return shownWebTab.flatMap { takenOut.contains($0.id) ? nil : $0 }
     }
     private var pageTabID: UUID? { ask.attachedPage(for: thread?.id)?.tabID ?? pageTab?.id }
     /// The tabs attached beside that page, which one of them may have become since.
@@ -639,13 +644,16 @@ struct OrbitAskComposerView: View {
 
     /// Takes the page out of this chat, which then says nothing about it until it is attached again.
     private func removePage() {
+        let tabID = pageTabID
         ask.setAttachedPage(nil, for: thread?.id)
-        ask.setOmitsPage(true, for: thread?.id)
+        ask.setOmitsPage(
+            true, tabID: tabID, address: tabID.flatMap { model?.askPageContext($0)?.address }, for: thread?.id)
     }
 
     private func attachPage(of tab: TabStateModel) {
         ask.setAttachedPage(nil, for: thread?.id)
-        ask.setOmitsPage(false, for: thread?.id)
+        ask.setOmitsPage(
+            false, tabID: tab.id, address: model?.askPageContext(tab.id)?.address, for: thread?.id)
         if pageTab?.id != tab.id { ask.setAttachedPage(model?.askPageContext(tab.id), for: thread?.id) }
     }
 

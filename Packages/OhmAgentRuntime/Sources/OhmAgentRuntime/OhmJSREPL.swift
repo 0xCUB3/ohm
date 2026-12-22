@@ -814,10 +814,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     throw OhmJSREPLError.bridgeFailed("Invalid tab UUID: \(idString)")
                 }
                 if let bridge = self.dispatcher.bridge {
-                    let nonPrivate = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
-                    guard nonPrivate.contains(where: { $0.id == uuid }) else {
-                        throw AgentDispatchError.privateSpaceReadBlocked
-                    }
+                    _ = try await self.dispatcher.readableTab(uuid, bridge: bridge)
                 }
                 guard let token,
                     await self.dispatcher.setAttachedTabID(
@@ -840,10 +837,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 else {
                     throw OhmJSREPLError.bridgeFailed("No active browser tab")
                 }
-                let nonPrivate = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
-                guard nonPrivate.contains(where: { $0.id == active }) else {
-                    throw AgentDispatchError.privateSpaceReadBlocked
-                }
+                _ = try await self.dispatcher.readableTab(active, bridge: bridge)
                 guard let token,
                     await self.dispatcher.setAttachedTabID(
                         active, ifAuthorized: { !token.isRevoked && !Task.isCancelled })

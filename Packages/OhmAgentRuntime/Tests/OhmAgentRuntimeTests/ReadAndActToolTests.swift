@@ -16,6 +16,9 @@ private actor PersonsTabBridge: OhmBrowserBridge {
     private(set) var shown: [AgentShowTarget] = []
     /// Everything that could change what the person sees.
     private(set) var visible: [String] = []
+    /// Every way an agent read the page.
+    private(set) var reads: [String] = []
+    private var isTakenOut = false
 
     // MARK: - Initializers
 
@@ -25,8 +28,10 @@ private actor PersonsTabBridge: OhmBrowserBridge {
 
     // MARK: - Actions
 
+    func takeOut(_ isTakenOut: Bool) { self.isTakenOut = isTakenOut }
+    func takenOutTabs() async -> Set<UUID> { isTakenOut ? [tabID] : [] }
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
-        [AgentTabSummary(id: tabID, title: "Talk", urlString: address, isActive: true)] + copies
+        (isTakenOut ? [] : [AgentTabSummary(id: tabID, title: "Talk", urlString: address, isActive: true)]) + copies
     }
     func activeTabID() async -> UUID? { tabID }
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
@@ -54,10 +59,12 @@ private actor PersonsTabBridge: OhmBrowserBridge {
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
         -> AgentSnapshotResult
     {
-        AgentSnapshotResult(tree: "", diff: "", generation: 1, url: address, title: "Talk", refsCount: 0)
+        reads.append("snapshot")
+        return AgentSnapshotResult(tree: "", diff: "", generation: 1, url: address, title: "Talk", refsCount: 0)
     }
     func readPage(tabID: UUID) async throws -> AgentPageReadResult {
-        AgentPageReadResult(title: "Talk", url: address, paragraphs: ["Hello"], links: [])
+        reads.append("read")
+        return AgentPageReadResult(title: "Talk", url: address, paragraphs: ["Hello"], links: [])
     }
     func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
         PageTranscript(
@@ -72,13 +79,74 @@ private actor PersonsTabBridge: OhmBrowserBridge {
         if tabID == self.tabID { visible.append("act") }
         return AgentActResult(ok: true, ref: ref, action: action)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
+    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
+        reads.append("screenshot")
+        return Data()
+    }
+    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
+        reads.append("evaluate")
+        return ""
+    }
 }
 
 /// Reading tools never reach a call that changes the person's tab, and a hidden copy obeys the same limits as a tab.
 @Suite("Reading and acting are different tools")
 struct ReadAndActToolTests {
+    /// Everything that could read or use the page is refused while it is out, however the tab is named and whatever
+    /// the request says of it, and works again the moment it is back.
+    @Test("A page the person took out of the chat isn't read until they put it back")
+    func takenOutPagesAreNotRead() async throws {
+        let bridge = PersonsTabBridge()
+        let tabID = await bridge.tabID.uuidString
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await dispatcher.resetScopeForNewRun(
+            personWords: "read this page", personRequest: "read this page", attachedTabs: [await bridge.tabID])
+        let context = AgentPolicyContext(
+            trustDialMode: .ask, approvalHandler: { _ in true },
+            permissions: { AgentPermissions(mode: .handsFree, runsCommands: true) })
+        let repl = OhmJSREPL(
+            dispatcher: dispatcher,
+            artifactsDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        await dispatcher.setREPLEvaluator { code, policy in
+            try await repl.evaluate(code, context: policy).valueJSON
+        }
+        let step: [String: Any] = ["ref": "e1", "action": "click"]
+        let calls: [(String, [String: Any])] = [
+            ("browser_read", [:]), ("browser_read", ["tabID": tabID]), ("browser_read", ["tabIDs": [tabID]]),
+            ("browser_snapshot", ["tabID": tabID]), ("browser_screenshot", ["tabID": tabID]),
+            ("browser_batch", ["tabID": tabID, "actions": [step]]),
+            ("browser_act", ["tabID": tabID].merging(step) { $1 }),
+            ("browser_evaluate", ["tabID": tabID, "query": "visible_text"]),
+            ("browser_evaluate", ["tabID": tabID, "expression": "document.title"]),
+            ("browser_transcript", ["tabID": tabID]), ("browser_copy", ["tabID": tabID]),
+            ("browser_console", ["tabID": tabID]), ("browser_network", ["tabID": tabID]),
+            ("browser_repl", ["code": "await attachActiveBrowserTab()"]),
+        ]
+
+        await bridge.takeOut(true)
+        for (name, arguments) in calls {
+            let result = await dispatcher.dispatch(
+                AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
+            #expect(result.contentJSON.contains("You took this page out of the chat."), "\(name) \(arguments)")
+        }
+        await #expect(throws: AgentDispatchError.tabTakenOut) {
+            try await dispatcher.readResource(uri: "ohm://tab/\(tabID)/text", context: context)
+        }
+        let listed = await dispatcher.dispatch(
+            AgentToolCall(name: "browser_tabs", argumentsJSON: "{}"), context: context)
+        #expect(!listed.contentJSON.contains(tabID))
+        #expect(await bridge.reads.isEmpty)
+        #expect(await bridge.visible.isEmpty)
+
+        await bridge.takeOut(false)
+        for name in ["browser_read", "browser_snapshot"] {
+            let result = await dispatcher.dispatch(
+                AgentToolCall(name: name, argumentsJSON: OhmJSON.string(["tabID": tabID])), context: context)
+            #expect(!result.isError, "\(name): \(result.contentJSON)")
+        }
+        #expect(await bridge.reads == ["read", "snapshot"])
+    }
+
     private func run(
         _ name: String, _ arguments: [String: Any] = [:], on bridge: PersonsTabBridge,
         dispatcher: AgentToolDispatcher? = nil, context: AgentPolicyContext = AgentPolicyContext()

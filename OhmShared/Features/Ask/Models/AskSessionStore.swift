@@ -63,6 +63,7 @@ final class AskSessionStore {
     private(set) var attachedTabsByThreadID: [UUID?: [UUID]] = [:]
     /// Whether the person took the page out of a chat that doesn't exist yet. Never saved.
     private var draftOmitsPage = false
+    private var draftTakenOut = BrowserAskTakenOut()
     /// The files each thread's next prompt carries, under nil before a
     /// thread exists. Never saved.
     private(set) var attachmentsByThreadID: [UUID?: [BrowserAskAttachment]] = [:]
@@ -683,6 +684,7 @@ final class AskSessionStore {
             modelID: thread.modelID, effortID: thread.effortID, turns: thread.turns[...end].map { $0.copied() },
             spaceID: thread.spaceID)
         branch.omitsPage = thread.omitsPage
+        branch.takenOut = thread.takenOut
         threads.insert(branch, at: 0)
         selectedThreadID = branch.id
         save()
@@ -719,6 +721,8 @@ final class AskSessionStore {
         if shouldAdopt {
             thread.omitsPage = draftOmitsPage
             draftOmitsPage = false
+            thread.takenOut = draftTakenOut
+            draftTakenOut = .init()
         }
         threads.insert(thread, at: 0)
         if let resolvedHostID, remoteProvidersByHost[resolvedHostID] == nil {
@@ -783,7 +787,7 @@ final class AskSessionStore {
         let workspacePath = targetThread?.workspacePath
         let fullAccess = grantsFullAccess
         let page = attachedPage(for: threadID)
-        let boundTabID = targetThread?.omitsPage == true ? nil : targetThread?.boundTabID
+        let boundTabID = targetThread.flatMap(Self.sharedTab)
         let effectiveSpaceID = targetThread?.spaceID ?? spaceID
         prewarmTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.prewarmDebounce)
@@ -843,6 +847,7 @@ final class AskSessionStore {
     /// Carries `page` into thread `id`'s next prompt, or stops carrying one.
     func setAttachedPage(_ page: BrowserAskPageContext?, for id: UUID?) {
         attachedPagesByThreadID[id] = page
+        putBack(page, in: id)
     }
 
     func attachedTabs(for id: UUID?) -> [UUID] {
@@ -852,6 +857,7 @@ final class AskSessionStore {
     /// Sets the open tabs thread `id`'s next prompt carries beside its page.
     func setAttachedTabs(_ tabs: [UUID], for id: UUID?) {
         attachedTabsByThreadID[id] = tabs.isEmpty ? nil : tabs
+        changeTakenOut(of: id) { $0.tabIDs.subtract(tabs) }
     }
 
     /// Whether the person took the page out of thread `id`, which then says nothing about it, its title and
@@ -860,9 +866,50 @@ final class AskSessionStore {
         id.flatMap { thread($0) }?.omitsPage ?? draftOmitsPage
     }
 
-    func setOmitsPage(_ omits: Bool, for id: UUID?) {
-        guard omitsPage(for: id) != omits else { return }
+    /// Takes the page out of thread `id`, or puts it back: the tab `tabID` on this device, and at `address` for a
+    /// paired Mac that runs the chat. Putting back no page in particular puts back every one.
+    func setOmitsPage(_ omits: Bool, tabID: UUID? = nil, address: String? = nil, for id: UUID?) {
         if let id { update(id, touch: false) { $0.omitsPage = omits } } else { draftOmitsPage = omits }
+        let page = address.map(BrowserAskPageContext.fingerprint)
+        changeTakenOut(of: id) {
+            if omits {
+                if let tabID { $0.tabIDs.insert(tabID) }
+                if let page { $0.pages.insert(page) }
+            } else if tabID == nil && page == nil {
+                $0 = .init()
+            } else {
+                if let tabID { $0.tabIDs.remove(tabID) }
+                if let page { $0.pages.remove(page) }
+            }
+        }
+    }
+
+    /// The pages the person took out of thread `id`.
+    func takenOut(of id: UUID?) -> BrowserAskTakenOut {
+        id.map { thread($0)?.takenOut ?? .init() } ?? draftTakenOut
+    }
+
+    /// Lets thread `id` read `page` and the tabs with it again, now that the person attached them. A passage of a
+    /// page brings its own words, not the page.
+    private func putBack(_ page: BrowserAskPageContext?, in id: UUID?) {
+        guard let page, page.selection == nil else { return }
+        changeTakenOut(of: id) {
+            $0.tabIDs.subtract(page.tabs.map(\.id) + [page.tabID].compactMap(\.self))
+            $0.pages.subtract(
+                (page.tabs.map(\.address) + [page.address].compactMap(\.self)).map(BrowserAskPageContext.fingerprint))
+        }
+    }
+
+    private func changeTakenOut(of id: UUID?, _ change: (inout BrowserAskTakenOut) -> Void) {
+        var takenOut = takenOut(of: id)
+        change(&takenOut)
+        guard takenOut != self.takenOut(of: id) else { return }
+        if let id { update(id, touch: false) { $0.takenOut = takenOut } } else { draftTakenOut = takenOut }
+    }
+
+    /// The tab `thread` works in, unless the person took it out.
+    private static func sharedTab(of thread: BrowserAskThread) -> UUID? {
+        thread.omitsPage ? nil : thread.boundTabID.flatMap { thread.takenOut.tabIDs.contains($0) ? nil : $0 }
     }
 
     func attachments(for id: UUID?) -> [BrowserAskAttachment] {
@@ -1241,12 +1288,13 @@ final class AskSessionStore {
                 modelID: turnModelID, effortID: turnEffortID, workspacePath: thread.workspacePath,
                 clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
                 remoteSessionID: thread.remoteSessionID, page: page,
-                boundTabID: thread.omitsPage ? nil : thread.boundTabID,
+                boundTabID: Self.sharedTab(of: thread),
                 spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
                 personWords: (priorTurns.map(\.displayPrompt) + [turn.displayPrompt]).joined(separator: "\n"),
                 // Going on with a task is still about what the person asked before.
                 personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [turn.displayPrompt])
-                    .joined(separator: "\n")))
+                    .joined(separator: "\n"),
+                takenOutPages: thread.takenOut.pages))
     }
 
     /// Runs `request`, waiting out short outages of this Mac's agents. A paired Mac waits out its own.
@@ -1387,6 +1435,7 @@ final class AskSessionStore {
         if boundTabID != nil || spaceID != nil {
             bindThread(threadID, toTab: boundTabID ?? existing.boundTabID, spaceID: spaceID)
         }
+        putBack(page, in: threadID)
         if existing.isRunning && !steer {
             return enqueue(trimmed, in: threadID, page: page, attachments: attachments)
         }
@@ -2005,7 +2054,8 @@ final class AskSessionStore {
     func hostTurn(
         sessionID: UUID?, prompt: String, steer: Bool, workspacePath: String?, clearWorkspace: Bool,
         page: BrowserAskPageContext?, turnID: UUID? = nil,
-        providerID: String? = nil, modelID: String? = nil, effortID: String? = nil
+        providerID: String? = nil, modelID: String? = nil, effortID: String? = nil,
+        takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = []
     ) -> BrowserAskThread? {
         guard runsLocally else { return nil }
         if let workspacePath, !Self.isFolder(workspacePath) { return nil }
@@ -2037,6 +2087,7 @@ final class AskSessionStore {
         } else if let workspacePath {
             setWorkspace(workspacePath, for: id)
         }
+        changeTakenOut(of: id) { $0.tabIDs = $0.tabIDs.subtracting(putBackTabs).union(takenOutTabs) }
         if !steer, let turn = thread(id)?.runningTurn { stop(id, turn: turn.id) }
         send(prompt, in: id, page: page, turnID: turnID)
         return thread(id)

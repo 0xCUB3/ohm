@@ -579,7 +579,10 @@ public enum BrowserComputerAppProtection: Sendable, Equatable {
 
 /// Bridge protocol implemented by `Apps/OhmMac` (and test doubles) to expose live browser tabs to agents.
 public protocol OhmBrowserBridge: Sendable {
+    /// The tabs the agent may know of, which leaves out those the person took out of the chat.
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary]
+    /// The tabs the person took out of the chat now, which the agent doesn't read until they put them back.
+    func takenOutTabs() async -> Set<UUID>
     func activeTabID() async -> UUID?
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary
     func openBackgroundTab(url: URL) async throws -> AgentTabSummary
@@ -662,6 +665,8 @@ public protocol OhmBrowserBridge: Sendable {
 }
 
 extension OhmBrowserBridge {
+    public func takenOutTabs() async -> Set<UUID> { [] }
+
     public func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         throw BrowserBridgeError.unsupportedAction("computer(\(action))")
     }
