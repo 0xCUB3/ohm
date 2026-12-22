@@ -75,7 +75,21 @@ public struct ComputerTarget: Sendable, Equatable {
     }
 }
 
+/// An agent at work in an app, for the person to see and stop.
+public struct ComputerUse: Sendable {
+    // MARK: - Variables
+
+    public let app: ComputerApp
+    public let chatID: UUID
+    /// What the person calls the agent. The bridge fills it in.
+    public var agent = ""
+    /// Ends the agent's use of every app before its next action, and its task with it.
+    public let stop: @Sendable () async -> Void
+}
+
 extension OhmBrowserBridge {
+    public func showComputerUse(_ use: ComputerUse) async {}
+    public func endComputerUse(chatID: UUID) async {}
     public func computerTarget(
         action: BrowserComputerAction, arguments: [String: JSONValue]
     ) async throws -> ComputerTarget? { nil }

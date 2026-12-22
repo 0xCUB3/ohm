@@ -815,6 +815,7 @@ public actor AgentToolDispatcher {
     private var identicalCallStreak: Int = 0
     private var computerUse = ComputerUseSession()
     private var computerTrees = ComputerTreeMemory()
+    private var onComputerStopped: (@Sendable () async -> Void)?
 
     // MARK: - Initializers
 
@@ -869,6 +870,21 @@ public actor AgentToolDispatcher {
 
     /// Ends this chat's use of other apps before its next action, until the person asks for something new.
     public func stopComputerUse() { computerUse.stop() }
+
+    /// `action` ends the task as the person stops its use of an app.
+    public func setOnComputerStopped(_ action: @escaping @Sendable () async -> Void) { onComputerStopped = action }
+
+    /// The task is over, so nothing uses an app any more.
+    public func endComputerUse() async {
+        guard computerUse.isInUse else { return }
+        computerUse.end()
+        await bridge?.endComputerUse(chatID: computerUse.chatID)
+    }
+
+    private func stopComputerTask() async {
+        computerUse.stop()
+        await onComputerStopped?()
+    }
 
     public func invalidatePendingGrantsOnMutation() {
         dispatchGrantGate.invalidateOnMutation()
@@ -2102,6 +2118,8 @@ public actor AgentToolDispatcher {
         }
         computerUse.approve()
         if found.missing == nil { computerUse.permit() }
+        await bridge.showComputerUse(
+            ComputerUse(app: found.app, chatID: computerUse.chatID) { [weak self] in await self?.stopComputerTask() })
         if drivingSession.killRevoked { computerUse.stop() }
         try computerUse.act()
         let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)

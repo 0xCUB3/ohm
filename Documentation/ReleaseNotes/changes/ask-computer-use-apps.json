@@ -23,6 +23,14 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "computer-use-stop-bar",
+      "category": "new",
+      "message": "While an agent uses another app, a small bar at the top of the screen says which one. Press Stop or Escape to end it.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

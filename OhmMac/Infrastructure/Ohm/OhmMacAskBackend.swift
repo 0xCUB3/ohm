@@ -1102,6 +1102,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 },
                 allowWorkspaceTools: true)
             let host = ThreadHost(hand: hand, dispatcher: dispatcher, server: server, socketDirectory: directory)
+            await dispatcher.setOnComputerStopped { [weak hand] in await hand?.stopChat(threadID) }
             await dispatcher.setREPLEvaluator { [weak host] code, policy in
                 guard let repl = await host?.makeREPL() else { throw AgentDispatchError.replUnavailable }
                 let result = try await repl.evaluate(code, context: policy)
@@ -1162,7 +1163,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
             Task { await host.server.cancelAllInFlightRequests() }
         }
         approvals.deny(turnID: turnID)
-        if let dispatcher = threadHosts[threadID]?.dispatcher { Task { await dispatcher.closeHiddenCopies() } }
+        if let dispatcher = threadHosts[threadID]?.dispatcher {
+            Task {
+                await dispatcher.closeHiddenCopies()
+                await dispatcher.endComputerUse()
+            }
+        }
         threadHosts[threadID].map { if $0.activeTurn == nil { $0.hand.release() } }
     }
 

@@ -640,6 +640,9 @@ public protocol OhmBrowserBridge: Sendable {
     func computerTarget(action: BrowserComputerAction, arguments: [String: JSONValue]) async throws -> ComputerTarget?
     /// Walks the person through giving Ohm `permission`, and answers once they did, or closed the way there.
     func grantComputerPermission(_ permission: ComputerPermission) async -> Bool
+    /// Tells the person, before each action, that an agent is using an app.
+    func showComputerUse(_ use: ComputerUse) async
+    func endComputerUse(chatID: UUID) async
     /// Lists safe, secret-free metadata for Ohm Vault credentials (passwords, TOTP, passkeys) in the active unlocked
     /// Space, optionally filtered to credentials matching `origin`. Never returns secret values.
     func vaultList(origin: String?) async throws -> [VaultCredentialSummary]

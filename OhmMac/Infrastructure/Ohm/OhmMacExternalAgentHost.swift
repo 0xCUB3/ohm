@@ -282,6 +282,9 @@ final class OhmMacExternalAgentHost {
         let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
         let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
         clients[connectionID] = client
+        await client.dispatcher.setOnComputerStopped { [weak self] in
+            await MainActor.run { _ = self?.server?.disconnectClient(id: connectionID) }
+        }
         await client.dispatcher.setREPLEvaluator { [weak client] code, policy in
             guard let repl = await client?.repl else { throw AgentDispatchError.replUnavailable }
             let result = try await repl.evaluate(code, context: policy)
@@ -294,6 +297,7 @@ final class OhmMacExternalAgentHost {
         let connected = Set(server?.connectedClients.map(\.id) ?? [])
         for (id, client) in clients where !connected.contains(id) {
             client.bridge.release()
+            Task { await client.dispatcher.endComputerUse() }
             clients[id] = nil
         }
     }

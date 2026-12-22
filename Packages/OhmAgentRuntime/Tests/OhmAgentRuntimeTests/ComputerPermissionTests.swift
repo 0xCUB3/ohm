@@ -11,6 +11,8 @@ private actor FakeMac: OhmBrowserBridge {
 
     var target: ComputerTarget
     let givesPermission: Bool
+    /// Stops the agent as soon as the person sees it at work.
+    var stopsOnSight = false
     private(set) var calls: [String] = []
     private(set) var permissionsAsked: [ComputerPermission] = []
 
@@ -35,6 +37,10 @@ private actor FakeMac: OhmBrowserBridge {
     }
     func become(_ app: ComputerApp, _ protection: BrowserComputerAppProtection) {
         target = ComputerTarget(app: app, protection: protection)
+    }
+    func stopOnSight() { stopsOnSight = true }
+    func showComputerUse(_ use: ComputerUse) async {
+        if stopsOnSight { await use.stop() }
     }
     func grantComputerPermission(_ permission: ComputerPermission) async -> Bool {
         permissionsAsked.append(permission)
@@ -254,6 +260,22 @@ struct ComputerPermissionTests {
         let results = await [first, second]
         #expect(results.allSatisfy { !$0.isError })
         #expect(person.questions == ["use"])
+    }
+
+    @Test("Stop on the bar ends the task before the next action, steps included")
+    func stoppedFromBar() async {
+        let mac = FakeMac()
+        let person = Person()
+        let dispatcher = AgentToolDispatcher(bridge: mac)
+        let stops = Mutex(0)
+        await dispatcher.setOnComputerStopped { stops.withLock { $0 += 1 } }
+        #expect(await !dispatcher.dispatch(call("tree"), context: person.context).isError)
+        await mac.stopOnSight()
+        let steps = [["action": "click", "ref": "c1"], ["action": "type", "text": "x"]]
+        #expect(await dispatcher.dispatch(call("steps", ["steps": steps]), context: person.context).isError)
+        #expect(await dispatcher.dispatch(call("click"), context: person.context).isError)
+        #expect(await mac.calls == ["tree"])
+        #expect(stops.withLock { $0 } >= 1)
     }
 
     @Test("A stop while the question is open ends the action, whatever the answer")

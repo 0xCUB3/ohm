@@ -303,6 +303,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await OhmMacComputer.shared.target(of: action, arguments: arguments)
     }
 
+    func showComputerUse(_ use: ComputerUse) async {
+        var use = use
+        use.agent = agentName
+        OhmComputerUseBar.shared.show(use)
+    }
+
+    func endComputerUse(chatID: UUID) async { OhmComputerUseBar.shared.end(chatID) }
+
+    /// Stops the chat `threadID`'s turn, as its own Stop button does.
+    func stopChat(_ threadID: UUID) { application.intelligence?.ask.stop(threadID) }
+
     func grantComputerPermission(_ permission: ComputerPermission) async -> Bool {
         await BrowserPermissionGuide.shared.grant(.init(permission))
     }

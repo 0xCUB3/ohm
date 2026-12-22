@@ -11,6 +11,8 @@ struct ComputerUseSession {
     /// answer with the action it was for.
     private var isBusy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// Whether an action ran since the task began.
+    private(set) var isInUse = false
     /// Asked once per task: the agent goes on without them.
     private var declined: Set<ComputerQuestion> = []
 
@@ -57,10 +59,13 @@ struct ComputerUseSession {
     /// Starts the action, or throws when a stop came first.
     mutating func act() throws {
         gate.act()
+        isInUse = true
         guard gate.acts, !Task.isCancelled else { throw AgentDispatchError.sessionStopped }
     }
 
     mutating func stop() { gate.stop() }
+
+    mutating func end() { isInUse = false }
 
     /// A new task may ask again.
     mutating func beginTask() {

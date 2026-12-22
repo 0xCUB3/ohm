@@ -905,6 +905,9 @@
         }
       }
     },
+    "%@ is using %@" : {
+
+    },
     "%@ is using Ohm" : {
 
     },
@@ -11770,6 +11773,9 @@
           }
         }
       }
+    },
+    "Stop (esc)" : {
+
     },
     "Stop Keeping Loaded" : {
       "localizations" : {
