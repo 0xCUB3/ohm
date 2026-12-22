@@ -1,5 +1,55 @@
 import SwiftUI
 
+/// The address field while the presentation has it up, and until it is back in
+/// the bar it opened out of.
+///
+/// The field is on screen before it starts to open, so what it costs to build
+/// comes out of none of the animation.
+struct OrbitMobileAddressPresenter<Field: View>: View {
+    // MARK: - Variables
+
+    let isPresented: Bool
+    /// Builds the field, open or in its place in the bar.
+    @ViewBuilder let field: (_ isOpen: Bool) -> Field
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isOnScreen = false
+    @State private var isOpen = false
+
+    private var motion: Animation {
+        reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.tabMotion
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        ZStack {
+            if isPresented || isOnScreen {
+                field(isOpen)
+                    .allowsHitTesting(isPresented)
+                    .transition(.identity)
+                    .onAppear { follow(isPresented) }
+            }
+        }
+        // The keyboard leaves in the same update the field closes in, and only
+        // this makes the field ride down with it.
+        .animation(motion, value: isPresented)
+        .onChange(of: isPresented) { _, isPresented in follow(isPresented) }
+    }
+
+    // MARK: - Actions
+
+    private func follow(_ isPresented: Bool) {
+        guard isPresented != isOpen else { return }
+        if isPresented { isOnScreen = true }
+        withAnimation(motion) {
+            isOpen = isPresented
+        } completion: {
+            if !self.isPresented, !isOpen { isOnScreen = false }
+        }
+    }
+}
+
 /// Editing the address, searching and asking, all in the field the address was
 /// in: above the keyboard on iPhone, and in one card at the top on iPad.
 struct OrbitMobileAddressView: View {
@@ -23,10 +73,14 @@ struct OrbitMobileAddressView: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    /// Whether the field is open, or in its place in the bar on the way there
+    /// or back.
+    let isOpen: Bool
     let isCompact: Bool
     /// Whether the field was in the sidebar, which centers the card over the
     /// page instead of over the toolbar it doesn't have.
     let floatsOverPage: Bool
+    let windowWidth: CGFloat
     let toggleLayout: (() -> Void)?
     let togglePrivateBrowsing: () -> Void
     let promoteToSplit: () -> Void
@@ -37,9 +91,15 @@ struct OrbitMobileAddressView: View {
     @State private var selectedIndex: Int?
     @State private var switchCount = 0
     @State private var width: CGFloat = 0
+    @State private var compactBarHeight = OrbitMobileTokens.iphoneCapsuleHeight + 16
+    /// What the field was for while it closes, when the presentation has
+    /// already moved on.
+    @State private var wasAsking = false
 
     private var presentation: BrowserPresentation { model.presentation }
-    private var isAsking: Bool { presentation.isAsking }
+    private var isAsking: Bool { presentation.isComposing ? presentation.isAsking : wasAsking }
+    /// Whether the field takes its place in the bar or its own.
+    private var isExpanded: Bool { isOpen || reduceMotion }
 
     private var suggestions: OrbitMobileAddressSuggestions {
         OrbitMobileAddressSuggestions(
@@ -70,9 +130,12 @@ struct OrbitMobileAddressView: View {
         } action: {
             width = $0
         }
+        .onChange(of: presentation.isAsking, initial: true) { _, isAsking in
+            if presentation.isComposing { wasAsking = isAsking }
+        }
         .onDisappear { engine.cancel() }
         .sensoryFeedback(.selection, trigger: switchCount)
-        .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: isAsking)
+        .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: isAsking)
     }
 
     // MARK: - Actions - iPhone
@@ -80,8 +143,14 @@ struct OrbitMobileAddressView: View {
     private var compactBody: some View {
         NavigationStack {
             compactContent
-                .safeAreaBar(edge: .bottom, spacing: 0) { compactBar }
+                .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: compactBarHeight) }
                 .toolbar(isAsking || showsLibrary ? .visible : .hidden, for: .navigationBar)
+                // Behind the content, which ends at the keyboard while it leaves.
+                .containerBackground(
+                    Color(
+                        uiColor: suggestions.sections.isEmpty && !isAsking
+                            ? .systemGroupedBackground : .systemBackground), for: .navigation
+                )
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationTitle(isAsking ? model.shownChat?.title ?? "" : "")
                 .toolbar {
@@ -90,6 +159,20 @@ struct OrbitMobileAddressView: View {
                         OrbitMobileAskToolbar(model: model, expand: model.openAskTab)
                     }
                 }
+        }
+        // It takes back the keyboard's room at once. Sharing the field's way
+        // down, everything in it would move as it fades.
+        .transaction(value: presentation.isComposing) { $0.animation = nil }
+        .opacity(isOpen ? 1 : 0)
+        // The stack makes room for the keyboard inside, where its lists scroll.
+        // Were it resized instead, everything in it would move as it closes.
+        .ignoresSafeArea()
+        .overlay(alignment: .bottom) {
+            compactBar.onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                compactBarHeight = $0
+            }
         }
     }
 
@@ -137,36 +220,55 @@ struct OrbitMobileAddressView: View {
     }
 
     private var compactBar: some View {
-        VStack(spacing: 8) {
+        let height = OrbitMobileTokens.iphoneCapsuleHeight
+        let openWidth = presentation.isKeyboardShown ? windowWidth - 16 : OrbitMobileTokens.iphoneBarWidth
+        let barWidth = min(OrbitMobileTokens.iphoneBarWidth, windowWidth - 32)
+        let fieldWidth = max(120, isExpanded ? openWidth - height - 8 : barWidth - 2 * (height + 8))
+        return VStack(spacing: 8) {
             if isAsking {
-                OrbitMobileAskOfflineNotice(model: model)
-                queuedPrompts
-                if !model.pairedMacs.isEmpty { OrbitMobilePromptOptions(model: model) }
+                Group {
+                    OrbitMobileAskOfflineNotice(model: model)
+                    queuedPrompts
+                    if !model.pairedMacs.isEmpty { OrbitMobilePromptOptions(model: model) }
+                }
+                .opacity(isOpen ? 1 : 0)
             }
             GlassEffectContainer(spacing: 8) {
-                HStack(alignment: .bottom, spacing: 8) {
+                HStack(alignment: .bottom, spacing: isExpanded ? 8 : 0) {
+                    // The field is laid out at its full width throughout, so
+                    // its text stays put while the glass opens around it.
                     field
-                        .frame(minHeight: OrbitMobileTokens.iphoneCapsuleHeight)
-                        .glassEffect(
-                            .regular.interactive(), in: .rect(cornerRadius: OrbitMobileTokens.iphoneCapsuleHeight / 2))
+                        .opacity(isOpen ? 1 : 0)
+                        .overlay {
+                            Text(verbatim: model.addressTitle)
+                                .font(.body)
+                                .lineLimit(1)
+                                .padding(.horizontal, 46)
+                                .modifier(OrbitMobileFieldHandover(progress: isOpen ? 1 : 0))
+                                .accessibilityHidden(true)
+                        }
+                        .frame(width: fieldWidth)
+                        .frame(minHeight: height)
+                        .clipShape(.rect(cornerRadius: height / 2))
+                        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: height / 2))
                     Button("Close", systemImage: "xmark") { model.send(.close) }
                         .labelStyle(.iconOnly)
                         .font(.title3)
-                        .frame(
-                            width: OrbitMobileTokens.iphoneCapsuleHeight,
-                            height: OrbitMobileTokens.iphoneCapsuleHeight
-                        )
+                        .frame(width: height, height: height)
                         .contentShape(.circle)
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: .circle)
+                        .scaleEffect(isExpanded ? 1 : OrbitMobileTokens.entranceScale)
+                        .opacity(isOpen ? 1 : 0)
+                        .frame(width: isExpanded ? height : 0)
                 }
             }
+            .modifier(OrbitMobileFieldArrival(progress: isOpen ? 1 : 0))
         }
-        .padding(.horizontal, 8)
-        .frame(maxWidth: presentation.isKeyboardShown ? .infinity : OrbitMobileTokens.iphoneBarWidth + 16)
         .padding(.top, 8)
-        .padding(.bottom, presentation.isKeyboardShown ? 8 : 0)
+        .padding(.bottom, presentation.isKeyboardShown && isOpen ? 8 : 0)
         .frame(maxWidth: .infinity)
+        .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: presentation.isKeyboardShown)
     }
 
     // MARK: - Actions - iPad
@@ -174,9 +276,12 @@ struct OrbitMobileAddressView: View {
     private var regularBody: some View {
         GeometryReader { proxy in
             let sections = suggestions.sections
-            let width = min(Self.cardMaximumWidth, max(320, proxy.size.width * Self.cardWidthShare))
+            let openWidth = min(Self.cardMaximumWidth, max(320, proxy.size.width * Self.cardWidthShare))
+            // From the toolbar's field the card opens out to its width. Over
+            // the page there is no field to open out of, so it comes up whole.
+            let width = isExpanded || floatsOverPage ? openWidth : OrbitMobileTokens.ipadFieldWidth
             ZStack(alignment: .top) {
-                (floatsOverPage ? Color.black.opacity(0.24) : Color.clear)
+                (floatsOverPage ? Color.black.opacity(isOpen ? 0.24 : 0) : Color.clear)
                     .contentShape(.rect)
                     .ignoresSafeArea()
                     .onTapGesture { model.send(.close) }
@@ -193,9 +298,15 @@ struct OrbitMobileAddressView: View {
                             .frame(height: min(height(of: sections), proxy.size.height * 0.7))
                     }
                 }
+                .frame(width: openWidth)
                 .frame(width: width)
+                .frame(
+                    maxHeight: isExpanded || floatsOverPage ? nil : OrbitMobileTokens.ipadFieldHeight, alignment: .top
+                )
                 .clipShape(.rect(cornerRadius: Self.cardRadius))
                 .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius))
+                .scaleEffect(isExpanded || !floatsOverPage ? 1 : OrbitMobileTokens.entranceScale, anchor: .top)
+                .opacity(isOpen ? 1 : 0)
                 // A phone on its side has no status bar to stay clear of.
                 .padding(
                     .top,
@@ -396,9 +507,11 @@ private struct OrbitMobileSearchField: View {
     let submit: () -> Void
 
     @State private var selection: TextSelection?
+    /// The words on their way out once the search has closed.
+    @State private var lastText = ""
     @FocusState private var isFocused: Bool
 
-    private var text: String { model.presentation.search?.text ?? "" }
+    private var text: String { model.presentation.search?.text ?? lastText }
 
     // MARK: - Body
 
@@ -424,6 +537,9 @@ private struct OrbitMobileSearchField: View {
                     .buttonStyle(.plain)
             }
         }
+        .onChange(of: model.presentation.search?.text, initial: true) { _, text in
+            if let text { lastText = text }
+        }
         .onChange(of: model.presentation.isFieldFocused, initial: true) { _, focused in isFocused = focused }
         .onChange(of: isFocused) { _, focused in
             model.send(.focusChanged(focused))
@@ -435,5 +551,20 @@ private struct OrbitMobileSearchField: View {
                 selection = TextSelection(range: text.startIndex..<text.endIndex)
             }
         }
+    }
+}
+
+/// The other half of `OrbitMobileFieldHandover`: the field shows from the first
+/// moment it leaves the bar to the last before it is back.
+private struct OrbitMobileFieldArrival: ViewModifier, Animatable {
+    var progress: CGFloat
+
+    nonisolated var animatableData: CGFloat {
+        get { progress }
+        set { progress = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.animation(nil) { $0.opacity(Double(min(1, max(0, progress) * 8))) }
     }
 }

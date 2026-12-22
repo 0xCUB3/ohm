@@ -33,16 +33,27 @@ enum OrbitMobileTokens {
     static let iphoneTuckedDrop: CGFloat = 20
     /// The bar along the top of a phone on its side.
     static let landscapeBarHeight: CGFloat = 64
+    static let landscapeFieldWidth: CGFloat = 318
     /// Back, the address and Tabs together.
     static let iphoneBarWidth: CGFloat = 334
 
     // MARK: - Motion
 
-    static let morphSpring = Animation.smooth(duration: 0.28)
-    static let microSpring = Animation.snappy(duration: 0.22)
-    static let drawerSpring = Animation.smooth(duration: 0.26)
-    static let pillSpring = Animation.snappy(duration: 0.24)
-    static let paletteSpring = Animation.snappy(duration: 0.28)
+    /// A whole page moving: into its card and back, or aside for the next.
+    static let pageMotion = Animation.smooth(duration: 0.35)
+    /// Tabs, bars and panes, at the pace the Mac's tabs move.
+    static let tabMotion = Animation.smooth(duration: 0.28)
+    /// A small part of a control changing in place.
+    static let contentMotion = Animation.smooth(duration: 0.2)
+    static let entranceScale = CGFloat(DesignMotion.entranceScale)
+
+    // MARK: - Moving Pages
+
+    /// The corners a page takes on as soon as it leaves the screen's edges.
+    static let pageCornerRadius: CGFloat = 52
+    static let cardCornerRadius: CGFloat = 18
+    /// The space between two pages sliding past each other.
+    static let pageGap: CGFloat = 24
 
     // MARK: - Layout Mode
 
@@ -393,7 +404,7 @@ struct OrbitMobilePeekOverlay: View {
                                 )
                                 .offset(y: peekDragOffset * 0.85)
                                 .animation(
-                                    reduceMotion || peekDragOffset != 0 ? nil : OrbitMobileTokens.paletteSpring,
+                                    reduceMotion || peekDragOffset != 0 ? nil : OrbitMobileTokens.tabMotion,
                                     value: peekDragOffset
                                 )
 

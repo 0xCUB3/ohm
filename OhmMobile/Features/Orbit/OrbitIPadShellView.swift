@@ -86,12 +86,25 @@ struct OrbitIPadShellView: View {
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
         } detail: {
-            VStack(spacing: 0) {
-                if layoutMode == .topbar, let space = activeSpace, !isSpaceLocked {
-                    tabStrip(in: space)
-                }
+            let entries = stripEntries
+            let pins = stripPins
+            let stripHeight = entries.count > 1 || !pins.isEmpty ? OrbitMobileTokens.ipadTabStripHeight : 0
+            ZStack(alignment: .top) {
                 contentStage
+                    .padding(.top, stripHeight)
                     .ignoresSafeArea(isShowingAsk ? .container : .all, edges: .bottom)
+                    .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                        $0.modifier(
+                            OrbitMobileStripShift(shownHeight: stripHeight, height: stripHeight).ignoredByLayout())
+                    }
+                ZStack {
+                    if stripHeight > 0 {
+                        tabStrip(entries, pins: pins).transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+                .animation(
+                    reduceMotion ? nil : OrbitMobileTokens.tabMotion,
+                    value: StripState(tabs: entries.map(\.id) + pins.map(\.id), shownID: browser.shownTab?.id))
             }
             .background { stageColor.ignoresSafeArea() }
             .navigationBarTitleDisplayMode(.inline)
@@ -99,6 +112,9 @@ struct OrbitIPadShellView: View {
             .toolbar(layoutMode == .sidebar ? .hidden : .visible, for: .navigationBar)
         }
         .navigationSplitViewStyle(.balanced)
+        // The window takes back the keyboard's room at once as the field closes.
+        // Animated, everything in it would move.
+        .transaction(value: model.presentation.isComposing) { $0.animation = nil }
         .overlay {
             OrbitMobilePeekOverlay(
                 browser: browser,
@@ -265,67 +281,75 @@ struct OrbitIPadShellView: View {
         }
     }
 
+    /// The tabs the strip shows, or none where there is no strip.
+    private var stripEntries: [TopbarEntry] {
+        guard layoutMode == .topbar, let space = activeSpace, !isSpaceLocked else { return [] }
+        return topbarEntries(in: space)
+    }
+
+    private var stripPins: [TabStateModel] {
+        guard layoutMode == .topbar, let space = activeSpace, !isSpaceLocked else { return [] }
+        return space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
+    }
+
     /// Safari's row of tabs: one track the tabs share evenly, with the shown
     /// one raised out of it. Pins keep to the front at the width of an icon.
-    @ViewBuilder
-    private func tabStrip(in space: SpaceModel) -> some View {
-        let entries = topbarEntries(in: space)
-        let pins = space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
-        if entries.count > 1 || !pins.isEmpty {
-            let activeID = browser.shownTab?.id
-            HStack(spacing: 8) {
-                if !pins.isEmpty {
-                    HStack(spacing: 0) {
-                        ForEach(pins) { topbarPin($0, isActive: $0.id == activeID) }
-                    }
-                    .padding(.horizontal, 2)
-                    .frame(height: OrbitMobileTokens.ipadTabTrackHeight)
-                    .background(.fill.secondary, in: .capsule)
+    private func tabStrip(_ entries: [TopbarEntry], pins: [TabStateModel]) -> some View {
+        let activeID = browser.shownTab?.id
+        return HStack(spacing: 8) {
+            if !pins.isEmpty {
+                HStack(spacing: 0) {
+                    ForEach(pins) { topbarPin($0, isActive: $0.id == activeID) }
                 }
-                GeometryReader { geometry in
-                    let width = max(
-                        OrbitMobileTokens.ipadTopbarTabMinWidth,
-                        (geometry.size.width - 4) / CGFloat(max(1, entries.count)))
-                    ScrollViewReader { scroll in
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 0) {
-                                ForEach(entries) { entry in
-                                    Group {
-                                        switch entry {
-                                        case .tab(let tab): topbarTab(tab)
-                                        case .folder(let folder, let tabs): topbarFolderMenu(folder, tabs: tabs)
-                                        }
+                .padding(.horizontal, 2)
+                .frame(height: OrbitMobileTokens.ipadTabTrackHeight)
+                .background(.fill.secondary, in: .capsule)
+            }
+            GeometryReader { geometry in
+                let width = max(
+                    OrbitMobileTokens.ipadTopbarTabMinWidth,
+                    (geometry.size.width - 4) / CGFloat(max(1, entries.count)))
+                ScrollViewReader { scroll in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 0) {
+                            ForEach(entries) { entry in
+                                Group {
+                                    switch entry {
+                                    case .tab(let tab): topbarTab(tab)
+                                    case .folder(let folder, let tabs): topbarFolderMenu(folder, tabs: tabs)
                                     }
-                                    .frame(width: width)
-                                    .id(entry.id)
                                 }
+                                .frame(width: width)
+                                .id(entry.id)
+                                .transition(.opacity)
                             }
-                            .padding(.horizontal, 2)
-                            .frame(height: OrbitMobileTokens.ipadTabTrackHeight)
                         }
-                        .onChange(of: activeID, initial: true) { _, id in
-                            guard let id else { return }
+                        .padding(.horizontal, 2)
+                        .frame(height: OrbitMobileTokens.ipadTabTrackHeight)
+                    }
+                    .onChange(of: activeID, initial: true) { old, id in
+                        guard let id else { return }
+                        withAnimation(old == id || reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
                             scroll.scrollTo(entries.first { $0.containsTab(id) }?.id ?? id)
                         }
                     }
                 }
-                .frame(height: OrbitMobileTokens.ipadTabTrackHeight)
-                .background(.fill.secondary, in: .capsule)
-                .clipShape(.capsule)
             }
-            .padding(.horizontal, 10)
-            .frame(height: OrbitMobileTokens.ipadTabStripHeight, alignment: .top)
+            .frame(height: OrbitMobileTokens.ipadTabTrackHeight)
+            .background(.fill.secondary, in: .capsule)
+            .clipShape(.capsule)
         }
+        .padding(.horizontal, 10)
+        .frame(height: OrbitMobileTokens.ipadTabStripHeight, alignment: .top)
     }
 
-    /// The raised capsule behind the shown tab.
-    @ViewBuilder
+    /// The raised capsule behind the shown tab. Every tab has it, so choosing
+    /// one shows its own instead of building it.
     private func tabBackground(isActive: Bool) -> some View {
-        if isActive {
-            Capsule()
-                .fill(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .systemGray2 : .systemBackground }))
-                .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
-        }
+        Capsule()
+            .fill(Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? .systemGray2 : .systemBackground }))
+            .overlay { Capsule().strokeBorder(.separator, lineWidth: 0.5) }
+            .opacity(isActive ? 1 : 0)
     }
 
     private func topbarPin(_ tab: TabStateModel, isActive: Bool) -> some View {
@@ -498,12 +522,12 @@ struct OrbitIPadShellView: View {
                         let current = Double(effectiveRatio)
                         let next = min(Double(maxEffectiveRatio), max(Double(minEffectiveRatio), current + delta))
                         guard abs(next - current) > 0.001 else { return }
-                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
+                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
                             splitRatio = next
                         }
                     }
                     .onTapGesture(count: 2) {
-                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
+                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
                             splitRatio = 0.5
                         }
                         splitEqualizeCount += 1
@@ -556,7 +580,7 @@ struct OrbitIPadShellView: View {
                                         break
                                     }
                                 } else if outcome.isSnappedToCenter {
-                                    withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
+                                    withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
                                         splitRatio = 0.5
                                     }
                                 } else {
@@ -625,6 +649,12 @@ struct OrbitIPadShellView: View {
     }
 
     // MARK: - Helpers
+
+    /// What the strip moves for: a tab coming, going or being chosen.
+    private struct StripState: Equatable {
+        let tabs: [UUID]
+        let shownID: UUID?
+    }
 
     private enum TopbarEntry: Identifiable {
         case tab(TabStateModel)
@@ -709,6 +739,24 @@ struct OrbitIPadShellView: View {
 
     private func tabTitle(for tab: TabStateModel) -> String {
         OrbitMobileTokens.title(for: tab, chat: model.shownChat)
+    }
+}
+
+/// Slides the page as the tab strip comes and goes. The page has its new size
+/// from the start, so its web view is resized once and not on every frame.
+private struct OrbitMobileStripShift: GeometryEffect {
+    /// The strip's height as it is drawn.
+    var shownHeight: CGFloat
+    /// The strip's height as the page is laid out for it.
+    let height: CGFloat
+
+    var animatableData: CGFloat {
+        get { shownHeight }
+        set { shownHeight = newValue }
+    }
+
+    func effectValue(size: CGSize) -> ProjectionTransform {
+        ProjectionTransform(CGAffineTransform(translationX: 0, y: shownHeight - height))
     }
 }
 

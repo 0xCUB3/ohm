@@ -281,7 +281,8 @@ struct OrbitFavoritesGridView: View {
     }
 }
 
-/// The same native list backs the iPhone tab sheet and the iPad sidebar.
+/// A Space's tabs: a native list in the iPad sidebar, and cards with the saved
+/// tabs under them in the iPhone tab overview.
 struct OrbitUnboxedTabListView: View {
     // MARK: - Types
 
@@ -309,6 +310,8 @@ struct OrbitUnboxedTabListView: View {
     var isSidebar: Bool = false
     var pinnedTabs: [TabStateModel] = []
     var favoritesColumns: Int = 3
+    /// Told where the cards are, for the page to shrink into its own.
+    var cardFrames: OrbitMobileCardFrames? = nil
     let onSelectTab: (UUID) -> Void
     let onCloseTab: (UUID) -> Void
     let onNewTab: () -> Void
@@ -336,29 +339,9 @@ struct OrbitUnboxedTabListView: View {
         let savedEntries = Self.flattenedEntries(savedRows, in: space, depth: 0, includeCollapsedFolders: false)
         let currentEntries = Self.flattenedEntries(currentRows, in: space, depth: 0, includeCollapsedFolders: false)
 
-        List {
-            if hasFavorites {
-                OrbitFavoritesGridView(
-                    favorites: pinnedTabs,
-                    selectedTabID: selectedTabID,
-                    favicons: favicons,
-                    onSelect: onSelectTab,
-                    onUnpin: { id in _ = try? browser.togglePin(id) },
-                    columnCount: favoritesColumns
-                )
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(
-                    EdgeInsets(
-                        top: 4,
-                        leading: Self.listHorizontalInset,
-                        bottom: 6,
-                        trailing: Self.listHorizontalInset
-                    )
-                )
-            }
-
-            if isSidebar {
+        if isSidebar {
+            List {
+                if hasFavorites { favorites }
                 ForEach(savedEntries) { entry in
                     entryRowView(entry, lockedSpaceIDs: lockedSpaceIDs)
                 }
@@ -370,29 +353,41 @@ struct OrbitUnboxedTabListView: View {
                 ForEach(currentEntries) { entry in
                     entryRowView(entry, lockedSpaceIDs: lockedSpaceIDs)
                 }
-            } else {
-                openTabCards(lockedSpaceIDs: lockedSpaceIDs)
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 24, trailing: 16))
-                if !savedEntries.isEmpty {
-                    Section {
-                        ForEach(savedEntries) { entry in
-                            entryRowView(entry, lockedSpaceIDs: lockedSpaceIDs)
+            }
+            .listStyle(.plain)
+            .listSectionSpacing(0)
+            .scrollContentBackground(.hidden)
+            .environment(\.defaultMinListRowHeight, 0)
+        } else {
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if hasFavorites {
+                            favorites
+                                .padding(.horizontal, Self.listHorizontalInset)
+                                .padding(.vertical, 5)
                         }
-                    } header: {
-                        Text("Saved").font(.title3.bold()).foregroundStyle(Color.primary)
+                        openTabCards(lockedSpaceIDs: lockedSpaceIDs)
+                            .padding(EdgeInsets(top: 8, leading: 16, bottom: 24, trailing: 16))
+                        if !savedEntries.isEmpty {
+                            Text("Saved").font(.title3.bold())
+                                .padding(.horizontal, 20)
+                                .padding(.bottom, 6)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(savedEntries) { entry in
+                                entryRowView(entry, lockedSpaceIDs: lockedSpaceIDs)
+                                    .padding(rowInsets)
+                            }
+                        }
                     }
                 }
+                // The page shrinks into its card, so the card has to be there.
+                .onAppear { if let selectedTabID { scroll.scrollTo(selectedTabID, anchor: .center) } }
             }
-        }
-        .listStyle(.plain)
-        .listSectionSpacing(0)
-        .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 0)
-        .overlay {
-            if !isSidebar && !hasFavorites && savedRows.isEmpty && currentRows.isEmpty {
-                ContentUnavailableView("No Open Tabs", systemImage: "square.on.square")
+            .overlay {
+                if !hasFavorites && savedRows.isEmpty && currentRows.isEmpty {
+                    ContentUnavailableView("No Open Tabs", systemImage: "square.on.square")
+                }
             }
         }
     }
@@ -467,6 +462,27 @@ struct OrbitUnboxedTabListView: View {
 
     // MARK: - Subviews
 
+    private var favorites: some View {
+        OrbitFavoritesGridView(
+            favorites: pinnedTabs,
+            selectedTabID: selectedTabID,
+            favicons: favicons,
+            onSelect: onSelectTab,
+            onUnpin: { id in _ = try? browser.togglePin(id) },
+            columnCount: favoritesColumns
+        )
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(
+            EdgeInsets(
+                top: 4,
+                leading: Self.listHorizontalInset,
+                bottom: 6,
+                trailing: Self.listHorizontalInset
+            )
+        )
+    }
+
     private var sectionSeparatorRow: some View {
         Rectangle()
             .fill(Color(uiColor: .separator))
@@ -487,20 +503,19 @@ struct OrbitUnboxedTabListView: View {
     }
 
     /// Two pictures a row, or one larger picture for a lone tab, as Safari's
-    /// tab overview shows them.
-    @ViewBuilder
+    /// tab overview shows them. It is one grid either way, so a card moves to
+    /// its new place and size when the one beside it closes.
     private func openTabCards(lockedSpaceIDs: Set<UUID>) -> some View {
         let tabs = Self.openTabs(in: space)
-        let columns = [GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16, alignment: .top)]
-        if tabs.count == 1, let tab = tabs.first {
-            tabCard(tab, lockedSpaceIDs: lockedSpaceIDs)
-                .frame(width: 268)
-                .frame(maxWidth: .infinity)
-        } else if !tabs.isEmpty {
-            LazyVGrid(columns: columns, spacing: 20) {
-                ForEach(tabs) { tabCard($0, lockedSpaceIDs: lockedSpaceIDs) }
-            }
+        let columns = [
+            tabs.count == 1
+                ? GridItem(.fixed(268), alignment: .top)
+                : GridItem(.adaptive(minimum: 150, maximum: 240), spacing: 16, alignment: .top)
+        ]
+        return LazyVGrid(columns: columns, spacing: 20) {
+            ForEach(tabs) { tabCard($0, lockedSpaceIDs: lockedSpaceIDs) }
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func tabCard(_ tab: TabStateModel, lockedSpaceIDs: Set<UUID>) -> some View {
@@ -510,11 +525,13 @@ struct OrbitUnboxedTabListView: View {
             picture: model.tabPictures[tab.id],
             favicons: favicons,
             isShown: tab.id == selectedTabID,
+            frames: cardFrames,
             select: { onSelectTab(tab.id) },
             close: tab.placement.isDurable
-                ? nil : { withAnimation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring) { onCloseTab(tab.id) } }
+                ? nil : { withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) { onCloseTab(tab.id) } }
         )
         .contextMenu { tabContextMenu(for: tab) }
+        .id(tab.id)
     }
 
     private var newTabRow: some View {
@@ -554,7 +571,7 @@ struct OrbitUnboxedTabListView: View {
 
     private func folderRow(_ folder: FolderStateModel, depth: Int) -> some View {
         Button {
-            withAnimation(reduceMotion ? nil : OrbitMobileTokens.drawerSpring) {
+            withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
                 browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
             }
         } label: {

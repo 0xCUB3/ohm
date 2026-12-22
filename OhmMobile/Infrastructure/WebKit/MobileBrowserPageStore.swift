@@ -312,6 +312,15 @@ final class MobileBrowserPageStore:
     /// bar's swipe to slide in, or nil when it keeps none. Never builds one:
     /// touching the bar does not load a tab.
     ///
+    /// On a phone only the shown tab's page is ever on screen, so the swipe's
+    /// is the one host it gets while the swipe moves.
+    func swipePreviewPage(for tabID: UUID) -> MobileBrowserPage? {
+        _ = residencyRevision
+        guard let space = browser.shownSpace else { return nil }
+        return host.page(
+            matching: BrowserTabRuntimeAssignment(tabID: tabID, spaceID: space.id, profileID: space.profileID))
+    }
+
     /// Removes every rendered page from presentation without evicting their
     /// isolated WebKit runtimes. Selecting that tab again can reuse the resident
     /// page, but no previous Space can remain visible underneath the tab viewer

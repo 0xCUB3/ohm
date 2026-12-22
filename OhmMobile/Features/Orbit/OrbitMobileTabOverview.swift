@@ -2,70 +2,97 @@ import SwiftUI
 
 /// Every tab of the Space at once: open tabs as pictures of their pages, saved
 /// tabs and folders under them, and the Spaces along the bottom.
+///
+/// It lies under the page, which shrinks into its card here, so its own bar is
+/// `OrbitMobileOverviewBar`, over the page.
 struct OrbitMobileTabOverview: View {
     // MARK: - Static Variables
 
-    private static let controlSize: CGFloat = 48
+    private static let controlSize: CGFloat = 44
 
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
     let hasDownloads: Bool
+    let frames: OrbitMobileCardFrames
     let togglePrivateBrowsing: () -> Void
 
-    @Namespace private var selection
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var slide = OrbitMobileSpaceSlide.Direction()
 
     private var browser: BrowserStore { model.browser }
 
     // MARK: - Body
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
-                    OrbitUnboxedTabListView(
-                        model: model,
-                        space: space,
-                        rowHeight: 44,
-                        pinnedTabs: space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab),
-                        favoritesColumns: 4,
-                        onSelectTab: { id in
-                            model.send(.close)
-                            model.selectTab(id)
-                        },
-                        onCloseTab: model.closeTab,
-                        onNewTab: openNewTab,
-                        onAskAboutPage: { tab in
-                            model.selectTab(tab.id)
-                            model.send(.ask(attachingPage: true))
-                        },
-                        onFindOnPage: { tab in
-                            model.selectTab(tab.id)
-                            model.findOnPage()
-                        }
-                    )
-                    .id(space.id)
-                }
-            }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .safeAreaBar(edge: .bottom, spacing: 0) { bottomBar }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if hasDownloads {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+        ZStack {
+            if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
+                OrbitUnboxedTabListView(
+                    model: model,
+                    space: space,
+                    rowHeight: 44,
+                    pinnedTabs: space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab),
+                    favoritesColumns: 4,
+                    cardFrames: frames,
+                    onSelectTab: { id in
+                        model.selectTab(id)
+                        model.send(.close)
+                    },
+                    onCloseTab: model.closeTab,
+                    onNewTab: model.openNewTabAndSearch,
+                    onAskAboutPage: { tab in
+                        model.selectTab(tab.id)
+                        model.send(.ask(attachingPage: true))
+                    },
+                    onFindOnPage: { tab in
+                        model.selectTab(tab.id)
+                        model.findOnPage()
                     }
-                }
-                ToolbarItem(placement: .topBarTrailing) { moreMenu }
+                )
+                .id(space.id)
+                .transition(
+                    OrbitMobileSpaceSlide(
+                        direction: slide.follow(space.id, in: browser.spaceModels.map(\.id)),
+                        reduceMotion: reduceMotion)
+                )
             }
+        }
+        .animation(
+            reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
+            value: browser.selectedSpaceID
+        )
+        .safeAreaBar(edge: .top, spacing: 0) { topBar }
+        .safeAreaBar(edge: .bottom, spacing: 0) {
+            Color.clear.frame(height: OrbitMobileOverviewBar.height)
         }
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape) { model.send(.close) }
         .onAppear { if let page = model.selectedPage { model.tabPictures.capture(page) } }
-        .transition(.opacity)
+        .onDisappear { frames.forgetAll() }
     }
 
     // MARK: - Actions - Bars
+
+    private var topBar: some View {
+        GlassEffectContainer {
+            HStack {
+                if hasDownloads {
+                    Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+                        .frame(width: Self.controlSize, height: Self.controlSize)
+                        .contentShape(.circle)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                }
+                Spacer()
+                moreMenu
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .font(.title3)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
 
     private var moreMenu: some View {
         Menu {
@@ -83,12 +110,33 @@ struct OrbitMobileTabOverview: View {
             Button("Settings", systemImage: "gearshape") { model.openSettings() }
         } label: {
             Label("More", systemImage: "ellipsis")
+                .frame(width: Self.controlSize, height: Self.controlSize)
+                .contentShape(.circle)
         }
     }
+}
 
-    private var bottomBar: some View {
+/// New Tab, the Spaces and Done, along the bottom of the tab overview.
+struct OrbitMobileOverviewBar: View {
+    // MARK: - Static Variables
+
+    static let height: CGFloat = controlSize + 8
+    private static let controlSize: CGFloat = 48
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selection
+
+    private var browser: BrowserStore { model.browser }
+
+    // MARK: - Body
+
+    var body: some View {
         HStack(spacing: 12) {
-            Button("New Tab", systemImage: "plus", action: openNewTab)
+            Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
                 .font(.title3)
                 .frame(width: Self.controlSize, height: Self.controlSize)
                 .contentShape(.circle)
@@ -111,6 +159,8 @@ struct OrbitMobileTabOverview: View {
         .padding(.top, 8)
     }
 
+    // MARK: - Actions - Spaces
+
     private var spaceSwitcher: some View {
         ViewThatFits(in: .horizontal) {
             spaceNames
@@ -118,7 +168,9 @@ struct OrbitMobileTabOverview: View {
                 ScrollView(.horizontal, showsIndicators: false) { spaceNames }
                     .onAppear { scroll.scrollTo(browser.selectedSpaceID, anchor: .center) }
                     .onChange(of: browser.selectedSpaceID) { _, id in
-                        withAnimation(OrbitMobileTokens.pillSpring) { scroll.scrollTo(id, anchor: .center) }
+                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                            scroll.scrollTo(id, anchor: .center)
+                        }
                     }
             }
         }
@@ -132,7 +184,7 @@ struct OrbitMobileTabOverview: View {
             ForEach(browser.spaceModels) { space in
                 let isShown = space.id == browser.selectedSpaceID
                 Button {
-                    withAnimation(OrbitMobileTokens.pillSpring) { model.selectSpace(space.id) }
+                    withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) { model.selectSpace(space.id) }
                 } label: {
                     HStack(spacing: 6) {
                         if model.spaceAccess.isLocked(space) { Image(systemName: "lock.fill").font(.caption) }
@@ -164,68 +216,41 @@ struct OrbitMobileTabOverview: View {
         let count = model.selectedSpaceIsLocked ? 0 : OrbitUnboxedTabListView.openTabs(in: space).count
         return count == 0 ? space.settings.name : String(localized: "\(space.settings.name), \(count)")
     }
-
-    private func openNewTab() {
-        model.send(.close)
-        model.openNewTabAndSearch()
-    }
 }
 
-/// An open tab as a picture of its page, with its name under it.
-struct OrbitMobileTabCard: View {
-    // MARK: - Static Variables
+/// One Space's tabs sliding out as the next one's slide in, from the side its
+/// name is on in the bar.
+struct OrbitMobileSpaceSlide: Transition {
+    // MARK: - Types
 
-    private static let radius: CGFloat = 18
+    /// Read as the slide draws, so the tabs leaving go the same way as the
+    /// ones arriving.
+    @MainActor
+    final class Direction {
+        private(set) var isForward = true
+        private var shownID: UUID?
+
+        /// Takes the side `spaceID` is on, seen from the Space before it.
+        func follow(_ spaceID: UUID, in order: [UUID]) -> Direction {
+            if let shownID, shownID != spaceID {
+                isForward = (order.firstIndex(of: spaceID) ?? 0) >= (order.firstIndex(of: shownID) ?? 0)
+            }
+            shownID = spaceID
+            return self
+        }
+    }
 
     // MARK: - Variables
 
-    let tab: TabStateModel
-    let title: String
-    let picture: UIImage?
-    let favicons: FaviconAssets
-    let isShown: Bool
-    let select: () -> Void
-    let close: (() -> Void)?
+    let direction: Direction
+    let reduceMotion: Bool
 
     // MARK: - Body
 
-    var body: some View {
-        VStack(spacing: 8) {
-            Button(action: select) {
-                Color(uiColor: .secondarySystemGroupedBackground)
-                    .aspectRatio(0.67, contentMode: .fit)
-                    .overlay(alignment: .top) {
-                        if let picture {
-                            Image(uiImage: picture).resizable().scaledToFill()
-                        } else {
-                            OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 44, cornerRadius: 10)
-                                .frame(maxHeight: .infinity)
-                        }
-                    }
-                    .clipShape(.rect(cornerRadius: Self.radius))
-                    .contentShape(.rect(cornerRadius: Self.radius))
-            }
-            .buttonStyle(.plain)
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
-            .accessibilityLabel(Text(verbatim: title))
-            .accessibilityAddTraits(isShown ? .isSelected : [])
-            .overlay(alignment: .topTrailing) {
-                if let close {
-                    Button("Close \(title)", systemImage: "xmark", action: close)
-                        .labelStyle(.iconOnly)
-                        .font(.caption2.weight(.semibold))
-                        .frame(width: 22, height: 22)
-                        .contentShape(.circle.inset(by: -11))
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .padding(6)
-                }
-            }
-            HStack(spacing: 5) {
-                OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 16, cornerRadius: 4)
-                Text(verbatim: title).font(.footnote.weight(.semibold)).lineLimit(1)
-            }
-            .accessibilityHidden(true)
-        }
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let side = -phase.value * (direction.isForward ? 1 : -1)
+        content
+            .visualEffect { effect, proxy in effect.offset(x: reduceMotion ? 0 : side * proxy.size.width) }
+            .opacity(reduceMotion && !phase.isIdentity ? 0 : 1)
     }
 }

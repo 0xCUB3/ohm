@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "id": "ios-page-shrinks-into-card",
+      "category": "improved",
+      "message": "On iPhone, a page shrinks into its card when you open your tabs and grows out of it when you pick one.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-address-bar-swipe-slides-pages",
+      "category": "improved",
+      "message": "Swiping along the address bar on iPhone slides the next tab's page in under your finger.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-swipe-card-to-close",
+      "category": "new",
+      "message": "Swipe a tab's card to the left to close it on iPhone.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-address-bar-moves-as-one",
+      "category": "improved",
+      "message": "The address bar on iPhone tucks away as you scroll and opens into the address field in one smooth movement.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-closing-tab-no-jump",
+      "category": "fixed",
+      "message": "The tab view on iPhone no longer jumps when you close a tab.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipados-tab-strip-animates",
+      "category": "improved",
+      "message": "Tabs on iPad open, close and switch smoothly, and the page no longer jumps as the row of tabs appears.",
+      "platforms": ["ios"]
+    }
+  ]
+}

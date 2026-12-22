@@ -62,10 +62,6 @@ struct OrbitMobileShellView: View {
     var body: some View {
         let commandContext = buildCommandContext()
         shellStack
-            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: model.presentation.isComposing)
-            .animation(
-                reduceMotion ? nil : OrbitMobileTokens.morphSpring, value: model.presentation.surface == .overview
-            )
             .focusedSceneValue(\.mobileBrowserCommandContext, commandContext)
             .environment(\.mobileBrowserCommandContext, commandContext)
             .sheet(item: sheet) { sheetContent(for: $0) }
@@ -131,18 +127,19 @@ struct OrbitMobileShellView: View {
                     .zIndex(20)
             }
 
-            if model.presentation.isComposing {
+            OrbitMobileAddressPresenter(isPresented: model.presentation.isComposing) { isOpen in
                 OrbitMobileAddressView(
                     model: model,
+                    isOpen: isOpen,
                     isCompact: isCompact && verticalSizeClass != .compact,
                     floatsOverPage: !isCompact && ipadLayoutMode == .sidebar,
+                    windowWidth: availableRootSize.width,
                     toggleLayout: isCompact ? nil : { toggleIPadLayout() },
                     togglePrivateBrowsing: togglePrivateBrowsing,
                     promoteToSplit: promoteAskToSplit
                 )
-                .zIndex(30)
-                .transition(.opacity)
             }
+            .zIndex(30)
 
             Group {
                 if !model.selectedSpaceIsLocked, let notice = pages.notices.shown {
@@ -158,7 +155,7 @@ struct OrbitMobileShellView: View {
                         .zIndex(40)
                 }
             }
-            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: pages.notices.shown)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: pages.notices.shown)
         }
     }
 
@@ -220,7 +217,7 @@ struct OrbitMobileShellView: View {
 
     private func toggleIPadLayout() {
         let next = ipadLayoutMode.toggled
-        withAnimation(reduceMotion ? nil : OrbitMobileTokens.morphSpring) {
+        withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
             ipadLayoutMode = next
         }
         if next == .sidebar {

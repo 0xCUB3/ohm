@@ -230,8 +230,10 @@ extension MobileBrowserRootModel {
         navigation.selectTab()
     }
 
-    /// Keeps a picture of the page about to leave the screen.
+    /// Keeps a picture of the page about to leave the screen, which the tab
+    /// overview has already taken if that is where it is.
     private func picturePage() {
+        guard presentation.surface != .overview else { return }
         if let page = selectedPage { tabPictures.capture(page) }
     }
 
@@ -459,7 +461,7 @@ extension MobileBrowserRootModel {
     }
 
     /// Shows the tab the address bar's swipe landed on, which the core chose
-    /// from the shown Space.
+    /// from the shown Space. The swipe pictures the page it leaves.
     func showSwipedTab(_ tabID: UUID) {
         showInPlace(tabID)
     }
@@ -475,7 +477,6 @@ extension MobileBrowserRootModel {
             openSettings()
             return
         }
-        picturePage()
         browser.selectTab(tabID)
         pages.select()
         address = browser.shownTab?.url ?? ""

@@ -22,6 +22,9 @@ final class MobileTabPictures {
     // MARK: - Variables
 
     private var pictures: [UUID: Picture] = [:]
+    /// The tab whose picture is being taken, which its old one can't stand in
+    /// for yet.
+    private(set) var pendingTabID: UUID?
     /// The tabs pictured, oldest first.
     @ObservationIgnored private var order: [UUID] = []
 
@@ -29,18 +32,24 @@ final class MobileTabPictures {
 
     subscript(tabID: UUID) -> UIImage? { pictures[tabID]?.image }
 
-    /// Pictures what `page` shows now, unless it is off screen.
+    /// Pictures what `page` shows now, unless it is off screen or has shown
+    /// nothing yet, which would replace a good picture with a blank one.
     func capture(_ page: MobileBrowserPage) {
         let webView = page.webView
-        guard webView.window != nil, webView.bounds.width > 0, webView.url != nil else { return }
+        guard page.committedNavigationCount > 0, webView.window != nil, webView.bounds.width > 0, webView.url != nil
+        else { return }
         let configuration = WKSnapshotConfiguration()
         configuration.snapshotWidth = NSNumber(value: Self.width)
         configuration.afterScreenUpdates = false
         let tabID = page.tabID
         let spaceID = page.spaceID
+        pendingTabID = tabID
         webView.takeSnapshot(with: configuration) { [weak self] image, _ in
-            guard let image else { return }
-            MainActor.assumeIsolated { self?.keep(Picture(image: image, spaceID: spaceID), for: tabID) }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if let image { self.keep(Picture(image: image, spaceID: spaceID), for: tabID) }
+                if self.pendingTabID == tabID { self.pendingTabID = nil }
+            }
         }
     }
 
