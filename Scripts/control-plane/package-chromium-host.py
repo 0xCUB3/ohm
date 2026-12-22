@@ -631,7 +631,13 @@ def main():
         try:
             require_package_renders_pages(output, args.signing_identity)
             require_package_opens_ohm_profile_folder(output, args.signing_identity)
-            require_package_opens_previous_profiles(output, args.signing_identity, repo)
+            try:
+                require_package_opens_previous_profiles(output, args.signing_identity, repo)
+            except ValueError as error:
+                # A person's own build may come before any engine is published.
+                if not (args.without_updates and "is not published" in str(error)):
+                    raise
+                print(f"Did not check a profile upgrade: {error}.")
         except ValueError as error:
             raise SystemExit(str(error)) from None
     if args.engine_apart:
