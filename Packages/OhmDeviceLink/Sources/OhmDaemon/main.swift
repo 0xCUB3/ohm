@@ -777,7 +777,9 @@ private actor HeadlessAgentRunner {
                     request, sessionID: sessionID, turnID: turnID, turnWireID: turnWireID,
                     messageID: assistantMessageID
                 )
-            }
+            },
+            // Read again at each step, so Read only chosen meanwhile holds from the next one on.
+            permissions: { AgentPermissions(mode: OhmDaemonMain.currentTrustDial()) }
         )
         let req = HarnessRequest(
             sessionID: sessionID,
