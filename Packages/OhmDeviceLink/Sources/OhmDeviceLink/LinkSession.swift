@@ -1055,7 +1055,10 @@ public struct DeviceLinkClient: Sendable {
         -> RemoteProviderSettingsSnapshot
     {
         let data = try JSONEncoder().encode(patch)
-        let reply = try await session.invoke(capability: "agents", method: "updateSettings", payload: data)
+        // A change to permissions may wait for the Mac's owner to allow it there.
+        let reply = try await session.invoke(
+            capability: "agents", method: "updateSettings", payload: data,
+            timeoutSeconds: patch == patch.withoutPermissions ? 10.0 : 65.0)
         guard reply.ok else {
             throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.updateSettings failed")
         }

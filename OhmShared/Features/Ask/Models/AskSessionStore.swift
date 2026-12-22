@@ -108,6 +108,15 @@ final class AskSessionStore {
         didSet { trust.save() }
     }
 
+    /// How far this Mac's agents go, as a linked device sees and changes it.
+    var permissions: AskPermissions {
+        get { AskPermissions(dial: trust.dial, editsFiles: grantsFullAccess) }
+        set {
+            if trust.dial != newValue.dial { trust.dial = newValue.dial }
+            if grantsFullAccess != newValue.editsFiles { grantsFullAccess = newValue.editsFiles }
+        }
+    }
+
     /// Whether this device runs Ask itself, which only a Mac does.
     var runsLocally: Bool { local != nil }
 
@@ -296,25 +305,12 @@ final class AskSessionStore {
             if forceRefresh {
                 await refreshProviders()
             }
-            if scope == .allMacs {
-                let offlineNames = deviceLink.pairedMacs.filter { !$0.isReachable }.map(\.name).sorted()
-                let warning =
-                    offlineNames.isEmpty
-                    ? nil
-                    : "\(offlineNames.joined(separator: ", ")) offline — changes apply to reachable Macs"
-                return (snapshot, warning)
-            }
+            if scope == .allMacs { refreshHosts() }
             return (snapshot, nil)
 
         case .linkedMac(let macID):
-            let name = deviceLink.pairedMacs.first(where: { $0.id == macID })?.name ?? "Linked Mac"
-            do {
-                let snapshot = try await deviceLink.bridge.providerSettings(on: macID, forceRefresh: forceRefresh)
-                cacheRemoteProviders(from: snapshot, for: macID)
-                return (snapshot, nil)
-            } catch {
-                return (nil, "\(name) is offline or unreachable.")
-            }
+            await refreshRemoteProviders(for: macID, forceRefresh: forceRefresh)
+            return (settingsSnapshot(for: macID), silence(of: macID))
         }
     }
 
@@ -335,14 +331,21 @@ final class AskSessionStore {
             scope: scope,
             linkedMacs: linkedMacs,
             applyLocal: { patch in
-                guard let local = self.local, let snapshot = await local.applyProviderSettingsPatch(patch)
+                guard let local = self.local,
+                    let snapshot = await local.applyProviderSettingsPatch(patch.withoutPermissions)
                 else { return nil }
+                self.permissions = patch.permissions(from: self.permissions)
                 self.localSnapshot = snapshot
                 return snapshot
             },
             applyRemote: { [weak self] macID, patch in
                 guard let self else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
-                let snapshot = try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
+                let snapshot: RemoteProviderSettingsSnapshot
+                do {
+                    snapshot = try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
+                } catch  where OhmDeviceLinkBridge.wasRefused(error) {
+                    throw ProviderSettingsCoordinator.Refused()
+                }
                 self.cacheRemoteProviders(from: snapshot, for: macID)
                 return snapshot
             }
@@ -456,7 +459,7 @@ final class AskSessionStore {
 
     /// What `hostDeviceID`, or this Mac, last said it offers and how it is set up.
     func settingsSnapshot(for hostDeviceID: UUID?) -> RemoteProviderSettingsSnapshot? {
-        hostDeviceID.map { remoteSnapshotsByHost[$0] } ?? localSnapshot
+        hostDeviceID.map { remoteSnapshotsByHost[$0] } ?? localSnapshot?.with(permissions)
     }
 
     /// Asks each paired Mac what it offers, which also finds out whether it is online.

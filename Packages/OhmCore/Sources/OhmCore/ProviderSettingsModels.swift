@@ -339,6 +339,11 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
         }
     }
 
+    /// The model a new chat with the provider starts with.
+    public var startingModel: RemoteProviderModel? {
+        models.first { $0.id == defaultModelID } ?? models.first(where: \.isDefault) ?? models.first
+    }
+
     public var isReadyToRun: Bool {
         isInstalled && isEnabled
             && (authStatus == "authenticated" || authStatus == "configured" || authStatus == "unknown")
@@ -376,6 +381,23 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// How far a Mac lets its agents go without its owner.
+public struct AskPermissions: Codable, Sendable, Equatable {
+    public var dial: TrustDialMode
+    /// Whether agents may edit files and run commands in a project folder.
+    public var editsFiles: Bool
+
+    public init(dial: TrustDialMode, editsFiles: Bool) {
+        self.dial = dial
+        self.editsFiles = editsFiles
+    }
+
+    /// Whether agents may do something here that `other` keeps from them, which only the Mac's owner may allow.
+    public func exceeds(_ other: AskPermissions) -> Bool {
+        (editsFiles && !other.editsFiles) || TrustDialMode.strictest(dial, other.dial) != dial
+    }
+}
+
 /// Snapshot of a Mac's visible CLI providers, configuration, and `+ Add provider` catalog.
 public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
     public let checkedAt: Date
@@ -390,6 +412,8 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
     public let titleModels: [ChatTitleModel]?
     /// Who names the chats the Mac runs. Nil from an older Mac.
     public let titleChoice: ChatTitleChoice?
+    /// How far the Mac lets its agents go. Nil from an older Mac, and from one without Ohm open.
+    public private(set) var permissions: AskPermissions?
 
     public init(
         checkedAt: Date = Date(),
@@ -418,6 +442,43 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
         isRefreshing = try c.decodeIfPresent(Bool.self, forKey: .isRefreshing)
         titleModels = try c.decodeIfPresent([ChatTitleModel].self, forKey: .titleModels)
         titleChoice = (try? c.decodeIfPresent(ChatTitleChoice.self, forKey: .titleChoice)) ?? nil
+        permissions = (try? c.decodeIfPresent(AskPermissions.self, forKey: .permissions)) ?? nil
+    }
+
+    public func with(_ permissions: AskPermissions?) -> RemoteProviderSettingsSnapshot {
+        var snapshot = self
+        snapshot.permissions = permissions
+        return snapshot
+    }
+
+    /// The changes that would set this Mac up as `base` is, one for each provider that differs, one for chat titles
+    /// and one for permissions. Leaves out what only `base` has, and everything that belongs to one Mac alone, such
+    /// as accounts, keys and paths.
+    public func patches(toMatch base: RemoteProviderSettingsSnapshot) -> [RemoteProviderSettingsPatch] {
+        var patches: [RemoteProviderSettingsPatch] = []
+        for provider in providers where provider.isInstalled {
+            guard let wanted = base.providers.first(where: { $0.id == provider.id && $0.isInstalled }) else { continue }
+            var patch = RemoteProviderSettingsPatch(providerID: provider.id)
+            if provider.isEnabled != wanted.isEnabled { patch.isEnabled = wanted.isEnabled }
+            if let model = wanted.startingModel, provider.models.contains(where: { $0.id == model.id }) {
+                if provider.startingModel?.id != model.id { patch.defaultModelID = model.id }
+                let effort = wanted.defaultEffortID ?? model.defaultEffortID
+                if (provider.defaultEffortID ?? provider.startingModel?.defaultEffortID) != effort {
+                    patch.defaultEffortID = effort
+                }
+            }
+            if patch != RemoteProviderSettingsPatch(providerID: provider.id) { patches.append(patch) }
+        }
+        if let mine = titleChoice, let wanted = base.titleChoice, mine != wanted {
+            patches.append(RemoteProviderSettingsPatch(titleChoice: wanted))
+        }
+        if let mine = permissions, let wanted = base.permissions, mine != wanted {
+            patches.append(
+                RemoteProviderSettingsPatch(
+                    trustDial: mine.dial == wanted.dial ? nil : wanted.dial,
+                    editsFiles: mine.editsFiles == wanted.editsFiles ? nil : wanted.editsFiles))
+        }
+        return patches
     }
 
     /// This snapshot from a Mac still checking its agents, with what it hasn't checked yet as `known` last had it, so
@@ -435,7 +496,7 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
             isRefreshing: true,
             titleModels: titleModels?.isEmpty == false ? titleModels : known.titleModels,
             titleChoice: titleChoice
-        )
+        ).with(permissions)
     }
 
     /// Returns a copy safe to send over Device Link without leaking host paths, auth details, or cloud project IDs.
@@ -448,7 +509,7 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
             isRefreshing: isRefreshing,
             titleModels: titleModels,
             titleChoice: titleChoice
-        )
+        ).with(permissions)
     }
 }
 
@@ -470,6 +531,9 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
     public var defaultEffortID: String?
     /// Who names the chats the Mac runs.
     public var titleChoice: ChatTitleChoice?
+    public var trustDial: TrustDialMode?
+    /// Whether agents may edit files and run commands in a project folder.
+    public var editsFiles: Bool?
     /// Empty string clears the custom CLI binary path; nil leaves it unchanged.
     public var customBinaryPath: String?
     public var customArguments: [String]?
@@ -498,6 +562,8 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         defaultModelID: String? = nil,
         defaultEffortID: String? = nil,
         titleChoice: ChatTitleChoice? = nil,
+        trustDial: TrustDialMode? = nil,
+        editsFiles: Bool? = nil,
         customBinaryPath: String? = nil,
         customArguments: [String]? = nil,
         authMethod: String? = nil,
@@ -516,6 +582,8 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         self.defaultModelID = defaultModelID
         self.defaultEffortID = defaultEffortID
         self.titleChoice = titleChoice
+        self.trustDial = trustDial
+        self.editsFiles = editsFiles
         self.customBinaryPath = customBinaryPath
         self.customArguments = customArguments
         self.authMethod = authMethod
@@ -533,6 +601,19 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         customBinaryPath != nil || customArguments != nil || authMethod != nil
             || apiKey != nil || homePath != nil || gcpProject != nil || gcpLocation != nil
             || resetProvider == true || isEnabled == false
+    }
+
+    /// `current` with this patch's permissions in place of its own.
+    public func permissions(from current: AskPermissions) -> AskPermissions {
+        AskPermissions(dial: trustDial ?? current.dial, editsFiles: editsFiles ?? current.editsFiles)
+    }
+
+    /// The rest of the patch, which the Mac's provider settings keep.
+    public var withoutPermissions: RemoteProviderSettingsPatch {
+        var patch = self
+        patch.trustDial = nil
+        patch.editsFiles = nil
+        return patch
     }
 
     /// Host-local fields present in this patch that must never be modified over Device Link.

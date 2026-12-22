@@ -25,12 +25,14 @@ final class OhmDeviceLinkBridge {
         case unreadableInvite
         case addressWithoutInvite
         case unknownDevice
+        case staysOnItsMac
 
         var errorDescription: String? {
             switch self {
             case .unreadableInvite: String(localized: "That isn’t an Ohm invite.")
             case .addressWithoutInvite: String(localized: "Use an invite link or select a nearby Mac to pair.")
             case .unknownDevice: String(localized: "That device is no longer paired.")
+            case .staysOnItsMac: String(localized: "Accounts, keys and paths stay on the Mac they belong to.")
             }
         }
     }
@@ -497,7 +499,15 @@ final class OhmDeviceLinkBridge {
     func updateProviderSettings(on id: UUID, patch: RemoteProviderSettingsPatch) async throws
         -> RemoteProviderSettingsSnapshot
     {
-        try await call(id) { try await $0.updateProviderSettings(patch) }
+        // The one way a setting reaches another Mac, so no key, account or path can take it.
+        guard patch.localOnlyRemoteFields.isEmpty else { throw Failure.staysOnItsMac }
+        return try await call(id) { try await $0.updateProviderSettings(patch) }
+    }
+
+    /// Whether `error` is the other Mac saying no, rather than not answering.
+    static func wasRefused(_ error: Error) -> Bool {
+        guard case .handshakeFailed? = error as? DeviceLinkError else { return false }
+        return true
     }
 
     func requestAskAccess(on id: UUID) async throws -> RemoteAccessUpgradeResponse {

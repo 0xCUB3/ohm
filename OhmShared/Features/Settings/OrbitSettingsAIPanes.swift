@@ -20,6 +20,7 @@ struct OrbitAIMemorySettingsPane: View {
         @State private var showsMemory = false
         @State private var showsTrustedSites = false
         @AppStorage("ohm.ask.notifies") private var notifies = true
+        @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
         let onOpenDevices: () -> Void
     #endif
@@ -28,7 +29,11 @@ struct OrbitAIMemorySettingsPane: View {
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
     @State private var memoryMutationGeneration: UInt64 = 0
     @State private var pendingForgetNote: BrowserMemoryBlockRow?
+    /// Which Macs kept their settings after the last change, if any did.
+    @State private var scopeWarning: String?
+    @State private var isMatching = false
     #if os(iOS)
+        @State private var chosenScope: ProviderSettingsScope?
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
         @AppStorage("ohm.ask.defaultMac") private var defaultMacIDRaw = ""
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
@@ -56,17 +61,18 @@ struct OrbitAIMemorySettingsPane: View {
         @ViewBuilder
         private var content: some View {
             if let ask = ohm?.intelligence?.ask {
+                let macs = macScope(ask)
                 VStack(spacing: 0) {
+                    if !macs.macs.isEmpty { scopeRows(macs) }
                     OrbitProviderSettingsPane(
-                        ask: ask,
-                        deviceLink: ohm?.intelligence?.deviceLink,
-                        focusedProviderID: $focusedProviderID
-                    )
+                        ask: ask, settingsScope: macs.scope, focusedProviderID: $focusedProviderID)
                     OrbitSettingsForm {
-                        permissionRows(ask)
-                        if let memory = ohm?.intelligence?.memory { memoryRows(memory) }
+                        permissionRows(macs)
+                        if macs.scope == .thisMac, let memory = ohm?.intelligence?.memory { memoryRows(memory) }
                     }
                 }
+                .onChange(of: macs.scope) { scopeWarning = nil }
+                .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
                 .sheet(isPresented: $showsTrustedSites) { trustedSitesSheet(ask) }
                 .sheet(isPresented: $showsMemory) {
                     if let memory = ohm?.intelligence?.memory { confirmingForget(memorySheet(memory)) }
@@ -78,33 +84,69 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
-        @ViewBuilder
-        private func permissionRows(_ ask: AskSessionStore) -> some View {
-            OrbitSettingsPopUp(
-                "Agent permissions", selection: Binding(get: { ask.trust.dial }, set: { ask.trust.dial = $0 })
-            ) {
-                ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) }
+        private func macScope(_ ask: AskSessionStore) -> OrbitAskMacScope {
+            let macs = ohm?.intelligence?.deviceLink.pairedMacs ?? []
+            let isValid =
+                switch chosenScope {
+                case .thisMac: true
+                case .linkedMac(let id): macs.contains { $0.id == id }
+                case .allMacs: !macs.isEmpty
+                }
+            return OrbitAskMacScope(ask: ask, macs: macs, scope: isValid ? chosenScope : .thisMac, baseID: nil)
+        }
+
+        /// The one control for whose settings the whole pane shows and changes.
+        private func scopeRows(_ macs: OrbitAskMacScope) -> some View {
+            Form {
+                OrbitSettingsPopUp("Settings for", selection: Binding(get: { macs.scope }, set: { chosenScope = $0 })) {
+                    Text("This Mac").tag(ProviderSettingsScope.thisMac)
+                    ForEach(macs.macs) { mac in
+                        Text(mac.isReachable ? mac.name : "\(mac.name) (Offline)")
+                            .tag(ProviderSettingsScope.linkedMac(mac.id))
+                    }
+                    Divider()
+                    Text("All Macs").tag(ProviderSettingsScope.allMacs)
+                }
+                ForEach(macs.notes, id: \.self) { OrbitSettingsCaption(Text(verbatim: $0)) }
+                OrbitSettingsCaption(failure: scopeWarning)
+                if macs.canMatch {
+                    Button("Make All Match This Mac") { match(macs) }.disabled(isMatching)
+                }
             }
-            OrbitSettingsCaption(Text(ask.trust.dial.subtitle))
-            Toggle(
-                "Edit files and run commands in project folder",
-                isOn: Binding(get: { ask.grantsFullAccess }, set: { ask.grantsFullAccess = $0 })
-            )
-            Toggle("Notify me when a chat finishes or needs me", isOn: $notifies)
-            if !ask.trust.trustedSites.isEmpty {
+            .formStyle(.columns)
+            .fixedSize()
+            .padding(.top, OrbitSettingsMetrics.margin)
+        }
+
+        @ViewBuilder
+        private func permissionRows(_ macs: OrbitAskMacScope) -> some View {
+            let ask = macs.ask
+            if let permissions = macs.snapshot?.permissions {
+                OrbitSettingsPopUp(
+                    "Agent permissions",
+                    selection: Binding(get: { permissions.dial }, set: { send(.init(trustDial: $0), to: macs) })
+                ) {
+                    ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                OrbitSettingsCaption(Text(permissions.dial.subtitle))
+                Toggle(
+                    "Edit files and run commands in project folder",
+                    isOn: Binding(get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) })
+                )
+            }
+            if macs.scope == .thisMac {
+                Toggle("Notify me when a chat finishes or needs me", isOn: $notifies)
+            }
+            if macs.scope == .thisMac, !ask.trust.trustedSites.isEmpty {
                 OrbitSettingsRow("Trusted sites") {
                     Button("Manage Trusted Sites…") { showsTrustedSites = true }
                 }
                 .orbitSettingsGroup()
             }
-            if let snapshot = ask.localSnapshot, let choice = snapshot.titleChoice {
+            if let snapshot = macs.snapshot, let choice = snapshot.titleChoice {
                 OrbitSettingsPopUp(
                     "Chat titles",
-                    selection: Binding(
-                        get: { choice },
-                        set: { next in
-                            Task { await ask.applyProviderSettings(.init(titleChoice: next), scope: .thisMac) }
-                        })
+                    selection: Binding(get: { choice }, set: { send(.init(titleChoice: $0), to: macs) })
                 ) {
                     OrbitChatTitleOptions(choice: choice, snapshot: snapshot)
                 }
@@ -191,6 +233,9 @@ struct OrbitAIMemorySettingsPane: View {
             Form {
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     mobileAskSection(deviceLink)
+                    if let ask = ohm?.intelligence?.ask, let macID = defaultMacID(deviceLink) {
+                        mobileMacSections(macScope(ask, deviceLink, defaultMacID: macID))
+                    }
                 } else {
                     Section("Ask") {
                         OrbitSettingsProgressRow("Starting Ohm intelligence…")
@@ -241,6 +286,20 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
         .buttonStyle(.borderless)
+    }
+
+    // MARK: - Actions - Scope
+
+    private func send(_ patch: RemoteProviderSettingsPatch, to macs: OrbitAskMacScope) {
+        Task { scopeWarning = await macs.send(patch) }
+    }
+
+    private func match(_ macs: OrbitAskMacScope) {
+        isMatching = true
+        Task {
+            scopeWarning = await macs.matchAll()
+            isMatching = false
+        }
     }
 
     // MARK: - Actions - Data
@@ -300,9 +359,6 @@ struct OrbitAIMemorySettingsPane: View {
                                 .tag(mac.id)
                         }
                     }
-                    if let ask = ohm?.intelligence?.ask, let macID = defaultMacID(deviceLink) {
-                        titlePicker(ask, on: macID)
-                    }
                 }
             } header: {
                 Text("Ask via Linked Mac")
@@ -324,26 +380,128 @@ struct OrbitAIMemorySettingsPane: View {
             return UUID(uuidString: defaultMacIDRaw).flatMap { macs.contains($0) ? $0 : nil } ?? macs.first
         }
 
-        /// Who names the chats Mac `macID` runs, which is that Mac's own setting.
-        private func titlePicker(_ ask: AskSessionStore, on macID: UUID) -> some View {
-            let snapshot = ask.settingsSnapshot(for: macID)
-            let choice = snapshot?.titleChoice
-            return Picker(
-                selection: Binding(
-                    get: { choice ?? .automatic },
-                    set: { next in
-                        Task { await ask.applyProviderSettings(.init(titleChoice: next), scope: .linkedMac(macID)) }
-                    })
-            ) {
-                OrbitChatTitleOptions(choice: choice ?? .automatic, snapshot: snapshot)
-            } label: {
-                Text("Chat Titles")
-                if let note = OrbitChatTitleOptions.note(for: choice ?? .automatic, snapshot: snapshot) {
-                    Text(verbatim: note)
+        private func macScope(
+            _ ask: AskSessionStore, _ deviceLink: DeviceLinkSessionStore, defaultMacID: UUID
+        ) -> OrbitAskMacScope {
+            let macs = deviceLink.pairedMacs
+            var scope = chosenScope ?? .linkedMac(defaultMacID)
+            if case .linkedMac(let id) = scope, !macs.contains(where: { $0.id == id }) {
+                scope = .linkedMac(defaultMacID)
+            }
+            return OrbitAskMacScope(ask: ask, macs: macs, scope: scope, baseID: defaultMacID)
+        }
+
+        /// The settings a linked Mac keeps for the chats it runs, for that Mac or all of them.
+        @ViewBuilder
+        private func mobileMacSections(_ macs: OrbitAskMacScope) -> some View {
+            Section {
+                Picker("Settings For", selection: Binding(get: { macs.scope }, set: { chosenScope = $0 })) {
+                    ForEach(macs.macs) { mac in
+                        Text(mac.isReachable ? mac.name : "\(mac.name) (Offline)")
+                            .tag(ProviderSettingsScope.linkedMac(mac.id))
+                    }
+                    if macs.macs.count > 1 { Text("All Macs").tag(ProviderSettingsScope.allMacs) }
+                }
+                if macs.canMatch, let base = macs.macs.first(where: { $0.id == macs.baseID }) {
+                    Button("Make All Match \(base.name)") { match(macs) }.disabled(isMatching)
+                }
+            } footer: {
+                Text(verbatim: (macs.notes + [scopeWarning].compactMap(\.self)).joined(separator: "\n"))
+            }
+            .task(id: macs.scope) {
+                scopeWarning = nil
+                macs.ask.refreshHosts()
+            }
+            if let snapshot = macs.snapshot {
+                mobileProviderSection(snapshot, macs).disabled(isSilent(macs))
+                mobilePermissionSection(snapshot, macs).disabled(isSilent(macs))
+            }
+        }
+
+        /// Whether the one Mac on screen can't take a change now.
+        private func isSilent(_ macs: OrbitAskMacScope) -> Bool {
+            guard case .linkedMac(let id) = macs.scope else { return false }
+            return macs.ask.silence(of: id) != nil
+        }
+
+        private func mobileProviderSection(
+            _ snapshot: RemoteProviderSettingsSnapshot, _ macs: OrbitAskMacScope
+        ) -> some View {
+            Section("Providers") {
+                ForEach(snapshot.providers.filter(\.isInstalled)) { provider in
+                    Toggle(
+                        isOn: Binding(
+                            get: { provider.isEnabled },
+                            set: { send(.init(providerID: provider.id, isEnabled: $0), to: macs) })
+                    ) {
+                        Label {
+                            Text(verbatim: provider.title)
+                        } icon: {
+                            OrbitProviderIcon(
+                                providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 20)
+                        }
+                    }
+                    if provider.isEnabled, let model = provider.startingModel {
+                        Picker(
+                            "Default Model",
+                            selection: Binding(
+                                get: { model.id },
+                                set: { id in
+                                    let effort = provider.models.first { $0.id == id }?.defaultEffortID
+                                    send(
+                                        .init(providerID: provider.id, defaultModelID: id, defaultEffortID: effort),
+                                        to: macs)
+                                })
+                        ) {
+                            ForEach(provider.models) { Text(verbatim: $0.title).tag($0.id) }
+                        }
+                        if model.efforts.count > 1 {
+                            Picker(
+                                "Effort",
+                                selection: Binding(
+                                    get: { provider.defaultEffortID ?? model.defaultEffortID ?? "" },
+                                    set: { send(.init(providerID: provider.id, defaultEffortID: $0), to: macs) })
+                            ) {
+                                ForEach(model.efforts) { Text(verbatim: $0.title).tag($0.id) }
+                            }
+                        }
+                    }
                 }
             }
-            .disabled(choice == nil || ask.silentRemoteHosts.contains(macID))
-            .task(id: macID) { await ask.refreshRemoteProviders(for: macID) }
+        }
+
+        private func mobilePermissionSection(
+            _ snapshot: RemoteProviderSettingsSnapshot, _ macs: OrbitAskMacScope
+        ) -> some View {
+            Section {
+                if let permissions = snapshot.permissions {
+                    Picker(
+                        "Agent Permissions",
+                        selection: Binding(get: { permissions.dial }, set: { send(.init(trustDial: $0), to: macs) })
+                    ) {
+                        ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Toggle(
+                        "Edit Files and Run Commands",
+                        isOn: Binding(get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) }))
+                }
+                if let choice = snapshot.titleChoice {
+                    Picker(
+                        selection: Binding(get: { choice }, set: { send(.init(titleChoice: $0), to: macs) })
+                    ) {
+                        OrbitChatTitleOptions(choice: choice, snapshot: snapshot)
+                    } label: {
+                        Text("Chat Titles")
+                        if let note = OrbitChatTitleOptions.note(for: choice, snapshot: snapshot) {
+                            Text(verbatim: note)
+                        }
+                    }
+                }
+            } footer: {
+                if snapshot.permissions != nil {
+                    Text("Letting agents do more asks for a yes on the Mac itself.")
+                }
+            }
         }
 
         @ViewBuilder

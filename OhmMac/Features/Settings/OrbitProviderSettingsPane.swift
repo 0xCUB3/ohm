@@ -132,7 +132,7 @@ private struct ProviderDraft {
 // MARK: - OrbitProviderSettingsPane
 
 /// The providers Ask can run, as Safari lays out its extensions: which are on at the left, and the chosen one's
-/// account, model and command line at the right. With linked Macs, a pop-up picks whose settings these are.
+/// account, model and command line at the right. They are the settings of the Mac, or Macs, in `settingsScope`.
 struct OrbitProviderSettingsPane: View {
     // MARK: - Types
 
@@ -148,10 +148,9 @@ struct OrbitProviderSettingsPane: View {
     // MARK: - Variables
 
     let ask: AskSessionStore
-    let deviceLink: DeviceLinkSessionStore?
+    let settingsScope: ProviderSettingsScope
     @Binding var focusedProviderID: String?
 
-    @State private var settingsScope: ProviderSettingsScope = .thisMac
     @State private var loadGeneration: UInt64 = 0
     @State private var requestGeneration = 0
     @State private var pendingForceRefresh = false
@@ -176,9 +175,8 @@ struct OrbitProviderSettingsPane: View {
         LoadKey(scope: settingsScope, generation: loadGeneration)
     }
 
-    private var showsScopeBar: Bool {
-        deviceLink.map { ProviderSettingsScope.showsScopeBar(linkedMacCount: $0.pairedMacs.count) } ?? false
-    }
+    /// Whether accounts, paths and added providers show, which belong to the one Mac they are on.
+    private var isThisMac: Bool { settingsScope == .thisMac }
 
     private var providers: [RemoteProviderStatus] {
         providerSnapshot?.providers ?? []
@@ -196,11 +194,11 @@ struct OrbitProviderSettingsPane: View {
 
     init(
         ask: AskSessionStore,
-        deviceLink: DeviceLinkSessionStore?,
+        settingsScope: ProviderSettingsScope,
         focusedProviderID: Binding<String?>
     ) {
         self.ask = ask
-        self.deviceLink = deviceLink
+        self.settingsScope = settingsScope
         _focusedProviderID = focusedProviderID
     }
 
@@ -208,12 +206,6 @@ struct OrbitProviderSettingsPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let deviceLink, showsScopeBar {
-                Form { scopePopUp(deviceLink: deviceLink) }
-                    .formStyle(.columns)
-                    .fixedSize()
-                    .padding(.top, OrbitSettingsMetrics.margin)
-            }
             OrbitSettingsListDetail(height: 330) {
                 providerList
             } detail: {
@@ -239,13 +231,7 @@ struct OrbitProviderSettingsPane: View {
             select(match)
             focusedProviderID = nil
         }
-        .onChange(of: deviceLink?.pairedMacs.map(\.id) ?? []) { _, ids in
-            if case .linkedMac(let id) = settingsScope, !ids.contains(id) {
-                selectScope(.thisMac)
-            } else if ids.isEmpty && settingsScope != .thisMac {
-                selectScope(.thisMac)
-            }
-        }
+        .onChange(of: settingsScope) { startOver() }
         .onChange(of: focusedField) { previous, next in
             if let previous, previous != next, let selected = selectedProvider {
                 commitFocusedField(previous, for: selected)
@@ -296,31 +282,9 @@ struct OrbitProviderSettingsPane: View {
 
     // MARK: - Actions - Scope
 
-    private func scopePopUp(deviceLink: DeviceLinkSessionStore) -> some View {
-        let validScope: ProviderSettingsScope = {
-            if case .linkedMac(let id) = settingsScope,
-                !deviceLink.pairedMacs.contains(where: { $0.id == id })
-            {
-                return .thisMac
-            }
-            return settingsScope
-        }()
-        return OrbitSettingsPopUp("Settings for", selection: Binding(get: { validScope }, set: { selectScope($0) })) {
-            Text("This Mac").tag(ProviderSettingsScope.thisMac)
-            ForEach(deviceLink.pairedMacs) { mac in
-                Text(mac.isReachable ? mac.name : "\(mac.name) (Offline)").tag(ProviderSettingsScope.linkedMac(mac.id))
-            }
-            Divider()
-            Text("All Macs").tag(ProviderSettingsScope.allMacs)
-        }
-    }
-
-    private func selectScope(_ next: ProviderSettingsScope) {
-        guard settingsScope != next else { return }
-        settingsScope = next
+    /// Forgets the last Mac's providers, as another's come on screen.
+    private func startOver() {
         pendingForceRefresh = false
-        loadGeneration &+= 1
-        requestGeneration &+= 1
         snapshotScope = nil
         providerSnapshot = nil
         scopeNotice = nil
@@ -379,10 +343,11 @@ struct OrbitProviderSettingsPane: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Add Provider")
+            .disabled(!isThisMac)
         Button("Remove Provider", systemImage: "minus") { pendingRemoveProvider = selectedProvider }
             .orbitSettingsListButton()
             .help("Remove Provider")
-            .disabled(selectedProvider?.isRemovable != true)
+            .disabled(!isThisMac || selectedProvider?.isRemovable != true)
         Button("Check Again", systemImage: "arrow.clockwise") { requestRefresh() }
             .orbitSettingsListButton()
             .help(checkedCaption)
@@ -430,7 +395,7 @@ struct OrbitProviderSettingsPane: View {
             || provider.gcpProject?.isEmpty == false || provider.gcpLocation?.isEmpty == false
             || provider.hasAPIKey
         let supportsInAppAuth =
-            settingsScope == .thisMac && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
+            isThisMac && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
 
         if supportsInAppAuth {
             providerAuthRows(provider)
@@ -475,6 +440,12 @@ struct OrbitProviderSettingsPane: View {
             }
         }
 
+        if isThisMac { localRows(provider, hasOverrides: hasOverrides) }
+    }
+
+    /// Where the provider's command line and account live, which no other Mac shares.
+    @ViewBuilder
+    private func localRows(_ provider: RemoteProviderStatus, hasOverrides: Bool) -> some View {
         if provider.baseKindID == "codex" || provider.baseKindID == "claude" {
             fieldRow(
                 .homePath,
@@ -1022,6 +993,10 @@ struct OrbitProviderSettingsPane: View {
             if generation == requestGeneration {
                 isCheckingProviders = false
             }
+        }
+        // What a linked Mac last said shows while it answers.
+        if case .linkedMac(let id) = key.scope, let known = ask.settingsSnapshot(for: id) {
+            applySnapshot(known, scope: key.scope, notice: nil)
         }
         if ask.providers.isEmpty { await ask.refreshProviders() }
         guard !Task.isCancelled, key == loadKey, generation == requestGeneration else { return }

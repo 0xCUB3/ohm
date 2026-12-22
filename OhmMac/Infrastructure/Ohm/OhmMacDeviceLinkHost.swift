@@ -200,12 +200,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onFetchChatSession: { [weak self] id in await self?.detail(id) },
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
-                onFetchProviderSettings: { forceRefresh in
-                    await Task.detached(priority: .userInitiated) {
+                onFetchProviderSettings: { [weak self] forceRefresh in
+                    let snapshot = await Task.detached(priority: .userInitiated) {
                         providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
+                    return snapshot.with(await self?.permissions())
                 },
-                onUpdateProviderSettings: { [weak self] patch, _ in
+                onUpdateProviderSettings: { [weak self] patch, peer in
                     let localOnlyFields = patch.localOnlyRemoteFields
                     guard localOnlyFields.isEmpty else {
                         Self.logger.warning(
@@ -213,10 +214,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         )
                         return nil
                     }
+                    guard await self?.applyPermissions(in: patch, from: peer) == true else { return nil }
                     let updated: RemoteProviderSettingsSnapshot
                     do {
                         updated = try await Task.detached(priority: .userInitiated) {
-                            try providerSettings.applyOrThrow(patch)
+                            try providerSettings.applyOrThrow(patch.withoutPermissions)
                         }.value
                     } catch {
                         Self.logger.error(
@@ -233,7 +235,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                             Task { await store.refreshProviders() }
                         }
                     }
-                    return updated.redactedForRemote()
+                    return updated.redactedForRemote().with(await self?.permissions())
                 },
                 onWriteTitle: { [weak self] request in
                     guard let title = await titles.title(for: request) else { return nil }
@@ -563,8 +565,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     /// `Run Ask & Tabs`. Never auto-approves, even in Hands-Free mode, and never elevates an
     /// unpaired or revoked device.
     private func requestAskAccess(from peer: PeerContext) async -> RemoteAccessUpgradeResponse {
-        final class RequestToken: Sendable {}
-
         guard let existing = bridge.device(fingerprint: peer.publicKeyFingerprint) else {
             return RemoteAccessUpgradeResponse(
                 approved: false, grantedScope: .tabsOnly, message: String(localized: "Device is not paired."))
@@ -582,19 +582,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         pendingAccessRequests.insert(existing.publicKeyFingerprint)
         defer { pendingAccessRequests.remove(existing.publicKeyFingerprint) }
 
-        NSApp.requestUserAttention(.informationalRequest)
-        let action = BrowserAgentAction(
-            agentName: existing.name,
-            summary: String(localized: "Allow “\(existing.name)” to run Ask and approve actions on this Mac"),
-            site: "Device Link",
-            isUndoable: true
+        let allowed = await ownerAllows(
+            String(localized: "Allow “\(existing.name)” to run Ask and approve actions on this Mac"), for: existing.name
         )
-        let token = RequestToken()
-        let allowed = await withTaskCancellationHandler {
-            await accessApprovals.allows(action, for: ObjectIdentifier(token))
-        } onCancel: {
-            Task { @MainActor [accessApprovals] in accessApprovals.withdraw(ObjectIdentifier(token)) }
-        }
 
         guard allowed, let current = bridge.device(fingerprint: existing.publicKeyFingerprint) else {
             return RemoteAccessUpgradeResponse(
@@ -620,6 +610,43 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             )
             : nil
         return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve, message: note)
+    }
+
+    /// Asks whoever sits at this Mac about `summary`, which the device `name` wants.
+    private func ownerAllows(_ summary: String, for name: String) async -> Bool {
+        final class RequestToken: Sendable {}
+
+        NSApp.requestUserAttention(.informationalRequest)
+        let action = BrowserAgentAction(agentName: name, summary: summary, site: "Device Link", isUndoable: true)
+        let token = RequestToken()
+        return await withTaskCancellationHandler {
+            await accessApprovals.allows(action, for: ObjectIdentifier(token))
+        } onCancel: {
+            Task { @MainActor [accessApprovals] in accessApprovals.withdraw(ObjectIdentifier(token)) }
+        }
+    }
+
+    private func permissions() -> AskPermissions? { ask()?.permissions }
+
+    /// Applies the permissions a paired device asks for. It may narrow them itself; letting agents do more takes a yes
+    /// at this Mac, whatever access the device has.
+    private func applyPermissions(in patch: RemoteProviderSettingsPatch, from peer: PeerContext) async -> Bool {
+        guard patch != patch.withoutPermissions else { return true }
+        guard let current = permissions() else { return false }
+        if patch.permissions(from: current).exceeds(current) {
+            guard let device = bridge.device(fingerprint: peer.publicKeyFingerprint),
+                pendingAccessRequests.insert(device.publicKeyFingerprint).inserted
+            else { return false }
+            defer { pendingAccessRequests.remove(device.publicKeyFingerprint) }
+            let summary =
+                patch.editsFiles == true && !current.editsFiles
+                ? String(localized: "Let agents edit files and run commands on this Mac, as “\(device.name)” asks")
+                : String(localized: "Let agents act on this Mac with fewer questions, as “\(device.name)” asks")
+            guard await ownerAllows(summary, for: device.name) else { return false }
+        }
+        guard let ask = ask() else { return false }
+        ask.permissions = patch.permissions(from: ask.permissions)
+        return true
     }
 
     /// The ID of turn `id`'s prompt message, which differs from the reply's.

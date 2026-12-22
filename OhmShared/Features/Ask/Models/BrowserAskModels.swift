@@ -1112,13 +1112,20 @@ enum ProviderSettingsScope: Hashable, Sendable {
 struct ProviderSettingsApplyOutcome: Sendable, Equatable {
     let primarySnapshot: RemoteProviderSettingsSnapshot?
     let updatedRemoteIDs: [UUID]
+    /// The Macs that didn't answer.
     let failedRemoteNames: [String]
+    /// The Macs that said no, as one whose owner didn't allow it does.
+    var refusedRemoteNames: [String] = []
 
-    /// Quiet inline status summary when one or more remote Macs could not be reached.
+    /// Which Macs kept their settings, and why.
     var warningMessage: String? {
-        guard !failedRemoteNames.isEmpty else { return nil }
-        let names = failedRemoteNames.joined(separator: ", ")
-        return "\(names) offline — applied to reachable Macs"
+        let failed = failedRemoteNames.formatted(.list(type: .and))
+        let refused = refusedRemoteNames.formatted(.list(type: .and))
+        let sentences = [
+            failed.isEmpty ? nil : String(localized: "Couldn’t reach \(failed). Nothing changed there."),
+            refused.isEmpty ? nil : String(localized: "Not allowed on \(refused). Nothing changed there."),
+        ].compactMap(\.self)
+        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
 }
 
@@ -1129,6 +1136,9 @@ enum ProviderSettingsCoordinator {
         @MainActor (UUID, RemoteProviderSettingsPatch) async throws ->
         RemoteProviderSettingsSnapshot
 
+    /// A linked Mac answered that the change isn't allowed.
+    struct Refused: Error {}
+
     @MainActor
     static func apply(
         _ patch: RemoteProviderSettingsPatch,
@@ -1137,52 +1147,32 @@ enum ProviderSettingsCoordinator {
         applyLocal: LocalApply,
         applyRemote: @escaping RemoteApply
     ) async -> ProviderSettingsApplyOutcome {
+        let targets: [(id: UUID, name: String)]
         switch scope {
-        case .thisMac:
-            let snapshot = await applyLocal(patch)
-            return ProviderSettingsApplyOutcome(primarySnapshot: snapshot, updatedRemoteIDs: [], failedRemoteNames: [])
-
-        case .linkedMac(let macID):
-            let name = linkedMacs.first(where: { $0.id == macID })?.name ?? "Linked Mac"
-            do {
-                let snapshot = try await applyRemote(macID, patch)
-                return ProviderSettingsApplyOutcome(
-                    primarySnapshot: snapshot, updatedRemoteIDs: [macID], failedRemoteNames: [])
-            } catch {
-                return ProviderSettingsApplyOutcome(
-                    primarySnapshot: nil, updatedRemoteIDs: [], failedRemoteNames: [name])
-            }
-
-        case .allMacs:
-            let tasks = linkedMacs.map { mac in
-                (
-                    mac.id,
-                    mac.name,
-                    Task { @MainActor in
-                        do {
-                            _ = try await applyRemote(mac.id, patch)
-                            return true
-                        } catch {
-                            return false
-                        }
-                    }
-                )
-            }
-            let localSnapshot = await applyLocal(patch)
-            var updatedIDs: [UUID] = []
-            var failedNames: [String] = []
-            for (id, name, task) in tasks {
-                if await task.value {
-                    updatedIDs.append(id)
-                } else {
-                    failedNames.append(name)
-                }
-            }
-            return ProviderSettingsApplyOutcome(
-                primarySnapshot: localSnapshot,
-                updatedRemoteIDs: updatedIDs,
-                failedRemoteNames: failedNames.sorted()
-            )
+        case .thisMac: targets = []
+        case .linkedMac(let macID): targets = linkedMacs.filter { $0.id == macID }
+        // What belongs to one Mac, such as an account or a key, never leaves it.
+        case .allMacs: targets = patch.localOnlyRemoteFields.isEmpty ? linkedMacs : []
         }
+        let tasks = targets.map { mac in
+            (mac: mac, task: Task { @MainActor in try await applyRemote(mac.id, patch) })
+        }
+        var primary: RemoteProviderSettingsSnapshot?
+        if case .linkedMac = scope {} else { primary = await applyLocal(patch) }
+        var updated: [UUID] = []
+        var failed: [String] = []
+        var refused: [String] = []
+        for (mac, task) in tasks {
+            switch await task.result {
+            case .success(let snapshot):
+                updated.append(mac.id)
+                primary = primary ?? snapshot
+            case .failure(let error):
+                if error is Refused { refused.append(mac.name) } else { failed.append(mac.name) }
+            }
+        }
+        return ProviderSettingsApplyOutcome(
+            primarySnapshot: primary, updatedRemoteIDs: updated, failedRemoteNames: failed.sorted(),
+            refusedRemoteNames: refused.sorted())
     }
 }

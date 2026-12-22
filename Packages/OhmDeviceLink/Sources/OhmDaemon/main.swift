@@ -107,6 +107,10 @@ struct OhmDaemonMain {
                         )
                         return nil
                     }
+                    guard patch == patch.withoutPermissions else {
+                        fputs("ohmd: rejected remote update to permissions, which need Ohm open to allow\n", stderr)
+                        return nil
+                    }
                     do {
                         let updated = try await Task.detached(priority: .userInitiated) {
                             try providerSettings.applyOrThrow(patch)
