@@ -111,6 +111,15 @@ the launch, so switching back, as between Balanced and Strict, applies at once.
 WebKit's store compiles on the main thread and parses a whole list first, so a
 set it has never seen still costs that parse once.
 
+The first web page a launch shows, restored pages and links that open the app
+included, waits for the rules before it loads (`WebKitContentRules.settle`). They
+are usually compiled already, and the wait is too short to notice. When they are
+not, as on a first launch or after an update changes the converter, pages wait 2
+seconds at most in all, once a launch, and rules that cannot be compiled end the
+wait at once; a page that loaded without them reloads once they arrive. The
+window itself never waits. When the lists changed since they were last converted,
+the rules converted last hold until the new ones are ready.
+
 Each page owns its user content controller. A main-frame navigation installs
 or removes Ohm's lists for the site it goes to before the page loads it, so a
 site's switch costs no compilation. A list update takes effect on each page's
@@ -129,7 +138,8 @@ the page. A frame's navigation adds its host's the same way, for the frames of
 that host alone, while the page's own site still decides whether Ohm blocks.
 WebKit cannot replace a response, so a redirect filter is left out and its
 request allowed. An isolated launch compiles into a store of its own under the
-temporary folder.
+temporary folder, or in the caches folder for a named isolated profile, which
+keeps it between launches.
 
 ## Chromium
 

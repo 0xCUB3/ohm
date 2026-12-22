@@ -74,8 +74,10 @@ struct BrowserBlockingPopover: View {
                             Text(tracker.requests, format: .number).monospacedDigit().foregroundStyle(.secondary)
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(Text(verbatim: tracker.domain))
-                        .accessibilityValue(Text("\(tracker.requests) requests blocked"))
+                        .accessibilityLabel(
+                            Text(verbatim: "\(tracker.domain), ") + Text("\(tracker.requests) requests blocked")
+                        )
+                        .accessibilityAddTraits(.isStaticText)
                     }
                 }
                 .padding(.vertical, 6)

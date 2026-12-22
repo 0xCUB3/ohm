@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "block-from-the-first-page",
+      "category": "fixed",
+      "message": "Ads and trackers are blocked from the first page after Ohm opens, such as one opened by clicking a link in another app.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

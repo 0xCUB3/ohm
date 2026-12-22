@@ -10,6 +10,7 @@ extension BrowserPage {
     /// The page WebKit's binding built for this page, or nil when another
     /// engine hosts it.
     var webKitEnginePage: WebKitEnginePage? { webKitAdapter?.webKitPage }
+    var contentRules: BrowserPageContentRuleSession? { webKitAdapter?.contentRuleSession }
     var webKitView: WKWebView? { webKitAdapter?.webView }
     /// Pictures what the page shows, for a moment's use. WebKit hands over the image itself, which is
     /// quicker than the encoded capture any engine makes.

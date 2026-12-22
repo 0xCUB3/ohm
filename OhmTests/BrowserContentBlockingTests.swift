@@ -502,6 +502,57 @@ final class BrowserContentBlockingTests: XCTestCase {
         XCTAssertEqual(rules.balancedRuleLists?.map(\.identifier), [compiled.identifier])
     }
 
+    func testPagesWaitForTheFirstRulesOnlyUntilTheLimit() async throws {
+        let store = try isolatedRuleListStore()
+        defer { store.remove() }
+        let compiled = try await BrowserContentRuleListCompiler.compile(
+            identifier: "app.ohm.browser.content-filter.wait-\(UUID().uuidString)",
+            source: blockingRuleSource(matching: "wait\\.js$"),
+            store: store.store
+        )
+        let clock = ContinuousClock()
+
+        // Ready: a page loads at once.
+        let ready = WebKitContentRules(provider: GatedContentRuleListProvider { [compiled] })
+        await ready.prepare()
+        XCTAssertTrue(ready.isSettled)
+
+        // Not ready, then ready: the core first answers no rules, and a page
+        // waits until it answers some.
+        var answer: [WKContentRuleList] = []
+        let late = WebKitContentRules(provider: GatedContentRuleListProvider { answer })
+        let page = Task { await late.settle(within: .seconds(60)) }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(late.isSettled)
+        answer = [compiled]
+        await page.value
+        XCTAssertTrue(late.isSettled)
+        XCTAssertEqual(late.balancedRuleLists?.count, 1)
+
+        // Limit reached: the page loads without rules, no later page waits
+        // again, and the rules still arrive.
+        var gate: CheckedContinuation<Void, Never>?
+        let slow = WebKitContentRules(
+            provider: GatedContentRuleListProvider {
+                await withCheckedContinuation { gate = $0 }
+                return [compiled]
+            })
+        let waited = await clock.measure { await slow.settle(within: .milliseconds(100)) }
+        XCTAssertGreaterThanOrEqual(waited, .milliseconds(100))
+        XCTAssertTrue(slow.isSettled)
+        XCTAssertNil(slow.balancedRuleLists)
+        await slow.settle(within: .seconds(60))
+        try XCTUnwrap(gate).resume()
+        await slow.prepare()
+        XCTAssertEqual(slow.balancedRuleLists?.count, 1)
+
+        // Rules that cannot be compiled hold nothing up.
+        let failing = WebKitContentRules(
+            provider: GatedContentRuleListProvider { throw ContentBlockingTestError.unavailableRuleListStore })
+        await failing.settle(within: .seconds(60))
+        XCTAssertTrue(failing.isSettled)
+    }
+
     func testOlderReconciliationCannotUndoNewerPolicy() async throws {
         let store = try isolatedRuleListStore()
         defer { store.remove() }

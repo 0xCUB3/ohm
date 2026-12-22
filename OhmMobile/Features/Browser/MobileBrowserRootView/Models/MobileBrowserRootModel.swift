@@ -21,7 +21,6 @@ final class MobileBrowserRootModel {
     /// first web page the window shows: a launch onto the Start Page or a
     /// native tab compiles nothing.
     private(set) var hasPreparedContentBlocking = false
-    @ObservationIgnored private var isPreparingContentBlocking = false
     /// Whether the window reconciles its pages' content blocking yet.
     var isBrowserPrepared: Bool { hasPreparedBrowser && hasPreparedContentBlocking }
     /// What the window shows over its page, which only `send` changes.
@@ -112,17 +111,12 @@ extension MobileBrowserRootModel {
     @discardableResult
     func prepareBrowser() async -> Bool {
         guard !hasPreparedBrowser else { return false }
-        // A launch onto a web page compiles the rules before the page builds;
-        // any other waits for its first web page.
-        if browser.shownTab?.surface.showsPage == true {
-            isPreparingContentBlocking = true
-            await pages.prepareContentBlocking()
-            hasPreparedContentBlocking = true
-        }
         hasPreparedBrowser = true
-        if hasPreparedContentBlocking {
-            // Pages opened while the rules compiled were built without them.
-            await pages.reconcileContentBlocking()
+        // A launch onto a web page compiles the rules now, and any other with
+        // its first web page. A page waits for them itself, a moment at most,
+        // so the launch never does.
+        if browser.shownTab?.surface.showsPage == true {
+            Task { await prepareContentBlockingIfNeeded() }
         }
         if startupBehavior.opensNewTab {
             return showDefaultSpaceForNewTab()
@@ -138,9 +132,7 @@ extension MobileBrowserRootModel {
     /// show a web page, then gives them to its pages. A page that loaded while
     /// they compiled reloads once under them.
     func prepareContentBlockingIfNeeded() async {
-        guard hasPreparedBrowser, !hasPreparedContentBlocking, !isPreparingContentBlocking else { return }
-        isPreparingContentBlocking = true
-        await pages.prepareContentBlocking()
+        guard hasPreparedBrowser, !hasPreparedContentBlocking else { return }
         hasPreparedContentBlocking = true
         await pages.reconcileContentBlocking()
     }

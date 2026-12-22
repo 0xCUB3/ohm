@@ -79,7 +79,14 @@ extension BrowserPlatformPage {
             if navigationAction.navigationType == .linkActivated {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
-            prepareForNavigation(to: navigationAction.request.url)
+            let url = navigationAction.request.url
+            let load: @MainActor () -> Void = { [self] in
+                prepareForNavigation(to: url)
+                decisionHandler(.allow)
+            }
+            guard let webKitPage, let contentRules else { return load() }
+            webKitPage.whenProtected(for: url, in: contentRules, proceed: load)
+            return
         } else if navigationAction.targetFrame != nil, let url = navigationAction.request.url,
             webKitPage?.ownsUserContentController == true
         {

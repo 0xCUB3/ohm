@@ -881,6 +881,9 @@
     };
     for (const element of targets) { try { entry.fades.push(fade(element, there, gone)); } catch (_) {} }
     Promise.all(entry.fades.map((fade) => fade.finished)).then(settle, settle);
+    // A page that draws no frames for a while, busy or out of sight, never
+    // ends its fades.
+    setTimeout(settle, 500);
   }
 
   // Shows what `selector` matches again. Answers whether it shows now,

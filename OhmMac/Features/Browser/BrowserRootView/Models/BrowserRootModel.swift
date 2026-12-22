@@ -93,22 +93,19 @@ extension BrowserRootModel {
             synchronizeSelection()
             return
         }
-        await pages.prepareContentBlocking()
+        // A page waits for its content rules itself, a moment at most, so the
+        // window never waits for them.
         isPrepared = true
-        await pages.reconcileContentBlocking()
         synchronizeSelection()
+        await pages.reconcileContentBlocking()
     }
 
-    @discardableResult
-    func prepareDeferredContentBlocking() -> Bool {
-        guard defersContentBlocking, !pages.showsOnlyNativeContent else { return false }
+    /// Compiles content blocking's rules once the window first shows a web
+    /// page, which waits for them itself.
+    func prepareDeferredContentBlocking() {
+        guard defersContentBlocking, !pages.showsOnlyNativeContent else { return }
         defersContentBlocking = false
-        Task { [self] in
-            await pages.prepareContentBlocking()
-            await pages.reconcileContentBlocking()
-            synchronizeSelection()
-        }
-        return true
+        Task { await pages.reconcileContentBlocking() }
     }
 
     func reconcilePages() {
@@ -210,10 +207,7 @@ extension BrowserRootModel {
             showAddressAtOnce("")
             return
         }
-        if prepareDeferredContentBlocking() {
-            showAddressAtOnce(browser.shownTab?.url ?? "")
-            return
-        }
+        prepareDeferredContentBlocking()
         if browser.shownTab?.surface.showsPage != true, browser.shownCards.count < 2 {
             pages.leavePagePresentation()
         } else {

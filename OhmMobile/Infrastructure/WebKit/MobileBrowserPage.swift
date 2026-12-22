@@ -436,6 +436,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The page WebKit's binding built for this page, which hosts every page
     /// on iPhone and iPad.
     var webKitEnginePage: WebKitEnginePage? { webKitPage }
+    var contentRules: BrowserPageContentRuleSession? { contentRuleSession }
 
     func routeModifiedLink(_ url: URL, selecting: Bool) {
         routeModifiedLink(URLRequest(url: url), selecting: selecting)

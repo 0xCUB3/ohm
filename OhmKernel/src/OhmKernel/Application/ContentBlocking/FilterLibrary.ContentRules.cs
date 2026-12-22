@@ -12,7 +12,8 @@ internal sealed partial class FilterLibrary {
     #region Actions - Content rules
 
     /// The content rule lists a page that blocks applies now. The first call
-    /// finds the rules a previous launch converted, or starts converting.
+    /// finds the rules a previous launch converted, or starts converting; the
+    /// ones converted last then hold until the new ones are ready.
     public ContentRuleListSet Rules() {
         lock (gate) if (publishedKey is not null) return published;
         RebuildRules();
@@ -65,6 +66,8 @@ internal sealed partial class FilterLibrary {
                     rebuildWanted = true;
                     return;
                 } else {
+                    // Until they are converted, the rules converted last hold.
+                    if (published.Identifiers.Count == 0 && LastStoredRules() is { } last) published = last;
                     buildingKey = key;
                     StartWorker(() => Build(key, inputs, chosen.CustomFilters, writes));
                 }
@@ -275,6 +278,20 @@ internal sealed partial class FilterLibrary {
         if (!int.TryParse(File.ReadAllText(Path.Combine(folder, "rules", key + ".count")), out int count)) return null;
         var identifiers = Enumerable.Range(0, count).Select(index => Identifier(key, index)).ToList();
         return identifiers.All(identifier => File.Exists(RulesPath(identifier))) ? new(identifiers) : null;
+    }
+
+    /// The set an earlier launch converted last, whatever lists it was for,
+    /// when every list of it is still there.
+    private ContentRuleListSet? LastStoredRules() {
+        if (folder is null) return null;
+        try {
+            return new DirectoryInfo(Path.Combine(folder, "rules")).EnumerateFiles("*.count")
+                .OrderByDescending(file => file.LastWriteTimeUtc)
+                .Select(file => StoredRules(Path.GetFileNameWithoutExtension(file.Name)))
+                .FirstOrDefault(stored => stored is { Identifiers.Count: > 0 });
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            return null;
+        }
     }
 
     /// Keeps a compiled list's source and answers its identifier.

@@ -103,6 +103,31 @@ final class WebKitEnginePage: EngineHostedPage {
         engine.load(request)
     }
 
+    // MARK: - Actions - Content blocking
+
+    /// Runs `proceed`, which lets a main-frame navigation to `url` load, once
+    /// the page has the device's content rules, giving them to `session` when
+    /// the page was built without them. At once when they are ready or the
+    /// site needs none; the first pages of a launch wait a moment for them.
+    func whenProtected(
+        for url: URL?, in session: BrowserPageContentRuleSession, proceed: @escaping @MainActor () -> Void
+    ) {
+        guard let binding, let core = binding.core, url?.webScheme != nil,
+            core.state.contentBlockingPolicy.blocksContent, blocksSite(url)
+        else { return proceed() }
+        let rules = binding.contentRules
+        let give: @MainActor () -> Void = {
+            let policy = core.state.contentBlockingPolicy
+            session.ready(policy: policy, balancedRuleLists: rules.ruleLists(for: policy))
+            proceed()
+        }
+        guard !rules.isSettled else { return give() }
+        Task {
+            await rules.settle()
+            give()
+        }
+    }
+
     // MARK: - Actions - Links
 
     /// What a person's activation of the link to `url` in the page does, as

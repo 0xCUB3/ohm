@@ -324,6 +324,20 @@ public sealed partial class FilterLibraryTests {
                 Thread.Sleep(20);
             }
             Assert.True(Compiled());
+
+            // A launch whose lists changed blocks with the rules converted
+            // last at once, while the new ones convert.
+            var last = filters.Rules();
+            var relaunched = new FilterLibrary(folder, DevicePlatform.Desktop, ["en-US"],
+                () => new FilterPreferences(ContentBlockingLevel.Balanced, new Dictionary<FilterList, bool>(), [], "||own.example^", CleansCopiedLinks: false),
+                change => {
+                    if (change is ContentRuleListsChanged changed) announced.Add(changed.Lists);
+                }, new TestClock(Start));
+            Assert.NotEmpty(last.Identifiers);
+            Assert.Equal(last, relaunched.Rules());
+            Assert.True(announced.TryTake(out var next, TimeSpan.FromSeconds(30)), "The changed lists never converted.");
+            Assert.NotEqual(last, next);
+            relaunched.Stop();
         } finally {
             filters.Stop();
             Directory.Delete(folder, recursive: true);
