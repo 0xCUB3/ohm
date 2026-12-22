@@ -30,14 +30,19 @@ extension WebKitExtensionRecord {
 
     // MARK: - Actions - Access
 
-    /// Gives `context` exactly what the person allowed.
+    /// Gives `context` exactly what the person allowed. WebKit runs a script
+    /// once for each site granted that a page matches, so a site a broader one
+    /// covers is left out.
     @MainActor
     func grant(to context: WKWebExtensionContext) {
         for permission in permissions {
             context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission(rawValue: permission))
         }
-        for site in sites {
-            guard let pattern = try? WKWebExtension.MatchPattern(string: site) else { continue }
+        let patterns = sites.compactMap { try? WKWebExtension.MatchPattern(string: $0) }
+        var granted: [WKWebExtension.MatchPattern] = []
+        for pattern in patterns.sorted(by: { ($0.breadth, $0.string) < ($1.breadth, $1.string) })
+        where !granted.contains(where: { $0.matches(pattern) }) {
+            granted.append(pattern)
             context.setPermissionStatus(.grantedExplicitly, for: pattern)
         }
     }
@@ -73,5 +78,16 @@ extension WKWebExtension {
             lines.append(line)
         }
         return lines
+    }
+}
+
+@available(macOS 15.4, *)
+extension WKWebExtension.MatchPattern {
+    // MARK: - Variables
+
+    /// Orders every site before a domain with its subdomains, and that before
+    /// a single host. WebKit says a single host matches its whole domain.
+    fileprivate var breadth: Int {
+        matchesAllHosts ? 0 : host?.hasPrefix("*.") == true ? 1 : 2
     }
 }

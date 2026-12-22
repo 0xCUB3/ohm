@@ -63,7 +63,13 @@
     {
       "id": "mac-private-window-toolbar",
       "category": "fixed",
-      "message": "Opening a page in a private window no longer quits Ohm when another window is open.",
+      "message": "Opening another window no longer quits Ohm.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-toolbar-customization-kept",
+      "category": "fixed",
+      "message": "Buttons you remove from the toolbar stay removed after you quit.",
       "platforms": ["mac"]
     },
     {

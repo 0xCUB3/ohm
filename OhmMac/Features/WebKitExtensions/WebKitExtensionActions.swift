@@ -3,25 +3,47 @@ import SwiftUI
 
 /// The icons of the shown Space's extensions, in the toolbar or the sidebar.
 struct WebKitExtensionActions: View {
+    // MARK: - Types
+
+    @available(macOS 15.4, *)
+    private struct Host {
+        let space: SpaceModel
+        let store: WebKitExtensionStore
+        let profile: WebKitExtensionProfile
+
+        @MainActor var shown: [WebKitExtensionRecord] {
+            profile.records.filter { $0.enabled && $0.pinned && profile.contexts[$0.id] != nil }
+        }
+    }
+
     // MARK: - Variables
 
     let model: BrowserRootModel
 
-    var body: some View {
-        if #available(macOS 15.4, *), !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
+    /// How many icons show.
+    var count: Int {
+        guard #available(macOS 15.4, *), let host else { return 0 }
+        return host.shown.count
+    }
+
+    @available(macOS 15.4, *)
+    private var host: Host? {
+        guard !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
             let space = model.browser.shownSpace, let store = model.browser.core.engines.webKitExtensions,
             // Reading the core's list redraws the row once a profile starts or changes.
             model.browser.core.state.installedExtensions[.webKit]?[space.profileID] != nil,
             let profile = store.profile(space.profileID)
-        {
-            let shown = profile.records.filter { $0.enabled && $0.pinned && profile.contexts[$0.id] != nil }
-            if !shown.isEmpty {
-                // With the toolbar's own insets, this gives each icon the 36 points the system's take.
-                HStack(spacing: 16) {
-                    ForEach(shown) { record in
-                        WebKitExtensionActionButton(
-                            record: record, profile: profile, store: store, space: space, model: model)
-                    }
+        else { return nil }
+        return Host(space: space, store: store, profile: profile)
+    }
+
+    var body: some View {
+        if #available(macOS 15.4, *), let host, !host.shown.isEmpty {
+            // With the toolbar's own insets, this gives each icon the 36 points the system's take.
+            HStack(spacing: 16) {
+                ForEach(host.shown) { record in
+                    WebKitExtensionActionButton(
+                        record: record, profile: host.profile, store: host.store, space: host.space, model: model)
                 }
             }
         }

@@ -83,7 +83,9 @@ struct OrbitSelectionActionsOverlay: View {
             action("Translate", symbol: "translate") { model.isTranslating = true }
         }
         .padding(Self.inset)
-        .orbitFloatCard(cornerRadius: Self.height / 2, colorScheme: colorScheme)
+        // A backing keeps the words legible over any page.
+        .background(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.36 : 0.62), in: .capsule)
+        .orbitFloatingSurface(in: .capsule, prominence: .popover)
         .pointerStyle(.default)
         .fixedSize()
         .translationPresentation(

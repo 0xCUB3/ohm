@@ -25,8 +25,10 @@ struct BrowserToolbar: CustomizableToolbarContent {
     // AppKit expands the principal item to its maximum before overflowing
     // trailing actions. Reserve matching gutters so the field stays centered.
     private var availableWidth: CGFloat {
-        let gutter: CGFloat = model.browser.spaceModels.count > 1 && !sidebar ? 320 : 240
-        return max(160, detailWidth - 2 * gutter)
+        let leading: CGFloat = model.browser.spaceModels.count > 1 && !sidebar ? 345 : 290
+        // Six buttons at most, then an icon for each extension.
+        let trailing = 24 + 37 * CGFloat(6 + WebKitExtensionActions(model: model).count)
+        return max(160, detailWidth - 2 * max(leading, trailing))
     }
 
     var body: some CustomizableToolbarContent {
@@ -41,6 +43,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("sidebar"))
         ToolbarItem(id: "spaces", placement: .navigation) {
             Group {
                 if model.browser.spaceModels.count > 1 && !sidebar {
@@ -49,6 +52,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("spaces"))
         navigationSpacer
         ToolbarItem(id: "history", placement: .navigation) {
             Group {
@@ -63,6 +67,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("history"))
         navigationSpacer
         ToolbarItem(id: "blocking", placement: .navigation) {
             Group {
@@ -70,6 +75,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("blocking"))
         ToolbarItem(id: "location", placement: .principal) {
             Group {
                 let tabs = OrbitTopbarView(model: model, compact: true, editor: editor)
@@ -94,12 +100,14 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("extensions"))
         ToolbarItem(id: "downloads") {
             Group {
                 OrbitDownloadsButton(model: model)
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("downloads"))
         ToolbarItem(id: "share") {
             Group {
                 let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
@@ -111,6 +119,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("share"))
         ToolbarItem(id: "activity") {
             Group {
                 if canShowAsk {
@@ -121,6 +130,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("activity"))
         ToolbarItem(id: "askTab") {
             Group {
                 if canShowAsk {
@@ -130,6 +140,7 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("askTab"))
         ToolbarItem(id: "ask") {
             Group {
                 if canShowAsk {
@@ -139,17 +150,26 @@ struct BrowserToolbar: CustomizableToolbarContent {
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("ask"))
         ToolbarItem(id: "newTab") {
             Group {
                 Button("New Tab", systemImage: "plus", action: model.openNewTab).disabled(locked)
             }
             .environment(\.colorScheme, scheme)
         }
+        .startsHidden(BrowserToolbarArrangement.hides("newTab"))
     }
 
     /// Each group sits in its own glass, as Safari's do, so pressing one leaves the others still.
     @ToolbarContentBuilder private var navigationSpacer: some CustomizableToolbarContent {
         if #available(macOS 26, *) { ToolbarSpacer(.fixed, placement: .navigation) }
+    }
+}
+
+extension CustomizableToolbarContent {
+    /// Leaves an item the person removed to the customization palette.
+    fileprivate func startsHidden(_ hidden: Bool) -> some CustomizableToolbarContent {
+        defaultCustomization(hidden ? .hidden : .automatic)
     }
 }
 

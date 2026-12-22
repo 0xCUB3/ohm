@@ -825,6 +825,12 @@ final class OhmDeviceLinkBridge {
     /// recover the real Keychain identity once Keychain becomes accessible.
     func identity() async -> DeviceIdentity {
         if let cachedIdentity { return cachedIdentity }
+        // An isolated launch is a device of its own, and leaves the Keychain alone.
+        if BrowserLaunchEnvironment.current.requiresIsolation {
+            let isolated = DeviceIdentity(name: ProductIdentity.name, kind: .macDesktop)
+            cachedIdentity = isolated
+            return isolated
+        }
         let entry: (id: UUID, task: Task<DeviceIdentity, Never>)
         if let existing = identityTask {
             entry = existing

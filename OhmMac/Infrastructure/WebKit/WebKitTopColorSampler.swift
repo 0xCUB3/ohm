@@ -26,12 +26,13 @@ final class WebKitTopColorSampler {
     private var changes: AnyCancellable?
     private var sampling: Task<Void, Never>?
     /// Private pages leave no color behind.
-    private var remembers: Bool { webView?.configuration.websiteDataStore.isPersistent == true }
+    private let remembers: Bool
 
     // MARK: - Initializers
 
-    init(_ webView: WKWebView, receive: @escaping @MainActor (NSColor?) -> Void) {
+    init(_ webView: WKWebView, remembers: Bool, receive: @escaping @MainActor (NSColor?) -> Void) {
         self.webView = webView
+        self.remembers = remembers
         self.receive = receive
         changes = webView.publisher(for: \.isLoading).combineLatest(webView.publisher(for: \.url))
             .sink { [weak self] loading, url in

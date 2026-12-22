@@ -393,7 +393,9 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             }
         }
         .store(in: &observations)
-        topColor = WebKitTopColorSampler(webView) { [weak self] color in self?.page?.sampledTopColor = color }
+        topColor = WebKitTopColorSampler(webView, remembers: page?.isPrivateBrowsing == false) { [weak self] color in
+            self?.page?.sampledTopColor = color
+        }
         webView.publisher(for: \.canGoBack, options: [.initial, .new]).sink { [weak self] _ in
             MainActor.assumeIsolated { self?.page?.receive(BrowserPageHistoryChanged()) }
         }

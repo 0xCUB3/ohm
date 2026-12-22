@@ -2,18 +2,6 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Identifies which shell chrome container hosts an `OrbitAgentBeadsButton` so only
-/// the active visible anchor presents the native popover (never the clipped hidden sidebar).
-enum OrbitAgentBeadsHost: Equatable {
-    case topbar
-    case dockedSidebar
-    case edgePeekSidebar
-}
-
-extension EnvironmentValues {
-    @Entry var orbitAgentBeadsHost: OrbitAgentBeadsHost = .topbar
-}
-
 /// Shared state for Topbar/Sidebar `OrbitAgentBeadsButton` and its native popover.
 /// Reads directly from `AskSessionStore`'s single thread lifecycle state machine
 /// (`needsInput`, `working`, `failed`, `unreadDone`) with zero separate read/acknowledge state.
@@ -22,7 +10,6 @@ extension EnvironmentValues {
 final class OrbitAgentBeadsController {
     var isCardPresented = false
     var urgentApprovalThreadID: UUID?
-    var activeHost: OrbitAgentBeadsHost = .topbar
     /// 1-click handler: opens a live thread in Ask Side (or switches the Ask Tab).
     @ObservationIgnored var onSelectThread: ((UUID) -> Void)?
     @ObservationIgnored var onOpenInDrawer: ((UUID) -> Void)?
@@ -103,8 +90,6 @@ struct OrbitAgentBeadsButton: View {
     var currentSpaceID: UUID? = nil
     var isOnAskTab: Bool = false
 
-    @Environment(\.orbitAgentBeadsHost) private var host
-
     private var ask: AskSessionStore? {
         ohm?.intelligence?.ask
     }
@@ -127,14 +112,6 @@ struct OrbitAgentBeadsButton: View {
         return thread
     }
 
-    private var isActiveHost: Bool {
-        host == controller.activeHost
-    }
-
-    private var arrowEdge: Edge {
-        host == .topbar ? .bottom : .top
-    }
-
     private var isVisible: Bool {
         !isOnAskTab && (!statusThreads.isEmpty || controller.isCardPresented)
     }
@@ -142,10 +119,10 @@ struct OrbitAgentBeadsButton: View {
     private var isPopoverPresented: Binding<Bool> {
         Binding(
             get: {
-                isVisible && isActiveHost && (controller.isCardPresented || urgentThread != nil)
+                isVisible && (controller.isCardPresented || urgentThread != nil)
             },
             set: { presented in
-                guard !presented, isActiveHost else { return }
+                guard !presented else { return }
                 if controller.isCardPresented {
                     controller.closeCard()
                 } else if controller.urgentApprovalThreadID != nil {
@@ -167,7 +144,6 @@ struct OrbitAgentBeadsButton: View {
                 let current = summary
                 Button {
                     OrbitHaptics.alignment()
-                    controller.activeHost = host
                     controller.handlePillTap(threads: statusThreads)
                 } label: {
                     Label {
@@ -182,13 +158,12 @@ struct OrbitAgentBeadsButton: View {
                 }
                 .buttonStyle(.borderless)
                 .help(current.label)
-                .popover(isPresented: isPopoverPresented, arrowEdge: arrowEdge) { popoverContent }
+                .popover(isPresented: isPopoverPresented, arrowEdge: .bottom) { popoverContent }
                 .accessibilityIdentifier("orbit-agent-beads")
                 .accessibilityLabel(current.label)
             }
         }
         .onChange(of: blockedThreads.first?.pendingApproval?.id) { _, approvalID in
-            guard isActiveHost else { return }
             if !isOnAskTab, let approvalID, approvalID != controller.lastAutoPoppedApprovalID,
                 let blocked = blockedThreads.first,
                 activeDrawerThreadID != blocked.id
@@ -200,7 +175,7 @@ struct OrbitAgentBeadsButton: View {
             }
         }
         .onChange(of: isOnAskTab) { _, onAsk in
-            if onAsk, isActiveHost {
+            if onAsk {
                 controller.closeCard()
                 controller.dismissUrgentPopover()
             }

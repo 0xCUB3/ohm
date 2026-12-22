@@ -137,9 +137,9 @@ final class WebKitExtensionTests: XCTestCase {
         let archive = try archive(
             [
                 "manifest.json": #"""
-                {"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["https://example.com/*"],
-                 "content_scripts":[{"matches":["https://example.com/*"],"js":["content.js"]}],
-                 "web_accessible_resources":[{"resources":["listed.js"],"matches":["https://example.com/*"]}]}
+                {"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["*://*.example.com/*"],
+                 "content_scripts":[{"matches":["https://example.com/*","https://www.example.com/*"],"js":["content.js"]}],
+                 "web_accessible_resources":[{"resources":["listed.js"],"matches":["*://*.example.com/*"]}]}
                 """#,
                 "content.js": #"""
                 const root = document.documentElement;
@@ -174,7 +174,7 @@ final class WebKitExtensionTests: XCTestCase {
             <head><meta http-equiv="Content-Security-Policy" content="script-src 'nonce-a' 'strict-dynamic'">
             <meta http-equiv="Content-Security-Policy" content="script-src 'self' 'nonce-a'">
             <script nonce="a">window.pageOwned = "page"</script></head>
-            """, baseURL: URL(string: "https://example.com/")!)
+            """, baseURL: URL(string: "https://www.example.com/")!)
 
         var found: [String: String] = [:]
         for _ in 0..<50 where found["unlisted"] == nil {

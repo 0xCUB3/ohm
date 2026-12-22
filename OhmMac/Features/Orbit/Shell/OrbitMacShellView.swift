@@ -403,7 +403,6 @@ struct OrbitMacShellView: View {
                 }
             }
             .onAppear {
-                agentBeads.activeHost = .topbar
                 agentBeads.onSelectThread = { threadID in
                     handleStatusThreadClick(threadID: threadID)
                 }
@@ -685,9 +684,7 @@ struct OrbitMacShellView: View {
                 }
             }
         }
-        // AppKit mirrors item changes between toolbars that share an identifier. A private window's
-        // items come and go differently, and mirroring one it already has raises an exception.
-        .toolbar(id: model.browser.isPrivateBrowsing ? "browser.private" : "browser") {
+        .toolbar(id: BrowserToolbarArrangement.identifier(for: model.windowID)) {
             if usesToolbar {
                 BrowserToolbar(
                     model: model, layout: $layout, sidebar: showsSidebar,
