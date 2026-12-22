@@ -417,6 +417,8 @@ struct OrbitCommandPaletteOverlay: View {
                     }
                 }
                 .buttonStyle(.plain)
+                // The toolbar's field says how wide it is a moment after it opens.
+                .opacity(usesToolbar && controller.toolbarField == nil ? 0 : 1)
                 .help(isAsk ? "Switch to Search (Tab)" : "Switch to Ask (Tab)")
                 .accessibilityIdentifier("orbit-omnibox-mode-switch")
             }
