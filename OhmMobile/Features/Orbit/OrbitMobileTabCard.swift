@@ -27,6 +27,7 @@ struct OrbitMobileTabCard: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var drag: CGFloat = 0
     @State private var frame = CGRect.zero
     /// Whether the finger has sent the card out. Closing its tab cancels the
@@ -51,7 +52,8 @@ struct OrbitMobileTabCard: View {
                 }
             HStack(spacing: 5) {
                 OrbitMobileTabFavicon(tab: tab, favicons: favicons, size: 16, cornerRadius: 4)
-                Text(verbatim: title).font(.footnote.weight(.semibold)).lineLimit(1)
+                Text(verbatim: title).font(.footnote.weight(.semibold))
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             }
             .accessibilityHidden(true)
         }
@@ -87,6 +89,7 @@ struct OrbitMobileTabCard: View {
             Button("Close \(title)", systemImage: "xmark", action: close)
                 .labelStyle(.iconOnly)
                 .font(.caption2.weight(.semibold))
+                .dynamicTypeSize(...DynamicTypeSize.large)
                 .frame(width: 22, height: 22)
                 .contentShape(.circle.inset(by: -11))
                 .buttonStyle(.plain)

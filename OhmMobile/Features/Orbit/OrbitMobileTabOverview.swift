@@ -104,6 +104,7 @@ struct OrbitMobileTabOverview: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.plain)
         .font(.title3)
+        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         .padding(.horizontal, 16)
         .padding(.top, barIsOnTop ? 8 : 0)
         .padding(.bottom, 8)
@@ -177,6 +178,7 @@ struct OrbitMobileOverviewBar: View {
         .labelStyle(.iconOnly)
         .frame(maxWidth: .infinity)
         .padding(.top, 8)
+        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
     }
 
     // MARK: - Actions - Buttons

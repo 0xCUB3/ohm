@@ -89,6 +89,7 @@ struct OrbitIPhoneBar: View {
         Group {
             if isOnTop { GlassEffectContainer(spacing: Self.spacing) { topBar } } else { bottomBar }
         }
+        .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         .sensoryFeedback(.selection, trigger: hapticCount)
         .sensoryFeedback(.selection, trigger: browser.shownTab?.id) { _, _ in swipe.isMoving }
         .sensoryFeedback(.selection, trigger: askDrag.isArmed) { old, new in new && !old }

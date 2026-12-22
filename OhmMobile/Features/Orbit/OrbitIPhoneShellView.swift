@@ -110,7 +110,13 @@ struct OrbitIPhoneShellView: View {
                     )
                     .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
                     .padding(.horizontal, barIsOnTop ? 8 : 16)
-                    .padding(.top, barIsOnTop ? 10 : 0)
+                    .padding(.vertical, barIsOnTop ? 10 : 0)
+                    .background {
+                        // Along the top it lies over the page's own color, which can be any.
+                        if barIsOnTop, activePage != nil, browser.shownTab?.surface == .webPage {
+                            Rectangle().fill(.bar).ignoresSafeArea()
+                        }
+                    }
                     .transition(.opacity)
                 }
                 if isShowingOverview {

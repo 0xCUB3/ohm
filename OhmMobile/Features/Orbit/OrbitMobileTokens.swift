@@ -37,6 +37,9 @@ enum OrbitMobileTokens {
     /// Back, the address and Tabs together.
     static let iphoneBarWidth: CGFloat = 334
 
+    /// The largest text a bar of a fixed height has room for.
+    static let barTextLimit = ...DynamicTypeSize.xxxLarge
+
     // MARK: - Motion
 
     /// A whole page moving: into its card and back, or aside for the next.

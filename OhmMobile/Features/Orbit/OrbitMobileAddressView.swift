@@ -271,6 +271,7 @@ struct OrbitMobileAddressView: View {
                 }
             }
             .modifier(OrbitMobileFieldArrival(progress: isOpen ? 1 : 0))
+            .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
         }
         .padding(.top, 8)
         .padding(.bottom, presentation.isKeyboardShown && isOpen ? 8 : 0)

@@ -45,6 +45,8 @@ final class OrbitFaviconCache {
 
     private let cache = NSCache<CacheKey, OrbitPlatformImage>()
     private let rawCache = NSCache<NSData, OrbitPlatformImage>()
+    /// Whether each icon is a dark mark on nothing, which a dark tab swallows.
+    private var darkMarks: [BrowserFaviconPayloadIdentity: Bool] = [:]
 
     // MARK: - Initializers
 
@@ -66,6 +68,37 @@ final class OrbitFaviconCache {
         }
         cache.setObject(decoded, forKey: key)
         return decoded
+    }
+
+    /// Whether `icon` is a dark mark on nothing, which needs something light
+    /// behind it in dark mode, as Safari gives it.
+    func isDarkMark(_ icon: FaviconAssets.Image) -> Bool {
+        if let known = darkMarks[icon.identity] { return known }
+        if darkMarks.count >= cache.countLimit { darkMarks = [:] }
+        let isDark = Self.isDarkMark(icon.data)
+        darkMarks[icon.identity] = isDark
+        return isDark
+    }
+
+    private static func isDarkMark(_ data: Data) -> Bool {
+        let side = 16
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+            let context = CGContext(
+                data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return false }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+        var alpha = 0.0
+        var light = 0.0
+        for start in stride(from: 0, to: side * side * 4, by: 4) {
+            alpha += Double(pixels[start + 3])
+            light +=
+                0.2126 * Double(pixels[start]) + 0.7152 * Double(pixels[start + 1]) + 0.0722 * Double(pixels[start + 2])
+        }
+        // The colors are multiplied by their alpha, so this is the mark's own lightness.
+        return alpha > 0 && alpha < 0.8 * 255 * Double(side * side) && light / alpha < 0.25
     }
 
     func image(for data: Data) -> OrbitPlatformImage? {
@@ -138,6 +171,7 @@ struct OrbitTabFaviconView: View {
     var size: CGFloat = 18
     var cornerRadius: CGFloat = 4
     var isLoading: Bool = false
+    @Environment(\.colorScheme) private var colorScheme
 
     private var fallbackSymbol: String {
         switch tab.nativeView {
@@ -170,6 +204,7 @@ struct OrbitTabFaviconView: View {
                     .interpolation(.high)
                     .aspectRatio(contentMode: .fit)
                     .frame(width: size, height: size)
+                    .background { if colorScheme == .dark, OrbitFaviconCache.shared.isDarkMark(icon) { Color.white } }
                     .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             } else if let emoji = tab.emojiIcon {
                 Text(verbatim: emoji)

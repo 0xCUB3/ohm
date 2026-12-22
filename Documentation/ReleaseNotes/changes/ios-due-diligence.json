@@ -105,6 +105,23 @@
       "platforms": [
         "ios"
       ]
+    },
+    {
+      "id": "dark-site-icons-in-tabs",
+      "category": "fixed",
+      "message": "Dark website icons stay visible on tabs in dark mode.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "iphone-bars-larger-text",
+      "category": "fixed",
+      "message": "With larger text on iPhone, the address bar and the tab view's buttons stay whole.",
+      "platforms": [
+        "ios"
+      ]
     }
   ]
 }
