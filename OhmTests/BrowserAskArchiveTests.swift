@@ -1536,29 +1536,31 @@ final class BrowserAskArchiveTests: XCTestCase {
         }
     }
 
-    func testResolveApprovalRollsBackOnRemoteFailure() async throws {
+    func testAnApprovalStaysUntilItsPairedMacHasTheAnswer() async throws {
         let approval = BrowserAskApproval(
             id: UUID(), summary: "Submit form", site: "example.com", toolName: "act"
         )
         let backend = StubEventStreamBackend()
-        let store = makeStore(local: backend)
+        let store = makeStore(remote: backend)
 
-        let thread = store.startThread()
+        let thread = store.startThread(on: UUID())
         store.send("Submit", in: thread.id)
         await backend.waitForRun()
         backend.emit(.approval(approval))
         await waitUntil { store.thread(thread.id)?.turns.last?.pendingApprovals == [approval] }
 
-        let failed = await store.resolveApproval(approval.id, allowed: true) { false }
-        XCTAssertFalse(failed)
+        backend.takesAnswers = false
+        store.answer(approval.id, allowed: true)
+        XCTAssertTrue(store.resolvingApprovalIDs.contains(approval.id))
+        await waitUntil { store.approvalErrorsByID[approval.id] != nil }
         XCTAssertEqual(store.thread(thread.id)?.turns.last?.pendingApprovals, [approval])
         XCTAssertFalse(store.resolvingApprovalIDs.contains(approval.id))
-        XCTAssertNotNil(store.approvalErrorsByID[approval.id])
 
-        let confirmed = await store.resolveApproval(approval.id, allowed: true) { true }
-        XCTAssertTrue(confirmed)
-        XCTAssertTrue(store.thread(thread.id)?.turns.last?.pendingApprovals.isEmpty == true)
+        backend.takesAnswers = true
+        store.answer(approval.id, allowed: true)
+        await waitUntil { store.thread(thread.id)?.turns.last?.pendingApprovals.isEmpty == true }
         XCTAssertNil(store.approvalErrorsByID[approval.id])
+        XCTAssertEqual(store.thread(thread.id)?.turns.last?.actionReceipts.map(\.outcome), [.allowed])
         backend.finishStream()
     }
 
@@ -2158,6 +2160,7 @@ private final class StubEventStreamBackend: BrowserAskBackend {
     private var runWaiter: CheckedContinuation<Void, Never>?
     private(set) var forgottenThreadIDs: [UUID] = []
     var nextTitle: String?
+    var takesAnswers = true
     private(set) var titleRequests: [ChatTitleRequest] = []
     private var heldTitles: [CheckedContinuation<Void, Never>] = []
 
@@ -2212,7 +2215,7 @@ private final class StubEventStreamBackend: BrowserAskBackend {
         continuations.removeValue(forKey: turnID)?.finish()
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
+    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { takesAnswers }
     func forget(threadID: UUID) { forgottenThreadIDs.append(threadID) }
     func shutdown() async {}
 }

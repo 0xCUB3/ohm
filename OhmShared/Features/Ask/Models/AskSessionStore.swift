@@ -223,7 +223,7 @@ final class AskSessionStore {
         macArchive = OhmLocalArchive(
             url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
         self.reconnectDelays = reconnectDelays
-        Self.migrateWorkingShelfPreferenceIfNeeded()
+        _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
         // A turn that was running when Ohm last quit didn't finish. Also scrub
         // any remote memory receipts and legacy forgotten local receipts left
         // in an older archive so note identifiers, titles, scopes, paths, or
@@ -625,29 +625,19 @@ final class AskSessionStore {
     /// Returns whether `thread` may be surfaced within `scope`.
     /// Threads referencing any locked Space (owning Space, turn Space, bound tab,
     /// or attached page tab/source) are hidden.
-    func isThreadVisible(
-        _ thread: BrowserAskThread,
-        within scope: AskScope
-    ) -> Bool {
+    func isThreadVisible(_ thread: BrowserAskThread, within scope: AskScope) -> Bool {
         thread.referencedSpaceIDs(spaceIDForTab: scope.spaceIDForTab).allSatisfy { !scope.isSpaceLocked($0) }
     }
 
     /// Returns all non-archived threads that do not reference a locked Space.
-    func visibleThreads(
-        within scope: AskScope
-    ) -> [BrowserAskThread] {
-        threads.filter {
-            !$0.isArchived && isThreadVisible($0, within: scope)
-        }
+    func visibleThreads(within scope: AskScope) -> [BrowserAskThread] {
+        threads.filter { !$0.isArchived && isThreadVisible($0, within: scope) }
     }
 
     /// The chats that belong wholly to Space `spaceID`, most recent first.
     /// Leaves out a chat that touches another Space, or a page whose Space is
     /// unknown, so one Space never lists another's work.
-    func chats(
-        in spaceID: UUID,
-        within scope: AskScope
-    ) -> [BrowserAskThread] {
+    func chats(in spaceID: UUID, within scope: AskScope) -> [BrowserAskThread] {
         visibleThreads(within: scope).filter {
             let ownership = $0.spaceOwnership(spaceIDForTab: scope.spaceIDForTab)
             return !$0.turns.isEmpty && !ownership.hasUnresolvedReference && ownership.spaceIDs == [spaceID]
@@ -655,14 +645,8 @@ final class AskSessionStore {
     }
 
     /// Returns thread `id` only when it does not reference a locked Space.
-    func visibleThread(
-        id: UUID,
-        within scope: AskScope
-    ) -> BrowserAskThread? {
-        guard let candidate = thread(id),
-            isThreadVisible(candidate, within: scope)
-        else { return nil }
-        return candidate
+    func visibleThread(id: UUID, within scope: AskScope) -> BrowserAskThread? {
+        thread(id).flatMap { isThreadVisible($0, within: scope) ? $0 : nil }
     }
 
     /// Starts a chat with what thread `id` holds up to its turn `turnID`, and
@@ -915,10 +899,7 @@ final class AskSessionStore {
     }
 
     /// Selects thread `id` and clears any unread badge on it, ignoring threads referencing locked Spaces.
-    func selectThread(
-        _ id: UUID?,
-        within scope: AskScope
-    ) {
+    func selectThread(_ id: UUID?, within scope: AskScope) {
         guard let id else {
             selectedThreadID = nil
             return
@@ -1036,13 +1017,9 @@ final class AskSessionStore {
         within scope: AskScope
     ) -> [BrowserAskThread] {
         threads
-            .filter { thread in
-                guard thread.surfacesInShellStatus else { return false }
-                guard isThreadVisible(thread, within: scope) else {
-                    return false
-                }
-                guard spaceID == nil || thread.spaceID == nil || thread.spaceID == spaceID else { return false }
-                return true
+            .filter {
+                $0.surfacesInShellStatus && isThreadVisible($0, within: scope)
+                    && (spaceID == nil || $0.spaceID == nil || $0.spaceID == spaceID)
             }
             .sorted { lhs, rhs in
                 let lr = lhs.lifecycleState.shellStatusRank
@@ -1099,8 +1076,7 @@ final class AskSessionStore {
             }
             for turn in existing.turns {
                 for approval in turn.pendingApprovals {
-                    resolvingApprovalIDs.remove(approval.id)
-                    approvalErrorsByID.removeValue(forKey: approval.id)
+                    forgetAnswer(to: approval.id)
                 }
             }
         } else {
@@ -1242,11 +1218,7 @@ final class AskSessionStore {
             }
             running.removeValue(forKey: replaced.id)?.cancel()
             activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
-            setTurn(replaced.id, in: id) {
-                $0.state = .redirected
-                Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &$0, as: .interrupted)
-            }
+            endTurn(replaced.id, in: id, as: .redirected, steps: .interrupted)
         }
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
         let hostDefaults = defaultSelection(for: thread.hostDeviceID)
@@ -1400,7 +1372,7 @@ final class AskSessionStore {
     /// Fails closed when any referenced Space is locked or unresolved.
     func visibleQueuedFollowUps(in threadID: UUID) -> [QueuedAskFollowUp] {
         guard let thread = thread(threadID) else { return [] }
-        return queuedFollowUps(in: threadID).filter { hasAuthorizedSpaces(for: thread, page: $0.page) }
+        return thread.queue.filter { hasAuthorizedSpaces(for: thread, page: $0.page) }
     }
 
     /// Unified prompt submission used by both macOS and iOS composers.
@@ -1550,8 +1522,7 @@ final class AskSessionStore {
         if let page, !collectSpaceIDs(from: page, into: &spaceIDs) {
             return false
         }
-        guard let isSpaceLocked else { return spaceIDs.isEmpty }
-        return spaceIDs.allSatisfy { !isSpaceLocked($0) }
+        return areUnlocked(spaceIDs)
     }
 
     private func collectSpaceIDs(from page: BrowserAskPageContext, into spaceIDs: inout Set<UUID>) -> Bool {
@@ -1579,13 +1550,12 @@ final class AskSessionStore {
 
     private func hasAuthorizedPage(_ page: BrowserAskPageContext) -> Bool {
         var spaceIDs: Set<UUID> = []
-        guard collectSpaceIDs(from: page, into: &spaceIDs) else { return false }
-        guard let isSpaceLocked else { return spaceIDs.isEmpty }
-        return spaceIDs.allSatisfy { !isSpaceLocked($0) }
+        return collectSpaceIDs(from: page, into: &spaceIDs) && areUnlocked(spaceIDs)
     }
 
-    private static func migrateWorkingShelfPreferenceIfNeeded() {
-        _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
+    private func areUnlocked(_ spaceIDs: Set<UUID>) -> Bool {
+        guard let isSpaceLocked else { return spaceIDs.isEmpty }
+        return spaceIDs.allSatisfy { !isSpaceLocked($0) }
     }
 
     /// Sends the queue's first message once nothing runs, or pauses the queue when that message can't go now.
@@ -1625,11 +1595,7 @@ final class AskSessionStore {
         pauseQueue(in: id)
         running.removeValue(forKey: turn.id)?.cancel()
         activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
-        setTurn(turn.id, in: id) {
-            $0.state = .stopped
-            Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-            Self.settleUnfinishedSteps(of: &$0, as: .interrupted)
-        }
+        endTurn(turn.id, in: id, as: .stopped, steps: .interrupted)
         save()
         let backend = backend(for: thread.hostDeviceID)
         Task {
@@ -1668,163 +1634,45 @@ final class AskSessionStore {
     /// receipt is recorded before the host validates and binds the folder.
     func answer(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String? = nil) {
         guard !resolvingApprovalIDs.contains(approvalID), let context = approvalContext(for: approvalID) else { return }
+        let threadID = context.thread.id
         let hostDeviceID = context.thread.hostDeviceID
         let isWorkspaceApproval = context.approval.kind != .action
         let backend = backend(for: hostDeviceID)
+        var allowed = allowed
+        if allowed, !isWorkspaceApproval {
+            leaseGates[threadID]?.issueGrant()
+            allowed = leaseGates[threadID]?.executeIrreversibleWrite() == true
+        }
+        let deliver = { [allowed] in
+            if isWorkspaceApproval {
+                return await backend.answerWorkspace(
+                    approvalID: approvalID, allowed: allowed, chosenWorkspacePath: chosenWorkspacePath,
+                    hostDeviceID: hostDeviceID)
+            }
+            return await backend.answer(approvalID: approvalID, allowed: allowed, hostDeviceID: hostDeviceID)
+        }
+        let receipt = makeApprovalReceipt(
+            id: approvalID, approval: context.approval, allowed: allowed, isWorkspaceApproval: isWorkspaceApproval)
 
         if hostDeviceID == nil {
             // Local hosts settle optimistically.
-            var effectiveAllowed = allowed
-            if effectiveAllowed, !isWorkspaceApproval {
-                leaseGates[context.thread.id]?.issueGrant()
-                effectiveAllowed = leaseGates[context.thread.id]?.executeIrreversibleWrite() == true
-            }
-            let receipt = makeApprovalReceipt(
-                id: approvalID,
-                approval: context.approval,
-                allowed: effectiveAllowed,
-                isWorkspaceApproval: isWorkspaceApproval
-            )
-            commitApprovalRemoval(
-                approvalID,
-                turnID: context.turn.id,
-                threadID: context.thread.id,
-                receipt: receipt
-            )
-            Task {
-                if isWorkspaceApproval {
-                    _ = await backend.answerWorkspace(
-                        approvalID: approvalID, allowed: effectiveAllowed, chosenWorkspacePath: chosenWorkspacePath,
-                        hostDeviceID: nil)
-                } else {
-                    _ = await backend.answer(approvalID: approvalID, allowed: effectiveAllowed, hostDeviceID: nil)
-                }
-            }
+            commitApprovalRemoval(approvalID, turnID: context.turn.id, threadID: threadID, receipt: receipt)
+            Task { _ = await deliver() }
             return
         }
 
-        // Remote hosts keep the pending approval visible and roll back on delivery failure
+        // Remote hosts keep the pending approval visible, to answer again when the answer couldn't be delivered,
         // without failing the running turn.
         approvalErrorsByID.removeValue(forKey: approvalID)
         resolvingApprovalIDs.insert(approvalID)
-        Task { [weak self] in
-            guard let self else { return }
-            _ = await self.resolveApproval(
-                approvalID,
-                allowed: allowed,
-                chosenWorkspacePath: chosenWorkspacePath,
-                alreadyMarkedResolving: true,
-                confirming: { effectiveAllowed in
-                    if isWorkspaceApproval {
-                        return await backend.answerWorkspace(
-                            approvalID: approvalID, allowed: effectiveAllowed, chosenWorkspacePath: chosenWorkspacePath,
-                            hostDeviceID: hostDeviceID)
-                    }
-                    return await backend.answer(
-                        approvalID: approvalID, allowed: effectiveAllowed, hostDeviceID: hostDeviceID)
-                }
-            )
-        }
-    }
-
-    /// Resolves an approval with an explicit confirmation callback so remote hosts never
-    /// silently drop a pending approval before confirmation succeeds. Returns `true` when
-    /// the approval settled, or `false` after rolling back to pending on failure.
-    @discardableResult
-    func resolveApproval(
-        _ approvalID: UUID,
-        allowed: Bool,
-        chosenWorkspacePath: String? = nil,
-        confirm: (@MainActor () async -> Bool)? = nil
-    ) async -> Bool {
-        let wrappedConfirm: (@MainActor (Bool) async -> Bool)?
-        if let confirm {
-            wrappedConfirm = { @MainActor _ in await confirm() }
-        } else {
-            wrappedConfirm = nil
-        }
-        return await resolveApproval(
-            approvalID,
-            allowed: allowed,
-            chosenWorkspacePath: chosenWorkspacePath,
-            confirming: wrappedConfirm
-        )
-    }
-
-    @discardableResult
-    private func resolveApproval(
-        _ approvalID: UUID,
-        allowed: Bool,
-        chosenWorkspacePath: String? = nil,
-        alreadyMarkedResolving: Bool = false,
-        confirming confirm: (@MainActor (Bool) async -> Bool)?
-    ) async -> Bool {
-        guard alreadyMarkedResolving || !resolvingApprovalIDs.contains(approvalID),
-            let context = approvalContext(for: approvalID)
-        else { return false }
-        var effectiveAllowed = allowed
-        let isWorkspaceApproval = context.approval.kind != .action
-        if effectiveAllowed, !isWorkspaceApproval {
-            leaseGates[context.thread.id]?.issueGrant()
-            effectiveAllowed = leaseGates[context.thread.id]?.executeIrreversibleWrite() == true
-        }
-        let receipt = makeApprovalReceipt(
-            id: approvalID,
-            approval: context.approval,
-            allowed: effectiveAllowed,
-            isWorkspaceApproval: isWorkspaceApproval
-        )
-
-        if let confirm {
-            approvalErrorsByID.removeValue(forKey: approvalID)
-            resolvingApprovalIDs.insert(approvalID)
-            let confirmed = await confirm(effectiveAllowed)
-            guard confirmed else {
-                rollbackPendingApproval(approvalID)
+        Task {
+            if await deliver() {
+                commitApprovalRemoval(approvalID, turnID: context.turn.id, threadID: threadID, receipt: receipt)
+            } else {
+                resolvingApprovalIDs.remove(approvalID)
                 approvalErrorsByID[approvalID] = String(localized: "Could not deliver decision. Try again.")
-                return false
             }
-            commitApprovalRemoval(
-                approvalID,
-                turnID: context.turn.id,
-                threadID: context.thread.id,
-                receipt: receipt
-            )
-            return true
         }
-
-        let backend = backend(for: context.thread.hostDeviceID)
-        if context.thread.hostDeviceID == nil {
-            commitApprovalRemoval(
-                approvalID,
-                turnID: context.turn.id,
-                threadID: context.thread.id,
-                receipt: receipt
-            )
-        } else {
-            approvalErrorsByID.removeValue(forKey: approvalID)
-            resolvingApprovalIDs.insert(approvalID)
-        }
-        let delivered: Bool
-        if isWorkspaceApproval {
-            delivered = await backend.answerWorkspace(
-                approvalID: approvalID, allowed: effectiveAllowed, chosenWorkspacePath: chosenWorkspacePath,
-                hostDeviceID: context.thread.hostDeviceID)
-        } else {
-            delivered = await backend.answer(
-                approvalID: approvalID, allowed: effectiveAllowed, hostDeviceID: context.thread.hostDeviceID)
-        }
-        if context.thread.hostDeviceID != nil, !delivered {
-            rollbackPendingApproval(approvalID)
-            approvalErrorsByID[approvalID] = String(localized: "Could not deliver decision. Try again.")
-            return false
-        }
-        return delivered
-    }
-
-    /// Clears the in-flight marker on an unconfirmed remote approval so the user can retry.
-    func rollbackPendingApproval(_ approvalID: UUID) {
-        resolvingApprovalIDs.remove(approvalID)
     }
 
     private func approvalContext(for approvalID: UUID) -> (
@@ -1877,8 +1725,7 @@ final class AskSessionStore {
         threadID: UUID,
         receipt: BrowserAskActionReceipt?
     ) {
-        resolvingApprovalIDs.remove(approvalID)
-        approvalErrorsByID.removeValue(forKey: approvalID)
+        forgetAnswer(to: approvalID)
         setTurn(turnID, in: threadID) {
             $0.pendingApprovals.removeAll { $0.id == approvalID }
             if let receipt, !$0.actionReceipts.contains(where: { $0.id == receipt.id }) {
@@ -1976,14 +1823,8 @@ final class AskSessionStore {
     // MARK: - Actions - Meniscus
 
     /// The thread whose hand works in tab `tabID`, most recent first.
-    func thread(
-        boundToTab tabID: UUID,
-        within scope: AskScope
-    ) -> BrowserAskThread? {
-        threads.first {
-            $0.boundTabID == tabID
-                && isThreadVisible($0, within: scope)
-        }
+    func thread(boundToTab tabID: UUID, within scope: AskScope) -> BrowserAskThread? {
+        threads.first { $0.boundTabID == tabID && isThreadVisible($0, within: scope) }
     }
 
     /// The person takes the page back from thread `id`'s hand: its running
@@ -2214,8 +2055,7 @@ final class AskSessionStore {
                 }
             }
         case .approvalResolved(let approvalID):
-            resolvingApprovalIDs.remove(approvalID)
-            approvalErrorsByID.removeValue(forKey: approvalID)
+            forgetAnswer(to: approvalID)
             setTurn(turnID, in: id) { turn in
                 turn.pendingApprovals.removeAll { $0.id == approvalID }
             }
@@ -2237,8 +2077,7 @@ final class AskSessionStore {
             let activeIDs = Set(approvals.map(\.id))
             setTurn(turnID, in: id) { turn in
                 for old in turn.pendingApprovals where !activeIDs.contains(old.id) {
-                    resolvingApprovalIDs.remove(old.id)
-                    approvalErrorsByID.removeValue(forKey: old.id)
+                    forgetAnswer(to: old.id)
                 }
                 turn.pendingApprovals = approvals
             }
@@ -2282,30 +2121,15 @@ final class AskSessionStore {
         case .remoteSession(let sessionID):
             update(id) { $0.remoteSessionID = sessionID }
         case .completed(let text):
-            setTurn(turnID, in: id) {
-                if let text, !text.isEmpty { $0.reply = text }
-                $0.state = .done
-                $0.finishedAt = Date()
-                Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &$0, as: .completed)
-            }
+            if let text, !text.isEmpty { setTurn(turnID, in: id) { $0.reply = text } }
+            endTurn(turnID, in: id, as: .done, steps: .completed, at: .now)
             markUnreadIfUnseen(id)
         case .failed(let message):
-            setTurn(turnID, in: id) {
-                $0.state = .failed(message)
-                $0.finishedAt = Date()
-                Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &$0, as: .failed)
-            }
+            endTurn(turnID, in: id, as: .failed(message), steps: .failed, at: .now)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
             markUnreadIfUnseen(id)
         case .stopped:
-            setTurn(turnID, in: id) {
-                $0.state = .stopped
-                $0.finishedAt = Date()
-                Self.clearApprovals(of: &$0, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &$0, as: .interrupted)
-            }
+            endTurn(turnID, in: id, as: .stopped, steps: .interrupted, at: .now)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
         }
         onTurnEvent?(id, turnID, event)
@@ -2315,18 +2139,9 @@ final class AskSessionStore {
     private func finish(_ turnID: UUID, in id: UUID) {
         running[turnID] = nil
         closeTabsWhenIdle(of: id)
-        var completedImplicitly = false
-        var turnState: BrowserAskTurnState?
-        setTurn(turnID, in: id) { turn in
-            if turn.state.isRunning {
-                turn.state = .done
-                turn.finishedAt = Date()
-                Self.clearApprovals(of: &turn, clearing: &resolvingApprovalIDs, errors: &approvalErrorsByID)
-                Self.settleUnfinishedSteps(of: &turn, as: .completed)
-                completedImplicitly = true
-            }
-            turnState = turn.state
-        }
+        let completedImplicitly = thread(id)?.turns.first { $0.id == turnID }?.state.isRunning == true
+        if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed, at: .now) }
+        let turnState = thread(id)?.turns.first { $0.id == turnID }?.state
         if turnState == .done { writeTitle(for: id, after: turnID) }
         if let currentThread = thread(id), currentThread.turns.last?.id == turnID, !currentThread.isRunning {
             if turnState != .done {
@@ -2373,14 +2188,23 @@ final class AskSessionStore {
         }
     }
 
-    private static func clearApprovals(
-        of turn: inout BrowserAskTurn, clearing inFlight: inout Set<UUID>, errors: inout [UUID: String]
+    /// Leaves nothing of turn `turnID` waiting, and says how it went.
+    private func endTurn(
+        _ turnID: UUID, in id: UUID, as state: BrowserAskTurnState, steps outcome: UnfinishedStepOutcome,
+        at finishedAt: Date? = nil
     ) {
-        for approval in turn.pendingApprovals {
-            inFlight.remove(approval.id)
-            errors.removeValue(forKey: approval.id)
+        setTurn(turnID, in: id) {
+            $0.state = state
+            $0.finishedAt = finishedAt ?? $0.finishedAt
+            for approval in $0.pendingApprovals { forgetAnswer(to: approval.id) }
+            $0.approval = nil
+            Self.settleUnfinishedSteps(of: &$0, as: outcome)
         }
-        turn.approval = nil
+    }
+
+    private func forgetAnswer(to approvalID: UUID) {
+        resolvingApprovalIDs.remove(approvalID)
+        approvalErrorsByID.removeValue(forKey: approvalID)
     }
 
     @discardableResult
