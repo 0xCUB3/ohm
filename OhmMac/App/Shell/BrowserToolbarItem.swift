@@ -68,10 +68,10 @@ struct BrowserToolbarItem {
         popover: Popover(
             opens: { state in
                 state.activityButton.press()
-                return state.agentBeads.isCardPresented
+                return state.agentBeads.popover == .chats
             },
             content: { state, _ in state.popover { state.activityButton.popover } },
-            closed: { $0.agentBeads.closeCard() })
+            closed: { $0.agentBeads.closeChats() })
     )
     static let askTab = BrowserToolbarItem(
         name: "askTab", title: String(localized: "Open Ask in Tab"), symbol: "sparkles",

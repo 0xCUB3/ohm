@@ -8,8 +8,13 @@ import SwiftUI
 @Observable
 @MainActor
 final class OrbitAgentBeadsController {
-    var isCardPresented = false
-    var urgentApprovalThreadID: UUID?
+    /// What the button's popover shows: every live chat, or the one that needs an answer.
+    enum Popover: Equatable {
+        case chats
+        case approval(UUID)
+    }
+
+    var popover: Popover?
     /// 1-click handler: opens a live thread in Ask Side (or switches the Ask Tab).
     @ObservationIgnored var onSelectThread: ((UUID) -> Void)?
     @ObservationIgnored var onOpenInDrawer: ((UUID) -> Void)?
@@ -22,26 +27,17 @@ final class OrbitAgentBeadsController {
     }
 
     func handlePillTap(threads: [BrowserAskThread]) {
-        urgentApprovalThreadID = nil
         if threads.count == 1, let only = threads.first, let onSelectThread {
-            isCardPresented = false
+            popover = nil
             onSelectThread(only.id)
-            return
+        } else {
+            popover = popover == .chats ? nil : .chats
         }
-        isCardPresented.toggle()
     }
 
-    func dismissUrgentPopover() {
-        urgentApprovalThreadID = nil
-    }
-
-    func closeCard() {
-        isCardPresented = false
-    }
-
-    func close() {
-        closeCard()
-        dismissUrgentPopover()
+    /// Puts the list of chats away, and leaves a chat that needs an answer.
+    func closeChats() {
+        if popover == .chats { popover = nil }
     }
 
     /// Consistent thread title used uniformly across status popovers and approvals.
@@ -98,32 +94,19 @@ struct OrbitAgentBeadsButton: View {
     }
 
     private var urgentThread: BrowserAskThread? {
-        guard !controller.isCardPresented,
-            let id = controller.urgentApprovalThreadID,
-            activeDrawerThreadID != id,
-            let thread = statusThreads.first(where: { $0.id == id && $0.pendingApproval != nil })
-        else { return nil }
-        return thread
+        guard case .approval(let id) = controller.popover, activeDrawerThreadID != id else { return nil }
+        return blockedThreads.first { $0.id == id }
     }
 
     /// Whether a chat calls for it.
     var isShown: Bool {
-        !statusThreads.isEmpty || controller.isCardPresented
+        !statusThreads.isEmpty || controller.popover == .chats
     }
 
     private var isPopoverPresented: Binding<Bool> {
         Binding(
-            get: {
-                isShown && (controller.isCardPresented || urgentThread != nil)
-            },
-            set: { presented in
-                guard !presented else { return }
-                if controller.isCardPresented {
-                    controller.closeCard()
-                } else if controller.urgentApprovalThreadID != nil {
-                    controller.dismissUrgentPopover()
-                }
-            }
+            get: { isShown && (controller.popover == .chats || urgentThread != nil) },
+            set: { if !$0 { controller.popover = nil } }
         )
     }
 
@@ -162,9 +145,9 @@ struct OrbitAgentBeadsButton: View {
                 activeDrawerThreadID != blocked.id
             {
                 controller.lastAutoPoppedApprovalID = approvalID
-                if !controller.isCardPresented { controller.urgentApprovalThreadID = blocked.id }
-            } else if approvalID == nil {
-                controller.urgentApprovalThreadID = nil
+                if controller.popover != .chats { controller.popover = .approval(blocked.id) }
+            } else if approvalID == nil, controller.popover != .chats {
+                controller.popover = nil
             }
         }
     }
@@ -177,24 +160,24 @@ struct OrbitAgentBeadsButton: View {
     }
 
     @ViewBuilder var popover: some View {
-        if controller.isCardPresented {
+        if controller.popover == .chats {
             OrbitAgentBeadsPopover(
                 threads: statusThreads,
                 onSettleAllDone: {
                     ask?.settleAllDone(in: currentSpaceID)
-                    closeCardIfEmpty()
+                    closeChatsIfEmpty()
                 },
                 onStop: { ask?.stop($0) },
                 onSettle: {
                     ask?.settleThread($0)
-                    closeCardIfEmpty()
+                    closeChatsIfEmpty()
                 },
                 onOpenInDrawer: {
-                    controller.closeCard()
+                    controller.popover = nil
                     controller.onOpenInDrawer?($0)
                 },
                 onOpenInTab: {
-                    controller.closeCard()
+                    controller.popover = nil
                     controller.onOpenInTab?($0)
                 },
                 approvalCard: { thread, approval in
@@ -221,14 +204,14 @@ struct OrbitAgentBeadsButton: View {
             OrbitApprovalCard(
                 approval: approval, thread: thread, ask: ask, title: title, hasSurface: false,
                 accessibilityPrefix: accessibilityPrefix,
-                willPickFolder: controller.close
+                willPickFolder: { controller.popover = nil }
             )
             .id(approval.id)
         }
     }
 
-    private func closeCardIfEmpty() {
-        if controller.statusThreads(in: ask, currentSpaceID: currentSpaceID).isEmpty { controller.closeCard() }
+    private func closeChatsIfEmpty() {
+        if controller.statusThreads(in: ask, currentSpaceID: currentSpaceID).isEmpty { controller.closeChats() }
     }
 }
 

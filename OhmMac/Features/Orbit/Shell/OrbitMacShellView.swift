@@ -148,7 +148,7 @@ struct OrbitMacShellView: View {
             .onChange(of: paletteController.isPresented) { _, isPresented in
                 if isPresented {
                     quickSwitcher.cancel()
-                    agentBeads.isCardPresented = false
+                    agentBeads.closeChats()
                 } else if model.chrome.isCommandPalettePresented {
                     model.chrome.dismissCommandPalette()
                 }
@@ -170,7 +170,7 @@ struct OrbitMacShellView: View {
                 quickSwitcher.cancel()
                 if isLocked {
                     putAwayDownloads()
-                    agentBeads.close()
+                    agentBeads.popover = nil
                     model.chrome.downloadPreviewURL = nil
                     model.chrome.dismissCommandPalette()
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
@@ -692,7 +692,7 @@ struct OrbitMacShellView: View {
             putAwayDownloads()
             paletteController.dismiss()
             model.chrome.dismissCommandPalette()
-            agentBeads.close()
+            agentBeads.popover = nil
         }
         withAnimation(paneAnimation) {
             isReaderFocusMode = isOn
@@ -774,7 +774,7 @@ struct OrbitMacShellView: View {
                 drawerSelectedThreadID = nil
             }
             moveAskDrawer(toShown: true)
-            agentBeads.closeCard()
+            agentBeads.closeChats()
         }
     }
 
@@ -785,7 +785,7 @@ struct OrbitMacShellView: View {
         else { return }
         if model.isShowingAskSurface {
             ohm?.activate().ask.selectThread(threadID, within: model.askScope)
-            agentBeads.close()
+            agentBeads.popover = nil
             return
         }
         if activeDrawerThreadID == threadID {
@@ -804,7 +804,7 @@ struct OrbitMacShellView: View {
         model.chrome.dismissCommandPalette()
         drawerSelectedThreadID = threadID
         moveAskDrawer(toShown: true)
-        agentBeads.close()
+        agentBeads.popover = nil
     }
 
     private func isResponderInsideAskDrawer(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
