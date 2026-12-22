@@ -30,6 +30,7 @@ final class BrowserToolbarArrangement: NSObject {
     /// AppKit says it did.
     private var orderDuring: [String]?
     private var isSettling = false
+    private var centering: (toolbar: NSToolbar, observation: NSKeyValueObservation)?
 
     private var order: [String] { window?.toolbar?.items.map(\.itemIdentifier.rawValue) ?? [] }
 
@@ -76,17 +77,30 @@ final class BrowserToolbarArrangement: NSObject {
                 defaults.set(order, forKey: Self.orderKey)
             } else {
                 arrange()
+                center(in: toolbar)
             }
             isSettling = false
         }
     }
 
-    /// Centers the address field and puts the items where the person left them.
+    /// Keeps the address field in the middle of the window, where there is room. SwiftUI clears what a
+    /// toolbar centers each time it updates one.
+    private func center(in toolbar: NSToolbar) {
+        guard centering?.toolbar !== toolbar else { return }
+        let observation = toolbar.observe(\.centeredItemIdentifiers, options: .initial) { toolbar, _ in
+            MainActor.assumeIsolated {
+                guard toolbar.centeredItemIdentifiers != [Self.location] else { return }
+                toolbar.centeredItemIdentifiers = [Self.location]
+            }
+        }
+        centering = (toolbar, observation)
+    }
+
+    /// Puts the items where the person left them.
     private func arrange() {
         guard let toolbar = window?.toolbar, !toolbar.customizationPaletteIsRunning,
             toolbar.items.contains(where: { $0.itemIdentifier == Self.location })
         else { return }
-        if toolbar.centeredItemIdentifiers != [Self.location] { toolbar.centeredItemIdentifiers = [Self.location] }
         guard let order = defaults.stringArray(forKey: Self.orderKey) else { return }
         let target = Self.target(for: order, holding: toolbar.items.map(\.itemIdentifier.rawValue))
         for (place, name) in target.enumerated() {
@@ -129,7 +143,11 @@ final class BrowserToolbarArrangement: NSObject {
         orderDuring = nil
         guard orderBefore != order else { return }
         defaults.set(order, forKey: Self.orderKey)
-        arrange()
+        // The palette still counts as open here.
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            arrange()
+        }
         let before = Set(orderBefore)
         let after = Set(order)
         // An extension's record says whether its icon shows, not this list.
@@ -165,6 +183,7 @@ final class BrowserToolbarArrangement: NSObject {
 
     /// Leaves nothing of AppKit's behind for the window, which closed or quits.
     @objc func end() {
+        centering = nil
         NotificationCenter.default.removeObserver(self)
         defaults.removeObject(forKey: key)
     }

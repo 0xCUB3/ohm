@@ -162,6 +162,8 @@ struct OrbitAskTabView: View {
 private struct OrbitAskTabContent: View {
     // MARK: - Static Variables
 
+    private static let historyWidths = 200.0...480.0
+    private static let defaultHistoryWidth = 270.0
     static let readingWidth: CGFloat = 736
 
     // MARK: - Types
@@ -187,6 +189,8 @@ private struct OrbitAskTabContent: View {
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
+    @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
+    @State private var liveHistoryWidth: Double?
     @State private var showsThreadList = false
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @State private var recentlySettledID: UUID?
@@ -236,6 +240,11 @@ private struct OrbitAskTabContent: View {
     }
     private var host: BrowserAskHost? { ask.host(of: thread) }
 
+    /// The chat list as wide as the person made it, with room left to read a chat.
+    private func historyWidth(in width: CGFloat) -> CGFloat {
+        min(liveHistoryWidth ?? storedHistoryWidth, max(Self.historyWidths.lowerBound, width - 460))
+    }
+
     // MARK: - Body
 
     var body: some View {
@@ -245,8 +254,16 @@ private struct OrbitAskTabContent: View {
                 if inlineHistory {
                     threadList(inline: true)
                         .background(Color(nsColor: .windowBackgroundColor))
-                        .frame(width: min(300, max(240, proxy.size.width * 0.22)))
+                        .frame(width: historyWidth(in: proxy.size.width))
                     Divider()
+                        .overlay {
+                            OrbitResizeSeam(
+                                width: $storedHistoryWidth, currentWidth: storedHistoryWidth,
+                                range: Self.historyWidths, defaultWidth: Self.defaultHistoryWidth,
+                                liveWidth: $liveHistoryWidth, accessibilityLabel: "Resize Chat List",
+                                accessibilityIdentifier: "orbit-ask-history-seam")
+                        }
+                        .zIndex(1)
                 }
                 GeometryReader { pane in
                     conversation(width: pane.size.width, inlineHistory: inlineHistory)

@@ -104,7 +104,10 @@ struct OrbitMobileAskChatList: View {
             Button {
                 model.openChat(chat)
             } label: {
-                OrbitMobileAskChatRow(snapshot: snapshot, showsMac: model.pairedMacs.count > 1)
+                OrbitAskSidebarRowContent(
+                    snapshot: snapshot, showHost: model.pairedMacs.count > 1, isSelected: isShown
+                )
+                .contentShape(.rect)
             }
             .tint(.primary)
             .listRowBackground(isShown ? Color(uiColor: .secondarySystemFill) : nil)
@@ -235,46 +238,5 @@ struct OrbitMobileAskChatMenu: View {
                 }
             }
         }
-    }
-}
-
-private struct OrbitMobileAskChatRow: View {
-    // MARK: - Variables
-
-    let snapshot: OrbitAskSidebarRowSnapshot
-    let showsMac: Bool
-
-    private var details: String {
-        [
-            snapshot.status.surfacesInShellStatus ? snapshot.status.title : nil,
-            snapshot.contextLabel,
-            showsMac ? snapshot.hostName : nil,
-        ]
-        .compactMap { $0?.isEmpty == false ? $0 : nil }
-        .joined(separator: " · ")
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        HStack(spacing: 12) {
-            OrbitProviderIcon(
-                providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 20,
-                muted: snapshot.isSettled)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: snapshot.title).lineLimit(1)
-                if !details.isEmpty {
-                    Text(verbatim: details)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Text(verbatim: snapshot.relativeTime)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-        }
-        .contentShape(.rect)
     }
 }

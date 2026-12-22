@@ -36,14 +36,27 @@ struct OrbitAskStatusMark: View {
 
 /// Lightweight display snapshot rendered by `OrbitAskSidebarRowContent`.
 struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
+    // MARK: - Types
+
+    struct Agent: Identifiable, Hashable, Sendable {
+        let id: String
+        let symbol: String
+    }
+
     // MARK: - Variables
 
     let id: String
     let title: String
     let hostName: String?
+    let hostSymbol: String?
     let providerID: String?
     let providerSymbol: String
+    /// Every agent that answered, the latest last.
+    let agents: [Agent]
     let contextLabel: String?
+    /// Whether it works in a project folder rather than on a website.
+    let hasWorkspace: Bool
+    let isPinned: Bool
     let status: BrowserAskLifecycleState
     let relativeTime: String
     let isSettled: Bool
@@ -60,13 +73,22 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let providerID = thread.providerID ?? thread.turns.last?.providerID
         let providerSymbol = ask.provider(providerID, for: thread.hostDeviceID)?.symbol ?? "cpu"
+        var agents: [Agent] = []
+        for id in thread.turns.compactMap(\.providerID) + [providerID].compactMap({ $0 }) {
+            agents.removeAll { $0.id == id }
+            agents.append(Agent(id: id, symbol: ask.provider(id, for: thread.hostDeviceID)?.symbol ?? "cpu"))
+        }
         return OrbitAskSidebarRowSnapshot(
             id: thread.id.uuidString,
             title: title.isEmpty ? String(localized: "New Thread") : title,
             hostName: host.flatMap { $0.isLocal ? nil : $0.name },
+            hostSymbol: host.flatMap { $0.isLocal ? nil : $0.symbol },
             providerID: providerID,
             providerSymbol: providerSymbol,
+            agents: Array(agents.suffix(3)),
             contextLabel: thread.contextLabel,
+            hasWorkspace: thread.workspaceName?.isEmpty == false,
+            isPinned: thread.isPinned,
             status: thread.lifecycleState,
             relativeTime: thread.shortRelativeTime(relativeTo: now),
             isSettled: thread.isSettled
@@ -74,8 +96,9 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     }
 }
 
-/// A chat in a source list: its agent, title and time, then what it works on. A state sits by the
-/// time, so every title starts at the same place.
+/// A chat in a source list, in two lines: its title with what it is doing or when it last did something,
+/// then what it works on, the Mac it runs on and the agents that answered. Every row has both lines, so
+/// the list keeps one rhythm.
 struct OrbitAskSidebarRowContent: View {
     // MARK: - Variables
 
@@ -84,61 +107,87 @@ struct OrbitAskSidebarRowContent: View {
     let isSelected: Bool
     var hidesRelativeTime: Bool = false
 
-    private var subtitleText: String? {
-        let status = snapshot.status
-        let parts = [
-            status.surfacesInShellStatus ? status.title : nil,
-            snapshot.contextLabel,
-            showHost ? snapshot.hostName : nil,
-        ].compactMap { $0 }.filter { !$0.isEmpty }
-        return parts.isEmpty ? nil : parts.joined(separator: " • ")
+    // MARK: - Body
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+                if snapshot.isPinned {
+                    Image(systemName: "pin").imageScale(.small).foregroundStyle(.secondary).accessibilityLabel("Pinned")
+                }
+                Text(verbatim: snapshot.title)
+                    .font(.body)
+                    .foregroundStyle(snapshot.isSettled ? .secondary : .primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 6)
+                if !hidesRelativeTime { OrbitAskRowTime(snapshot: snapshot, isSelected: isSelected) }
+            }
+            OrbitAskRowDetails(snapshot: snapshot, showHost: showHost)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
+}
+
+/// What a chat is doing, or how long ago it last did something.
+struct OrbitAskRowTime: View {
+    // MARK: - Variables
+
+    let snapshot: OrbitAskSidebarRowSnapshot
+    var isSelected = false
 
     // MARK: - Body
 
     var body: some View {
-        HStack(spacing: 8) {
-            OrbitProviderIcon(
-                providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 16,
-                muted: snapshot.isSettled
-            )
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(verbatim: snapshot.title)
-                        .font(.body)
-                        .foregroundStyle(snapshot.isSettled ? .secondary : .primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    if !hidesRelativeTime {
-                        statusIndicator
-                        Text(verbatim: snapshot.relativeTime)
-                            .monospacedDigit()
-                            .fixedSize()
-                    }
-                }
-                if let subtitleText {
-                    Text(verbatim: subtitleText)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+        HStack(spacing: 4) {
+            if snapshot.status == .unreadDone {
+                if !isSelected { Circle().fill(Color.accentColor).frame(width: 7, height: 7) }
+            } else {
+                OrbitAskStatusMark(state: snapshot.status)
+                if snapshot.status.surfacesInShellStatus {
+                    Text(verbatim: snapshot.status.title)
+                        .foregroundStyle(
+                            isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(snapshot.status.tone.color))
                 }
             }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
+            Text(verbatim: snapshot.relativeTime).monospacedDigit()
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .lineLimit(1)
+        .fixedSize()
     }
+}
 
-    // MARK: - Subviews
+/// What a chat works on, the Mac it runs on when that isn't this one, and the agents that answered.
+struct OrbitAskRowDetails: View {
+    // MARK: - Variables
 
-    @ViewBuilder
-    private var statusIndicator: some View {
-        if snapshot.status == .unreadDone {
-            if !isSelected {
-                Circle().fill(Color.accentColor).frame(width: 8, height: 8)
+    let snapshot: OrbitAskSidebarRowSnapshot
+    let showHost: Bool
+
+    // MARK: - Body
+
+    var body: some View {
+        HStack(spacing: 5) {
+            if let context = snapshot.contextLabel, !context.isEmpty {
+                Image(systemName: snapshot.hasWorkspace ? "folder" : "globe").imageScale(.small)
+                Text(verbatim: context).lineLimit(1).truncationMode(.middle)
+            } else {
+                Text("No page").foregroundStyle(.tertiary)
             }
-        } else {
-            OrbitAskStatusMark(state: snapshot.status)
+            Spacer(minLength: 6)
+            if showHost, let symbol = snapshot.hostSymbol, let name = snapshot.hostName {
+                Image(systemName: symbol).imageScale(.small).help(name).accessibilityLabel(name)
+            }
+            HStack(spacing: -3) {
+                ForEach(snapshot.agents) { agent in
+                    OrbitProviderIcon(
+                        providerID: agent.id, fallbackSymbol: agent.symbol, size: 13,
+                        muted: snapshot.isSettled || agent != snapshot.agents.last)
+                }
+            }
         }
     }
 }

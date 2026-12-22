@@ -180,7 +180,7 @@ struct OrbitAskThreadSidebar: View {
                     .help(item.isSettled ? "Reopen" : "Settle")
                 }
             }
-            .frame(minHeight: 32)
+            .frame(minHeight: 38)
             .onHover { hovering in
                 if hovering {
                     hoveredThreadID = item.id
