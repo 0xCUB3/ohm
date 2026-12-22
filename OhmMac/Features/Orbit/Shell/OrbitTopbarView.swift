@@ -73,26 +73,20 @@ struct OrbitTopbarView: View {
         var ordered: [TopbarEntry] = []
         var seen: Set<UUID> = []
 
+        func append(_ ids: [UUID], groupID: UUID) {
+            let tabs = ids.compactMap(space.shownTab).filter { seen.insert($0.id).inserted }
+            guard let first = tabs.first else { return }
+            ordered.append(TopbarEntry(id: tabs.count > 1 ? groupID : first.id, tabs: tabs))
+        }
+
         func appendRows(_ rows: [SidebarRow]) {
             for row in rows {
                 if row.kind == .folder {
                     appendRows(space.sidebar.inside(row.id).rows)
                 } else if row.kind == .split {
-                    let members = row.members.compactMap { memberID -> TabStateModel? in
-                        guard let tab = space.shownTab(memberID),
-                            seen.insert(tab.id).inserted
-                        else { return nil }
-                        return tab
-                    }
-                    if members.count > 1 {
-                        ordered.append(TopbarEntry(id: row.id, tabs: members))
-                    } else if let tab = members.first {
-                        ordered.append(TopbarEntry(id: tab.id, tabs: [tab]))
-                    }
-                } else if let tab = space.shownTab(row.id),
-                    seen.insert(tab.id).inserted
-                {
-                    ordered.append(TopbarEntry(id: tab.id, tabs: [tab]))
+                    append(row.members, groupID: row.id)
+                } else {
+                    append([row.id], groupID: row.id)
                 }
             }
         }
@@ -197,7 +191,7 @@ struct OrbitTopbarView: View {
         .overlay(alignment: .leading) {
             if pins.isEmpty {
                 OrbitTabTrailingDropZone(
-                    axis: .horizontal, placement: .pinned, folderID: nil, space: space, model: model, length: 12)
+                    axis: .horizontal, placement: .pinned, space: space, model: model, length: 12)
             }
         }
     }
@@ -256,7 +250,7 @@ struct OrbitTopbarView: View {
                 }
                 .overlay(alignment: .trailing) {
                     OrbitTabTrailingDropZone(
-                        axis: .horizontal, placement: .current, folderID: nil, space: space, model: model, length: 4)
+                        axis: .horizontal, placement: .current, space: space, model: model, length: 4)
                 }
                 .frame(height: 36)
             }
@@ -331,9 +325,7 @@ struct OrbitTopbarView: View {
                     BrowserTabDragItem(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
             )
             .contextMenu {
-                OrbitTabContextMenuContent(
-                    tab: tab, space: space, model: model,
-                    onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }, isInStrip: true)
+                OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
                 Divider()
                 BrowserCustomizeToolbarButton()
             }
@@ -440,7 +432,6 @@ struct OrbitSelectedTabPill: View {
 struct OrbitDownloadsButton: View {
     let model: BrowserRootModel
     var arrowEdge: Edge = .bottom
-    var presentsPopover: Bool = true
 
     private var activeSpace: SpaceModel? {
         model.browser.shownSpace
@@ -498,24 +489,38 @@ struct OrbitDownloadsButton: View {
     var body: some View {
         Group {
             if isShown {
-                let button = Button(
+                Button(
                     "Downloads", systemImage: hasLiveDownload ? "arrow.down.circle.fill" : "arrow.down.circle"
                 ) {
                     model.chrome.isDownloadsPresented = !model.chrome.isDownloadsPresented && !isActiveSpaceLocked
                 }
                 .labelStyle(.iconOnly)
                 .help("Downloads")
-                if presentsPopover {
-                    button.popover(isPresented: popoverPresentationBinding, arrowEdge: arrowEdge) { popover }
-                } else {
-                    button
-                }
+                .popover(isPresented: popoverPresentationBinding, arrowEdge: arrowEdge) { popover }
             }
         }
     }
 }
 
 // MARK: - Downloads Popover
+
+/// The one filled symbol at the end of a row, as in Safari's Downloads popover.
+struct PopoverRowButton: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .contentShape(Circle())
+        }
+        .accessibilityLabel(title)
+        .help(title)
+    }
+}
 
 private struct OrbitDownloadsPopoverView: View {
     let downloads: [DownloadState]
@@ -561,12 +566,8 @@ private struct OrbitDownloadsPopoverView: View {
                                 canAccessFiles: canAccessFiles,
                                 cachedIcon: path.flatMap { cachedIcons[$0] },
                                 isKnownExisting: path.map { existingFilePaths.contains($0) } ?? false,
-                                onProbeFile: { url in
-                                    probeFile(at: url)
-                                },
-                                onQuickLook: { url in
-                                    previewURL = url
-                                }
+                                onProbeFile: probeFile,
+                                onQuickLook: { previewURL = $0 }
                             )
                         }
                     }
@@ -642,22 +643,24 @@ private struct OrbitDownloadRow: View {
         return url
     }
 
+    private func open() {
+        if let url = validatedFileURL() { NSWorkspace.shared.open(url) }
+    }
+
+    private func reveal() {
+        if let url = validatedFileURL() { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+
+    /// An item that does nothing once the files are out of reach, as the menu may still be open.
+    private func menuItem(
+        _ title: LocalizedStringKey, symbol: String, role: ButtonRole? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, systemImage: symbol, role: role) { if canAccessFiles() { action() } }
+    }
+
     private var typeIcon: NSImage {
         let ending = (item.filename as NSString).pathExtension
         return NSWorkspace.shared.icon(for: UTType(filenameExtension: ending) ?? .data)
-    }
-
-    private func trailingButton(
-        _ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-                .contentShape(Circle())
-        }
-        .accessibilityLabel(title)
-        .help(title)
     }
 
     var body: some View {
@@ -669,10 +672,7 @@ private struct OrbitDownloadRow: View {
         let canOpen = completedFileURL != nil
 
         HStack(spacing: 8) {
-            Button {
-                guard let url = validatedFileURL() else { return }
-                NSWorkspace.shared.open(url)
-            } label: {
+            Button(action: open) {
                 HStack(spacing: 8) {
                     Image(nsImage: (canAccess ? cachedIcon : nil) ?? typeIcon)
                         .resizable()
@@ -702,15 +702,12 @@ private struct OrbitDownloadRow: View {
             .allowsHitTesting(canOpen)
 
             if item.phase.isLive {
-                trailingButton("Cancel Download", symbol: "xmark.circle.fill") {
+                PopoverRowButton(title: "Cancel Download", symbol: "xmark.circle.fill") {
                     guard canAccessFiles() else { return }
                     downloadCenter.cancel(item.id)
                 }
             } else if knownFileURL != nil {
-                trailingButton("Show in Finder", symbol: "magnifyingglass.circle.fill") {
-                    guard let url = validatedFileURL() else { return }
-                    NSWorkspace.shared.activateFileViewerSelecting([url])
-                }
+                PopoverRowButton(title: "Show in Finder", symbol: "magnifyingglass.circle.fill", action: reveal)
             }
         }
         .buttonStyle(.plain)
@@ -723,87 +720,20 @@ private struct OrbitDownloadRow: View {
             onProbeFile(url)
         }
         .contextMenu {
-            let fileURL = validatedFileURL()
+            let hasFile = validatedFileURL() != nil
             Group {
-                if item.phase.isComplete {
-                    if fileURL != nil {
-                        Button {
-                            guard let url = validatedFileURL() else { return }
-                            NSWorkspace.shared.open(url)
-                        } label: {
-                            Label("Open", systemImage: "arrow.up.forward.app")
-                        }
-
-                        Button {
-                            guard let url = validatedFileURL() else { return }
-                            onQuickLook(url)
-                        } label: {
-                            Label("Quick Look", systemImage: "eye")
-                        }
-
-                        Button {
-                            guard let url = validatedFileURL() else { return }
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        } label: {
-                            Label("Show in Finder", systemImage: "folder")
-                        }
-
-                        Divider()
-                    }
-
-                    Button {
-                        guard canAccessFiles() else { return }
-                        downloadCenter.clear(item.id)
-                    } label: {
-                        Label("Remove from List", systemImage: "xmark.circle")
-                    }
+                if item.phase.isComplete, hasFile {
+                    menuItem("Open", symbol: "arrow.up.forward.app", action: open)
+                    menuItem("Quick Look", symbol: "eye") { if let url = validatedFileURL() { onQuickLook(url) } }
+                }
+                if item.canPause { menuItem("Pause", symbol: "pause.circle") { downloadCenter.pause(item.id) } }
+                if item.canResume { menuItem("Resume", symbol: "play.circle") { downloadCenter.resume(item.id) } }
+                if item.phase.isLive {
+                    menuItem("Cancel", symbol: "xmark.circle", role: .destructive) { downloadCenter.cancel(item.id) }
                 } else {
-                    if item.canPause {
-                        Button {
-                            guard canAccessFiles() else { return }
-                            downloadCenter.pause(item.id)
-                        } label: {
-                            Label("Pause", systemImage: "pause.circle")
-                        }
-                    }
-
-                    if item.canResume {
-                        Button {
-                            guard canAccessFiles() else { return }
-                            downloadCenter.resume(item.id)
-                        } label: {
-                            Label("Resume", systemImage: "play.circle")
-                        }
-                    }
-
-                    if item.phase.isLive {
-                        Button(role: .destructive) {
-                            guard canAccessFiles() else { return }
-                            downloadCenter.cancel(item.id)
-                        } label: {
-                            Label("Cancel", systemImage: "xmark.circle")
-                        }
-                    } else {
-                        if fileURL != nil {
-                            Button {
-                                guard let url = validatedFileURL() else { return }
-                                NSWorkspace.shared.activateFileViewerSelecting([url])
-                            } label: {
-                                Label("Show in Finder", systemImage: "folder")
-                            }
-                        }
-
-                        if item.canPause || item.canResume || fileURL != nil {
-                            Divider()
-                        }
-
-                        Button {
-                            guard canAccessFiles() else { return }
-                            downloadCenter.clear(item.id)
-                        } label: {
-                            Label("Remove from List", systemImage: "xmark.circle")
-                        }
-                    }
+                    if hasFile { menuItem("Show in Finder", symbol: "folder", action: reveal) }
+                    if item.canPause || item.canResume || hasFile { Divider() }
+                    menuItem("Remove from List", symbol: "xmark.circle") { downloadCenter.clear(item.id) }
                 }
             }
             .labelStyle(.titleAndIcon)

@@ -313,9 +313,9 @@ private struct OrbitAgentBeadsPopover<ApprovalCard: View>: View {
                 .help("Open in Sidebar")
 
                 if thread.canSettle {
-                    trailingButton("Settle", symbol: "checkmark.circle.fill") { onSettle(thread.id) }
+                    PopoverRowButton(title: "Settle", symbol: "checkmark.circle.fill") { onSettle(thread.id) }
                 } else if thread.isRunning, thread.pendingApproval == nil {
-                    trailingButton("Stop", symbol: "stop.circle.fill") { onStop(thread.id) }
+                    PopoverRowButton(title: "Stop", symbol: "stop.circle.fill") { onStop(thread.id) }
                 }
             }
             .buttonStyle(.plain)
@@ -350,18 +350,5 @@ private struct OrbitAgentBeadsPopover<ApprovalCard: View>: View {
         }
         let reply = OrbitAgentBeadsController.plainPreview(thread.turns.last?.reply ?? "")
         return reply.isEmpty ? thread.lifecycleState.title : reply
-    }
-
-    private func trailingButton(
-        _ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-                .contentShape(Circle())
-        }
-        .accessibilityLabel(title)
-        .help(title)
     }
 }

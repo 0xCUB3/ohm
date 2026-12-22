@@ -138,7 +138,7 @@ struct OrbitSidebarView: View {
 
                 if hasPins || hasSaved {
                     OrbitTabTrailingDropZone(
-                        axis: .vertical, placement: .saved, folderID: nil, space: space, model: model, length: 20
+                        axis: .vertical, placement: .saved, space: space, model: model, length: 20
                     )
                     .overlay { sidebarSeparator }
                 }
@@ -154,13 +154,7 @@ struct OrbitSidebarView: View {
                 )
 
                 OrbitTabTrailingDropZone(
-                    axis: .vertical,
-                    placement: .current,
-                    folderID: nil,
-                    space: space,
-                    model: model,
-                    length: 40
-                )
+                    axis: .vertical, placement: .current, space: space, model: model, length: 40)
 
                 let agents = model.agentTabGroups(in: space, ask: ohm?.intelligence?.ask)
                 if !agents.isEmpty { OrbitAgentTabsSection(groups: agents, space: space, model: model) }
@@ -338,12 +332,7 @@ private struct OrbitFavoriteTile: View {
             )
         )
         .contextMenu {
-            OrbitTabContextMenuContent(
-                tab: tab,
-                space: space,
-                model: model,
-                onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) }
-            )
+            OrbitTabContextMenuContent(tab: tab, space: space, model: model)
         }
         .help(title)
         .accessibilityLabel(title)
@@ -392,6 +381,7 @@ private struct OrbitSidebarRowList: View {
                             members: members,
                             space: space,
                             model: model,
+                            layoutMode: .sidebar,
                             selectedTabID: selectedTabID
                         )
                     }
@@ -575,66 +565,35 @@ private struct OrbitSidebarFolderRow: View {
     private var folderContextMenu: some View {
         if !isSpaceLocked {
             Group {
-                Button(action: beginRename) {
-                    Label("Rename", systemImage: "pencil")
-                }
+                Button("Rename", systemImage: "pencil", action: beginRename)
 
                 if canAddNestedFolder {
-                    Button {
-                        guard !isSpaceLocked else { return }
+                    item("New Nested Folder", symbol: "folder.badge.plus") {
                         let added = model.browser.addFolder(parentID: folder.id, matching: spaceAssignment)
-                        if added != nil, folder.isCollapsed {
-                            withAnimation(reduceMotion ? nil : OrbitTokens.disclosureSpring) {
-                                _ = model.browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: false)
-                            }
-                        }
-                    } label: {
-                        Label("New Nested Folder", systemImage: "folder.badge.plus")
+                        if added != nil, folder.isCollapsed { isExpandedBinding.wrappedValue = true }
                     }
                 }
 
-                Button {
-                    guard !isSpaceLocked else { return }
-                    withAnimation(reduceMotion ? nil : OrbitTokens.disclosureSpring) {
-                        _ = model.browser.setFolderCollapsed(folder.id, in: space.id, isCollapsed: !folder.isCollapsed)
-                    }
-                } label: {
-                    Label(
-                        folder.isCollapsed ? "Expand" : "Collapse",
-                        systemImage: folder.isCollapsed ? "chevron.right" : "chevron.down"
-                    )
-                }
+                item(
+                    folder.isCollapsed ? "Expand" : "Collapse",
+                    symbol: folder.isCollapsed ? "chevron.right" : "chevron.down"
+                ) { isExpandedBinding.wrappedValue.toggle() }
 
                 Divider()
 
                 if folder.isGroup {
-                    Button {
-                        guard !isSpaceLocked else { return }
-                        _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment)
-                    } label: {
-                        Label("Ungroup", systemImage: FolderMenuAction.ungroup.symbol)
-                    }
+                    item("Ungroup", symbol: FolderMenuAction.ungroup.symbol, action: deleteFolder)
                 } else {
-                    let descendantTabs = descendantTabIDs(in: folder.id)
-                    Button(role: childRows.isEmpty ? .destructive : nil) {
-                        guard !isSpaceLocked else { return }
-                        _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment)
-                    } label: {
-                        Label(
-                            "Delete Folder",
-                            systemImage: childRows.isEmpty ? "trash" : "folder.badge.minus"
-                        )
-                    }
+                    item(
+                        "Delete Folder", symbol: childRows.isEmpty ? "trash" : "folder.badge.minus",
+                        role: childRows.isEmpty ? .destructive : nil, action: deleteFolder)
 
-                    if !descendantTabs.isEmpty {
-                        Button(role: .destructive) {
-                            guard !isSpaceLocked, !folder.isGroup else { return }
+                    if !descendantTabIDs(in: folder.id).isEmpty {
+                        item("Delete Folder and Tabs", symbol: "trash", role: .destructive) {
                             let tabs = descendantTabIDs(in: folder.id)
-                            guard !tabs.isEmpty else { return }
+                            guard !tabs.isEmpty, !folder.isGroup else { return }
                             pendingDeletionSnapshot = tabs
                             isConfirmingDeleteContents = true
-                        } label: {
-                            Label("Delete Folder and Tabs", systemImage: "trash")
                         }
                     }
                 }
@@ -643,7 +602,18 @@ private struct OrbitSidebarFolderRow: View {
         }
     }
 
+    /// An item that does nothing once its Space locks, as the menu may still be open.
+    private func item(
+        _ title: LocalizedStringKey, symbol: String, role: ButtonRole? = nil, action: @escaping () -> Void
+    ) -> some View {
+        Button(title, systemImage: symbol, role: role) { if !isSpaceLocked { action() } }
+    }
+
     // MARK: - Actions - Mutations
+
+    private func deleteFolder() {
+        _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment)
+    }
 
     private func descendantTabIDs(in folderID: UUID) -> Set<UUID> {
         var result: Set<UUID> = []

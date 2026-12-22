@@ -447,11 +447,7 @@ struct BrowserLocationButton: View {
     private var locationContextMenu: some View {
         Group {
             if compact, let tab = model.browser.shownTab, let space = model.browser.shownSpace {
-                OrbitTabContextMenuContent(
-                    tab: tab, space: space, model: model,
-                    onClose: { OrbitTabActions.close(tab: tab, in: space, model: model) },
-                    isInStrip: true
-                )
+                OrbitTabContextMenuContent(tab: tab, space: space, model: model, isInStrip: true)
                 if !model.selectedSpaceIsLocked {
                     Divider()
                     Menu("Page Menu", systemImage: "slider.horizontal.3") {
