@@ -1306,7 +1306,7 @@ public final class OhmJSREPL: @unchecked Sendable {
               globalThis.screenshot = (annotated) => __ohmDispatch('browser_screenshot', { annotated: Boolean(annotated) });
 
               // Mac apps outside Ohm, when the person turned computer use on: `computer('tree', { app: 'Notes' })`.
-              globalThis.computer = (action, opts) => __ohmDispatch('computer', { ...(opts || {}), action: String(action ?? '') });
+              globalThis.computer = (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: String(action ?? '') });
 
               globalThis.memorySearch = (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) });
               globalThis.skillsList = () => __ohmDispatch('skills_list', {});

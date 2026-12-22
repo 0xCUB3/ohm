@@ -569,9 +569,9 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "computer",
             description:
-                "Use the other apps on this Mac, when a task needs one. `apps` and `windows` list what is open; `tree` returns an app's accessibility tree with refs; `click` takes a `ref` (preferred) or screen `x` and `y`; `type` and `key` send input; `open` launches an app; `screenshot` saves an image and returns its path. `steps` runs up to 20 clicks, types, keys and trees in one call and stops at the first that fails; prefer it when you know what comes next, and end with a `tree` to see the result. Apps stay in the background; pass `front` true only when an answer says to. Every action but `apps` and `windows` needs `app` or `bundleId`. The user is asked once for each app, and for every payment. If they say no, say so once and go on without it. Use browser_* tools for web pages.",
+                "Use the other apps on this Mac, when a task needs one. `apps` and `windows` list what is open; `tree` outlines an app's controls with refs, and after the first read only what changed: `+` new, `~` different, `-` gone (`full` true for all of it); `click` takes a `ref` (preferred) or screen `x` and `y`; `type` and `key` send input; `open` launches an app; `screenshot` saves an image of one window and returns its path, for what the tree can't say. `steps` runs up to 20 clicks, types, keys and trees in one call and stops at the first that fails; prefer it when you know what comes next, and end with a `tree` to see the result. Apps stay in the background; pass `front` true only when an answer says to. Every action but `apps` and `windows` needs `app` or `bundleId`. The user is asked once for each app, and for every payment. If they say no, say so once and go on without it. Use browser_* tools for web pages.",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000},"front":{"type":"boolean","description":"Bring the app forward first."},"steps":{"type":"array","maxItems":20,"description":"For `steps`: objects with `action` and that action's own arguments. The app is named once, outside.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","tree"]},"ref":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string"}},"front":{"type":"boolean"}},"required":["action"]}}},"required":["action"]}"#,
+                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000},"front":{"type":"boolean","description":"Bring the app forward first."},"full":{"type":"boolean"},"picture":{"type":"boolean","description":"For `screenshot`: what matters is only in the picture."},"steps":{"type":"array","maxItems":20,"description":"For `steps`: objects with `action` and that action's own arguments. The app is named once, outside.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","tree"]},"ref":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string"}},"front":{"type":"boolean"}},"required":["action"]}}},"required":["action"]}"#,
             isReadOnly: false,
             isDestructive: true,
             isIdempotent: false
@@ -814,6 +814,7 @@ public actor AgentToolDispatcher {
     private var lastCallSignature: String?
     private var identicalCallStreak: Int = 0
     private var computerUse = ComputerUseSession()
+    private var computerTrees = ComputerTreeMemory()
 
     // MARK: - Initializers
 
@@ -891,6 +892,7 @@ public actor AgentToolDispatcher {
         credentialedOrigins.removeAll()
         lastReadOrigin = nil
         computerUse.beginTask()
+        computerTrees.beginTask()
         scopeTaintGate = ScopeTaintGate()
         let count = isPrivate ? 0 : (attachedTabIDs.isEmpty ? (attachedTabID == nil ? 0 : 1) : attachedTabIDs.count)
         scopeTaintGate.configure(attachedTabs: count, isPrivate: isPrivate, keepOnThisMac: keepOnThisMac)
@@ -2084,6 +2086,11 @@ public actor AgentToolDispatcher {
         while true {
             found = try await bridge.computerTarget(action: action, arguments: arguments) ?? ComputerTarget(arguments)
             try computerUse.propose(found)
+            if action == .screenshot, arguments["picture"]?.boolValue != true,
+                let reason = computerTrees.reasonAgainstPicture(of: found.app)
+            {
+                throw AgentDispatchError.invalidArguments("computer screenshot: \(reason)")
+            }
             if found.missing != nil || allowed != found.app {
                 try await askAbout(found, for: call, bridge: bridge, context: context)
                 allowed = found.app
@@ -2101,7 +2108,14 @@ public actor AgentToolDispatcher {
         scopeTaintGate.markReadUntrusted()
         if action == .tree || action == .screenshot { scopeTaintGate.markReadCredentialed() }
         if !action.isReadOnly { invalidatePendingGrantsOnMutation() }
-        return action == .screenshot ? try saveComputerScreenshot(payload) : payload
+        if action == .screenshot { return try saveComputerScreenshot(payload) }
+        guard action == .tree else { return payload }
+        // A script reads the nodes itself, so its agent hasn't seen them.
+        let isScript = arguments["nodes"]?.boolValue == true
+        let outline = computerTrees.answer(
+            payload, of: found.app, windowID: arguments["windowId"]?.intValue,
+            isFull: arguments["full"]?.boolValue == true, isShown: !isScript)
+        return isScript ? payload : outline
     }
 
     /// Asks whether agents may use the app of `target` at all, or for what macOS wants for it. What the person answered

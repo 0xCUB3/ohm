@@ -496,6 +496,9 @@ public struct OhmCLIComputerCommand: Sendable, Equatable {
     public var toolArguments: [String: Any] {
         var out = (OhmJSON.object(arguments) as? [String: Any]) ?? [:]
         out["action"] = action.rawValue
+        // A command line reads nodes, and its person asked for the picture by name.
+        if action == .tree { out["nodes"] = true }
+        if action == .screenshot { out["picture"] = true }
         return out
     }
 }

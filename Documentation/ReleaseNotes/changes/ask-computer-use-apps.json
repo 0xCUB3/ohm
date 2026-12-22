@@ -15,6 +15,14 @@
       "platforms": [
         "mac"
       ]
+    },
+    {
+      "id": "computer-use-reads-changes",
+      "category": "improved",
+      "message": "Ask works faster in other apps: after the first look it reads only what changed, and takes a picture of a window only when its controls say too little.",
+      "platforms": [
+        "mac"
+      ]
     }
   ]
 }

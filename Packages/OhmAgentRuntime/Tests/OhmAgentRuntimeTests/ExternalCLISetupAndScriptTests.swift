@@ -514,7 +514,7 @@ struct ComputerToolGateTests {
             computerReply: OhmJSON.string(["base64PNG": image.base64EncodedString(), "width": 10]))
         let dispatcher = AgentToolDispatcher(bridge: bridge, artifactsDirectory: directory)
         let result = await dispatcher.dispatch(
-            call(["action": "screenshot", "app": "Notes"]),
+            call(["action": "screenshot", "app": "Notes", "picture": true]),
             context: AgentPolicyContext(computerUseEnabled: true, approvalHandler: { _ in true }))
         let reply = try #require(OhmJSON.parseObject(result.contentJSON))
         #expect(reply["base64PNG"] == nil && reply["width"] as? Int == 10)

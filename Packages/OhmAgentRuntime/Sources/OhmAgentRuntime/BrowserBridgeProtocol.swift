@@ -472,9 +472,10 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
                 })
         }
 
-        if let value = given["front"] {
-            guard let front = value.boolValue else { throw invalid("`front` must be true or false") }
-            out["front"] = .bool(front)
+        for name in ["front", "full", "nodes", "picture"] {
+            guard let value = given[name] else { continue }
+            guard value.boolValue != nil else { throw invalid("`\(name)` must be true or false") }
+            out[name] = value
         }
 
         if self != .apps, self != .windows, out["app"] == nil, out["bundleId"] == nil {
