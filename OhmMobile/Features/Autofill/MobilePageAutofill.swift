@@ -1,11 +1,12 @@
 import SwiftUI
 import UIKit
 
-/// Offers the logins the page's Space keeps for a focused sign-in field, in a
-/// bar above the keyboard, and fills the one the person takes once they proved
-/// who they are. The system's own AutoFill stays in the keyboard, and the bar
-/// shows only where Ohm keeps a login for the site, or offers a strong password
-/// for a new one. A password the page signed in with is offered to be saved.
+/// Offers what the page's Space keeps for a focused sign-in field, its logins
+/// or their verification codes, in a bar above the keyboard, and fills the one
+/// the person takes once they proved who they are. The system's own AutoFill
+/// stays in the keyboard, and the bar shows only where Ohm keeps something for
+/// the site, or offers a strong password for a new one. A password the page
+/// signed in with is offered to be saved.
 ///
 /// The page reports its fields and nothing more, and every rule is checked
 /// again when a login fills.
@@ -41,7 +42,7 @@ final class MobilePageAutofill: PageAutofilling {
         (MobileSavePasswordQuestion, @escaping @MainActor (MobileSavePasswordQuestion.Answer) -> Void) -> Void = {
             [weak self] in self?.present($0, answer: $1)
         }
-    /// The logins offered for the focused field, best first.
+    /// The logins or codes offered for the focused field, best first.
     private(set) var accounts: [AutofillAccount] = []
     /// Whether the focused field takes a new password, which Ohm offers to make.
     private(set) var suggestsPassword = false
@@ -86,13 +87,12 @@ final class MobilePageAutofill: PageAutofilling {
 
     private func offer(_ request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
         guard let page, let frame = page.credentialState.fillTarget(for: request.id)?.frame else { return hide() }
-        let isNew = request.passwordKind == .new
-        let logins =
-            isNew ? [] : (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
+        let isNew = takesNewPassword(request)
+        let found = isNew ? [] : await accounts(for: request, from: browser)
         let holdsFocus = await holdsFocus(in: frame, marks: true)
         guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
-        guard holdsFocus, isNew || !logins.isEmpty else { return hide() }
-        accounts = AutofillAccount.ranked(logins.map { AutofillAccount($0) }, for: request)
+        guard holdsFocus, isNew || !found.isEmpty else { return hide() }
+        accounts = found
         suggestsPassword = isNew
         show()
         while !Task.isCancelled {
@@ -107,6 +107,19 @@ final class MobilePageAutofill: PageAutofilling {
         }
     }
 
+    private func accounts(
+        for request: BrowserCredentialFillRequest, from browser: BrowserStore
+    ) async -> [AutofillAccount] {
+        if request.codeFields != nil { return await codeAccounts(for: request, from: browser) }
+        return AutofillAccount.ranked(
+            await logins(for: request, from: browser).map { AutofillAccount($0) }, for: request)
+    }
+
+    /// Whether `request` asks for a password that is not made yet.
+    private func takesNewPassword(_ request: BrowserCredentialFillRequest) -> Bool {
+        request.codeFields == nil && request.passwordKind == .new
+    }
+
     private func holdsFocus(in frame: BrowserContentFrame, marks: Bool) async -> Bool {
         guard let evaluate = page?.credentialEvaluator else { return false }
         return (try? await evaluate(Self.focusScript, ["marks": marks], frame)) as? Bool == true
@@ -118,8 +131,7 @@ final class MobilePageAutofill: PageAutofilling {
     /// may: the field is in another site's frame or asks for something else,
     /// the window is private, or the Space is locked or keeps no passwords.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore? {
-        guard request.codeFields == nil, request.autofill == nil,
-            !request.isCrossOriginFrame, request.origin == request.topLevelOrigin
+        guard request.autofill == nil, !request.isCrossOriginFrame, request.origin == request.topLevelOrigin
         else { return nil }
         return openStore
     }
@@ -148,7 +160,14 @@ final class MobilePageAutofill: PageAutofilling {
         let reason = String(localized: "fill your sign-in for \(request.origin.host)")
         guard (try? await authenticator.authenticate(reason: reason)) == true else { return }
         do {
-            try await fill(account.id, after: request, formID: formID)
+            guard let live = await liveRequest(after: request, formID: formID) else {
+                throw BrowserCredentialFillError.staleOrMismatchedRequest
+            }
+            if account.mark == .code {
+                try await fillCode(of: account.id, for: live)
+            } else {
+                try await fillLogin(account.id, for: live)
+            }
             hide()
         } catch {
             BrowserNoticeCenter.shared.post(
@@ -158,7 +177,7 @@ final class MobilePageAutofill: PageAutofilling {
 
     /// Fills a password Ohm makes and saves for the form.
     func takeStrongPassword() async {
-        guard !isFilling, let request = page?.credentialState.fillRequest, request.passwordKind == .new else { return }
+        guard !isFilling, let request = page?.credentialState.fillRequest, takesNewPassword(request) else { return }
         isFilling = true
         defer { isFilling = false }
         do {
@@ -168,23 +187,6 @@ final class MobilePageAutofill: PageAutofilling {
             BrowserNoticeCenter.shared.post(
                 BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
         }
-    }
-
-    /// The vault is asked again for the site and the Space, so a login that
-    /// no longer matches never fills.
-    private func fill(_ id: UUID, after request: BrowserCredentialFillRequest, formID: String) async throws {
-        let stale = BrowserCredentialFillError.staleOrMismatchedRequest
-        guard let page, let evaluate = page.credentialEvaluator,
-            let live = await liveRequest(after: request, formID: formID), let browser = store(offering: live),
-            try await browser.credentialSuggestions(for: live.origin, in: page.spaceID).contains(where: { $0.id == id }
-            ),
-            let credential = try await browser.credential(id: id, in: page.spaceID),
-            store(offering: live) === browser
-        else { throw stale }
-        try await page.credentialSession.fill(
-            credential, for: live.id,
-            vaults: try browser.credentialAccess(.fill, in: page.spaceID, origin: live.origin).vaults,
-            evaluate: evaluate)
     }
 
     /// The request of the same form on the same site, which the page may have
@@ -241,7 +243,7 @@ final class MobilePageAutofill: PageAutofilling {
     }
 }
 
-/// The offered logins side by side, best first; more than fit scroll. A new
+/// The offered logins or codes side by side, best first; more than fit scroll. A new
 /// password's field has a strong password in their place.
 private struct MobileAutofillBar: View {
     // MARK: - Variables

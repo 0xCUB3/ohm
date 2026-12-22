@@ -8,7 +8,9 @@ extension BrowserPageAutofill {
     /// verification codes for a field that takes one, a strong password for a
     /// new one, and otherwise its passkeys and passwords for the site.
     func loadChoices(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async -> [AutofillChoice] {
-        if request.codeFields != nil { return await codes(for: request, from: browser) }
+        if request.codeFields != nil {
+            return await codeAccounts(for: request, from: browser).map { choice(of: $0, on: request) }
+        }
         guard request.passwordKind == .current else {
             return [passwordsCommand(isAlone: true), strongPasswordCommand()]
         }
@@ -21,26 +23,8 @@ extension BrowserPageAutofill {
     private func accounts(
         for request: BrowserCredentialFillRequest, from browser: BrowserStore
     ) async -> [AutofillAccount] {
-        let logins = await suggestions(for: request, from: browser).map { AutofillAccount($0) }
+        let logins = await logins(for: request, from: browser).map { AutofillAccount($0) }
         return AutofillAccount.ranked(await passkeys(for: request).map(AutofillAccount.init) + logins, for: request)
-    }
-
-    private func codes(
-        for request: BrowserCredentialFillRequest, from browser: BrowserStore
-    ) async -> [AutofillChoice] {
-        let logins = await suggestions(for: request, from: browser)
-        guard !logins.isEmpty, let page,
-            let extras = try? await browser.savedCredentialInventory(in: page.spaceID).extras
-        else { return [] }
-        let accounts = logins.filter { extras[$0.id]?.hasCode == true }.map { AutofillAccount($0, as: .code) }
-        return AutofillAccount.ranked(accounts, for: request).map { choice(of: $0, on: request) }
-    }
-
-    private func suggestions(
-        for request: BrowserCredentialFillRequest, from browser: BrowserStore
-    ) async -> [CredentialDescriptor] {
-        guard let page else { return [] }
-        return (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
     }
 
     /// The row for `account`. It names the site a login came from when it was
@@ -80,48 +64,11 @@ extension BrowserPageAutofill {
 // MARK: - Actions - Filling
 
 extension BrowserPageAutofill {
-    /// Fills the saved login `id`, once the person proved who they are where
-    /// Safari asks. The vault is asked again for the site and the Space, so a
-    /// login that no longer matches never fills.
-    func fill(_ id: UUID, for request: BrowserCredentialFillRequest) async throws {
-        let (live, browser) = try await proven(request)
-        guard let page,
-            try await browser.credentialSuggestions(for: live.origin, in: page.spaceID).contains(where: { $0.id == id }
-            ),
-            let credential = try await browser.credential(id: id, in: page.spaceID),
-            store(offering: live) === browser
-        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
-        if live.fields.password != nil { keepFromAgents(credential.password) }
-        try await page.fillCredential(
-            credential, for: live.id,
-            vaults: try browser.credentialAccess(.fill, in: page.spaceID, origin: live.origin).vaults)
-    }
-
-    /// Fills the code the login `id` makes now.
-    func fillCode(of id: UUID, for request: BrowserCredentialFillRequest) async throws {
-        let (live, browser) = try await proven(request)
-        guard let page, let fields = live.codeFields,
-            try await browser.credentialSuggestions(for: live.origin, in: page.spaceID).contains(where: { $0.id == id }
-            ),
-            let link = try await browser.credentialExtras(id: id, in: page.spaceID)?.codeLink,
-            let setup = try browser.core.query(ParseCodeSetup(text: link)).setup,
-            store(offering: live) === browser
-        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
-        let code = try browser.core.query(OneTimeCode(setup: setup, now: Date.now.timeIntervalSince1970)).code
-        keepFromAgents(code)
-        try await page.fillCode(
-            try browser.core.query(SpreadOneTimeCode(fields: fields, code: code)).entries, for: live.id)
-    }
-
-    /// The live request for `request`'s form and the store that fills it,
-    /// after the person proved who they are.
-    private func proven(
-        _ request: BrowserCredentialFillRequest
-    ) async throws -> (BrowserCredentialFillRequest, BrowserStore) {
-        let live = try await liveRequest(
+    /// The live request for `request`'s form, once the person proved who they
+    /// are where Safari asks.
+    func proven(_ request: BrowserCredentialFillRequest) async throws -> BrowserCredentialFillRequest {
+        try await liveRequest(
             after: request, formID: page?.credentialState.fillTarget(for: request.id)?.formID,
             asking: String(localized: "fill your sign-in for \(request.origin.host)"), with: authenticator)
-        guard let browser = store(offering: live) else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
-        return (live, browser)
     }
 }

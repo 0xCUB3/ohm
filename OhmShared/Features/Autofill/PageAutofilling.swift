@@ -25,6 +25,59 @@ protocol PageAutofilling: AnyObject {
     func keepFromAgents(_ secret: String)
 }
 
+// MARK: - Actions - Logins & Codes
+
+extension PageAutofilling {
+    /// The logins the page's Space keeps for the site that asks.
+    func logins(
+        for request: BrowserCredentialFillRequest, from browser: BrowserStore
+    ) async -> [CredentialDescriptor] {
+        guard let page else { return [] }
+        return (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
+    }
+
+    /// The logins for the site that make verification codes, best first.
+    func codeAccounts(
+        for request: BrowserCredentialFillRequest, from browser: BrowserStore
+    ) async -> [AutofillAccount] {
+        let logins = await logins(for: request, from: browser)
+        guard !logins.isEmpty, let page,
+            let extras = try? await browser.savedCredentialInventory(in: page.spaceID).extras
+        else { return [] }
+        let accounts = logins.filter { extras[$0.id]?.hasCode == true }.map { AutofillAccount($0, as: .code) }
+        return AutofillAccount.ranked(accounts, for: request)
+    }
+
+    /// Fills the saved login `id` into `live`, the request the person proved
+    /// who they are for. The vault is asked again for the site and the Space,
+    /// so a login that no longer matches never fills.
+    func fillLogin(_ id: UUID, for live: BrowserCredentialFillRequest) async throws {
+        guard let page, let browser = store(offering: live),
+            await logins(for: live, from: browser).contains(where: { $0.id == id }),
+            let credential = try await browser.credential(id: id, in: page.spaceID),
+            store(offering: live) === browser
+        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
+        if live.fields.password != nil { keepFromAgents(credential.password) }
+        try await page.fillCredential(
+            credential, for: live.id,
+            vaults: try browser.credentialAccess(.fill, in: page.spaceID, origin: live.origin).vaults)
+    }
+
+    /// Fills the code the login `id` makes now, by the same rules.
+    func fillCode(of id: UUID, for live: BrowserCredentialFillRequest) async throws {
+        guard let page, let fields = live.codeFields, let browser = store(offering: live),
+            await logins(for: live, from: browser).contains(where: { $0.id == id }),
+            let link = try await browser.credentialExtras(id: id, in: page.spaceID)?.codeLink,
+            let setup = try browser.core.query(ParseCodeSetup(text: link)).setup,
+            store(offering: live) === browser
+        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
+        let code = try browser.core.query(OneTimeCode(setup: setup, now: Date.now.timeIntervalSince1970)).code
+        keepFromAgents(code)
+        try await page.fillCode(
+            try browser.core.query(SpreadOneTimeCode(fields: fields, code: code)).entries, for: live.id)
+    }
+}
+
 // MARK: - Actions - Strong Passwords
 
 extension PageAutofilling {

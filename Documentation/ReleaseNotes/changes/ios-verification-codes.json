@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-verification-codes",
+      "category": "new",
+      "platforms": ["ios"],
+      "message": "Verification-code fields on iPhone and iPad offer the codes saved in Ohm above the keyboard."
+    }
+  ]
+}

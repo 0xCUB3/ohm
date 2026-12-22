@@ -3,14 +3,14 @@ import AppKit
 extension AutofillMark {
     /// What taking an account does to the page.
     @MainActor var use: @MainActor (BrowserPageAutofill, UUID, BrowserCredentialFillRequest) async throws -> Void {
-        Self.uses[self] ?? { try await $0.fill($1, for: $2) }
+        Self.uses[self] ?? { try await $0.fillLogin($1, for: try await $0.proven($2)) }
     }
 
     @MainActor private static let uses:
         [AutofillMark: @MainActor (BrowserPageAutofill, UUID, BrowserCredentialFillRequest) async throws -> Void] = [
             .passkey: { try await $0.sign(with: $1, for: $2) },
-            .password: { try await $0.fill($1, for: $2) },
-            .code: { try await $0.fillCode(of: $1, for: $2) },
+            .password: { try await $0.fillLogin($1, for: try await $0.proven($2)) },
+            .code: { try await $0.fillCode(of: $1, for: try await $0.proven($2)) },
         ]
 }
 

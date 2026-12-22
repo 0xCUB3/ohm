@@ -111,6 +111,38 @@ final class MobilePageAutofillTests: XCTestCase {
         XCTAssertEqual(values, ["", ""])
     }
 
+    func testACodeFieldTakesOnlyTheCodeOfALoginThatMakesOne() async throws {
+        try await save("plain")
+        let mine = try await save("mine")
+        let link = "otpauth://totp/Ohm?secret=JBSWY3DPEHPK3PXP"
+        _ = try await browser.editCredential(
+            id: mine.id, in: space.id,
+            edit: BrowserCredentialEdit(
+                title: "", username: "mine", sites: [], password: nil,
+                extras: BrowserCredentialExtras(notes: "", codeLink: link)))
+        try await focusField("<!doctype html><form><input id=\"code\" autocomplete=\"one-time-code\"></form>", "#code")
+        try await waitUntil("the code") { !self.page.autofill.accounts.isEmpty }
+        let offered = page.autofill.accounts
+        XCTAssertEqual(offered.map(\.id), [mine.id])
+        XCTAssertEqual(offered.map(\.mark), [.code])
+
+        owner.approves = false
+        await page.autofill.take(try XCTUnwrap(offered.first))
+        var values = try await fieldValues()
+        XCTAssertEqual(values, [""])
+
+        owner.approves = true
+        let setup = try XCTUnwrap(try browser.core.query(ParseCodeSetup(text: link)).setup)
+        func code() throws -> String {
+            try browser.core.query(OneTimeCode(setup: setup, now: Date.now.timeIntervalSince1970)).code
+        }
+        let before = try code()
+        await page.autofill.take(try XCTUnwrap(offered.first))
+        let after = try code()
+        values = try await fieldValues()
+        XCTAssertTrue(values == [before] || values == [after])
+    }
+
     func testAnotherSitesFrameAndOtherFieldsAreOfferedNothing() throws {
         let site = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://login.ohm.test/"))))
         let host = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://host.test/"))))
@@ -276,7 +308,8 @@ final class MobilePageAutofillTests: XCTestCase {
         let address = try XCTUnwrap(URL(string: "https://login.ohm.test/"))
         page.webView.loadSimulatedRequest(URLRequest(url: address), responseHTML: document)
         try await waitUntil("the form") {
-            try await self.page.webView.evaluateJavaScript("document.querySelector('#email') !== null") as? Bool == true
+            try await self.page.webView.evaluateJavaScript("document.querySelector('\(field)') !== null") as? Bool
+                == true
         }
         _ = try await page.webView.evaluateJavaScript("document.querySelector('\(field)').focus(); 0")
     }
