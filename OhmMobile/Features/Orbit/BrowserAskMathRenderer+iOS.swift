@@ -11,17 +11,16 @@ extension BrowserAskInlineMathCache {
 }
 
 extension OrbitAskMarkdownView {
-    // MARK: - Static Variables
-
-    @MainActor
-    static var cardBackground: Color {
-        Color(.secondarySystemBackground)
-    }
-
     // MARK: - Actions
 
     @MainActor
     static func copyString(_ text: String) {
         UIPasteboard.general.string = text
+    }
+
+    /// Copies `png`, a picture in that format.
+    @MainActor
+    static func copyImage(_ png: Data) {
+        UIPasteboard.general.setData(png, forPasteboardType: "public.png")
     }
 }

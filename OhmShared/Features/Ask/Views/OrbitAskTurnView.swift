@@ -155,6 +155,14 @@ struct OrbitAskTurnView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction(handler: openLink))
+        .environment(\.orbitAskVisualHost, visualHost)
+    }
+
+    private var visualHost: OrbitAskVisualHost {
+        let turn = turn
+        return OrbitAskVisualHost(
+            isStreaming: turn.state.isRunning, ask: onEditAndResend, retry: retryBlocker == nil ? retry : nil,
+            videoPage: { OrbitAskVideoMoment.page(in: turn.reply, attached: turn.attachedPage?.address) })
     }
 
     // MARK: - Subviews - User Message

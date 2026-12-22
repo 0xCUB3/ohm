@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "ask-visuals-in-the-chat",
+      "category": "improved",
+      "message": "Visuals in Ask sit right in the chat with its text, colors and full height, and show a quiet placeholder while they're built instead of their code.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-that-respond",
+      "category": "new",
+      "message": "Ask visuals can sort and filter tables, calculate from sliders, plot functions, draw diagrams and maps, and suggest a follow-up for you to send.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-save-and-share",
+      "category": "new",
+      "message": "Open an Ask visual full size, copy or save it as an image or SVG, or see its source.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-open-in-tab",
+      "category": "new",
+      "message": "Open an Ask visual in a tab of its own.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-video-times-seek",
+      "category": "new",
+      "message": "Click a time in an Ask reply about a video to jump there in the tab that's already playing it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-links-open-in-ohm",
+      "category": "fixed",
+      "message": "Links in Ask replies open in Ohm even when it isn't your default browser.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-no-early-connections",
+      "category": "fixed",
+      "message": "An Ask visual can no longer make Ohm contact a website before you click anything.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

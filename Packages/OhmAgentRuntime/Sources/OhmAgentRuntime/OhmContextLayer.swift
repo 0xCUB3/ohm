@@ -145,8 +145,7 @@ public struct OhmContextLayer: Sendable {
                     Use the attached `ohm` tools directly and in minimal turns:
                     - You are running inside Ohm (the user's browser). Never launch external browsers (`playwright`, `puppeteer`, `chromium`, `open`); reply directly using Ohm's tools.
                     - Format math with Markdown `$...$` (inline) and `$$...$$` (display).
-                    - For data trends, comparisons, or distributions, emit a fenced `ohm-chart` JSON block (`{"type":"line|bar|area|point","title":"...","series":[{"name":"...","data":[{"x":"...","y":123}]}]}`) to render an interactive native chart.
-                    - For diagrams, layouts, or visual explanations, emit a self-contained fenced `ohm-visual` static HTML/CSS/SVG block (using CSS variables `--fg`, `--muted`, `--border`, `--accent`, no JavaScript or `<script>`, zero external URLs, never starting a local server).
+                    - Show trends, comparisons and diagrams as a visual (`ohm-chart`, `mermaid` or `ohm-visual` fence), never ASCII art or a local server.
                     - Reading and acting are different tools. `browser_read`, `browser_transcript`, `browser_snapshot` and `browser_screenshot` leave the person's tab exactly as they have it, so answer, summarize, compare and draft from those. `browser_show`, `browser_act`, `browser_batch`, `browser_navigate` and `browser_focus` change what they are looking at, so use them in their tab only when the result they want is something happening there.
                     - When you need clicks, scrolling or another page just to find something out, do it in a hidden `browser_copy` and leave their tab alone.
                     - When an answer mentions a place in a page, such as a time in a video, a heading or a passage, make it a Markdown link the way the read's `cite` shows. Clicking it takes them there.

@@ -44,6 +44,13 @@ struct OrbitMobileAskConversation: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(
+            \.openURL,
+            OpenURLAction { url in
+                model.openAskLink(url)
+                return .handled
+            }
+        )
         .task { ohm?.activate() }
         .task(id: model.shownChat?.id) {
             guard let id = model.shownChat?.id else { return }

@@ -1368,8 +1368,7 @@ struct BrowserAskRichParagraph: View {
 
 /// Shared cross-platform Orbit Markdown + native SwiftUIMath + native Grid tables + Swift Charts renderer.
 /// - Prose, LaTeX math, and Markdown tables render 100% natively in SwiftUI (zero WebKit helpers).
-/// - Replies containing `ohm-chart` JSON render natively via Apple's Swift Charts framework.
-/// - Replies containing `ohm-visual`, `svg`, or `mermaid` render in strictly sandboxed zero-network cards.
+/// - `ohm-chart`, `ohm-visual`, `svg` and `mermaid` fences become visuals (`OrbitAskVisualView`).
 struct OrbitAskMarkdownView: View {
     let text: String
     var fontSize: CGFloat = 14
@@ -1377,15 +1376,13 @@ struct OrbitAskMarkdownView: View {
     var body: some View {
         if OrbitAskRichBlockParser.containsRichVisual(text) {
             let segments = OrbitAskRichBlockParser.parse(text)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: OrbitAskTextMetrics(size: fontSize).blockSpacing) {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                     switch segment {
                     case .markdown(let chunk):
                         OrbitAskMarkdownChunkView(text: chunk, metrics: OrbitAskTextMetrics(size: fontSize))
-                    case .chart(let spec, let rawJSON):
-                        OrbitAskChartCard(spec: spec, rawJSON: rawJSON)
-                    case .visual(let kind, let source):
-                        OrbitAskVisualCard(kind: kind, source: source)
+                    case .visual(let block):
+                        OrbitAskVisualView(block: block, fontSize: fontSize)
                     }
                 }
             }

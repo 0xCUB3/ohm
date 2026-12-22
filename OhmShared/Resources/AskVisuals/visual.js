@@ -1,0 +1,1279 @@
+// The one script a visual ever runs with. It is Ohm's, not the model's: it
+// lives in a content world a visual cannot see, inside a document where page
+// scripts are off and every network request is refused. It cleans what the
+// model wrote, dresses it for the chat, and gives it controls that need no
+// code of its own. Nothing here evaluates text as code.
+"use strict";
+(() => {
+
+/** Reads DOM members past any element that names itself after one. */
+class Safe {
+  static get(type, name, node) {
+    for (let owner = type.prototype; owner; owner = Object.getPrototypeOf(owner)) {
+      const found = Object.getOwnPropertyDescriptor(owner, name);
+      if (found) return found.get ? found.get.call(node) : found.value;
+    }
+    return undefined;
+  }
+  static all(root, selector) {
+    const type = root.nodeType === Node.DOCUMENT_NODE ? Document : Element;
+    return [...type.prototype.querySelectorAll.call(root, selector)];
+  }
+}
+
+/** Turns what a model wrote into nodes that can neither run nor load anything. */
+class Cleaner {
+  static blocked = new Set([
+    "script", "link", "meta", "base", "title", "iframe", "frame", "frameset", "object", "embed", "applet",
+    "portal", "noscript", "template", "audio", "video", "source", "track", "param", "fencedframe", "webview",
+  ]);
+  static dropped = new Set([
+    "ping", "srcdoc", "action", "formaction", "target", "autofocus", "autoplay", "contenteditable", "accesskey",
+    "nonce", "http-equiv", "is", "slot", "popovertarget", "download", "archive", "codebase", "manifest", "data",
+  ]);
+  static resources = new Set(["src", "poster", "background", "srcset", "lowsrc", "dynsrc", "longdesc", "cite"]);
+
+  /** The cleaned nodes. The parser's document has no window, so nothing in it loads. */
+  static nodes(source) {
+    const parsed = new DOMParser().parseFromString(source, "text/html");
+    for (const form of Safe.all(parsed, "form")) {
+      const div = Document.prototype.createElement.call(parsed, "div");
+      for (const name of Element.prototype.getAttributeNames.call(form)) {
+        if (name === "class" || name === "style" || name === "id") {
+          div.setAttribute(name, Element.prototype.getAttribute.call(form, name));
+        }
+      }
+      div.append(...Safe.get(Node, "childNodes", form));
+      Element.prototype.replaceWith.call(form, div);
+    }
+    for (const element of Safe.all(parsed, "*")) this.#clean(element);
+    const head = Safe.get(Document, "head", parsed), body = Safe.get(Document, "body", parsed);
+    const page = document.createDocumentFragment();
+    page.append(...Safe.all(head, "style"), ...(body ? Safe.get(Node, "childNodes", body) : []));
+    return page;
+  }
+
+  static #clean(element) {
+    const tag = element.localName.toLowerCase();
+    const type = (element.getAttribute("type") ?? "").toLowerCase();
+    if (this.blocked.has(tag) || (tag === "input" && (type === "password" || type === "file" || type === "image"))) {
+      element.remove();
+      return;
+    }
+    const animated = (element.getAttribute("attributeName") ?? "").toLowerCase();
+    if (/^(animate|set)/.test(tag) && (animated.endsWith("href") || animated.startsWith("on"))) {
+      element.remove();
+      return;
+    }
+    for (const name of element.getAttributeNames()) {
+      const key = name.toLowerCase(), value = element.getAttribute(name).trim();
+      const isLink = (tag === "a" || tag === "area") && (key === "href" || key === "xlink:href");
+      const keeps = key.startsWith("on") || this.dropped.has(key) ? false
+        : key === "name" ? ["input", "select", "textarea", "output", "details"].includes(tag)
+        : isLink ? /^(https?:\/\/|#)/i.test(value)
+        : key === "href" || key === "xlink:href" || this.resources.has(key) ? /^(#|data:image\/)/i.test(value)
+        : true;
+      if (!keeps) element.removeAttribute(name);
+    }
+    if (tag === "input" || tag === "textarea") {
+      element.setAttribute("autocomplete", "off");
+    }
+  }
+}
+
+/** Arithmetic a visual can write in an attribute, parsed here and never run as code. */
+class Expression {
+  static #functions = {
+    min: Math.min, max: Math.max, abs: Math.abs, floor: Math.floor, ceil: Math.ceil, sqrt: Math.sqrt,
+    exp: Math.exp, ln: Math.log, log: Math.log10, log2: Math.log2, sin: Math.sin, cos: Math.cos, tan: Math.tan,
+    asin: Math.asin, acos: Math.acos, atan: Math.atan, sign: Math.sign, pow: Math.pow,
+    round: (value, places = 0) => Math.round(value * 10 ** places) / 10 ** places,
+    if: (test, yes, no = 0) => (test ? yes : no), clamp: (value, low, high) => Math.min(Math.max(value, low), high),
+  };
+  static #constants = { pi: Math.PI, e: Math.E, tau: 2 * Math.PI };
+  static #levels = [["||"], ["&&"], ["==", "!="], ["<", "<=", ">", ">="], ["+", "-"], ["*", "/", "%"]];
+  static #operators = {
+    "||": (a, b) => a || b, "&&": (a, b) => a && b, "==": (a, b) => +(a === b), "!=": (a, b) => +(a !== b),
+    "<": (a, b) => +(a < b), "<=": (a, b) => +(a <= b), ">": (a, b) => +(a > b), ">=": (a, b) => +(a >= b),
+    "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => a / b, "%": (a, b) => a % b,
+  };
+
+  #tokens;
+  #at = 0;
+  #run;
+
+  constructor(text) {
+    const tokens = text.slice(0, 600).match(/\d+\.?\d*(?:e[+-]?\d+)?|\.\d+|[a-z_][\w-]*(?<!-)|\|\||&&|[=!<>]=|\S/gi);
+    this.#tokens = (tokens ?? []).flatMap((token) => this.#split(token));
+    this.#run = this.#ternary();
+    if (this.#at < this.#tokens.length) throw new Error("Unreadable expression");
+  }
+
+  value(names) { return this.#run(names); }
+
+  /** `a-b` is a subtraction: names in expressions never hold a hyphen. */
+  #split(token) { return /^[a-z_]/i.test(token) ? token.split(/(-)/).filter(Boolean) : [token]; }
+  #takes(token) { return this.#tokens[this.#at] === token && Boolean(++this.#at); }
+  #expects(token) { if (!this.#takes(token)) throw new Error("Unreadable expression"); }
+
+  #ternary() {
+    const test = this.#binary(0);
+    if (!this.#takes("?")) return test;
+    const yes = this.#ternary();
+    this.#expects(":");
+    const no = this.#ternary();
+    return (names) => (test(names) ? yes(names) : no(names));
+  }
+
+  #binary(level) {
+    if (level === Expression.#levels.length) return this.#unary();
+    let left = this.#binary(level + 1);
+    while (Expression.#levels[level].includes(this.#tokens[this.#at])) {
+      const apply = Expression.#operators[this.#tokens[this.#at++]], first = left, second = this.#binary(level + 1);
+      left = (names) => apply(first(names), second(names));
+    }
+    return left;
+  }
+
+  #unary() {
+    if (this.#takes("-")) { const value = this.#unary(); return (names) => -value(names); }
+    if (this.#takes("+")) return this.#unary();
+    if (this.#takes("!")) { const value = this.#unary(); return (names) => +!value(names); }
+    const base = this.#primary();
+    if (!this.#takes("^")) return base;
+    const power = this.#unary();
+    return (names) => base(names) ** power(names);
+  }
+
+  #primary() {
+    const token = this.#tokens[this.#at++];
+    if (token === "(") { const inner = this.#ternary(); this.#expects(")"); return inner; }
+    if (/^[\d.]/.test(token ?? "")) { const value = Number(token); return () => value; }
+    if (!/^[a-z_]/i.test(token ?? "")) throw new Error("Unreadable expression");
+    if (this.#takes("(")) {
+      if (!Object.hasOwn(Expression.#functions, token)) throw new Error("Unknown function");
+      const apply = Expression.#functions[token], values = [];
+      if (!this.#takes(")")) {
+        do values.push(this.#ternary()); while (this.#takes(","));
+        this.#expects(")");
+      }
+      return (names) => apply(...values.map((value) => value(names)));
+    }
+    return (names) => names.has(token) ? names.get(token)
+      : Object.hasOwn(Expression.#constants, token) ? Expression.#constants[token] : NaN;
+  }
+}
+
+/** A number as a person reads it. */
+class NumberText {
+  static of(value, style = "") {
+    if (!Number.isFinite(value)) return "–";
+    const [kind, detail] = style.split(":").map((part) => part.trim());
+    const options = { maximumFractionDigits: Math.abs(value) < 10 ? 2 : Math.abs(value) < 1000 ? 1 : 0 };
+    if (/^\d+$/.test(kind)) options.minimumFractionDigits = options.maximumFractionDigits = Math.min(+kind, 12);
+    if (kind === "percent") options.style = "percent";
+    if (kind === "compact") options.notation = "compact";
+    if (kind === "currency") {
+      Object.assign(options, { style: "currency", currency: /^[A-Z]{3}$/i.test(detail ?? "") ? detail : "USD" });
+      options.maximumFractionDigits = Math.abs(value) < 100 ? 2 : 0;
+    }
+    return new Intl.NumberFormat(undefined, options).format(value);
+  }
+
+  /** What a table cell sorts by: a number, a date, or its text. */
+  static sortKey(text) {
+    const plain = text.trim();
+    const amount = plain.replace(/[\s,_$€£¥%]|(?<=\d)(st|nd|rd|th|x|ms|s|kg|km|mi|°[CF]?|[KMGT]B)$/gi, "").replace("−", "-");
+    const scale = { k: 1e3, m: 1e6, b: 1e9, bn: 1e9, t: 1e12 }[/^[-+]?[\d.]+(k|m|bn?|t)$/i.exec(amount)?.[1].toLowerCase()];
+    const number = Number(scale ? amount.replace(/[a-z]+$/i, "") : amount);
+    if (amount && Number.isFinite(number)) return number * (scale ?? 1);
+    const date = /\d{4}|\d[/.-]\d/.test(plain) ? Date.parse(plain) : NaN;
+    return Number.isNaN(date) ? plain.toLowerCase() : date;
+  }
+}
+
+/** Builds SVG in the chat's own ink. */
+class Ink {
+  static node(tag, attributes = {}, ...children) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    node.append(...children);
+    return node;
+  }
+  static canvas(width, height, label) {
+    const svg = this.node("svg", {
+      viewBox: `0 0 ${Math.ceil(width)} ${Math.ceil(height)}`, width: Math.ceil(width), role: "img",
+      class: "ohm-figure ohm-diagram", "aria-label": label,
+    });
+    return svg;
+  }
+  static color(index) { return `var(--chart-${(index % 6) + 1})`; }
+  static width(text, font = "13px -apple-system") {
+    this.context ??= document.createElement("canvas").getContext("2d");
+    this.context.font = font;
+    return this.context.measureText(text).width;
+  }
+  /** `text` in lines of about `limit` letters, where it says to break and between words. */
+  static lines(text, limit = 24) {
+    return text.replace(/^["']|["']$/g, "").split(/<br\s*\/?>|\\n|\n/i).flatMap((part) => {
+      const lines = [""];
+      for (const word of part.trim().split(/\s+/)) {
+        const last = lines.length - 1;
+        if (lines[last] && lines[last].length + word.length > limit) lines.push(word);
+        else lines[last] += (lines[last] ? " " : "") + word;
+      }
+      return lines;
+    });
+  }
+  static text(lines, x, y, attributes = {}) {
+    const text = this.node("text", { x, y: y - (lines.length - 1) * 8.5 + 4.5, "text-anchor": "middle", ...attributes });
+    lines.forEach((line, index) => text.append(this.node("tspan", { x, dy: index ? 17 : 0 }, line)));
+    return text;
+  }
+}
+
+/** Mermaid text, drawn by Ohm: flowcharts, states, classes, entities, sequences, pies and timelines. */
+class Diagram {
+  static #kinds = [
+    [/^(flowchart|graph)\b/i, () => new FlowDiagram()],
+    [/^stateDiagram/i, () => new StateDiagram()],
+    [/^(classDiagram|erDiagram)/i, () => new RecordDiagram()],
+    [/^sequenceDiagram/i, () => new SequenceDiagram()],
+    [/^pie\b/i, () => new PieDiagram()],
+    [/^timeline\b/i, () => new TimelineDiagram()],
+  ];
+
+  /** The drawing of `source` for a column `width` wide, or nil when Ohm can't draw its kind. */
+  static drawing(source, width) {
+    const lines = source.replace(/^---[\s\S]*?\n---\s*\n/, "").replace(/%%.*$/gm, "").split(/\n/)
+      .map((line) => line.trimEnd()).filter((line) => line.trim());
+    const kind = this.#kinds.find(([pattern]) => pattern.test(lines[0]?.trim() ?? ""));
+    if (!kind) return null;
+    const diagram = kind[1]();
+    try {
+      diagram.read(lines[0].trim(), lines.slice(1));
+      return diagram.draw(width);
+    } catch {
+      return null;
+    }
+  }
+}
+
+/** Boxes and arrows, laid out in ranks by dagre. */
+class GraphDiagram {
+  static count = 0;
+
+  nodes = new Map();
+  edges = [];
+  groups = [];
+  direction = "TB";
+
+  node(id, label, shape, rows) {
+    const known = this.nodes.get(id) ?? { id, label: id, shape: "box", rows: [], group: this.groups.at(-1) };
+    if (label !== undefined) known.label = label;
+    if (shape) known.shape = shape;
+    if (rows) known.rows.push(...rows);
+    this.nodes.set(id, known);
+    return id;
+  }
+
+  draw(width) {
+    if (!this.nodes.size) throw new Error("Empty diagram");
+    // As written when it fits, then downward, then with narrower boxes.
+    const down = this.direction === "BT" ? "BT" : "TB";
+    let layout = null;
+    for (const [direction, letters, gap] of [[this.direction, 24, 22], [down, 24, 22], [down, 13, 12]]) {
+      const next = this.#layout(direction, letters, gap);
+      if (!layout || next.graph().width < layout.graph().width) layout = next;
+      if (layout.graph().width <= width * 1.15) break;
+    }
+    const svg = this.#paint(layout);
+    // Text shrinks a little at most. A wider diagram scrolls sideways.
+    svg.style.minWidth = `${Math.round(layout.graph().width * 0.85)}px`;
+    // Where a reader starts, for one that scrolls.
+    svg.dataset.start = layout.node(this.nodes.keys().next().value).x / layout.graph().width;
+    return svg;
+  }
+
+  #layout(direction, letters, gap) {
+    const graph = new dagre.graphlib.Graph({ compound: true, multigraph: true });
+    graph.setGraph({ rankdir: direction, nodesep: gap, ranksep: 34, edgesep: 12, marginx: 1, marginy: 1 });
+    graph.setDefaultEdgeLabel(() => ({}));
+    const groups = new Set();
+    for (const node of this.nodes.values()) {
+      const lines = node.shape === "dot" || node.shape === "end" ? [] : Ink.lines(node.label, node.shape === "diamond" ? Math.max(letters, 17) : letters);
+      const text = Math.max(0, ...lines.map((line) => Ink.width(line)), ...node.rows.map((row) => Ink.width(row, "12px Menlo")));
+      const slack = node.shape === "diamond" ? 1.55 : 1;
+      const size = lines.length ? { width: Math.max(44, text * slack + 26), height: lines.length * 17 * slack + 16 } : { width: 14, height: 14 };
+      if (node.rows.length) size.height += node.rows.length * 17 + 10;
+      if (node.shape === "circle") size.width = size.height = Math.max(size.width, size.height);
+      graph.setNode(node.id, { ...size, node, lines });
+      if (node.group) {
+        for (let group = node.group, child = node.id; group; child = group.key, group = group.parent) {
+          if (!groups.has(group)) { groups.add(group); graph.setNode(group.key, { group }); }
+          graph.setParent(child, group.key);
+        }
+      }
+    }
+    this.edges.forEach((edge, index) => {
+      const lines = edge.label ? Ink.lines(edge.label, letters) : [];
+      graph.setEdge(edge.from, edge.to, {
+        edge, lines, labelpos: "c", height: lines.length * 15,
+        width: lines.length ? Math.max(...lines.map((line) => Ink.width(line, "11.5px -apple-system"))) + 10 : 0,
+      }, String(index));
+    });
+    dagre.layout(graph);
+    return graph;
+  }
+
+  #paint(graph) {
+    const { width, height } = graph.graph();
+    const label = [...this.nodes.values()].map((node) => node.label).filter(Boolean).slice(0, 12).join(", ");
+    const svg = Ink.canvas(width, height, label);
+    const names = graph.nodes().map((id) => graph.node(id));
+    for (const box of names.filter((node) => node.group)) {
+      svg.append(
+        Ink.node("rect", { x: box.x - box.width / 2, y: box.y - box.height / 2, width: box.width, height: box.height, rx: 10, fill: "var(--surface)" }),
+        Ink.text([box.group.label], box.x, box.y - box.height / 2 + 11, { class: "label" }));
+    }
+    // A line stops short of its label, whatever the chat lies on.
+    const labels = [], gaps = Ink.node("mask", { id: `ohm-gaps-${++GraphDiagram.count}`, maskUnits: "userSpaceOnUse", x: 0, y: 0, width, height },
+      Ink.node("rect", { width, height, fill: "white" }));
+    const links = Ink.node("g", { mask: `url(#${gaps.id})` });
+    for (const key of graph.edges()) {
+      const { edge, lines, points, x, y } = graph.edge(key);
+      points[0] = this.#edge(graph.node(key.v), points[1]);
+      points[points.length - 1] = this.#edge(graph.node(key.w), points.at(-2));
+      links.append(this.#line(edge, points));
+      if (!lines.length) continue;
+      const wide = Math.max(...lines.map((line) => Ink.width(line, "11.5px -apple-system"))) + 6, tall = lines.length * 17;
+      gaps.append(Ink.node("rect", { x: x - wide / 2, y: y - tall / 2, width: wide, height: tall, fill: "black" }));
+      labels.push(Ink.text(lines, x, y, { class: "label" }));
+    }
+    svg.append(gaps, links);
+    for (const box of names.filter((node) => node.node)) svg.append(...this.#box(box));
+    svg.append(...labels);
+    return svg;
+  }
+
+  /** Where a line toward `point` leaves `box`, on the box's own shape. */
+  #edge({ x, y, width, height, node }, point) {
+    const dx = point.x - x, dy = point.y - y, half = [width / 2, height / 2];
+    const reach = node?.shape === "diamond" ? Math.abs(dx) / half[0] + Math.abs(dy) / half[1]
+      : node?.shape === "circle" || node?.shape === "dot" || node?.shape === "end" ? Math.hypot(dx, dy) / half[0]
+      : Math.max(Math.abs(dx) / half[0], Math.abs(dy) / half[1]);
+    return reach ? { x: x + dx / reach, y: y + dy / reach } : { x, y };
+  }
+
+  #line(edge, points) {
+    const [first, ...rest] = points;
+    let path = `M${first.x},${first.y}`;
+    rest.forEach((point, index) => {
+      const next = rest[index + 1];
+      path += next ? ` Q${point.x},${point.y} ${(point.x + next.x) / 2},${(point.y + next.y) / 2}` : ` L${point.x},${point.y}`;
+    });
+    const group = Ink.node("g", { fill: "none", stroke: "var(--muted)", "stroke-width": edge.thick ? 2.4 : 1.3, "stroke-linecap": "round" });
+    group.append(Ink.node("path", { d: path, ...(edge.dashed ? { "stroke-dasharray": "3 4" } : {}) }));
+    if (edge.arrow !== false) group.append(GraphDiagram.arrow(points.at(-2), points.at(-1)));
+    if (edge.back) group.append(GraphDiagram.arrow(points[1], points[0]));
+    return group;
+  }
+
+  static arrow(from, to) {
+    const angle = Math.atan2(to.y - from.y, to.x - from.x);
+    const wing = (turn) => `${to.x - 7 * Math.cos(angle + turn)},${to.y - 7 * Math.sin(angle + turn)}`;
+    return Ink.node("path", { d: `M${wing(0.48)} L${to.x},${to.y} L${wing(-0.48)}` });
+  }
+
+  #box({ x, y, width, height, node, lines }) {
+    const left = x - width / 2, top = y - height / 2;
+    const style = { fill: "var(--surface-strong)", stroke: "var(--border)", "stroke-width": 1 };
+    if (node.shape === "dot" || node.shape === "end") {
+      const dot = Ink.node("circle", { cx: x, cy: y, r: node.shape === "end" ? 4 : 6, fill: "var(--fg)" });
+      return node.shape === "end" ? [Ink.node("circle", { cx: x, cy: y, r: 6.5, fill: "none", stroke: "var(--fg)" }), dot] : [dot];
+    }
+    if (node.shape === "diamond") {
+      const points = `${x},${top} ${x + width / 2},${y} ${x},${top + height} ${left},${y}`;
+      return [Ink.node("polygon", { points, ...style, "stroke-linejoin": "round" }), Ink.text(lines, x, y)];
+    }
+    if (node.shape === "circle") return [Ink.node("circle", { cx: x, cy: y, r: width / 2, ...style }), Ink.text(lines, x, y)];
+    const radius = node.shape === "round" ? Math.min(height / 2, 20) : 8;
+    const parts = [Ink.node("rect", { x: left, y: top, width, height, rx: radius, ...style })];
+    if (!node.rows.length) return [...parts, Ink.text(lines, x, y)];
+    const head = lines.length * 17 + 12;
+    parts.push(
+      Ink.text(lines, x, top + head / 2, { "font-weight": 600 }),
+      Ink.node("path", { d: `M${left},${top + head} h${width}`, stroke: "var(--border)" }));
+    node.rows.forEach((row, index) => parts.push(Ink.node("text", {
+      x: left + 12, y: top + head + 18 + index * 17, style: "font: 12px var(--mono); fill: var(--muted)",
+    }, row)));
+    return parts;
+  }
+}
+
+class FlowDiagram extends GraphDiagram {
+  static #shapes = [
+    [/^\(\(\(?([\s\S]*?)\)?\)\)/, "circle"], [/^\(\[([\s\S]*?)\]\)/, "round"], [/^\[\[([\s\S]*?)\]\]/, "box"],
+    [/^\[\(([\s\S]*?)\)\]/, "round"], [/^\[[/\\]([\s\S]*?)[/\\]\]/, "box"], [/^\{\{([\s\S]*?)\}\}/, "round"],
+    [/^\{([\s\S]*?)\}/, "diamond"], [/^\[([\s\S]*?)\]/, "box"], [/^\(([\s\S]*?)\)/, "round"], [/^>([\s\S]*?)\]/, "box"],
+  ];
+  static #link = /^\s*(<|o|x)?(--+|==+|-\.+-?)(?:\s*("[^"]*"|[^-=.>|\s][^|>]*?)\s*(--+|==+|\.+-))?(>|o\b|x\b)?(?:\|([^|]*)\|)?\s*/;
+
+  read(first, lines) {
+    this.direction = { TD: "TB" }[/\b(TB|TD|BT|LR|RL)\b/.exec(first)?.[1]] ?? /\b(TB|BT|LR|RL)\b/.exec(first)?.[1] ?? "TB";
+    for (const line of lines.flatMap((text) => text.split(/;(?=(?:[^"]*"[^"]*")*[^"]*$)/)).map((text) => text.trim())) {
+      const group = /^subgraph\s+([^\s[]+)?\s*(?:\[(.*)\]|(.*))?$/.exec(line);
+      if (group) {
+        const label = (group[2] ?? [group[1], group[3]].filter(Boolean).join(" ")).replace(/^"|"$/g, "");
+        this.groups.push({ key: `group ${group[1]} ${this.nodes.size}`, label, parent: this.groups.at(-1) });
+      } else if (/^end$/i.test(line)) this.groups.pop();
+      else if (line && !/^(classDef|class|style|click|linkStyle|direction|accTitle|accDescr)\b/.test(line)) this.#chain(line);
+    }
+  }
+
+  #chain(text) {
+    let rest = text, from = null, link = null;
+    while (rest) {
+      const ends = [];
+      do {
+        const id = /^\s*([\p{L}\p{N}_.]+(?:-[\p{L}\p{N}_.]+)*)/u.exec(rest);
+        if (!id) throw new Error("Unreadable line");
+        rest = rest.slice(id[0].length);
+        const shape = FlowDiagram.#shapes.map(([pattern, name]) => [pattern.exec(rest), name]).find(([found]) => found);
+        if (shape) rest = rest.slice(shape[0][0].length);
+        rest = rest.replace(/^:::[\w-]+/, "");
+        ends.push(this.node(id[1], shape?.[0][1].trim(), shape?.[1]));
+        const and = /^\s*&/.exec(rest);
+        rest = and ? rest.slice(and[0].length) : rest;
+        if (!and) break;
+      } while (true);
+      if (from && link) for (const start of from) for (const end of ends) this.edges.push({ from: start, to: end, ...link });
+      const found = FlowDiagram.#link.exec(rest);
+      if (!found || !rest.trim()) break;
+      rest = rest.slice(found[0].length);
+      from = ends;
+      link = {
+        label: (found[3] ?? found[6] ?? "").replace(/^"|"$/g, ""), arrow: Boolean(found[5]), back: found[1] === "<",
+        dashed: found[2].includes("."), thick: found[2].includes("="),
+      };
+    }
+  }
+}
+
+class StateDiagram extends GraphDiagram {
+  read(_, lines) {
+    for (const line of lines.map((text) => text.trim())) {
+      const move = /^(\S+)\s*-->\s*(\S+?)\s*(?::\s*(.*))?$/.exec(line);
+      const alias = /^state\s+"([^"]+)"\s+as\s+(\S+)/.exec(line);
+      const group = /^state\s+(\S+)\s*\{/.exec(line);
+      const note = /^([^\s:]+)\s*:\s*(.+)$/.exec(line);
+      if (move) this.edges.push({ from: this.#state(move[1], "start"), to: this.#state(move[2], "end"), label: move[3] });
+      else if (/^direction\s/.test(line)) this.direction = line.split(/\s+/)[1] === "LR" ? "LR" : "TB";
+      else if (alias) this.node(alias[2], alias[1], "round");
+      else if (group) this.groups.push({ key: `group ${group[1]}`, label: group[1], parent: this.groups.at(-1) });
+      else if (line === "}") this.groups.pop();
+      else if (note && !/^note\b/.test(line)) this.node(note[1], note[2], "round");
+    }
+  }
+  #state(name, role) {
+    if (name !== "[*]") return this.node(name, undefined, "round");
+    return this.node(`${role} ${this.groups.at(-1)?.key ?? ""}`, "", role === "end" ? "end" : "dot");
+  }
+}
+
+class RecordDiagram extends GraphDiagram {
+  read(first, lines) {
+    const entities = /^er/i.test(first);
+    let open = null;
+    for (const line of lines.map((text) => text.trim())) {
+      if (line === "}") { open = null; continue; }
+      if (open) { this.node(open, undefined, undefined, [line]); continue; }
+      const start = /^(?:class\s+)?([\w-]+)(?:\s*\[?"?[^{]*)?\s*\{\s*(\})?$/.exec(line);
+      const link = entities
+        ? /^([\w-]+)\s+([|}o][|o{}]?)(--|\.\.)([|o{}][|{o]?)\s+([\w-]+)\s*:?\s*(.*)$/.exec(line)
+        : /^([\w~]+)\s*(?:"([^"]*)")?\s*(<\|--|\*--|o--|<--|-->|--\*|--o|--\|>|<\|\.\.|\.\.\|>|\.\.>|<\.\.|--|\.\.)\s*(?:"([^"]*)")?\s*([\w~]+)\s*:?\s*(.*)$/.exec(line);
+      const member = /^(\w+)\s*:\s*(.+)$/.exec(line);
+      if (link && entities) {
+        const count = (mark) => `${mark.includes("o") ? "0" : "1"}${/[{}]/.test(mark) ? "…n" : ""}`;
+        this.edges.push({ from: this.node(link[1]), to: this.node(link[5]), dashed: link[3] === "..", arrow: false,
+          label: `${count(link[2])} ${link[6].replace(/"/g, "")} ${count(link[4])}`.trim() });
+      } else if (link) {
+        this.edges.push({ from: this.node(link[1]), to: this.node(link[5]), label: link[6], dashed: link[3].includes(".."),
+          back: /^[<*o]/.test(link[3]), arrow: /[>*o]$/.test(link[3]) });
+      } else if (start) open = start[2] ? (this.node(start[1]), null) : this.node(start[1]);
+      else if (member) this.node(member[1], undefined, undefined, [member[2]]);
+      else if (/^class\s+\w+$/.test(line)) this.node(line.split(/\s+/)[1]);
+      else if (/^direction\s/.test(line)) this.direction = line.split(/\s+/)[1] === "LR" ? "LR" : "TB";
+    }
+  }
+}
+
+class SequenceDiagram {
+  #people = new Map();
+  #steps = [];
+
+  #person(id, label) {
+    if (!this.#people.has(id)) this.#people.set(id, { label: label ?? id, x: 0 });
+    else if (label) this.#people.get(id).label = label;
+    return id;
+  }
+
+  read(_, lines) {
+    let depth = 0;
+    for (const line of lines.map((text) => text.trim())) {
+      const person = /^(?:create\s+)?(?:participant|actor)\s+(.+?)(?:\s+as\s+(.+))?$/.exec(line);
+      const message = /^(.+?)\s*(<<)?(--?)(>>?|x|\))([+-])?\s*(.+?)\s*:\s*(.*)$/.exec(line);
+      const note = /^note\s+(?:left of|right of|over)\s+([^:]+):\s*(.*)$/i.exec(line);
+      const frame = /^(loop|alt|opt|par|critical|break|else|and|option)\b\s*(.*)$/.exec(line);
+      if (person) this.#person(person[1], person[2]);
+      else if (note) {
+        const over = note[1].split(",").map((name) => this.#person(name.trim()));
+        this.#steps.push({ over, lines: Ink.lines(note[2], 26), height: 34 + (Ink.lines(note[2], 26).length - 1) * 17 });
+      } else if (message) {
+        const text = Ink.lines(message[7], 30);
+        this.#steps.push({ from: this.#person(message[1]), to: this.#person(message[6]), lines: text, dashed: message[3] === "--",
+          height: 26 + text.length * 15 + (message[1] === message[6] ? 14 : 0) });
+      } else if (frame) {
+        const divides = /^(else|and|option)$/.test(frame[1]);
+        if (!divides) depth += 1;
+        this.#steps.push({ frame: divides ? "divide" : "open", depth, title: divides ? frame[2] : `${frame[1]} ${frame[2]}`, height: 26 });
+      } else if (/^end$/.test(line) && depth) this.#steps.push({ frame: "close", depth: depth--, height: 10 });
+    }
+  }
+
+  draw(width) {
+    const people = [...this.#people.values()], ids = [...this.#people.keys()];
+    if (!people.length) throw new Error("Empty diagram");
+    const widths = people.map((person) => Math.max(56, Math.max(...Ink.lines(person.label, 16).map((line) => Ink.width(line))) + 22));
+    const gaps = people.slice(1).map((_, index) => (widths[index] + widths[index + 1]) / 2 + 14);
+    for (const step of this.#steps.filter((step) => step.from && step.from !== step.to)) {
+      const [low, high] = [ids.indexOf(step.from), ids.indexOf(step.to)].sort((a, b) => a - b);
+      const need = Math.max(...step.lines.map((line) => Ink.width(line, "11.5px -apple-system"))) + 18;
+      const have = gaps.slice(low, high).reduce((sum, gap) => sum + gap, 0);
+      if (need > have) for (let index = low; index < high; index += 1) gaps[index] += (need - have) / (high - low);
+    }
+    people.forEach((person, index) => { person.x = index ? people[index - 1].x + gaps[index - 1] : widths[0] / 2 + 1; });
+    const loop = this.#steps.some((step) => step.from && step.from === step.to && step.from === ids.at(-1));
+    const total = people.at(-1).x + widths.at(-1) / 2 + (loop ? 80 : 1);
+    const head = 17 * Math.max(...people.map((person) => Ink.lines(person.label, 16).length)) + 14;
+    const height = head + this.#steps.reduce((sum, step) => sum + step.height, 0) + 18;
+    const svg = Ink.canvas(total, height, people.map((person) => person.label).join(", "));
+    people.forEach((person, index) => svg.append(
+      Ink.node("path", { d: `M${person.x},${head} V${height}`, stroke: "var(--border)", "stroke-width": 1 }),
+      Ink.node("rect", { x: person.x - widths[index] / 2, y: 1, width: widths[index], height: head - 1, rx: 8, fill: "var(--surface-strong)", stroke: "var(--border)" }),
+      Ink.text(Ink.lines(person.label, 16), person.x, head / 2)));
+    let y = head + 6;
+    const frames = [];
+    for (const step of this.#steps) {
+      if (step.from) svg.append(...this.#message(step, y));
+      else if (step.over) svg.append(...this.#note(step, y));
+      else if (step.frame === "open") {
+        frames.push({ y: y + 2, step });
+        svg.append(Ink.node("text", { x: step.depth * 6 + 4, y: y + 17, class: "label", "font-weight": 600 }, step.title));
+      } else if (step.frame === "divide") {
+        svg.append(Ink.node("path", { d: `M${step.depth * 6 - 4},${y + 4} H${total - step.depth * 6 + 4}`, stroke: "var(--border)", "stroke-dasharray": "4 4" }),
+          Ink.node("text", { x: step.depth * 6 + 4, y: y + 19, class: "label" }, step.title));
+      } else {
+        const open = frames.pop(), inset = step.depth * 6 - 5;
+        svg.prepend(Ink.node("rect", { x: inset, y: open.y, width: total - 2 * inset, height: y + 6 - open.y, rx: 8, fill: "var(--surface)", stroke: "var(--border)" }));
+      }
+      y += step.height;
+    }
+    return svg;
+  }
+
+  #message(step, y) {
+    const from = this.#people.get(step.from).x, to = this.#people.get(step.to).x;
+    const line = y + step.lines.length * 15 + 8, stroke = { fill: "none", stroke: "var(--muted)", "stroke-width": 1.3, ...(step.dashed ? { "stroke-dasharray": "3 4" } : {}) };
+    if (from === to) {
+      return [
+        Ink.node("path", { d: `M${from},${line} h24 v14 h-22`, ...stroke }),
+        Ink.node("g", { fill: "none", stroke: "var(--muted)", "stroke-width": 1.3 }, GraphDiagram.arrow({ x: from + 24, y: line + 14 }, { x: from + 2, y: line + 14 })),
+        Ink.text(step.lines, from + 4, y + step.lines.length * 7.5 + 2, { class: "label", "text-anchor": "start" })];
+    }
+    const end = to + (to > from ? -2 : 2);
+    return [
+      Ink.node("path", { d: `M${from},${line} H${end}`, ...stroke }),
+      Ink.node("g", { fill: "none", stroke: "var(--muted)", "stroke-width": 1.3 }, GraphDiagram.arrow({ x: from, y: line }, { x: end, y: line })),
+      Ink.text(step.lines, (from + to) / 2, y + step.lines.length * 7.5 + 2, { class: "label" })];
+  }
+
+  #note(step, y) {
+    const xs = step.over.map((name) => this.#people.get(name).x), middle = (Math.min(...xs) + Math.max(...xs)) / 2;
+    const width = Math.max(Math.max(...step.lines.map((line) => Ink.width(line))) + 18, Math.max(...xs) - Math.min(...xs) + 40);
+    return [
+      Ink.node("rect", { x: Math.max(1, middle - width / 2), y: y + 3, width, height: step.height - 8, rx: 7, fill: "color-mix(in srgb, var(--accent) 16%, transparent)" }),
+      Ink.text(step.lines, Math.max(1 + width / 2, middle), y + step.height / 2 - 1)];
+  }
+}
+
+class PieDiagram {
+  #parts = [];
+  #title = "";
+  read(first, lines) {
+    this.#title = /\btitle\s+(.+)$/.exec(first)?.[1] ?? "";
+    for (const line of lines) {
+      const part = /^\s*"([^"]+)"\s*:\s*([\d.]+)/.exec(line), title = /^\s*title\s+(.+)$/.exec(line);
+      if (part) this.#parts.push({ name: part[1], value: +part[2] });
+      else if (title) this.#title = title[1];
+    }
+  }
+  draw() {
+    const total = this.#parts.reduce((sum, part) => sum + part.value, 0);
+    if (!total) throw new Error("Empty diagram");
+    const height = Math.max(160, this.#parts.length * 22 + 20), middle = height / 2;
+    const svg = Ink.canvas(320, height, this.#title || this.#parts.map((part) => part.name).join(", "));
+    let turn = -Math.PI / 2;
+    this.#parts.forEach((part, index) => {
+      const share = part.value / total, sweep = Math.min(share, 0.9999) * 2 * Math.PI;
+      const at = (angle, radius) => `${80 + radius * Math.cos(angle)},${middle + radius * Math.sin(angle)}`;
+      const far = sweep > Math.PI ? 1 : 0, gap = this.#parts.length > 1 ? 0.018 : 0;
+      svg.append(
+        Ink.node("path", {
+          d: `M${at(turn + gap, 70)} A70,70 0 ${far} 1 ${at(turn + sweep - gap, 70)} L${at(turn + sweep - gap * 1.6, 43)} A43,43 0 ${far} 0 ${at(turn + gap * 1.6, 43)} Z`,
+          fill: Ink.color(index), "data-tip": `${part.name}\n${NumberText.of(part.value)} (${NumberText.of(share, "percent")})`,
+        }),
+        Ink.node("rect", { x: 172, y: middle - this.#parts.length * 11 + index * 22 + 5, width: 10, height: 10, rx: 3, fill: Ink.color(index) }),
+        Ink.node("text", { x: 190, y: middle - this.#parts.length * 11 + index * 22 + 15 }, `${part.name}  `,
+          Ink.node("tspan", { class: "label" }, NumberText.of(share, "percent"))));
+      turn += sweep;
+    });
+    return svg;
+  }
+}
+
+class TimelineDiagram {
+  #events = [];
+  read(_, lines) {
+    for (const line of lines.map((text) => text.trim())) {
+      if (/^title\s/.test(line)) continue;
+      const section = /^section\s+(.+)$/.exec(line);
+      const [time, ...details] = line.split(/\s+:\s+|^:\s+/);
+      if (section) this.#events.push({ section: section[1] });
+      else if (!time && this.#events.length) this.#events.at(-1).details.push(...details);
+      else this.#events.push({ time, details });
+    }
+  }
+  draw(width) {
+    const total = Math.min(Math.max(width, 280), 560);
+    const inset = Math.min(120, Math.max(40, ...this.#events.filter((event) => event.time).map((event) => Ink.width(event.time, "600 13px -apple-system"))) + 8);
+    const rows = this.#events.map((event) => ({ ...event, lines: (event.details ?? []).flatMap((detail) => Ink.lines(detail, (total - inset - 34) / 6.8)) }));
+    const height = rows.reduce((sum, row) => sum + (row.section ? 30 : Math.max(1, row.lines.length) * 17 + 14), 0);
+    const svg = Ink.canvas(total, height, rows.map((row) => row.section ?? row.time).join(", "));
+    svg.append(Ink.node("path", { d: `M${inset + 12},8 V${height - 8}`, stroke: "var(--border)", "stroke-width": 2 }));
+    let y = 0;
+    for (const row of rows) {
+      if (row.section) {
+        svg.append(Ink.node("text", { x: inset + 28, y: y + 19, class: "label", "font-weight": 600 }, row.section));
+        y += 30;
+        continue;
+      }
+      svg.append(
+        Ink.node("circle", { cx: inset + 12, cy: y + 12, r: 4.5, fill: "var(--accent)" }),
+        Ink.node("text", { x: inset, y: y + 16.5, "text-anchor": "end", "font-weight": 600 }, row.time),
+        ...row.lines.map((line, index) => Ink.node("text", { x: inset + 28, y: y + 16.5 + index * 17 }, line)));
+      y += Math.max(1, row.lines.length) * 17 + 14;
+    }
+    return svg;
+  }
+}
+
+/** The world without tiles: outlines Ohm ships, with places and shaded countries. */
+class WorldMap {
+  static world = null;
+
+  static drawing(spec, width) {
+    const { world } = this;
+    const total = Math.min(Math.max(width, 280), 736), height = total * 0.5;
+    const places = (spec.places ?? []).filter((place) => Number.isFinite(place.lat) && Number.isFinite(place.lon)).slice(0, 200);
+    const view = this.#view(places), size = total / view.width;
+    const project = ([longitude, latitude]) => [(longitude - view.left) * size, (view.top - latitude) * size];
+    const svg = Ink.canvas(total, height, spec.title ?? "Map");
+    const shaded = new Map(Object.entries(spec.countries ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
+    const values = [...shaded.values()].filter(Number.isFinite), low = Math.min(...values), high = Math.max(...values);
+    for (const country of world.countries) {
+      const found = [...country.names].find((name) => shaded.has(name)), value = found && shaded.get(found);
+      const strength = Number.isFinite(value) && high > low ? 30 + 45 * (value - low) / (high - low) : 60;
+      const path = country.rings.map((ring) => {
+        let previous = null;
+        return ring.map((point) => {
+          const [x, y] = project(point), jumps = previous !== null && Math.abs(x - previous) > 180 * size;
+          const step = `${previous === null || jumps ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
+          previous = x;
+          return step;
+        }).join("");
+      }).join("");
+      svg.append(Ink.node("path", {
+        d: path, stroke: "var(--map-line)", "stroke-width": 0.5, "stroke-linejoin": "round",
+        fill: found ? `color-mix(in srgb, var(--accent) ${strength}%, var(--map-land))` : "var(--map-land)",
+        ...(found ? { "data-tip": Number.isFinite(value) ? `${country.name}\n${NumberText.of(value)}` : country.name } : {}),
+      }));
+    }
+    for (const place of places) place.at = project([place.lon, place.lat]);
+    if (spec.route) svg.append(Ink.node("path", {
+      d: places.map(({ at }, index) => {
+        if (!index) return `M${at}`;
+        const from = places[index - 1].at, bend = Math.hypot(at[0] - from[0], at[1] - from[1]) * 0.18;
+        return `Q${(from[0] + at[0]) / 2},${(from[1] + at[1]) / 2 - bend} ${at}`;
+      }).join(" "), fill: "none", stroke: "var(--fg)", "stroke-opacity": 0.65, "stroke-width": 1.4, "stroke-dasharray": "4 4",
+    }));
+    const taken = places.map(({ at: [x, y] }) => [x - 6, y - 6, 12, 12]);
+    for (const place of places) {
+      const [x, y] = place.at, name = String(place.name ?? ""), text = Ink.width(name, "11.5px -apple-system"), flips = x + text + 12 > total;
+      const box = [flips ? x - text - 8 : x + 7, y - 7, text, 14];
+      const clear = name && !taken.some((other) => box[0] < other[0] + other[2] && other[0] < box[0] + box[2] && box[1] < other[1] + other[3] && other[1] < box[1] + box[3]);
+      svg.append(Ink.node("circle", { cx: x, cy: y, r: 4, fill: "var(--accent)", stroke: "var(--accent-fg)", "stroke-width": 1.2, "data-tip": [name, place.note].filter(Boolean).join("\n") }));
+      if (clear) {
+        taken.push(box);
+        svg.append(Ink.node("text", { x: flips ? x - 8 : x + 8, y: y + 4, class: "label place", "text-anchor": flips ? "end" : "start" }, name));
+      }
+    }
+    return svg;
+  }
+
+  /** The part of the world, twice as wide as tall, that holds every place with air around it. */
+  static #view(places) {
+    if (places.length < 2) return { left: -180, top: 84, width: 360 };
+    const longitudes = places.map((place) => place.lon), latitudes = places.map((place) => place.lat);
+    const [west, east] = [Math.min(...longitudes), Math.max(...longitudes)], [south, north] = [Math.min(...latitudes), Math.max(...latitudes)];
+    const width = Math.min(360, Math.max(24, (east - west) * 1.35, (north - south) * 2.7));
+    const left = Math.min(Math.max(-180, (west + east - width) / 2), 180 - width);
+    return { left, width, top: Math.max(width / 2 - 90, Math.min(84, (north + south + width / 2) / 2)) };
+  }
+
+  /** Reads the outlines, kept as TopoJSON arcs that neighbors share. */
+  static load(topology) {
+    const { scale, translate } = topology.transform;
+    const arcs = topology.arcs.map((arc) => {
+      let x = 0, y = 0;
+      return arc.map(([dx, dy]) => [(x += dx) * scale[0] + translate[0], (y += dy) * scale[1] + translate[1]]);
+    });
+    const ring = (indexes) => indexes.flatMap((index, order) => {
+      const points = index < 0 ? [...arcs[~index]].reverse() : arcs[index];
+      return order ? points.slice(1) : points;
+    });
+    const spare = { "united states of america": ["united states", "usa", "us"], "united kingdom": ["uk", "great britain"], czechia: ["czech republic"],
+      "dem. rep. congo": ["democratic republic of the congo", "drc"], "côte d'ivoire": ["ivory coast"], "bosnia and herz.": ["bosnia and herzegovina"],
+      "dominican rep.": ["dominican republic"], "s. sudan": ["south sudan"], "central african rep.": ["central african republic"], macedonia: ["north macedonia"], eswatini: ["swaziland"], turkey: ["türkiye"] };
+    this.world = { countries: topology.countries.map((shape) => {
+      const name = shape.name, key = name.toLowerCase();
+      return { name, names: new Set([key, ...(spare[key] ?? [])]), rings: (shape.type === "Polygon" ? [shape.arcs] : shape.arcs ?? []).flat().map(ring) };
+    }) };
+  }
+}
+
+/** A function of x, drawn again whenever a control it reads moves. */
+class Plot {
+  #svg;
+  #curves;
+  #range;
+  #names;
+  #values = new Map();
+  #frame = { inset: 0, width: 1, height: 1 };
+  #cursor = Ink.node("path", { stroke: "var(--muted)", "stroke-width": 1 });
+
+  constructor(svg) {
+    this.#svg = svg;
+    this.#curves = svg.getAttribute("data-plot").split(";").filter((text) => text.trim()).slice(0, 6).map((text) => new Expression(text));
+    const range = (name) => svg.getAttribute(name)?.split(",").map(Number).filter(Number.isFinite);
+    this.#range = { x: range("data-x")?.length === 2 ? range("data-x") : [-10, 10], y: range("data-y")?.length === 2 ? range("data-y") : null };
+    svg.setAttribute("class", `${svg.getAttribute("class") ?? ""} ohm-figure ohm-diagram`);
+    svg.style.cssText = "display: block; width: 100%; height: auto";
+    this.#names = (svg.getAttribute("data-names") ?? "").split(";").map((name) => name.trim());
+    if (this.#names.some(Boolean) && this.#curves.length > 1) {
+      const legend = document.createElement("div");
+      legend.className = "ohm-legend";
+      legend.append(...this.#curves.map((_, index) => {
+        const name = document.createElement("span");
+        name.style.setProperty("--mark", Ink.color(index));
+        name.textContent = this.#names[index] ?? "";
+        return name;
+      }));
+      svg.after(legend);
+    }
+    svg.addEventListener("pointermove", (event) => this.#read(event));
+    svg.addEventListener("pointerleave", () => this.#cursor.remove());
+  }
+
+  /** Says each curve's value under the pointer. */
+  #read(event) {
+    const frame = this.#svg.getBoundingClientRect(), scale = this.#svg.viewBox.baseVal.width / frame.width;
+    const { inset, width, height } = this.#frame, [left, right] = this.#range.x;
+    const at = Math.min(Math.max((event.clientX - frame.left) * scale, inset), width - 8);
+    const x = left + (at - inset) / (width - inset - 8) * (right - left);
+    const values = this.#curves.map((curve, index) => `${this.#names[index] ? `${this.#names[index]} ` : ""}${NumberText.of(curve.value(new Map([...this.#values, ["x", x]])))}`);
+    this.#cursor.setAttribute("d", `M${at},8 V${height - 26}`);
+    this.#svg.append(this.#cursor);
+    this.#svg.setAttribute("data-tip", [NumberText.of(x), ...values].join("\n"));
+  }
+
+  static ticks([low, high], count = 5) {
+    const rough = (high - low) / count, power = 10 ** Math.floor(Math.log10(rough));
+    const step = [1, 2, 5, 10].map((unit) => unit * power).find((unit) => unit >= rough);
+    const ticks = [];
+    for (let at = Math.ceil(low / step) * step; at <= high + step / 1e6; at += step) ticks.push(Math.abs(at) < step / 1e6 ? 0 : at);
+    return ticks;
+  }
+
+  update(names, width) {
+    const height = Math.min(260, Math.max(180, width * 0.5));
+    this.#svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    const [left, right] = this.#range.x, points = this.#curves.map((curve) => Array.from({ length: 301 }, (_, index) => {
+      const x = left + (right - left) * index / 300;
+      return [x, curve.value(new Map([...names, ["x", x]]))];
+    }));
+    const finite = points.flat().map(([, y]) => y).filter(Number.isFinite).sort((a, b) => a - b);
+    const cut = (share) => finite[Math.floor((finite.length - 1) * share)] ?? 0;
+    let [low, high] = this.#range.y ?? [cut(0.01), cut(0.99)];
+    if (!(high > low)) [low, high] = [low - 1, high + 1];
+    if (!this.#range.y) [low, high] = [low - (high - low) * 0.06, high + (high - low) * 0.06];
+    const ticks = Plot.ticks([low, high]), label = (tick) => NumberText.of(tick, Math.abs(high) >= 10000 ? "compact" : "");
+    const inset = Math.max(...ticks.map((tick) => Ink.width(label(tick), "11.5px -apple-system"))) + 8;
+    this.#frame = { inset, width, height };
+    this.#values = names;
+    const place = ([x, y]) => [inset + (x - left) / (right - left) * (width - inset - 8), height - 26 - (y - low) / (high - low) * (height - 36)];
+    const parts = [];
+    for (const tick of ticks) {
+      const y = place([0, tick])[1];
+      parts.push(Ink.node("path", { d: `M${inset},${y} H${width - 8}`, stroke: "var(--border)", "stroke-width": tick === 0 ? 1.4 : 0.6 }),
+        Ink.node("text", { x: inset - 6, y: y + 4, class: "label", "text-anchor": "end" }, label(tick)));
+    }
+    for (const tick of Plot.ticks([left, right], Math.min(8, width / 70))) {
+      parts.push(Ink.node("text", { x: place([tick, 0])[0], y: height - 6, class: "label", "text-anchor": "middle" }, NumberText.of(tick)));
+    }
+    points.forEach((curve, index) => {
+      let path = "", drawing = false;
+      for (const point of curve) {
+        const [x, y] = place(point), shows = Number.isFinite(y) && y > -height && y < height * 2;
+        if (shows) path += `${drawing ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
+        drawing = shows;
+      }
+      parts.push(Ink.node("path", { d: path, fill: "none", stroke: Ink.color(index), "stroke-width": 2, "stroke-linejoin": "round" }));
+    });
+    this.#svg.replaceChildren(...parts);
+  }
+}
+
+/** One visual in the page. */
+class Visual {
+  #root = document.getElementById("ohm-root");
+  #style = document.getElementById("ohm-theme");
+  #tip = document.createElement("div");
+  #outputs = [];
+  #height = 0;
+  #width = 0;
+  #measured = 0;
+  #redraws = [];
+  #generation = 0;
+
+  constructor() {
+    this.#tip.id = "ohm-tip";
+    document.addEventListener("click", (event) => this.#click(event), true);
+    document.addEventListener("keydown", (event) => this.#key(event), true);
+    document.addEventListener("input", (event) => this.#input(event), true);
+    document.addEventListener("pointermove", (event) => this.#point(event), true);
+    document.addEventListener("pointerleave", () => this.#tip.classList.remove("shown"), true);
+    document.addEventListener("dragstart", (event) => event.preventDefault(), true);
+    new ResizeObserver(() => this.#resized()).observe(this.#root);
+  }
+
+  // Actions - Rendering
+
+  /** Shows `source`, answering what the chat needs to know about it. */
+  async render({ source, kind, theme, state, moments, full, map }) {
+    const generation = ++this.#generation;
+    this.theme(theme);
+    document.documentElement.classList.toggle("ohm-full", Boolean(full));
+    if (map && !WorldMap.world) WorldMap.load(JSON.parse(map));
+    this.#outputs = [];
+    this.#redraws = [];
+    this.#tip.classList.remove("shown");
+    this.#width = this.#root.clientWidth;
+    if (kind === "mermaid") {
+      const holder = document.createElement("pre");
+      holder.className = "mermaid";
+      holder.textContent = source;
+      this.#root.replaceChildren(holder);
+      if (!this.#diagram(holder)) return { failure: "diagram" };
+    } else {
+      this.#root.replaceChildren(document.importNode(Cleaner.nodes(source), true));
+      if (kind === "html") this.#settle(full);
+      for (const holder of this.#root.querySelectorAll("pre.mermaid, pre > code.language-mermaid, [data-diagram]")) this.#diagram(holder);
+    }
+    if (!this.#root.querySelector("*:not(style)") && !this.#root.textContent.trim()) return { failure: "empty" };
+    for (const figure of this.#root.querySelectorAll("[data-map]")) this.#map(figure);
+    for (const table of this.#root.querySelectorAll("table")) this.#table(table);
+    for (const link of this.#root.querySelectorAll("a[href^='http' i]")) link.setAttribute("title", link.getAttribute("href"));
+    this.#tabs();
+    this.#bind();
+    if (moments) this.#moments();
+    // There is no chat to ask in a tab.
+    if (!Visual.#chat) for (const button of this.#root.querySelectorAll("[data-ask]")) button.hidden = true;
+    if (state) this.#restore(state);
+    this.#update();
+    if (!full) for (const [side, next] of [["top", "firstElementChild"], ["bottom", "lastElementChild"]]) this.#trim(side, next);
+    this.#root.append(this.#tip);
+    await Promise.all([...this.#root.querySelectorAll("img")].map((image) => image.decode().catch(() => {})));
+    if (generation !== this.#generation) return null;
+    for (const scroller of this.#root.querySelectorAll(".ohm-scroll")) this.#hint(scroller);
+    this.#height = 0;
+    this.#resized();
+    const drawings = [...this.#root.querySelectorAll("svg")].filter((svg) => !svg.closest("button, a"));
+    return {
+      height: this.#height,
+      width: this.#root.clientWidth,
+      drawing: drawings.length === 1,
+      moving: document.getAnimations().some((animation) => animation.effect?.getTiming().iterations === Infinity)
+        || Boolean(this.#root.querySelector("animate, animateTransform, animateMotion, set")),
+    };
+  }
+
+  theme({ scheme, values }) {
+    const rules = Object.entries(values).map(([name, value]) => `--${name}: ${value} !important;`).join("");
+    this.#style.textContent = `:root { color-scheme: ${scheme} !important; ${rules} }`;
+  }
+
+  clear() {
+    this.#generation += 1;
+    this.#root.replaceChildren();
+  }
+
+  /** Takes out what would show as a box in the chat: page-sized heights, scrollers, and one card around it all. */
+  #settle(full) {
+    const viewport = /(-?\d*\.?\d+)([sdl]?v(?:h|b|max))\b/gi;
+    const fit = (style) => {
+      for (const name of [...style]) {
+        const value = style.getPropertyValue(name);
+        if (!viewport.test(value)) continue;
+        viewport.lastIndex = 0;
+        if (/height|block-size/.test(name) && /^\s*-?(9\d|100)/.test(value)) style.setProperty(name, name.startsWith("max") ? "none" : "auto", "important");
+        else style.setProperty(name, value.replace(viewport, (_, amount) => `${amount * 6}px`), style.getPropertyPriority(name));
+      }
+      if (style.position === "fixed" || style.position === "sticky") style.position = style.position === "fixed" ? "absolute" : "static";
+    };
+    const walk = (rules) => { for (const rule of rules) { if (rule.style) fit(rule.style); if (rule.cssRules) walk(rule.cssRules); } };
+    if (!full) {
+      for (const sheet of this.#root.querySelectorAll("style")) if (sheet.sheet) walk(sheet.sheet.cssRules);
+      for (const element of this.#root.querySelectorAll("[style]")) fit(element.style);
+    }
+    // Headings keep to the chat's sizes; a large number that isn't one stays large.
+    const base = parseFloat(getComputedStyle(this.#root).fontSize);
+    for (const heading of full ? [] : this.#root.querySelectorAll("h1, h2, h3")) {
+      const size = base * { h1: 1.43, h2: 1.29, h3: 1.14 }[heading.localName];
+      if (parseFloat(getComputedStyle(heading).fontSize) <= size * 1.1) continue;
+      heading.style.setProperty("font-size", `${size}px`, "important");
+      heading.style.setProperty("line-height", "1.3", "important");
+    }
+    for (const element of this.#root.querySelectorAll("*")) {
+      const style = getComputedStyle(element);
+      if (!full && /auto|scroll/.test(style.overflowY) && element.scrollHeight > element.clientHeight + 1 && style.display !== "inline") {
+        element.style.setProperty("max-height", "none", "important");
+        if (element.scrollHeight > element.clientHeight + 1) element.style.setProperty("height", "auto", "important");
+      }
+    }
+    this.#unwrap(this.#root, 0);
+  }
+
+  /** Fades the side of a wide table or diagram that has more, and starts a diagram at its first box. */
+  #hint(scroller) {
+    const start = Number(scroller.querySelector("svg")?.dataset.start);
+    if (start) scroller.scrollLeft = scroller.scrollWidth * start - scroller.clientWidth / 2;
+    const show = () => {
+      const hidden = scroller.scrollWidth - scroller.clientWidth;
+      scroller.classList.toggle("more-before", scroller.scrollLeft > 2);
+      scroller.classList.toggle("more-after", scroller.scrollLeft < hidden - 2);
+    };
+    scroller.addEventListener("scroll", show, { passive: true });
+    new ResizeObserver(show).observe(scroller);
+    show();
+  }
+
+  /** Lets the chat alone decide what lies above and below the visual. */
+  #trim(side, next) {
+    const sibling = side === "top" ? "nextElementSibling" : "previousElementSibling";
+    for (let at = this.#root[next]; at; at = at[next]) {
+      while (at && (at.localName === "style" || at.hidden)) at = at[sibling];
+      if (!(at instanceof HTMLElement)) return;
+      at.style.setProperty(`margin-${side}`, "0", "important");
+      const style = getComputedStyle(at);
+      if (style.display !== "block" || parseFloat(style.getPropertyValue(`padding-${side}`)) || parseFloat(style.getPropertyValue(`border-${side}-width`))) return;
+    }
+  }
+
+  #unwrap(parent, depth) {
+    const children = [...parent.children].filter((child) => child.localName !== "style" && child.id !== "ohm-tip");
+    const [only] = children, bare = [...parent.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.data.trim());
+    if (depth > 3 || children.length !== 1 || bare || !(only instanceof HTMLElement) || !["div", "section", "main", "article", "figure"].includes(only.localName)) return;
+    const style = getComputedStyle(only), ground = this.#luminance(style.backgroundColor), ink = this.#luminance(style.color, true);
+    const dark = getComputedStyle(document.documentElement).colorScheme === "dark";
+    const readable = !ink || (dark ? ink.light > 0.45 : ink.light < 0.5);
+    const plain = style.backgroundImage === "none" && (!ground || ground.gray);
+    if (plain && readable) {
+      const bare = { background: "none", border: "0", "box-shadow": "none", outline: "0", "border-radius": "0", margin: "0", padding: "0", "max-width": "none", width: "auto", "min-height": "0", "backdrop-filter": "none" };
+      for (const [name, value] of Object.entries(bare)) only.style.setProperty(name, value, "important");
+      this.#unwrap(only, depth + 1);
+    }
+  }
+
+  /** How light a color is and whether it is close to gray, or nil when it is clear. */
+  #luminance(color) {
+    const context = (Visual.swatch ??= new OffscreenCanvas(1, 1).getContext("2d", { willReadFrequently: true }));
+    context.clearRect(0, 0, 1, 1);
+    context.fillStyle = color;
+    context.fillRect(0, 0, 1, 1);
+    const [red, green, blue, alpha] = context.getImageData(0, 0, 1, 1).data;
+    if (!alpha) return null;
+    return { light: (0.2126 * red + 0.7152 * green + 0.0722 * blue) / 255, gray: Math.max(red, green, blue) - Math.min(red, green, blue) < 28 };
+  }
+
+  #diagram(holder) {
+    const source = holder.textContent, figure = document.createElement("figure"), drawing = Diagram.drawing(source, this.#width);
+    if (!drawing) return false;
+    figure.className = "ohm-scroll";
+    figure.append(drawing);
+    (holder.localName === "code" ? holder.parentElement : holder).replaceWith(figure);
+    this.#redraws.push(() => { const next = Diagram.drawing(source, this.#width); if (next) figure.replaceChildren(next); });
+    return true;
+  }
+
+  #map(figure) {
+    let spec = null;
+    try { spec = JSON.parse(figure.getAttribute("data-map")); } catch { return; }
+    if (!WorldMap.world || !spec || typeof spec !== "object") return;
+    const caption = figure.querySelector("figcaption");
+    figure.replaceChildren(WorldMap.drawing(spec, this.#width), ...(caption ? [caption] : []));
+  }
+
+  // Actions - Controls
+
+  #table(table) {
+    if (!table.closest(".ohm-scroll")) {
+      const scroller = document.createElement("div");
+      scroller.className = "ohm-scroll";
+      table.replaceWith(scroller);
+      scroller.append(table);
+    }
+    const headers = table.tHead?.rows.length === 1 ? [...table.tHead.rows[0].cells] : [], body = table.tBodies[0];
+    if (!body || body.rows.length < 3 || table.getAttribute("data-sort") === "off" || table.querySelector("tbody [rowspan], tbody [colspan]")) return;
+    for (const header of headers) {
+      if (header.colSpan > 1 || !header.textContent.trim()) continue;
+      header.classList.add("ohm-sort");
+      header.tabIndex = 0;
+      header.setAttribute("role", "columnheader");
+      header.setAttribute("aria-sort", "none");
+    }
+  }
+
+  #sort(header, direction) {
+    const table = header.closest("table"), body = table.tBodies[0], column = header.cellIndex;
+    const next = direction ?? (header.getAttribute("aria-sort") === "ascending" ? "descending" : "ascending");
+    for (const other of table.tHead.rows[0].cells) if (other.classList.contains("ohm-sort")) other.setAttribute("aria-sort", "none");
+    header.setAttribute("aria-sort", next);
+    const order = next === "ascending" ? 1 : -1;
+    const rows = [...body.rows].map((row) => {
+      const cell = row.cells[column];
+      return { row, key: NumberText.sortKey(cell?.getAttribute("data-value") ?? cell?.textContent ?? "") };
+    });
+    rows.sort((a, b) => order * (typeof a.key === "number" && typeof b.key === "number" ? a.key - b.key
+      : typeof a.key === typeof b.key ? String(a.key).localeCompare(String(b.key)) : typeof a.key === "number" ? -1 : 1));
+    body.append(...rows.map(({ row }) => row));
+  }
+
+  #target(element, name) {
+    const id = element.getAttribute(name)?.replace(/^#/, "");
+    return id ? this.#root.querySelector(`#${CSS.escape(id)}`) : null;
+  }
+
+  #tabs() {
+    const seen = new Set();
+    for (const button of this.#root.querySelectorAll("[data-show]")) {
+      const strip = button.parentElement;
+      if (seen.has(strip)) continue;
+      seen.add(strip);
+      const buttons = [...strip.querySelectorAll("[data-show]")];
+      this.#show(buttons.find((each) => each.getAttribute("aria-selected") === "true") ?? button);
+    }
+  }
+
+  #show(button) {
+    for (const other of button.parentElement.querySelectorAll("[data-show]")) {
+      other.setAttribute("aria-selected", String(other === button));
+      this.#target(other, "data-show")?.toggleAttribute("hidden", other !== button);
+    }
+    this.#target(button, "data-show")?.removeAttribute("hidden");
+  }
+
+  #filter(field) {
+    const target = this.#target(field, "data-filter"), wanted = field.value.trim().toLowerCase();
+    const table = target?.localName === "table" ? target : target?.querySelector("table");
+    for (const row of table ? table.tBodies[0]?.rows ?? [] : target?.children ?? []) row.hidden = !row.textContent.toLowerCase().includes(wanted);
+  }
+
+  #names() {
+    const names = new Map();
+    for (const field of this.#root.querySelectorAll("input[name], select[name]")) {
+      if (field.type === "radio" && !field.checked) continue;
+      names.set(field.name, field.type === "checkbox" ? +field.checked : Number(field.value));
+    }
+    return names;
+  }
+
+  #bind() {
+    const attempt = (make) => { try { this.#outputs.push(make()); } catch { /* An attribute Ohm can't read leaves its element as written. */ } };
+    for (const output of this.#root.querySelectorAll("[data-value]:not(td, th)")) attempt(() => {
+      const expression = new Expression(output.getAttribute("data-value")), style = output.getAttribute("data-format") ?? "";
+      return (names) => { output.textContent = NumberText.of(expression.value(names), style); };
+    });
+    for (const element of this.#root.querySelectorAll("[data-set]")) attempt(() => {
+      const pairs = element.getAttribute("data-set").split(";").filter((text) => text.trim()).map((text) => {
+        const [, name, value] = /^\s*(--[\w-]+)\s*:\s*(.+)$/.exec(text) ?? [];
+        return [name, new Expression(value)];
+      });
+      return (names) => { for (const [name, expression] of pairs) element.style.setProperty(name, String(expression.value(names))); };
+    });
+    for (const svg of this.#root.querySelectorAll("svg[data-plot]")) attempt(() => { const plot = new Plot(svg); return (names) => plot.update(names, this.#width); });
+  }
+
+  #update() {
+    if (!this.#outputs.length) return;
+    const names = this.#names();
+    for (const output of this.#outputs) output(names);
+  }
+
+  /** Makes a video's times seek to them, with the card each one heads. */
+  #moments() {
+    const time = /^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$/, found = [];
+    for (const element of this.#root.querySelectorAll("*")) {
+      if (element.childElementCount || element.closest("a, button, svg")) continue;
+      const parts = time.exec(element.textContent.trim());
+      if (parts) found.push({ element, seconds: (+(parts[1] ?? 0)) * 3600 + +parts[2] * 60 + +parts[3] });
+    }
+    const holds = (box) => found.filter(({ element }) => box.contains(element)).length;
+    for (const { element, seconds } of found) {
+      let card = element;
+      while (card.parentElement !== this.#root && holds(card.parentElement) === 1) card = card.parentElement;
+      if (found.length === 1 || card.querySelector("a, button, input") || card.localName === "td") card = element;
+      card.classList.add("ohm-moment");
+      card.setAttribute("data-moment", seconds);
+      card.setAttribute("role", "link");
+      card.tabIndex = 0;
+    }
+  }
+
+  // Actions - Input
+
+  static #chat = window.webkit?.messageHandlers?.ohmVisual;
+  #post(message) { Visual.#chat?.postMessage(message); }
+
+  /** Every request a visual can make starts here, with a press only a person can make. */
+  #click(event) {
+    if (!event.isTrusted) return;
+    const at = event.composedPath().find((node) => node instanceof Element && node.matches("a, button, [data-ask], [data-show], [data-moment], .ohm-sort"));
+    if (!at || !this.#root.contains(at)) return;
+    const link = at.closest("a");
+    if (link) {
+      if (Visual.#chat) event.preventDefault();
+      else Object.assign(link, { target: "_blank", rel: "noopener noreferrer" });
+      const href = (link.getAttribute("href") ?? link.getAttribute("xlink:href") ?? "").trim();
+      if (/^https?:\/\//i.test(href)) this.#post({ open: href });
+      else if (href.startsWith("#") && href.length > 1) this.#root.querySelector(`#${CSS.escape(href.slice(1))}`)?.scrollIntoView({ block: "nearest" });
+    }
+    if (at.classList.contains("ohm-sort")) this.#sort(at);
+    else if (at.hasAttribute("data-show")) this.#show(at);
+    else if (at.hasAttribute("data-moment")) this.#post({ seek: Number(at.getAttribute("data-moment")) });
+    else if (at.hasAttribute("data-ask")) {
+      const fields = new Map([...this.#root.querySelectorAll("[name]")].filter((field) => field.type !== "radio" || field.checked).map((field) => [field.name ?? field.getAttribute("name"), field.value ?? field.textContent]));
+      const prompt = at.getAttribute("data-ask").replace(/\{(\w+)\}/g, (text, name) => fields.get(name) ?? text).trim();
+      if (prompt) this.#post({ ask: prompt.slice(0, 2000) });
+    }
+  }
+
+  #key(event) {
+    const at = event.target;
+    if (!event.isTrusted || !(at instanceof HTMLElement || at instanceof SVGElement)) return;
+    if ((event.key === "Enter" || event.key === " ") && at.matches(".ohm-sort, [data-moment]")) {
+      event.preventDefault();
+      if (at.matches(".ohm-sort")) this.#sort(at);
+      else this.#post({ seek: Number(at.getAttribute("data-moment")) });
+    }
+  }
+
+  #input(event) {
+    if (event.target.matches?.("[data-filter]")) this.#filter(event.target);
+    this.#update();
+  }
+
+  #point(event) {
+    const at = event.target instanceof Element ? event.target.closest("[data-tip]") : null;
+    this.#tip.classList.toggle("shown", Boolean(at));
+    if (!at) return;
+    this.#tip.textContent = at.getAttribute("data-tip");
+    const frame = this.#root.getBoundingClientRect(), x = event.clientX - frame.left, y = event.clientY - frame.top;
+    const below = y < this.#tip.offsetHeight + 14;
+    this.#tip.style.left = `${Math.min(Math.max(0, x - this.#tip.offsetWidth / 2), frame.width - this.#tip.offsetWidth)}px`;
+    this.#tip.style.top = `${below ? y + 18 : y - this.#tip.offsetHeight - 10}px`;
+  }
+
+  #resized() {
+    const width = this.#root.clientWidth, isWider = width !== this.#measured;
+    if (Math.abs(width - this.#width) > 8) {
+      this.#width = width;
+      for (const redraw of this.#redraws) redraw();
+      this.#update();
+    }
+    const height = Math.min(20000, Math.ceil(this.#root.getBoundingClientRect().height));
+    if (height <= 0 || (height === this.#height && !isWider)) return;
+    this.#height = height;
+    this.#measured = width;
+    this.#post({ height, width });
+  }
+
+  // Actions - Keeping and exporting
+
+  /** What the person changed, so a visual that was put away comes back the same. */
+  state() {
+    return {
+      fields: [...this.#root.querySelectorAll("input, select, textarea")].map((field) => (/checkbox|radio/.test(field.type) ? field.checked : field.value)),
+      open: [...this.#root.querySelectorAll("details")].map((details) => details.open),
+      shown: [...this.#root.querySelectorAll("[data-show]")].map((button) => button.getAttribute("aria-selected") === "true"),
+      sorted: [...this.#root.querySelectorAll(".ohm-sort")].map((header) => header.getAttribute("aria-sort")),
+    };
+  }
+
+  #restore({ fields, open, shown, sorted }) {
+    this.#root.querySelectorAll("input, select, textarea").forEach((field, index) => {
+      if (/checkbox|radio/.test(field.type)) field.checked = Boolean(fields[index]);
+      else if (fields[index] !== undefined) field.value = fields[index];
+      if (field.matches("[data-filter]")) this.#filter(field);
+    });
+    this.#root.querySelectorAll("details").forEach((details, index) => { details.open = Boolean(open[index]); });
+    this.#root.querySelectorAll("[data-show]").forEach((button, index) => { if (shown[index]) this.#show(button); });
+    this.#root.querySelectorAll(".ohm-sort").forEach((header, index) => { if (sorted[index] !== "none" && sorted[index]) this.#sort(header, sorted[index]); });
+  }
+
+  /** The one drawing in the visual as a file that needs nothing else, or nil. */
+  drawing() {
+    const svg = [...this.#root.querySelectorAll("svg")].find((each) => !each.closest("button, a"));
+    if (!svg) return null;
+    const copy = svg.cloneNode(true), box = svg.viewBox.baseVal, frame = svg.getBoundingClientRect();
+    copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    copy.setAttribute("width", box?.width || frame.width);
+    copy.setAttribute("height", box?.height || frame.height);
+    copy.prepend(Ink.node("style", {}, this.#style.textContent.replaceAll(":root", "svg")
+      + "text{font-family:var(--font);font-size:13px;fill:var(--fg)}.label{font-size:11.5px;fill:var(--muted)}"
+      + [...this.#root.querySelectorAll("style")].filter((style) => !svg.contains(style)).map((style) => style.textContent).join("\n")));
+    return new XMLSerializer().serializeToString(copy);
+  }
+}
+
+const visual = new Visual();
+globalThis.ohmVisual = visual;
+
+// A visual opened in a tab carries its own source, which goes through the same cleaning.
+const page = document.getElementById("ohm-page");
+if (page) {
+  const request = JSON.parse(page.textContent), dark = matchMedia("(prefers-color-scheme: dark)");
+  dark.addEventListener("change", () => visual.theme(dark.matches ? request.dark : request.light));
+  visual.render({ ...request, theme: dark.matches ? request.dark : request.light });
+}
+})();

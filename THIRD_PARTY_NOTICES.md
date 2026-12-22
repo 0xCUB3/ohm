@@ -39,6 +39,13 @@ Crest's emoji picker catalog is generated from the official
 The Unicode data notice is preserved in
 [`ThirdParty/Unicode-LICENSE.txt`](ThirdParty/Unicode-LICENSE.txt).
 
+Ask lays out the diagrams in its visuals with MIT-licensed
+[Dagre](https://github.com/dagrejs/dagre) and draws their maps from the
+ISC-licensed [World Atlas](https://github.com/topojson/world-atlas), made from
+public-domain [Natural Earth](https://www.naturalearthdata.com) data. Their
+notices are in [`ThirdParty/Dagre-LICENSE.txt`](ThirdParty/Dagre-LICENSE.txt) and
+[`ThirdParty/WorldAtlas-LICENSE.txt`](ThirdParty/WorldAtlas-LICENSE.txt).
+
 Ask's agent icons come from MIT-licensed
 [T3 Code](https://github.com/pingdotgg/t3code), except the Gemini CLI icon,
 which comes from the Apache-2.0-licensed

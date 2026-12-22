@@ -1,4 +1,6 @@
-import Foundation
+import AppKit
+import Network
+import SwiftUI
 import WebKit
 import XCTest
 
@@ -6,298 +8,336 @@ import XCTest
 
 @MainActor
 final class OrbitAskVisualsTests: XCTestCase {
-    func testChartSpecParsesSingleSeriesMultiSeriesAndFallsBackOnMalformedJSON() throws {
-        let multiSeriesJSON = """
-            {
-              "type": "line",
-              "title": "Idle Memory Comparison",
-              "subtitle": "Lower is better",
-              "xLabel": "Browser",
-              "yLabel": "RAM",
-              "unit": "MB",
-              "series": [
-                {
-                  "name": "State 0",
-                  "data": [
-                    {"x": "Ohm", "y": 44},
-                    {"x": "Arc", "y": 420},
-                    {"x": "Chrome", "y": 510}
-                  ]
-                },
-                {
-                  "name": "5 Tabs",
-                  "data": [
-                    {"x": "Ohm", "y": 190},
-                    {"x": "Arc", "y": 890},
-                    {"x": "Chrome", "y": 980}
-                  ]
-                }
-              ]
-            }
-            """
-        let multi = try XCTUnwrap(OrbitAskChartSpec.parse(json: multiSeriesJSON))
-        XCTAssertEqual(multi.kind, .line)
-        XCTAssertEqual(multi.title, "Idle Memory Comparison")
-        XCTAssertEqual(multi.unit, "MB")
-        XCTAssertEqual(multi.series.count, 2)
-        XCTAssertEqual(multi.series[0].points.map(\.xLabel), ["Ohm", "Arc", "Chrome"])
-        XCTAssertEqual(multi.series[0].points.map(\.y), [44, 420, 510])
+    // MARK: - Variables
 
-        let flatScatterJSON = """
-            {"type":"scatter","title":"Latency","data":[{"x":1,"y":12.5},{"x":2,"y":9.2}]}
-            """
-        let scatter = try XCTUnwrap(OrbitAskChartSpec.parse(json: flatScatterJSON))
-        XCTAssertEqual(scatter.kind, .point)
-        XCTAssertTrue(scatter.usesNumericXAxis)
-        XCTAssertEqual(scatter.series.count, 1)
-        XCTAssertEqual(scatter.series[0].points.count, 2)
+    private var windows: [NSWindow] = []
 
-        // Malformed or empty JSON returns nil cleanly.
+    // MARK: - Actions - Reading a reply
+
+    func testChartReadsSeriesOrFlatDataAndRefusesWhatItCannotPlot() throws {
+        let several = try XCTUnwrap(
+            OrbitAskChartSpec.parse(
+                json: """
+                    {"type":"line","title":"Memory","unit":"MB","series":[
+                      {"name":"Empty","data":[{"x":"A","y":44},{"x":"B","y":420}]},
+                      {"name":"Five tabs","data":[{"x":"A","y":190},{"x":"B","y":890}]}]}
+                    """))
+        XCTAssertEqual(several.series.map(\.name), ["Empty", "Five tabs"])
+        XCTAssertEqual(several.series[0].points.map(\.y), [44, 420])
+
+        let flat = try XCTUnwrap(
+            OrbitAskChartSpec.parse(json: #"{"type":"scatter","data":[{"x":1,"y":12.5},{"x":2,"y":9.2}]}"#))
+        XCTAssertEqual(flat.kind, .point)
+        XCTAssertTrue(flat.usesNumericXAxis)
+
         XCTAssertNil(OrbitAskChartSpec.parse(json: "{ not valid json"))
         XCTAssertNil(OrbitAskChartSpec.parse(json: #"{"type":"bar","data":[]}"#))
     }
 
-    func testRichBlockParserSplitsChartsVisualsAndGracefullyHandlesMalformedAndStreamingBlocks() {
-        let markdown = """
-            Here is the comparison:
-
-            ```ohm-chart
-            {"type":"bar","title":"Build Time","unit":"s","data":[{"x":"Debug","y":18},{"x":"Release","y":42}]}
+    func testFencesBecomeVisualsAndEverythingElseStaysMarkdown() {
+        let segments = OrbitAskRichBlockParser.parse(
+            """
+            Before
+            ```ohm-visual title="Release plan" height=320
+            <div>Plan</div>
             ```
-
-            And a broken chart falls back cleanly:
-
-            ```ohm-chart
-            {broken
+            ~~~~svg
+            <svg>
+            ~~~
+            ```not-closing
+            </svg>
+            ~~~~
+            ~~~markdown
+            ```ohm-visual
+            <div>An example, not a visual</div>
             ```
-
-            And an inline SVG diagram:
-
-            ```svg
-            <svg viewBox="0 0 100 40"><rect width="100" height="40" rx="8"/></svg>
-            ```
-
-            Normal swift code stays untouched:
-
+            ~~~
             ```swift
             let x = 1
             ```
-            """
-
-        let segments = OrbitAskRichBlockParser.parse(markdown)
-        XCTAssertEqual(segments.count, 5)
-
-        if case .markdown(let intro) = segments[0] {
-            XCTAssertTrue(intro.contains("Here is the comparison:"))
-        } else {
-            XCTFail("Expected intro markdown")
-        }
-
-        if case .chart(let spec, _) = segments[1] {
-            XCTAssertEqual(spec.kind, .bar)
-            XCTAssertEqual(spec.title, "Build Time")
-        } else {
-            XCTFail("Expected parsed ohm-chart segment")
-        }
-
-        if case .markdown(let fallback) = segments[2] {
-            XCTAssertTrue(fallback.contains("```json"))
-            XCTAssertTrue(fallback.contains("{broken"))
-        } else {
-            XCTFail("Expected malformed ohm-chart to fall back to json code block")
-        }
-
-        if case .visual(let kind, let svg) = segments[3] {
-            XCTAssertEqual(kind, .svg)
-            XCTAssertTrue(svg.contains("<svg"))
-        } else {
-            XCTFail("Expected parsed svg visual segment")
-        }
-
-        if case .markdown(let trailing) = segments[4] {
-            XCTAssertTrue(trailing.contains("```swift"))
-        } else {
-            XCTFail("Expected trailing markdown with regular swift fence")
-        }
-
-        // Unclosed streaming fence stays markdown until closed.
-        let streaming = "Working...\n```ohm-chart\n{\"type\":\"line\""
-        let streamingSegments = OrbitAskRichBlockParser.parse(streaming)
-        XCTAssertEqual(streamingSegments.count, 1)
-        if case .markdown(let chunk) = streamingSegments[0] {
-            XCTAssertTrue(chunk.contains("```ohm-chart"))
-        } else {
-            XCTFail("Unclosed streaming fence must not emit partial chart")
-        }
+            """)
+        XCTAssertEqual(segments.count, 4)
+        XCTAssertEqual(segments[0], .markdown("Before"))
+        guard case .visual(let plan) = segments[1], case .visual(let drawing) = segments[2],
+            case .markdown(let rest) = segments[3]
+        else { return XCTFail("Expected two visuals between text, got \(segments)") }
+        XCTAssertEqual(plan.kind, .html)
+        XCTAssertEqual(plan.title, "Release plan")
+        XCTAssertEqual(plan.promisedHeight, 320)
+        XCTAssertTrue(plan.isComplete)
+        XCTAssertEqual(drawing.kind, .svg)
+        XCTAssertTrue(drawing.source.hasSuffix("```not-closing\n</svg>"))
+        XCTAssertTrue(rest.contains("An example, not a visual"))
+        XCTAssertTrue(rest.contains("let x = 1"))
     }
 
-    func testRichBlockParserHandlesTildeAndNestedFences() {
-        let markdown = """
-            Example inside tilde fence stays markdown:
-
-            ~~~markdown
-            ```ohm-visual
-            <div>Not a live card</div>
-            ```
-            ~~~
-
-            Tilde SVG renders as a visual card:
-
-            ~~~svg
-            <svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>
-            ~~~
-
-            Longer tilde visual ignores shorter or mismatched fences:
-
-            ~~~~ohm-visual
-            <div>Top</div>
-            ~~~
-            ````
-            <div>Bottom</div>
-            ~~~~
-
-            Trailing text does not close a fence:
-
-            ```svg
-            <svg>
-            ```not-closing
-            </svg>
-            ```
-            """
-
-        XCTAssertTrue(OrbitAskRichBlockParser.containsRichVisual("~~~svg\n<svg/>\n~~~"))
-        XCTAssertTrue(OrbitAskRichBlockParser.containsRichVisual("~~~ohm-visual\n<div></div>\n~~~"))
-        XCTAssertTrue(OrbitAskRichBlockParser.containsRichVisual("``` svg\n<svg/>\n```"))
-        XCTAssertFalse(OrbitAskRichBlockParser.containsRichVisual("~~~text\nplain\n~~~"))
-
-        let segments = OrbitAskRichBlockParser.parse(markdown)
-        XCTAssertEqual(segments.count, 6)
-
-        if case .markdown(let example) = segments[0] {
-            XCTAssertTrue(example.contains("~~~markdown"))
-            XCTAssertTrue(example.contains("```ohm-visual"))
-            XCTAssertTrue(example.contains("<div>Not a live card</div>"))
-        } else {
-            XCTFail("Expected tilde-fenced example containing ```ohm-visual to stay markdown")
+    func testAnOpenFenceIsAVisualOnItsWayAndNeverText() {
+        for opening in ["`", "```", "```ohm-vis", "```ohm-visual title=\"Sal", "```mermaid"] {
+            // Its opening line is no more text than its code is, and says too little yet to show.
+            XCTAssertEqual(OrbitAskRichBlockParser.parse("Here it is\n" + opening), [.markdown("Here it is")])
         }
-
-        if case .visual(let kind, let svg) = segments[1] {
-            XCTAssertEqual(kind, .svg)
-            XCTAssertTrue(svg.contains("<circle"))
-        } else {
-            XCTFail("Expected ~~~svg to parse as an svg visual card")
-        }
-
-        if case .visual(let kind, let html) = segments[3] {
-            XCTAssertEqual(kind, .html)
-            XCTAssertTrue(html.contains("<div>Top</div>"))
-            XCTAssertTrue(html.contains("~~~"))
-            XCTAssertTrue(html.contains("````"))
-            XCTAssertTrue(html.contains("<div>Bottom</div>"))
-        } else {
-            XCTFail("Expected ~~~~ohm-visual to ignore shorter and mismatched closing fences")
-        }
-
-        if case .visual(let kind, let svg) = segments[5] {
-            XCTAssertEqual(kind, .svg)
-            XCTAssertTrue(svg.contains("```not-closing"))
-            XCTAssertTrue(svg.contains("</svg>"))
-        } else {
-            XCTFail("Expected fence with trailing non-whitespace text not to close ```svg")
-        }
-
-        let streamingTilde = "Streaming...\n~~~~ohm-visual\n<div>Partial</div>"
-        let streamingSegments = OrbitAskRichBlockParser.parse(streamingTilde)
-        XCTAssertEqual(streamingSegments.count, 1)
-        if case .markdown(let chunk) = streamingSegments[0] {
-            XCTAssertTrue(chunk.contains("~~~~ohm-visual"))
-        } else {
-            XCTFail("Unclosed streaming tilde fence must preserve its marker and stay markdown")
-        }
-    }
-
-    func testSandboxedVisualHTMLIncludesStrictZeroNetworkCSP() throws {
-        let darkHTML = OrbitAskVisualCard.buildSandboxedHTML(
-            kind: .html, source: "<div>Hello</div>", isDark: true)
-        XCTAssertTrue(darkHTML.contains("default-src 'none'"))
-        XCTAssertTrue(darkHTML.contains("script-src 'none'"))
-        XCTAssertFalse(darkHTML.contains("script-src 'unsafe-inline'"))
-        XCTAssertFalse(darkHTML.contains("<script"))
-
-        let prefetchMeta = #"<meta http-equiv="x-dns-prefetch-control" content="off">"#
-        let prefetchRange = try XCTUnwrap(darkHTML.range(of: prefetchMeta))
-        let bodyRange = try XCTUnwrap(darkHTML.range(of: "<body>"))
-        XCTAssertLessThan(prefetchRange.lowerBound, bodyRange.lowerBound)
-
-        let lightSVG = OrbitAskVisualCard.buildSandboxedHTML(
-            kind: .svg, source: "<svg></svg>", isDark: false)
-        XCTAssertTrue(lightSVG.contains("default-src 'none'"))
-        XCTAssertTrue(lightSVG.contains("script-src 'none'"))
-        XCTAssertTrue(lightSVG.contains(prefetchMeta))
-    }
-
-    func testSandboxedVisualWebViewBlocksPageJavaScriptAndReportsHeightFromDefaultClientWorld() async throws {
-        let heightExpectation = expectation(description: "defaultClient height reporter fires")
-        heightExpectation.assertForOverFulfill = false
-        var reportedHeights: [CGFloat] = []
-
-        let document = OrbitAskVisualDocument { height in
-            reportedHeights.append(height)
-            heightExpectation.fulfill()
-        }
-
-        let probeHTML = OrbitAskVisualCard.buildSandboxedHTML(
-            kind: .html,
-            source: """
-                <div id="probe" style="height: 80px;">static</div>
-                <script>
-                  var probe = document.getElementById('probe');
-                  if (probe) {
-                    probe.textContent = 'mutated';
-                    probe.style.height = '4000px';
-                  }
-                  if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ohmVisualHeight) {
-                    window.webkit.messageHandlers.ohmVisualHeight.postMessage(9999);
-                  }
-                </script>
-                """,
-            isDark: true
-        )
-
-        let webView = document.makeWebView(html: probeHTML)
-        webView.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
-        defer { OrbitAskVisualDocument.dismantle(webView) }
-
-        XCTAssertFalse(webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
-        XCTAssertFalse(webView.configuration.websiteDataStore.isPersistent)
-        XCTAssertEqual(webView.configuration.userContentController.userScripts.count, 1)
-        let userScript = try XCTUnwrap(webView.configuration.userContentController.userScripts.first)
-        XCTAssertEqual(userScript.injectionTime, .atDocumentEnd)
-        XCTAssertTrue(userScript.isForMainFrameOnly)
-
-        await fulfillment(of: [heightExpectation], timeout: 5.0)
-
-        XCTAssertFalse(reportedHeights.isEmpty)
-        XCTAssertFalse(reportedHeights.contains(9999))
-        let lastHeight = try XCTUnwrap(reportedHeights.last)
-        XCTAssertGreaterThan(lastHeight, 0)
-        XCTAssertLessThan(lastHeight, 1000)
-
-        let probeText = try await withCheckedThrowingContinuation {
-            (continuation: CheckedContinuation<String?, Error>) in
-            webView.evaluateJavaScript(
-                "document.getElementById('probe') ? document.getElementById('probe').textContent : null",
-                in: nil,
-                in: .defaultClient
-            ) { result in
-                switch result {
-                case .success(let value):
-                    continuation.resume(returning: value as? String)
-                case .failure(let error):
-                    continuation.resume(throwing: error)
-                }
+        XCTAssertEqual(
+            OrbitAskRichBlockParser.parse("```swift\nlet x = 1\n```"), [.markdown("```swift\nlet x = 1\n```")])
+        for opening in ["```ohm-visual\n<h2>Sales</h2><di", "~~~~ohm-chart\n{\"title\":\"Sales\",\"da", "```mermaid\n"]
+        {
+            let segments = OrbitAskRichBlockParser.parse("Here it is\n" + opening)
+            guard segments.count == 2, case .visual(let block) = segments[1] else {
+                XCTFail("Expected text and a visual, got \(segments)")
+                continue
             }
+            XCTAssertFalse(block.isComplete)
+            if opening.contains("Sales") { XCTAssertEqual(block.title, "Sales") }
         }
-        XCTAssertEqual(probeText, "static")
+    }
+
+    func testVideoTimesNameTheSameVideoWhateverElseTheAddressHolds() throws {
+        let link = try XCTUnwrap(URL(string: "https://youtu.be/abc123?t=25m1s"))
+        let moment = try XCTUnwrap(OrbitAskVideoMoment(url: link))
+        XCTAssertEqual(moment.seconds, 1501)
+        let watching = try XCTUnwrap(URL(string: "https://www.youtube.com/watch?v=abc123&list=xyz&t=3s"))
+        let another = try XCTUnwrap(URL(string: "https://www.youtube.com/watch?v=other"))
+        XCTAssertTrue(moment.isShown(at: watching))
+        XCTAssertFalse(moment.isShown(at: another))
+        XCTAssertNil(OrbitAskVideoMoment(url: another))
+        XCTAssertEqual(
+            OrbitAskVideoMoment.page(in: "See [the demo](\(watching.absoluteString)).", attached: nil)?.absoluteString,
+            "https://www.youtube.com/watch?v=abc123&list=xyz")
+        XCTAssertNil(OrbitAskVideoMoment.page(in: "At 9:30", attached: "https://example.com/schedule"))
+    }
+
+    // MARK: - Actions - The sandbox
+
+    func testNoVisualReachesTheNetworkOnItsOwn() async throws {
+        let server = try await Listener()
+        let site = "http://127.0.0.1:\(server.port)"
+        let page = document()
+        for source in Self.reachingOut(to: site) {
+            _ = try? await page.draw(drawing(source + "<p>Shown</p>"))
+        }
+        // The same markup in a tab, where the file's own policy holds it.
+        let tab = try await openedInTab(Self.reachingOut(to: site).joined() + "<p>Shown</p>")
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertEqual(server.connections, 0)
+
+        // The listener does hear a page that is allowed to call.
+        tab.loadHTMLString("<link rel=preconnect href='\(site)'><img src='\(site)/x'>", baseURL: nil)
+        try await Task.sleep(for: .seconds(1.5))
+        XCTAssertGreaterThan(server.connections, 0)
+    }
+
+    func testScriptsHandlersAndNavigationAreGoneBeforeAVisualShows() async throws {
+        let page = document()
+        _ = try await page.draw(
+            drawing(
+                """
+                <form name="querySelectorAll" id="attributes" onsubmit="x()"><input name="attributes"><input name="remove">
+                <input type="password" name="secret"><button formaction="https://example.com">Go</button></form>
+                <img name="body" src="https://example.com/a.png" onerror="document.title='ran'">
+                <svg><a xlink:href="javascript:alert(1)"><text>x</text></a><script>document.title='ran'</script>
+                <animate attributeName="href" values="javascript:alert(1)"/><use href="https://example.com/x.svg#a"/></svg>
+                <a id="bad" href="javascript:alert(1)" ping="https://example.com">x</a><a href="file:///etc/passwd">y</a>
+                <meta http-equiv="refresh" content="0;url=https://example.com"><base href="https://example.com">
+                <iframe srcdoc="<script>parent.document.title='ran'</script>"></iframe><script>document.title='ran'</script>
+                """))
+        let left = try await run(
+            page,
+            """
+            const root = document.getElementById("ohm-root");
+            const banned = "script, meta, base, link, iframe, object, embed, form, input[type=password], animate";
+            const unsafe = [...root.querySelectorAll("*")].flatMap((node) => [...node.attributes])
+              .filter((each) => /^on|^ping$|action$/.test(each.name) || (/href|src/.test(each.name) && !/^#/.test(each.value)));
+            return [root.querySelectorAll(banned).length, unsafe.map((each) => each.name).join(), document.title].join("|");
+            """)
+        XCTAssertEqual(left as? String, "0||")
+        XCTAssertFalse(page.webView.configuration.defaultWebpagePreferences.allowsContentJavaScript)
+        XCTAssertFalse(page.webView.configuration.websiteDataStore.isPersistent)
+
+        page.webView.load(URLRequest(url: try XCTUnwrap(URL(string: "https://example.com"))))
+        page.webView.reload()
+        try await Task.sleep(for: .milliseconds(300))
+        let shown = try await run(page, "return location.href + '|' + document.getElementById('bad').textContent")
+        XCTAssertEqual(shown as? String, "about:blank|x")
+    }
+
+    func testOnlyAPressByThePersonAsksForAnything() async throws {
+        let page = document()
+        var requests: [OrbitAskVisualRequest] = []
+        page.onRequest = { requests.append($0) }
+        _ = try await page.draw(
+            drawing(
+                """
+                <style>button, a, .time { position: absolute; inset: 0 auto auto 0; width: 100px; height: 40px }
+                a { top: 50px } .time { top: 100px }</style>
+                <input name="pay" value="250" hidden><button data-ask="Redo with {pay}">Redo</button>
+                <a href="https://example.com/a">Link</a><div style="height:150px"><div class="time">25:01</div></div>
+                """, hasMoments: true))
+
+        _ = try await run(
+            page,
+            """
+            for (const node of document.querySelectorAll("button, a, .time")) {
+              node.click();
+              node.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+              node.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+            }
+            return null;
+            """)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(requests, [])
+
+        for y in [20, 70, 120] { press(page.webView, at: CGPoint(x: 50, y: y)) }
+        try await Task.sleep(for: .milliseconds(500))
+        let link = try XCTUnwrap(URL(string: "https://example.com/a"))
+        XCTAssertEqual(requests, [.ask("Redo with 250"), .open(link), .seek(1501)])
+    }
+
+    // MARK: - Actions - Drawing
+
+    func testAVisualKeepsItsHeightAndLosesTheBoxItWasWrittenIn() async throws {
+        let page = document(width: 320)
+        let body = """
+            <h1 style='font-size:40px'>Title</h1><div style='height:700px;overflow:auto'><div style='height:900px'></div></div>
+            """
+        let boxed = """
+            <style>body { padding: 40px; background: #fff; min-height: 100vh }
+            .card { border: 1px solid; padding: 30px; background: #fafafa }</style>
+            <div class="card">\(body)</div>
+            """
+        let height = try await page.draw(drawing(boxed)).size.height
+        let bare = try await page.draw(drawing(body)).size.height
+        XCTAssertEqual(height, bare)
+        // All of the inner scroller shows, since the chat is what scrolls.
+        XCTAssertGreaterThan(height, 900)
+        XCTAssertLessThan(height, 1_000)
+    }
+
+    func testAVisualPutAwayComesBackAsThePersonLeftItAndPagesStayFew() async throws {
+        let source = "<input type='range' name='a' min='0' max='100' value='10'><output data-value='a*2'></output>"
+        let models = (0..<6).map { _ in OrbitAskVisualModel() }
+        for (index, model) in models.enumerated() {
+            model.set(drawing(source + "<i>\(index)</i>"))
+            model.moved(isNear: true, width: 300)
+            try await wait { model.isLive }
+        }
+        XCTAssertLessThanOrEqual(OrbitAskVisualPool.shared.liveCount, OrbitAskVisualPool.limit)
+        let last = try XCTUnwrap(models.last)
+        _ = try await run(
+            try XCTUnwrap(last.page), "document.querySelector('input').value = 40; return null")
+        await last.putAway()
+        XCTAssertNil(last.page)
+
+        let again = OrbitAskVisualModel()
+        again.set(drawing(source + "<i>5</i>"))
+        XCTAssertNotNil(again.height)
+        again.moved(isNear: true, width: 300)
+        try await wait { again.isLive }
+        let value = try await run(try XCTUnwrap(again.page), "return document.querySelector('output').textContent")
+        XCTAssertEqual(value as? String, "80")
+        for model in models + [again] { await model.putAway() }
+        XCTAssertEqual(OrbitAskVisualPool.shared.liveCount, 0)
+    }
+
+    // MARK: - Actions - Support
+
+    private static func reachingOut(to site: String) -> [String] {
+        [
+            "<link rel='preconnect' href='\(site)'><link rel='dns-prefetch' href='\(site)'>",
+            "<link rel='stylesheet' href='\(site)/a.css'><link rel='prefetch' href='\(site)/a'><link rel='icon' href='\(site)/i'>",
+            "<img src='\(site)/a.png' srcset='\(site)/b.png 2x'><picture><source srcset='\(site)/c.png'><img></picture>",
+            "<style>@import '\(site)/b.css'; @font-face { font-family: f; src: url(\(site)/f.woff) } p { font-family: f; background: url(\(site)/bg.png) }</style><p>x</p>",
+            "<svg><image href='\(site)/i.png' width='9' height='9'/><use href='\(site)/u.svg#a'/><rect fill='url(\(site)/g.svg#g)'/></svg>",
+            "<iframe src='\(site)/f'></iframe><object data='\(site)/o'></object><embed src='\(site)/e'>",
+            "<video src='\(site)/v.mp4' poster='\(site)/p.png' autoplay></video><audio src='\(site)/a.mp3' autoplay></audio>",
+            "<meta http-equiv='refresh' content='0;url=\(site)/r'><body background='\(site)/b.png'>",
+            "<script src='\(site)/s.js'></script><script>fetch('\(site)/x'); new WebSocket('ws://127.0.0.1'); location='\(site)/l'</script>",
+            "<img src=x onerror=\"location='\(site)/e'\"><form action='\(site)/f'><input autofocus onfocus=\"fetch('\(site)/o')\"></form>",
+            "<a href='\(site)/link' ping='\(site)/ping'>A link nobody pressed</a>",
+            "<figure data-map='{\"places\":[{\"name\":\"<img src=\(site)/m>\",\"lat\":1,\"lon\":1}]}'></figure>",
+        ]
+    }
+
+    private func drawing(_ source: String, hasMoments: Bool = false) -> OrbitAskVisualDrawing {
+        OrbitAskVisualDrawing(
+            block: OrbitAskVisualBlock(kind: .html, source: source, isComplete: true),
+            theme: OrbitAskVisualTheme(colorScheme: .light, environment: EnvironmentValues(), fontSize: 14),
+            hasMoments: hasMoments)
+    }
+
+    private func document(width: CGFloat = 400) -> OrbitAskVisualDocument {
+        let page = OrbitAskVisualDocument()
+        show(page.webView, width: width)
+        return page
+    }
+
+    private func show(_ view: NSView, width: CGFloat = 400) {
+        let window = NSWindow(
+            contentRect: CGRect(x: -3_000, y: 0, width: width, height: 400), styleMask: .borderless,
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        view.frame = CGRect(x: 0, y: 0, width: width, height: 400)
+        window.contentView = view
+        window.orderFrontRegardless()
+        windows.append(window)
+    }
+
+    private func openedInTab(_ source: String) async throws -> WKWebView {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).html")
+        let visual = drawing(source)
+        try OrbitAskVisualDocument.page(for: visual.block, light: visual.theme, dark: visual.theme).write(to: file)
+        addTeardownBlock { try? FileManager.default.removeItem(at: file) }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let tab = WKWebView(frame: .zero, configuration: configuration)
+        show(tab)
+        tab.loadFileURL(file, allowingReadAccessTo: file)
+        try await wait { !tab.isLoading && tab.url != nil }
+        let shown = try await tab.evaluateJavaScript("document.getElementById('ohm-root').innerText") as? String
+        XCTAssertTrue(shown?.contains("Shown") == true)
+        return tab
+    }
+
+    private func run(_ page: OrbitAskVisualDocument, _ script: String) async throws -> Any? {
+        try await page.webView.callAsyncJavaScript(script, contentWorld: .defaultClient)
+    }
+
+    /// A press as the window server would deliver it, `point` measured from the top left.
+    private func press(_ view: NSView, at point: CGPoint) {
+        guard let window = view.window else { return XCTFail("The visual is in no window") }
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: point.x, y: view.bounds.height - point.y), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1)
+            event.map(window.sendEvent)
+        }
+    }
+
+    private func wait(_ condition: () -> Bool) async throws {
+        for _ in 0..<200 where !condition() { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertTrue(condition())
+    }
+
+    override func tearDown() async throws {
+        for window in windows { window.close() }
+        windows.removeAll()
+    }
+}
+
+/// Counts whoever connects to a port of this Mac.
+@MainActor
+private final class Listener {
+    private(set) var connections = 0
+    private let listener: NWListener
+
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
+
+    init() async throws {
+        listener = try NWListener(using: .tcp, on: .any)
+        listener.newConnectionHandler = { [weak self] connection in
+            connection.cancel()
+            Task { @MainActor in self?.connections += 1 }
+        }
+        listener.start(queue: .global())
+        for _ in 0..<100 where port == 0 { try await Task.sleep(for: .milliseconds(20)) }
     }
 }
