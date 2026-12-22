@@ -17,8 +17,10 @@ struct OrbitGeneralSettingsPane: View {
 
     // MARK: - Variables
 
-    let browser: BrowserStore
     let searchCatalog: BrowserSearchCatalog
+    #if os(macOS)
+        @State private var preferences = BrowserAppPreferenceStore.shared
+    #endif
     @State private var appearance = BrowserDeviceAppearanceStore.shared
 
     // MARK: - Actions - Migration
@@ -43,58 +45,22 @@ struct OrbitGeneralSettingsPane: View {
 
     var body: some View {
         #if os(macOS)
-            Form {
+            OrbitSettingsForm {
                 BrowserDefaultBrowserRow()
 
-                Picker("Appearance", selection: $appearance.mode) {
-                    ForEach(BrowserAppearanceMode.all, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
-                    }
+                OrbitSettingsPopUp(SettingsItem.startupBehavior.title, selection: $preferences.startupBehavior) {
+                    ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 260, alignment: .leading)
+                Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
 
-                if !searchCatalog.defaultChoices.isEmpty {
-                    Picker(
-                        "Search engine",
-                        selection: Binding(
-                            get: {
-                                searchCatalog.defaultProvider?.name ?? searchCatalog.defaultChoices.first?.name ?? ""
-                            },
-                            set: { name in
-                                if let provider = searchCatalog.defaultChoices.first(where: { $0.name == name }) {
-                                    try? searchCatalog.setDefault(provider)
-                                }
-                            }
-                        )
-                    ) {
-                        ForEach(searchCatalog.defaultChoices, id: \.name) { provider in
-                            Text(provider.title).tag(provider.name)
-                        }
-                    }
-                    .frame(maxWidth: 260, alignment: .leading)
+                OrbitSettingsPopUp("Appearance", selection: $appearance.mode) {
+                    ForEach(BrowserAppearanceMode.all, id: \.self) { Text($0.title).tag($0) }
                 }
-
-                Toggle(
-                    "Show search suggestions",
-                    isOn: Binding(
-                        get: { searchCatalog.suggestionsEnabled },
-                        set: { searchCatalog.setSuggestionsEnabled($0) }
-                    )
-                )
-
-                Picker("Command bar", selection: $appearance.defaultCommandBarMode) {
-                    ForEach(OrbitCommandBarMode.allCases) { mode in
-                        Text(mode.title).tag(mode)
-                    }
+                .orbitSettingsGroup()
+                OrbitSettingsPopUp("Command bar opens with", selection: $appearance.defaultCommandBarMode) {
+                    ForEach(OrbitCommandBarMode.allCases) { Text($0.title).tag($0) }
                 }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 260, alignment: .leading)
             }
-            .formStyle(.columns)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         #else
             Form {
                 Section("Appearance") {
@@ -141,274 +107,6 @@ struct OrbitGeneralSettingsPane: View {
     }
 }
 
-// MARK: - Tabs (macOS)
-
-#if os(macOS)
-    struct OrbitTabsSettingsPane: View {
-        // MARK: - Variables
-
-        @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
-        @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
-
-        var body: some View {
-            Form {
-                LabeledContent("Tab layout") {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(BrowserTabLayout.all) { option in
-                            Button {
-                                layout = option
-                            } label: {
-                                VStack(spacing: 6) {
-                                    preview(option)
-                                    Text(verbatim: option.title).font(.callout)
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(layout == option ? .isSelected : [])
-                        }
-                    }
-                    .padding(.bottom, 8)
-                }
-                Toggle("Group background threads in Working", isOn: $workingShelfEnabled)
-            }
-            .formStyle(.columns)
-            .padding(24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }
-        private func preview(_ option: BrowserTabLayout) -> some View {
-            let shape = RoundedRectangle(cornerRadius: 6)
-            return HStack(spacing: 0) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 2) {
-                        ForEach(0..<3) { _ in Circle().fill(.secondary).frame(width: 3, height: 3) }
-                        if !option.showsSidebar {
-                            Spacer(minLength: 0)
-                            if option.inline { tab(false) }
-                            tab(true).frame(width: 38)
-                            if option.inline { tab(false) }
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    if option.showsSidebar {
-                        tab(true)
-                        ForEach(0..<3) { _ in tab(false) }
-                        Spacer(minLength: 0)
-                    } else if !option.inline {
-                        HStack(spacing: 2) {
-                            tab(false)
-                            tab(true)
-                            tab(false)
-                        }
-                    }
-                }
-                .padding(4)
-                .frame(width: option.showsSidebar ? 31 : nil)
-                .background(.quaternary)
-                .frame(maxHeight: .infinity, alignment: .top)
-                if option.showsSidebar { Spacer(minLength: 0) }
-            }
-            .frame(width: 96, height: 62)
-            .background(Color(nsColor: .textBackgroundColor))
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.separator))
-            .overlay {
-                if layout == option {
-                    shape.inset(by: -2).strokeBorder(Color.accentColor, lineWidth: 3)
-                }
-            }
-            .accessibilityHidden(true)
-        }
-
-        private func tab(_ selected: Bool) -> some View {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(selected ? Color.accentColor : Color.secondary.opacity(0.35))
-                .frame(height: 6)
-        }
-    }
-
-    struct OrbitEngineSettingsPane: View {
-        // MARK: - Variables
-
-        let browser: BrowserStore
-
-        @State private var engineFailure: String?
-        @State private var newRuleDomain = ""
-        @State private var newRuleEngine: EngineKind?
-
-        private var defaultEngine: EngineKind {
-            browser.core.state.engines?.engines.first(where: \.isDefault)?.kind
-                ?? BrowserEngineRegistration.current.kind
-        }
-
-        private var availableEngines: [EngineKind] {
-            browser.core.state.engines?.engines.map(\.kind) ?? [BrowserEngineRegistration.current.kind]
-        }
-
-        private var engineRules: [SiteEngineRule] {
-            browser.core.state.enginePreferences.rules.sorted { $0.origin.displayName < $1.origin.displayName }
-        }
-
-        private var preferredNewRuleEngine: EngineKind {
-            if let newRuleEngine, availableEngines.contains(newRuleEngine) {
-                return newRuleEngine
-            }
-            return availableEngines.first { $0 != defaultEngine } ?? defaultEngine
-        }
-
-        // MARK: - Body
-
-        var body: some View {
-            OrbitMacSettingsScrollPane {
-                OrbitMacSettingsSection("Browser Engine", showsDivider: availableEngines.count > 1) {
-                    if availableEngines.count > 1 {
-                        Picker(
-                            "Default engine",
-                            selection: Binding(
-                                get: { defaultEngine },
-                                set: { selectDefaultEngine($0) }
-                            )
-                        ) {
-                            ForEach(availableEngines, id: \.self) { engine in
-                                Text(engine.title).tag(engine)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(maxWidth: 240, alignment: .leading)
-                    } else {
-                        LabeledContent("Default engine") {
-                            Text(defaultEngine.title)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if browser.core.state.enginePreferences.defaultEngine != nil {
-                        Button("Use Recommended Engine") { selectDefaultEngine(nil) }
-                    }
-
-                    if let engineFailure {
-                        Text(engineFailure)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                } footer: {
-                    Text(
-                        "Choose WebKit or Chromium as your default engine for new pages. Open pages keep their current engine."
-                    )
-                }
-
-                if availableEngines.count > 1 {
-                    OrbitMacSettingsSection("Site Rules", showsDivider: false) {
-                        HStack(spacing: 8) {
-                            TextField("example.com", text: $newRuleDomain)
-                                .textFieldStyle(.roundedBorder)
-                                .onSubmit(addEngineRule)
-                            Picker(
-                                "Engine",
-                                selection: Binding(
-                                    get: { preferredNewRuleEngine },
-                                    set: { newRuleEngine = $0 }
-                                )
-                            ) {
-                                ForEach(availableEngines, id: \.self) { engine in
-                                    Text(engine.title).tag(engine)
-                                }
-                            }
-                            .labelsHidden()
-                            .frame(width: 116)
-                            Button("Add Rule", action: addEngineRule)
-                                .disabled(newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-
-                        if engineRules.isEmpty {
-                            Text("No site rules")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            VStack(spacing: 0) {
-                                ForEach(Array(engineRules.enumerated()), id: \.element.origin) { index, rule in
-                                    HStack(spacing: 8) {
-                                        Text(rule.origin.displayName)
-                                        Spacer()
-                                        Picker(
-                                            "Engine",
-                                            selection: Binding(
-                                                get: { rule.engine },
-                                                set: { updateEngineRule(rule, to: $0) }
-                                            )
-                                        ) {
-                                            ForEach(availableEngines, id: \.self) { engine in
-                                                Text(engine.title).tag(engine)
-                                            }
-                                        }
-                                        .labelsHidden()
-                                        .frame(width: 116)
-                                        Button("Remove", systemImage: "minus.circle") {
-                                            forgetEngineRule(rule.origin)
-                                        }
-                                        .labelStyle(.iconOnly)
-                                        .buttonStyle(.borderless)
-                                    }
-                                    .padding(.vertical, 6)
-                                    if index < engineRules.count - 1 {
-                                        Divider()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // MARK: - Actions - Rules
-
-        private func selectDefaultEngine(_ engine: EngineKind?) {
-            do {
-                try browser.core.send(SelectDefaultEngine(engine: engine))
-                engineFailure = nil
-            } catch {
-                engineFailure = error.localizedDescription
-            }
-        }
-
-        private func addEngineRule() {
-            guard let origin = SiteOrigin(domainInput: newRuleDomain) else {
-                if !newRuleDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    engineFailure = String(localized: "Enter a valid domain such as example.com.")
-                }
-                return
-            }
-            do {
-                try browser.core.send(
-                    EditEngineRule(previousOrigin: nil, origin: origin, engine: preferredNewRuleEngine))
-                newRuleDomain = ""
-                engineFailure = nil
-            } catch {
-                engineFailure = error.localizedDescription
-            }
-        }
-
-        private func updateEngineRule(_ rule: SiteEngineRule, to engine: EngineKind) {
-            guard rule.engine != engine else { return }
-            do {
-                try browser.core.send(
-                    EditEngineRule(previousOrigin: rule.origin, origin: rule.origin, engine: engine))
-                engineFailure = nil
-            } catch {
-                engineFailure = error.localizedDescription
-            }
-        }
-
-        private func forgetEngineRule(_ origin: SiteOrigin) {
-            do {
-                try browser.core.send(ForgetEngineRule(origin: origin))
-                engineFailure = nil
-            } catch {
-                engineFailure = error.localizedDescription
-            }
-        }
-    }
-#endif
-
 // MARK: - Ad Blocker
 
 struct OrbitAdBlockerSettingsPane: View {
@@ -438,6 +136,10 @@ struct OrbitAdBlockerSettingsPane: View {
     @State private var customListError: String?
     @State private var newExceptionDomain = ""
     @State private var exceptionError: String?
+    #if os(macOS)
+        @State private var showsCustomLists = false
+        @State private var showsPausedSites = false
+    #endif
 
     private var blockingSites: [SiteContentBlocking] {
         var seen = Set<SiteOrigin>()
@@ -476,183 +178,290 @@ struct OrbitAdBlockerSettingsPane: View {
             return CustomFilterListNote(text: SettingsLabel.filterListUpdateFailed.text, isError: true)
         }
         if entry.updatedAt == nil {
-            return CustomFilterListNote(text: SettingsLabel.filterListNotYetUpdated.text, isError: false)
+            return CustomFilterListNote(text: "Not updated yet", isError: false)
         }
         return nil
     }
 
-    var body: some View {
+    private var level: Binding<ContentBlockingLevel> {
+        Binding(
+            get: { core.state.filterLists.level },
+            set: { _ = try? core.send(SetContentBlockingLevel(level: $0)) })
+    }
+
+    private var lastUpdated: Date? {
         let lists = core.state.filterLists
-        let lastUpdated = (lists.lists.compactMap(\.updatedAt) + lists.customLists.compactMap(\.updatedAt)).max()
-        Form {
-            Section {
-                Picker(
-                    "Protection Level",
-                    selection: Binding(
-                        get: { lists.level },
-                        set: { _ = try? core.send(SetContentBlockingLevel(level: $0)) }
-                    )
-                ) {
-                    ForEach(ContentBlockingLevel.all, id: \.self) { level in
-                        Text(level.title).tag(level)
+        return (lists.lists.compactMap(\.updatedAt) + lists.customLists.compactMap(\.updatedAt)).max()
+    }
+
+    #if os(macOS)
+        var body: some View {
+            let lists = core.state.filterLists
+            OrbitSettingsForm {
+                OrbitSettingsPopUp("Protection level", selection: level) {
+                    ForEach(ContentBlockingLevel.all, id: \.self) { Text($0.title).tag($0) }
+                }
+                OrbitSettingsCaption(Text(lists.level.summary))
+
+                OrbitSettingsRow("Filter lists") {
+                    HStack {
+                        Button("Update Filter Lists") { Task { await updateFilterLists() } }
+                            .disabled(isUpdatingLists)
+                        if isUpdatingLists { ProgressView().controlSize(.small) }
                     }
                 }
-                .pickerStyle(.segmented)
+                .orbitSettingsGroup()
+                OrbitSettingsCaption(Text(verbatim: listsCaption(for: lists)), isError: updateFailed)
+                Button("Manage Custom Lists…") { showsCustomLists = true }
+                    .disabled(!lists.level.blocksContent)
 
-                LabeledContent("Filter Lists", value: filterListSummary(for: lists))
-
-                if let lastUpdated {
-                    LabeledContent(
-                        "Last Updated",
-                        value: lastUpdated.formatted(date: .abbreviated, time: .shortened)
-                    )
+                OrbitSettingsRow("Paused sites") {
+                    Button("Manage Paused Sites…") { showsPausedSites = true }
                 }
-
-                HStack {
-                    Button {
-                        Task { await updateFilterLists() }
-                    } label: {
-                        if isUpdatingLists {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text("Updating Filter Lists…")
-                            }
-                        } else {
-                            Text("Update Filter Lists")
-                        }
-                    }
-                    .disabled(isUpdatingLists)
-
-                    Spacer()
-
-                    if let updateStatus {
-                        Text(updateStatus)
-                            .font(.caption)
-                            .foregroundStyle(updateFailed ? Color.red : Color.secondary)
-                    }
-                }
-            } header: {
-                Text("Content Blocking")
-            } footer: {
-                Text(lists.level.summary)
+                .orbitSettingsGroup()
             }
+            .sheet(isPresented: $showsCustomLists) { customListsSheet(lists) }
+            .sheet(isPresented: $showsPausedSites) { pausedSitesSheet }
+        }
 
-            Section {
-                ForEach(lists.customLists, id: \.list.id) { entry in
-                    let removeLabel = String(
-                        format: String(localized: SettingsLabel.removeFilterList.text),
-                        entry.title
-                    )
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.title)
-                                .lineLimit(1)
-                            Text(entry.list.url)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .help(entry.list.url)
-                            if let note = customFilterListNote(for: entry) {
-                                Text(note.text)
-                                    .font(.caption)
-                                    .foregroundStyle(note.isError ? Color.red : Color.secondary)
-                            }
-                        }
-                        Spacer()
+        /// How many lists are on and when they last updated, or what the last update ran into.
+        private func listsCaption(for lists: FilterLists) -> String {
+            if updateFailed, let updateStatus { return updateStatus }
+            let summary = filterListSummary(for: lists)
+            guard let lastUpdated else { return summary }
+            return String(
+                localized: "\(summary). Updated \(lastUpdated.formatted(date: .abbreviated, time: .shortened)).")
+        }
+
+        private func customListsSheet(_ lists: FilterLists) -> some View {
+            OrbitSettingsSheet {
+                addressField(
+                    Text(SettingsLabel.filterListAddress.text), prompt: "https://example.com/list.txt",
+                    text: $newFilterListURL, add: SettingsLabel.addFilterList.text, action: addCustomFilterList)
+                OrbitSettingsCaption(failure: customListError)
+                List(lists.customLists, id: \.list.id) { entry in
+                    HStack {
                         Toggle(
-                            entry.title,
                             isOn: Binding(
                                 get: { entry.list.isOn },
                                 set: { setCustomFilterList(entry.list.id, isOn: $0) }
                             )
-                        )
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        Button {
-                            removeCustomFilterList(entry.list.id)
-                        } label: {
-                            Image(systemName: "minus.circle")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.borderless)
-                        .help(removeLabel)
-                        .accessibilityLabel(removeLabel)
-                    }
-                }
-
-                HStack(spacing: 8) {
-                    TextField(
-                        String(localized: SettingsLabel.filterListAddress.text),
-                        text: $newFilterListURL,
-                        prompt: Text(verbatim: "https://example.com/list.txt")
-                    )
-                    .labelsHidden()
-                    .accessibilityLabel(SettingsLabel.filterListAddress.text)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.URL)
-                    #endif
-                    .onSubmit(addCustomFilterList)
-                    .onChange(of: newFilterListURL) { _, _ in
-                        if customListError != nil { customListError = nil }
-                    }
-
-                    Button(String(localized: SettingsLabel.addFilterList.text), action: addCustomFilterList)
-                        .disabled(newFilterListURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                if let customListError {
-                    Text(customListError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            } header: {
-                if let title = SettingsSection.customFilterLists.title {
-                    Text(title)
-                }
-            } footer: {
-                Text(SettingsFootnote.customFilterListsSubscribe.text)
-            }
-            .disabled(!lists.level.blocksContent)
-
-            Section("Paused Sites") {
-                HStack(spacing: 8) {
-                    TextField("example.com", text: $newExceptionDomain)
-                        .onSubmit(addException)
-                    Button("Add Exception", action: addException)
-                        .disabled(newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                if let exceptionError {
-                    Text(exceptionError)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-
-                if blockingSites.isEmpty {
-                    Text("No site exceptions")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(blockingSites, id: \.origin) { site in
-                        HStack {
-                            Text(site.origin.displayName)
-                            Spacer()
-                            Button("Enable Blocking", systemImage: "shield") {
-                                _ = try? core.send(
-                                    SetSiteContentBlocking(
-                                        spaceID: site.spaceID, origin: site.origin, blocks: true)
-                                )
+                        ) {
+                            Text(verbatim: entry.title).lineLimit(1)
+                            if let note = customFilterListNote(for: entry) {
+                                Text(note.text).foregroundStyle(note.isError ? Color.red : Color.secondary)
                             }
-                            .buttonStyle(.borderless)
                         }
+                        .help(entry.list.url)
+                        Spacer()
+                        removeButton(
+                            String(format: String(localized: SettingsLabel.removeFilterList.text), entry.title)
+                        ) { removeCustomFilterList(entry.list.id) }
                     }
                 }
+                .orbitSettingsList(empty: lists.customLists.isEmpty ? "No Custom Lists" : nil)
             }
         }
-        .formStyle(.grouped)
-    }
+
+        private var pausedSitesSheet: some View {
+            OrbitSettingsSheet {
+                addressField(
+                    Text("Website"), prompt: "example.com", text: $newExceptionDomain, add: "Pause Blocking",
+                    action: addException)
+                OrbitSettingsCaption(failure: exceptionError)
+                List(blockingSites, id: \.origin) { site in
+                    HStack {
+                        Text(verbatim: site.origin.displayName)
+                        Spacer()
+                        Button("Enable Blocking") { resumeBlocking(site) }.buttonStyle(.link)
+                    }
+                }
+                .orbitSettingsList(empty: blockingSites.isEmpty ? "No Paused Sites" : nil)
+            }
+        }
+
+        private func addressField(
+            _ label: Text, prompt: String, text: Binding<String>, add: LocalizedStringResource,
+            action: @escaping () -> Void
+        ) -> some View {
+            HStack {
+                TextField(text: text, prompt: Text(verbatim: prompt)) { label }
+                    .labelsHidden()
+                    .autocorrectionDisabled()
+                    .onSubmit(action)
+                Button(action: action) { Text(add) }
+                    .disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+
+        private func removeButton(_ title: String, action: @escaping () -> Void) -> some View {
+            Button(title, systemImage: "minus.circle", action: action)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .help(title)
+        }
+    #else
+        var body: some View {
+            let lists = core.state.filterLists
+            Form {
+                Section {
+                    Picker("Protection Level", selection: level) {
+                        ForEach(ContentBlockingLevel.all, id: \.self) { level in
+                            Text(level.title).tag(level)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    LabeledContent("Filter Lists", value: filterListSummary(for: lists))
+
+                    if let lastUpdated {
+                        LabeledContent(
+                            "Last Updated",
+                            value: lastUpdated.formatted(date: .abbreviated, time: .shortened)
+                        )
+                    }
+
+                    HStack {
+                        Button {
+                            Task { await updateFilterLists() }
+                        } label: {
+                            if isUpdatingLists {
+                                HStack(spacing: 6) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Updating Filter Lists…")
+                                }
+                            } else {
+                                Text("Update Filter Lists")
+                            }
+                        }
+                        .disabled(isUpdatingLists)
+
+                        Spacer()
+
+                        if let updateStatus {
+                            Text(updateStatus)
+                                .font(.caption)
+                                .foregroundStyle(updateFailed ? Color.red : Color.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Content Blocking")
+                } footer: {
+                    Text(lists.level.summary)
+                }
+
+                Section {
+                    ForEach(lists.customLists, id: \.list.id) { entry in
+                        let removeLabel = String(
+                            format: String(localized: SettingsLabel.removeFilterList.text),
+                            entry.title
+                        )
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.title)
+                                    .lineLimit(1)
+                                Text(entry.list.url)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(entry.list.url)
+                                if let note = customFilterListNote(for: entry) {
+                                    Text(note.text)
+                                        .font(.caption)
+                                        .foregroundStyle(note.isError ? Color.red : Color.secondary)
+                                }
+                            }
+                            Spacer()
+                            Toggle(
+                                entry.title,
+                                isOn: Binding(
+                                    get: { entry.list.isOn },
+                                    set: { setCustomFilterList(entry.list.id, isOn: $0) }
+                                )
+                            )
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                            Button {
+                                removeCustomFilterList(entry.list.id)
+                            } label: {
+                                Image(systemName: "minus.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(removeLabel)
+                            .accessibilityLabel(removeLabel)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField(
+                            String(localized: SettingsLabel.filterListAddress.text),
+                            text: $newFilterListURL,
+                            prompt: Text(verbatim: "https://example.com/list.txt")
+                        )
+                        .labelsHidden()
+                        .accessibilityLabel(SettingsLabel.filterListAddress.text)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                        .onSubmit(addCustomFilterList)
+                        .onChange(of: newFilterListURL) { _, _ in
+                            if customListError != nil { customListError = nil }
+                        }
+
+                        Button(String(localized: SettingsLabel.addFilterList.text), action: addCustomFilterList)
+                            .disabled(newFilterListURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if let customListError {
+                        Text(customListError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    if let title = SettingsSection.customFilterLists.title {
+                        Text(title)
+                    }
+                } footer: {
+                    Text(SettingsFootnote.customFilterListsSubscribe.text)
+                }
+                .disabled(!lists.level.blocksContent)
+
+                Section("Paused Sites") {
+                    HStack(spacing: 8) {
+                        TextField("example.com", text: $newExceptionDomain)
+                            .onSubmit(addException)
+                        Button("Add Exception", action: addException)
+                            .disabled(newExceptionDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if let exceptionError {
+                        Text(exceptionError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+
+                    if blockingSites.isEmpty {
+                        Text("No site exceptions")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(blockingSites, id: \.origin) { site in
+                            HStack {
+                                Text(site.origin.displayName)
+                                Spacer()
+                                Button("Enable Blocking", systemImage: "shield") {
+                                    resumeBlocking(site)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+    #endif
 
     // MARK: - Actions - Custom Filter Lists
 
@@ -729,6 +538,10 @@ struct OrbitAdBlockerSettingsPane: View {
         }
     }
 
+    private func resumeBlocking(_ site: SiteContentBlocking) {
+        _ = try? core.send(SetSiteContentBlocking(spaceID: site.spaceID, origin: site.origin, blocks: true))
+    }
+
     private func updateFilterLists() async {
         isUpdatingLists = true
         updateFailed = false
@@ -770,57 +583,124 @@ struct OrbitSpacesSettingsPane: View {
     let spaceAccess: BrowserSpaceAccessController
     let dataDeleter: any BrowserSpaceDataDeleting
 
-    @State private var renamingSpace: SpaceModel?
-    @State private var draftName = ""
+    #if os(macOS)
+        @State private var selectedSpaceID: UUID?
+    #else
+        @State private var renamingSpace: SpaceModel?
+        @State private var draftName = ""
+    #endif
     @State private var renameError: String?
     @State private var deletingSpace: SpaceModel?
     @State private var errorMessage: String?
 
     var body: some View {
-        Form {
-            Section {
-                ForEach(browser.spaceModels) { space in
-                    let isLocked = spaceAccess.isLocked(space)
-                    HStack(spacing: 10) {
-                        Image(systemName: space.settings.symbol)
-                            .frame(width: 20)
-                            .foregroundStyle(.secondary)
-                        Text(space.settings.name)
-                            .fontWeight(.medium)
-                        if isLocked {
-                            Image(systemName: "lock.fill")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        if browser.selectedSpaceID == space.id {
-                            Text("Active")
-                                .font(.caption2)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(.secondary.opacity(0.16), in: Capsule())
-                        }
-                        Spacer()
-                        #if os(macOS)
-                            if !isLocked || browser.spaceModels.count > 1 {
-                                Menu {
-                                    spaceActionMenuItems(for: space)
-                                } label: {
-                                    Image(systemName: "ellipsis")
-                                        .foregroundStyle(.secondary)
-                                }
-                                .menuStyle(.borderlessButton)
-                                .menuIndicator(.hidden)
-                                .fixedSize()
-                                .help("Space Actions")
-                                .accessibilityLabel("Space Actions")
+        content
+            .confirmationDialog(
+                "Delete “\(deletingSpace?.settings.name ?? "")”?",
+                isPresented: .isPresent($deletingSpace),
+                titleVisibility: .visible
+            ) {
+                if let space = deletingSpace {
+                    Button("Delete Space", role: .destructive) {
+                        deletingSpace = nil
+                        Task {
+                            do {
+                                try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
+                                errorMessage = nil
+                            } catch {
+                                errorMessage = error.localizedDescription
                             }
-                        #endif
+                        }
                     }
-                    .contentShape(Rectangle())
-                    .contextMenu {
-                        spaceActionMenuItems(for: space)
+                }
+                Button("Cancel", role: .cancel) { deletingSpace = nil }
+            } message: {
+                Text("This removes the Space and clears its isolated browsing profile.")
+            }
+    }
+
+    #if os(macOS)
+        private var selectedSpace: SpaceModel? {
+            browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
+        }
+
+        private var content: some View {
+            OrbitSettingsListDetail {
+                List(
+                    selection: Binding(get: { selectedSpace?.id }, set: { selectedSpaceID = $0 ?? selectedSpaceID })
+                ) {
+                    ForEach(browser.spaceModels) { space in
+                        HStack {
+                            Label(space.settings.name, systemImage: space.settings.symbol)
+                            Spacer()
+                            if spaceAccess.isLocked(space) {
+                                Image(systemName: "lock.fill").accessibilityLabel("Space Locked")
+                            }
+                        }
+                        .frame(height: 32)
+                        .listRowSeparator(.hidden)
+                        .listItemTint(.monochrome)
                     }
-                    #if os(iOS)
+                }
+            } detail: {
+                if let space = selectedSpace {
+                    OrbitSettingsForm {
+                        if spaceAccess.isLocked(space) {
+                            OrbitSettingsLockedSpaceSection(
+                                space: space, spaceAccess: spaceAccess,
+                                description: "Unlock \(space.settings.name) to change its settings.")
+                        } else {
+                            OrbitSettingsRow("Name") {
+                                OrbitSpaceNameField(name: space.settings.name) { rename(space, to: $0) }
+                            }
+                            OrbitSettingsCaption(failure: renameError)
+                            OrbitSpaceBrowsingRows(browser: browser, space: space)
+                        }
+                    }
+                    .id(space.id)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                }
+            } footer: {
+                Button("New Space", systemImage: "plus", action: addSpace)
+                    .orbitSettingsListButton()
+                    .help("New Space")
+                Button("Delete Space", systemImage: "minus") { deletingSpace = selectedSpace }
+                    .orbitSettingsListButton()
+                    .help("Delete Space")
+                    .disabled(browser.spaceModels.count < 2)
+                OrbitSettingsCaption(failure: errorMessage)
+            }
+        }
+    #else
+        private var content: some View {
+            Form {
+                Section {
+                    ForEach(browser.spaceModels) { space in
+                        let isLocked = spaceAccess.isLocked(space)
+                        HStack(spacing: 10) {
+                            Image(systemName: space.settings.symbol)
+                                .frame(width: 20)
+                                .foregroundStyle(.secondary)
+                            Text(space.settings.name)
+                                .fontWeight(.medium)
+                            if isLocked {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if browser.selectedSpaceID == space.id {
+                                Text("Active")
+                                    .font(.caption2)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(.secondary.opacity(0.16), in: Capsule())
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                        .contextMenu {
+                            spaceActionMenuItems(for: space)
+                        }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             if browser.spaceModels.count > 1 {
                                 Button("Delete", systemImage: "trash") {
@@ -835,119 +715,97 @@ struct OrbitSpacesSettingsPane: View {
                                 .tint(.accentColor)
                             }
                         }
-                    #endif
-                }
-
-                Button("New Space", systemImage: "plus") {
-                    do {
-                        try browser.addSpace()
-                        errorMessage = nil
-                    } catch {
-                        errorMessage = error.localizedDescription
                     }
-                }
 
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            } header: {
-                Text("Spaces")
-            } footer: {
-                Text("Each Space keeps its own cookies, tabs, and browsing profile.")
-            }
-        }
-        .formStyle(.grouped)
-        .sheet(item: $renamingSpace) { space in
-            NavigationStack {
-                Form {
-                    TextField("Space Name", text: $draftName)
-                        .onSubmit { saveRenamedSpace(space) }
-                    if let renameError {
-                        Text(renameError)
+                    Button("New Space", systemImage: "plus", action: addSpace)
+
+                    if let errorMessage {
+                        Text(errorMessage)
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
-                }
-                .formStyle(.grouped)
-                .navigationTitle("Rename Space")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            renameError = nil
-                            renamingSpace = nil
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Save") { saveRenamedSpace(space) }
-                            .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
+                } header: {
+                    Text("Spaces")
+                } footer: {
+                    Text("Each Space keeps its own cookies, tabs, and browsing profile.")
                 }
             }
-            #if os(macOS)
-                .frame(minWidth: 320, minHeight: 160)
-            #endif
-        }
-        .confirmationDialog(
-            "Delete “\(deletingSpace?.settings.name ?? "")”?",
-            isPresented: .isPresent($deletingSpace),
-            titleVisibility: .visible
-        ) {
-            if let space = deletingSpace {
-                Button("Delete Space", role: .destructive) {
-                    deletingSpace = nil
-                    Task {
-                        do {
-                            try await browser.deleteSpace(space.id, dataDeleter: dataDeleter)
-                            errorMessage = nil
-                        } catch {
-                            errorMessage = error.localizedDescription
+            .formStyle(.grouped)
+            .sheet(item: $renamingSpace) { space in
+                NavigationStack {
+                    Form {
+                        TextField("Space Name", text: $draftName)
+                            .onSubmit { rename(space, to: draftName) }
+                        if let renameError {
+                            Text(renameError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .formStyle(.grouped)
+                    .navigationTitle("Rename Space")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") {
+                                renameError = nil
+                                renamingSpace = nil
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") { rename(space, to: draftName) }
+                                .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
             }
-            Button("Cancel", role: .cancel) { deletingSpace = nil }
-        } message: {
-            Text("This removes the Space and clears its isolated browsing profile.")
         }
-    }
 
-    @ViewBuilder
-    private func spaceActionMenuItems(for space: SpaceModel) -> some View {
-        let isLocked = spaceAccess.isLocked(space)
-        Group {
-            if !isLocked {
-                Button("Rename", systemImage: "pencil") {
-                    beginRenaming(space)
-                }
-            }
-            if browser.spaceModels.count > 1 {
+        @ViewBuilder
+        private func spaceActionMenuItems(for space: SpaceModel) -> some View {
+            let isLocked = spaceAccess.isLocked(space)
+            Group {
                 if !isLocked {
-                    Divider()
+                    Button("Rename", systemImage: "pencil") {
+                        beginRenaming(space)
+                    }
                 }
-                Button("Delete Space", systemImage: "trash", role: .destructive) {
-                    deletingSpace = space
+                if browser.spaceModels.count > 1 {
+                    if !isLocked {
+                        Divider()
+                    }
+                    Button("Delete Space", systemImage: "trash", role: .destructive) {
+                        deletingSpace = space
+                    }
                 }
             }
+            .labelStyle(.titleAndIcon)
         }
-        .labelStyle(.titleAndIcon)
+
+        private func beginRenaming(_ space: SpaceModel) {
+            guard !spaceAccess.isLocked(space) else { return }
+            renameError = nil
+            draftName = space.settings.name
+            renamingSpace = space
+        }
+    #endif
+
+    // MARK: - Actions - Spaces
+
+    private func addSpace() {
+        do {
+            try browser.addSpace()
+            errorMessage = nil
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
-    private func beginRenaming(_ space: SpaceModel) {
-        guard !spaceAccess.isLocked(space) else { return }
-        renameError = nil
-        draftName = space.settings.name
-        renamingSpace = space
-    }
-
-    private func saveRenamedSpace(_ space: SpaceModel) {
-        let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func rename(_ space: SpaceModel, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let current = browser.spaceModel(space.id) ?? space
         if trimmed == current.settings.name {
-            renameError = nil
-            renamingSpace = nil
+            finishRenaming()
             return
         }
         guard !spaceAccess.isLocked(current) else {
@@ -962,14 +820,20 @@ struct OrbitSpacesSettingsPane: View {
         ) {
             renameError = rejection.localizedDescription
         } else {
-            renameError = nil
-            renamingSpace = nil
+            finishRenaming()
         }
+    }
+
+    private func finishRenaming() {
+        renameError = nil
+        #if os(iOS)
+            renamingSpace = nil
+        #endif
     }
 }
 
 extension SiteOrigin {
-    fileprivate init?(domainInput raw: String) {
+    init?(domainInput raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"

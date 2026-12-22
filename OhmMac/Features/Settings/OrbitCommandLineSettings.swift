@@ -29,51 +29,12 @@ struct OrbitCommandLineSettings: View {
     // MARK: - Body
 
     var body: some View {
-        Section("Command Line") {
-            Toggle(isOn: Binding(get: { isEnabled }, set: setEnabled)) {
-                Text("Use Ohm from the Command Line")
-                Text(verbatim: linkSummary)
-            }
-            .disabled(isIsolated)
-
-            if let failure = failure ?? linkFailure {
-                Text(verbatim: failure)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            ForEach(skills ?? []) { skill in
-                LabeledContent("\(skill.agentName) Skill") {
-                    Text(title(of: skill.state))
-                }
-                .help(skill.destinationPath)
-            }
-
-            LabeledContent("Agent Skills") {
-                HStack(spacing: 8) {
-                    if isUpdatingSkills || skills == nil { ProgressView().controlSize(.small) }
-                    Button("Install / Refresh Skills") { Task { await installSkills() } }
-                        .disabled(isIsolated || isUpdatingSkills || skills == nil)
-                }
-            }
-
-            if let skillFailure {
-                Text(verbatim: skillFailure)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-
-            Toggle(isOn: $usesComputer) {
-                Text("Allow Desktop Computer Use")
-                Text("See and control other apps, excluding password managers and password fields.")
-            }
-            .disabled(isIsolated)
-
-            if usesComputer {
-                permissionRow("Accessibility", .accessibility, isAllowed: controlsApps)
-                permissionRow("Screen Recording", .screenRecording, isAllowed: recordsScreen)
-            }
+        OrbitSettingsRow("Command line") {
+            Toggle("Use Ohm from the command line", isOn: Binding(get: { isEnabled }, set: setEnabled))
+                .disabled(isIsolated)
         }
+        .orbitSettingsGroup()
+        // The task and the notification belong to one row, so the form runs each once.
         .task {
             refresh()
             let found = await Task.detached(priority: .utility) { ExternalAgentSetup.skillsStatus() }.value
@@ -85,14 +46,43 @@ struct OrbitCommandLineSettings: View {
         ) { _ in
             refresh()
         }
+        OrbitSettingsCaption(Text(verbatim: linkSummary), underCheckbox: true)
+        OrbitSettingsCaption(failure: failure ?? linkFailure)
+
+        OrbitSettingsRow("Agent skills") {
+            HStack {
+                Button("Install or Update Skills") { Task { await installSkills() } }
+                    .disabled(isIsolated || isUpdatingSkills || skills == nil)
+                if isUpdatingSkills || skills == nil { ProgressView().controlSize(.small) }
+            }
+        }
+        .orbitSettingsGroup()
+        if let skills, !skills.isEmpty {
+            OrbitSettingsCaption(
+                Text(
+                    verbatim: skills.map { "\($0.agentName): \(title(of: $0.state))" }.joined(separator: "\n")))
+        }
+        OrbitSettingsCaption(failure: skillFailure)
+
+        OrbitSettingsRow("Computer use") {
+            Toggle("Let agents see and control other apps", isOn: $usesComputer)
+                .disabled(isIsolated)
+        }
+        .orbitSettingsGroup()
+        OrbitSettingsCaption(
+            Text("Password managers and password fields are never included."), underCheckbox: true)
+        if usesComputer {
+            permissionRow("Accessibility", .accessibility, isAllowed: controlsApps)
+            permissionRow("Screen Recording", .screenRecording, isAllowed: recordsScreen)
+        }
     }
 
     // MARK: - Actions
 
     private func permissionRow(
-        _ title: LocalizedStringKey, _ permission: BrowserPermissionGuide.Permission, isAllowed: Bool
+        _ title: LocalizedStringResource, _ permission: BrowserPermissionGuide.Permission, isAllowed: Bool
     ) -> some View {
-        LabeledContent(title) {
+        OrbitSettingsRow(title) {
             if isAllowed {
                 Label("Allowed", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.secondary)
@@ -113,15 +103,15 @@ struct OrbitCommandLineSettings: View {
         }
     }
 
-    private func title(of state: ManagedSkillTargetStatus.State) -> LocalizedStringKey {
+    private func title(of state: ManagedSkillTargetStatus.State) -> String {
         switch state {
-        case .installed: "Installed"
-        case .stale: "Update Available"
-        case .edited: "Edited by You"
-        case .foreign: "Managed by You"
-        case .removedByUser: "Removed by You"
-        case .notInstalled: "Not Installed"
-        case .agentNotDetected: "Agent Not Found"
+        case .installed: String(localized: "Installed")
+        case .stale: String(localized: "Update Available")
+        case .edited: String(localized: "Edited by You")
+        case .foreign: String(localized: "Managed by You")
+        case .removedByUser: String(localized: "Removed by You")
+        case .notInstalled: String(localized: "Not Installed")
+        case .agentNotDetected: String(localized: "Agent Not Found")
         }
     }
 

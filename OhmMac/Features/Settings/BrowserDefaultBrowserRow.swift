@@ -10,7 +10,7 @@ struct BrowserDefaultBrowserRow: View {
     var body: some View {
         Group {
             if !isDefault {
-                LabeledContent("Default browser") {
+                OrbitSettingsRow("Default web browser") {
                     Button("Make Ohm Default…") {
                         Task {
                             // macOS asks the person itself. Declining changes nothing.

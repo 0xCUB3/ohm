@@ -16,9 +16,12 @@ struct OrbitAIMemorySettingsPane: View {
     let browser: BrowserStore
     let ohm: OhmIntelligenceHost?
     #if os(macOS)
-        var focusedProviderID: Binding<String?> = .constant(nil)
+        @Binding var focusedProviderID: String?
+        @State private var showsMemory = false
+        @State private var showsTrustedSites = false
+    #else
+        let onOpenDevices: () -> Void
     #endif
-    let onOpenDevices: () -> Void
 
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
@@ -42,22 +45,132 @@ struct OrbitAIMemorySettingsPane: View {
     // MARK: - Body
 
     var body: some View {
-        Form {
-            #if os(macOS)
-                if let ask = ohm?.intelligence?.ask {
+        content
+            .task(id: memoryTaskKey) {
+                await loadMemory(for: memoryTaskKey)
+            }
+    }
+
+    #if os(macOS)
+        @ViewBuilder
+        private var content: some View {
+            if let ask = ohm?.intelligence?.ask {
+                VStack(spacing: 0) {
                     OrbitProviderSettingsPane(
                         ask: ask,
                         deviceLink: ohm?.intelligence?.deviceLink,
-                        focusedProviderID: focusedProviderID
+                        focusedProviderID: $focusedProviderID
                     )
-                    permissionsSection(ask)
-                    OrbitCommandLineSettings(failure: ohm?.commandLineFailure)
-                } else {
-                    Section("Providers") {
-                        OrbitSettingsProgressRow("Starting Ohm intelligence…")
+                    OrbitSettingsForm {
+                        permissionRows(ask)
+                        if let memory = ohm?.intelligence?.memory { memoryRows(memory) }
                     }
                 }
-            #else
+                .sheet(isPresented: $showsTrustedSites) { trustedSitesSheet(ask) }
+                .sheet(isPresented: $showsMemory) {
+                    if let memory = ohm?.intelligence?.memory { confirmingForget(memorySheet(memory)) }
+                }
+            } else {
+                OrbitSettingsProgressRow("Starting Ohm intelligence…")
+                    .padding(OrbitSettingsMetrics.margin)
+                    .frame(maxWidth: .infinity)
+            }
+        }
+
+        @ViewBuilder
+        private func permissionRows(_ ask: AskSessionStore) -> some View {
+            OrbitSettingsPopUp(
+                "Agent permissions", selection: Binding(get: { ask.trust.dial }, set: { ask.trust.dial = $0 })
+            ) {
+                ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            OrbitSettingsCaption(Text(ask.trust.dial.subtitle))
+            Toggle(
+                "Edit files and run commands in project folder",
+                isOn: Binding(get: { ask.grantsFullAccess }, set: { ask.grantsFullAccess = $0 })
+            )
+            if !ask.trust.trustedSites.isEmpty {
+                OrbitSettingsRow("Trusted sites") {
+                    Button("Manage Trusted Sites…") { showsTrustedSites = true }
+                }
+                .orbitSettingsGroup()
+            }
+        }
+
+        private func trustedSitesSheet(_ ask: AskSessionStore) -> some View {
+            OrbitSettingsSheet {
+                List(ask.trust.trustedSites, id: \.self) { site in
+                    HStack {
+                        Text(verbatim: site)
+                        Spacer()
+                        Button("Remove") { ask.trust.distrust(site) }.buttonStyle(.link)
+                    }
+                }
+                .orbitSettingsList(empty: ask.trust.trustedSites.isEmpty ? "No Trusted Sites" : nil)
+            }
+        }
+
+        @ViewBuilder
+        private func memoryRows(_ memory: MemorySessionStore) -> some View {
+            OrbitSettingsRow("Memory") {
+                Button("Manage Memory…") { showsMemory = true }
+            }
+            .orbitSettingsGroup()
+            if let summary = memory.summary {
+                OrbitSettingsCaption(memoryCaption(for: summary))
+            }
+        }
+
+        private func memoryCaption(for summary: BrowserMemorySummary) -> Text {
+            let notes = Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
+            guard !summary.proposals.isEmpty else { return notes }
+            return Text("\(notes) · \(summary.proposals.count) to review")
+        }
+
+        private func memorySheet(_ memory: MemorySessionStore) -> some View {
+            let proposals = memory.summary?.proposals ?? []
+            return OrbitSettingsSheet {
+                OrbitSettingsSearchField(text: $memoryQuery)
+                OrbitSettingsCaption(failure: memory.failure.flatMap { $0.isEmpty ? nil : $0 })
+                List {
+                    if !proposals.isEmpty {
+                        Section("Pending Review") {
+                            ForEach(proposals) { proposal in
+                                memoryRow(proposal.title, proposal.body) { proposalButtons(proposal, memory) }
+                            }
+                        }
+                    }
+                    ForEach(memoryNotes) { note in
+                        memoryRow(note.title, note.excerpt) {
+                            Button("Forget…") { pendingForgetNote = note }.buttonStyle(.link)
+                        }
+                    }
+                }
+                .orbitSettingsList(empty: proposals.isEmpty && memoryNotes.isEmpty ? "No Memory Notes" : nil)
+            } actions: {
+                if let vaultURL = memory.summary?.vaultURL {
+                    Button("Show in Finder") { OrbitSettingsPlatform.revealInFinder(vaultURL) }
+                }
+            }
+        }
+
+        private func memoryRow(_ title: String, _ text: String, @ViewBuilder buttons: () -> some View) -> some View {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(verbatim: title)
+                    Text(verbatim: text).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer()
+                buttons()
+            }
+        }
+    #else
+        private var content: some View {
+            confirmingForget(form)
+        }
+
+        private var form: some View {
+            Form {
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     mobileAskSection(deviceLink)
                 } else {
@@ -65,34 +178,51 @@ struct OrbitAIMemorySettingsPane: View {
                         OrbitSettingsProgressRow("Starting Ohm intelligence…")
                     }
                 }
-            #endif
-
-            if let memory = ohm?.intelligence?.memory {
-                memorySections(memory)
-            }
-        }
-        .formStyle(.grouped)
-        .task(id: memoryTaskKey) {
-            await loadMemory(for: memoryTaskKey)
-        }
-        .confirmationDialog(
-            "Forget Memory Note?",
-            isPresented: .isPresent($pendingForgetNote),
-            titleVisibility: .visible
-        ) {
-            if let note = pendingForgetNote {
-                Button("Forget", role: .destructive) {
-                    pendingForgetNote = nil
-                    guard let memory = ohm?.intelligence?.memory else { return }
-                    runMemoryMutation(memory) { await memory.forget(blockID: note.id) }
+                if let memory = ohm?.intelligence?.memory {
+                    memorySections(memory)
                 }
             }
-            Button("Cancel", role: .cancel) { pendingForgetNote = nil }
-        } message: {
-            if let note = pendingForgetNote {
-                Text("This permanently removes “\(note.title)” from your Memory Vault.")
+            .formStyle(.grouped)
+        }
+    #endif
+
+    /// Asks before forgetting a note, over whatever lists the notes.
+    private func confirmingForget(_ notes: some View) -> some View {
+        notes
+            .confirmationDialog(
+                "Forget Memory Note?",
+                isPresented: .isPresent($pendingForgetNote),
+                titleVisibility: .visible
+            ) {
+                if let note = pendingForgetNote {
+                    Button("Forget", role: .destructive) {
+                        pendingForgetNote = nil
+                        guard let memory = ohm?.intelligence?.memory else { return }
+                        runMemoryMutation(memory) { await memory.forget(blockID: note.id) }
+                    }
+                }
+                Button("Cancel", role: .cancel) { pendingForgetNote = nil }
+            } message: {
+                if let note = pendingForgetNote {
+                    Text("This permanently removes “\(note.title)” from your Memory Vault.")
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func proposalButtons(_ proposal: BrowserMemoryProposal, _ memory: MemorySessionStore) -> some View {
+        Button("Approve") {
+            runMemoryMutation(memory) {
+                await memory.approveProposal(blockID: proposal.id, expectedDigest: proposal.digest)
             }
         }
+        .buttonStyle(.borderless)
+        Button("Reject", role: .destructive) {
+            runMemoryMutation(memory) {
+                await memory.rejectProposal(blockID: proposal.id, expectedDigest: proposal.digest)
+            }
+        }
+        .buttonStyle(.borderless)
     }
 
     // MARK: - Actions - Data
@@ -127,43 +257,7 @@ struct OrbitAIMemorySettingsPane: View {
 
     // MARK: - Actions - Sections
 
-    #if os(macOS)
-        @ViewBuilder
-        private func permissionsSection(_ ask: AskSessionStore) -> some View {
-            Section {
-                Picker("Agents May", selection: Binding(get: { ask.trust.dial }, set: { ask.trust.dial = $0 })) {
-                    ForEach(TrustDialMode.allCases, id: \.self) { mode in
-                        Text(mode.title).tag(mode)
-                    }
-                }
-
-                Toggle(
-                    "Edit files and run commands in project folder",
-                    isOn: Binding(get: { ask.grantsFullAccess }, set: { ask.grantsFullAccess = $0 })
-                )
-            } header: {
-                Text("Permissions")
-            } footer: {
-                Text(ask.trust.dial.subtitle)
-            }
-
-            if !ask.trust.trustedSites.isEmpty {
-                Section("Trusted Sites") {
-                    ForEach(ask.trust.trustedSites, id: \.self) { site in
-                        LabeledContent {
-                            Button("Remove", systemImage: "minus.circle") { ask.trust.distrust(site) }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
-                                .foregroundStyle(.secondary)
-                                .help("Remove")
-                        } label: {
-                            Text(verbatim: site)
-                        }
-                    }
-                }
-            }
-        }
-    #else
+    #if os(iOS)
         @ViewBuilder
         private func mobileAskSection(_ deviceLink: DeviceLinkSessionStore) -> some View {
             Section {
@@ -210,101 +304,73 @@ struct OrbitAIMemorySettingsPane: View {
                 }
             }
         }
-    #endif
 
-    @ViewBuilder
-    private func memorySections(_ memory: MemorySessionStore) -> some View {
-        let proposals = memory.summary?.proposals ?? []
+        @ViewBuilder
+        private func memorySections(_ memory: MemorySessionStore) -> some View {
+            let proposals = memory.summary?.proposals ?? []
 
-        if !proposals.isEmpty {
-            Section("Pending Review") {
-                ForEach(proposals) { proposal in
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(proposal.title)
-                                .fontWeight(.medium)
-                            Text(proposal.body)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        Button("Approve") {
-                            runMemoryMutation(memory) {
-                                await memory.approveProposal(blockID: proposal.id, expectedDigest: proposal.digest)
+            if !proposals.isEmpty {
+                Section("Pending Review") {
+                    ForEach(proposals) { proposal in
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(proposal.title)
+                                    .fontWeight(.medium)
+                                Text(proposal.body)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
+                            Spacer()
+                            proposalButtons(proposal, memory)
                         }
-                        .buttonStyle(.borderless)
-                        Button("Reject", role: .destructive) {
-                            runMemoryMutation(memory) {
-                                await memory.rejectProposal(blockID: proposal.id, expectedDigest: proposal.digest)
-                            }
-                        }
-                        .buttonStyle(.borderless)
                     }
                 }
             }
-        }
 
-        Section("Memory Vault") {
-            if let failure = memory.failure, !failure.isEmpty {
-                Text(failure)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
+            Section("Memory Vault") {
+                if let failure = memory.failure, !failure.isEmpty {
+                    Text(failure)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
 
-            if let summary = memory.summary {
-                #if os(macOS)
-                    LabeledContent("Notes", value: "\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
-                    if let vaultURL = summary.vaultURL {
-                        Button("Reveal in Finder", systemImage: "folder") {
-                            OrbitSettingsPlatform.revealInFinder(vaultURL)
-                        }
-                    }
-                #else
+                if let summary = memory.summary {
                     LabeledContent("Shared Notes", value: "\(summary.sharedNotes)")
                     LabeledContent("Space Notes", value: "\(summary.spaceNotes)")
-                #endif
-            }
+                }
 
-            #if os(macOS)
-                TextField("Filter", text: $memoryQuery, prompt: Text("Filter memory notes…"))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-            #else
                 TextField("Filter memory notes…", text: $memoryQuery)
-            #endif
 
-            if memoryNotes.isEmpty {
-                Text("No saved memory notes")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(memoryNotes.prefix(30)) { note in
-                    HStack(alignment: .top, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(note.title)
-                                .fontWeight(.medium)
-                            Text(note.excerpt)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
+                if memoryNotes.isEmpty {
+                    Text("No saved memory notes")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(memoryNotes.prefix(30)) { note in
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(note.title)
+                                    .fontWeight(.medium)
+                                Text(note.excerpt)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button("Forget", role: .destructive) {
+                                pendingForgetNote = note
+                            }
+                            .buttonStyle(.borderless)
                         }
-                        Spacer()
-                        Button("Forget", role: .destructive) {
-                            pendingForgetNote = note
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                    #if os(iOS)
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button("Forget", systemImage: "trash") {
                                 pendingForgetNote = note
                             }
                             .tint(.red)
                         }
-                    #endif
+                    }
                 }
             }
         }
-    }
+    #endif
 }

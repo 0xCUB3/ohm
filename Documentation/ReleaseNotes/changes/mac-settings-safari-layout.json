@@ -1,0 +1,28 @@
+{
+  "entries": [
+    {
+      "id": "mac-settings-safari-layout",
+      "category": "improved",
+      "message": "Settings looks and works like Safari’s, with every pane in the toolbar and the window sized to fit.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-space-retention-downloads",
+      "category": "new",
+      "message": "Choose how long each Space keeps history, archived tabs and downloads, and where its downloads go.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-browsing-preferences",
+      "category": "new",
+      "message": "Choose what Ohm opens with, whether it asks before quitting, whether new tabs become active, and the search engine for private windows.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-feature-flags",
+      "category": "new",
+      "message": "Turn on Show WebKit feature flags in Advanced settings to try web features early.",
+      "platforms": ["mac"]
+    }
+  ]
+}

@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Presents Ohm's Settings in a dedicated native macOS Preferences `NSWindow`
-/// (`⌘,`) with a Safari-style icon toolbar and restrained per-pane sizing.
+/// (`⌘,`) that behaves as Safari's does: one width, an icon toolbar, and a
+/// height that follows each pane from a fixed top edge.
 @MainActor
 final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
     // MARK: - Types
@@ -20,17 +21,16 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
 
     private static let windowIdentifier = NSUserInterfaceItemIdentifier("orbit.settings")
     private static let toolbarIdentifier = NSToolbar.Identifier("orbit.settings.toolbar")
-    private static let defaultContentWidth: CGFloat = 680
-    private static let minWindowWidth: CGFloat = 620
-    private static let maxWindowWidth: CGFloat = 860
-    private static let minWindowHeight: CGFloat = 150
     private static let topLeftAutosaveKey = "orbit.settings.topLeft"
 
     // MARK: - Variables
 
     private var window: NSWindow?
     private let sectionStore = SectionStore()
-    private var toolbarItems: [OrbitSettingsView.MacPane: NSToolbarItem] = [:]
+    private weak var core: OhmKernel?
+    /// The height of the pane shown, as it last laid out.
+    private var paneHeight: CGFloat = 0
+    private var toolbarItems: [OrbitSettingsView.SectionID: NSToolbarItem] = [:]
 
     // MARK: - Initializers
 
@@ -40,11 +40,11 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
 
     // MARK: - Actions - Presentation
 
-    /// Requests that the Providers pane auto-expand and focus `providerID`.
+    /// Shows the Ask pane with `providerID` selected.
     func focusProvider(_ providerID: String?) {
         sectionStore.focusedProviderID = providerID
         guard providerID != nil else { return }
-        applySelection(.aiAndMemory, animated: true)
+        applySelection(.aiAndMemory)
     }
 
     /// Shows or brings forward the single native macOS Settings window,
@@ -60,31 +60,24 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
             ?? sectionStore.section
 
         if let existing = window {
-            applySelection(targetSection, animated: true)
+            applySelection(targetSection)
             NSApp.activate()
-            if existing.isMiniaturized { existing.deminiaturize(nil) }
             existing.makeKeyAndOrderFront(nil)
             return
         }
 
-        sectionStore.section = targetSection
-        let initialPane = targetSection.macPane
+        core = resolvedBrowser.core
+        let initialSection = offered(targetSection)
+        sectionStore.section = initialSection
 
         let settingsWindow = NSWindow(
-            contentRect: NSRect(
-                x: 0,
-                y: 0,
-                width: Self.defaultContentWidth,
-                height: clampedContentHeight(for: initialPane, on: NSScreen.main)
-            ),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(x: 0, y: 0, width: OrbitSettingsMetrics.paneWidth, height: 1),
+            styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        settingsWindow.title = initialPane.title
+        settingsWindow.title = initialSection.title
         settingsWindow.identifier = Self.windowIdentifier
-        settingsWindow.minSize = NSSize(width: Self.minWindowWidth, height: Self.minWindowHeight)
-        settingsWindow.maxSize = NSSize(width: Self.maxWindowWidth, height: 1200)
         settingsWindow.toolbarStyle = .preference
         settingsWindow.isMovableByWindowBackground = false
         settingsWindow.isReleasedWhenClosed = false
@@ -96,7 +89,7 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         toolbar.displayMode = .iconAndLabel
         toolbar.allowsUserCustomization = false
         toolbar.autosavesConfiguration = false
-        toolbar.selectedItemIdentifier = initialPane.toolbarItemIdentifier
+        toolbar.selectedItemIdentifier = initialSection.toolbarItemIdentifier
         settingsWindow.toolbar = toolbar
 
         let rootView = OrbitSettingsHost(
@@ -105,8 +98,10 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
             spaceAccess: application.spaceAccess,
             dataDeleter: application.pagePoolRegistry,
             shortcuts: application.shortcuts,
-            onSelectSection: { [weak self] section in
-                self?.syncChrome(for: section.macPane, animated: true)
+            onPanesChange: { [weak self] in self?.syncPanes() },
+            onHeightChange: { [weak self] height in
+                self?.paneHeight = height
+                self?.resizeWindow()
             }
         )
         .environment(application.ohm)
@@ -117,13 +112,12 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         .environment(\.filterListUpdater, application.filterLists)
 
         let hosting = NSHostingController(rootView: rootView)
+        hosting.sizingOptions = []
         settingsWindow.contentViewController = hosting
-
-        let initialSize = NSSize(
-            width: Self.defaultContentWidth,
-            height: clampedContentHeight(for: initialPane, on: NSScreen.main)
-        )
-        settingsWindow.setContentSize(initialSize)
+        // The pane reports its height as it lays out, so the window opens at it.
+        settingsWindow.setContentSize(NSSize(width: OrbitSettingsMetrics.paneWidth, height: 600))
+        hosting.view.layoutSubtreeIfNeeded()
+        settingsWindow.setContentSize(NSSize(width: OrbitSettingsMetrics.paneWidth, height: paneHeight))
         if let saved = UserDefaults.standard.string(forKey: Self.topLeftAutosaveKey) {
             let point = NSPointFromString(saved)
             let onScreen = NSScreen.screens.contains { $0.visibleFrame.insetBy(dx: -40, dy: -40).contains(point) }
@@ -143,72 +137,67 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
 
     // MARK: - Actions - Selection
 
-    private func applySelection(_ section: OrbitSettingsView.SectionID, animated: Bool) {
+    private var panes: [OrbitSettingsView.SectionID] {
+        OrbitSettingsView.SectionID.panes(
+            offersExtensions: core?.state.offers(.extensions) == true,
+            showsFeatureFlags: UserDefaults.standard.bool(forKey: OrbitSettingsView.SectionID.showsFeatureFlagsKey))
+    }
+
+    /// `section`, or Advanced for one the toolbar does not offer now.
+    private func offered(_ section: OrbitSettingsView.SectionID) -> OrbitSettingsView.SectionID {
+        panes.contains(section) ? section : .advanced
+    }
+
+    private func applySelection(_ section: OrbitSettingsView.SectionID) {
+        guard let window else {
+            sectionStore.section = section
+            return
+        }
+        let section = offered(section)
         sectionStore.section = section
-        syncChrome(for: section.macPane, animated: animated)
+        window.title = section.title
+        window.toolbar?.selectedItemIdentifier = section.toolbarItemIdentifier
     }
 
-    private func syncChrome(for pane: OrbitSettingsView.MacPane, animated: Bool) {
+    /// Shows the panes offered now, leaving one that went away.
+    private func syncPanes() {
+        guard let toolbar = window?.toolbar else { return }
+        let identifiers = panes.map(\.toolbarItemIdentifier)
+        guard toolbar.itemIdentifiers != identifiers else { return }
+        toolbar.itemIdentifiers = identifiers
+        applySelection(sectionStore.section)
+    }
+
+    /// Gives the window its pane's height, or as much as the screen has, keeping its top edge.
+    private func resizeWindow() {
         guard let window else { return }
-        if window.title != pane.title {
-            window.title = pane.title
-        }
-        if window.toolbar?.selectedItemIdentifier != pane.toolbarItemIdentifier {
-            window.toolbar?.selectedItemIdentifier = pane.toolbarItemIdentifier
-        }
-        resizeWindow(window, for: pane, animated: animated)
-    }
-
-    private func resizeWindow(_ window: NSWindow, for pane: OrbitSettingsView.MacPane, animated: Bool) {
-        let targetContentHeight = clampedContentHeight(for: pane, on: window.screen ?? NSScreen.main)
-        let currentFrame = window.frame
-        let contentRect = NSRect(
-            origin: .zero,
-            size: NSSize(
-                width: max(Self.minWindowWidth, min(Self.maxWindowWidth, window.contentLayoutRect.width)),
-                height: targetContentHeight
-            )
-        )
-        let targetFrameSize = window.frameRect(forContentRect: contentRect).size
-        guard abs(currentFrame.height - targetFrameSize.height) > 2 else { return }
-
-        var nextFrame = currentFrame
-        nextFrame.origin.y = currentFrame.maxY - targetFrameSize.height
-        nextFrame.size.height = targetFrameSize.height
-        if let screen = window.screen ?? NSScreen.main {
-            let visible = screen.visibleFrame
-            if nextFrame.minY < visible.minY {
-                nextFrame.origin.y = visible.minY
-            }
-            if nextFrame.maxY > visible.maxY {
-                nextFrame.origin.y = visible.maxY - nextFrame.height
-            }
-        }
-        window.setFrame(nextFrame, display: true, animate: animated)
-    }
-
-    private func clampedContentHeight(for pane: OrbitSettingsView.MacPane, on screen: NSScreen?) -> CGFloat {
-        let maxHeight = (screen?.visibleFrame.height ?? 900) - 140
-        return max(Self.minWindowHeight, min(pane.preferredContentHeight, maxHeight))
+        var frame = window.frame
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? frame
+        let top = frame.maxY
+        frame.size.height = min(paneHeight + frame.height - window.contentLayoutRect.height, visible.height)
+        frame.origin.y = max(top - frame.height, visible.minY)
+        guard abs(frame.height - window.frame.height) > 0.5 else { return }
+        // SwiftUI reports the height while it lays out, when a window must not resize.
+        Task { window.animator().setFrame(frame, display: true) }
     }
 
     @objc private func selectToolbarItem(_ sender: NSToolbarItem) {
-        guard let pane = OrbitSettingsView.MacPane(toolbarItemIdentifier: sender.itemIdentifier) else { return }
-        applySelection(pane.defaultSection, animated: true)
+        guard let section = OrbitSettingsView.SectionID(toolbarItemIdentifier: sender.itemIdentifier) else { return }
+        applySelection(section)
     }
 
     // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        OrbitSettingsView.MacPane.allCases.map(\.toolbarItemIdentifier)
+        panes.map(\.toolbarItemIdentifier)
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
+        OrbitSettingsView.SectionID.allCases.map(\.toolbarItemIdentifier)
     }
 
     func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
+        toolbarAllowedItemIdentifiers(toolbar)
     }
 
     func toolbar(
@@ -216,16 +205,14 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
         willBeInsertedIntoToolbar flag: Bool
     ) -> NSToolbarItem? {
-        guard let pane = OrbitSettingsView.MacPane(toolbarItemIdentifier: itemIdentifier) else { return nil }
-        if let cached = toolbarItems[pane] { return cached }
+        guard let section = OrbitSettingsView.SectionID(toolbarItemIdentifier: itemIdentifier) else { return nil }
+        if let cached = toolbarItems[section] { return cached }
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        item.label = pane.title
-        item.paletteLabel = pane.title
-        item.toolTip = pane.title
-        item.image = NSImage(systemSymbolName: pane.symbol, accessibilityDescription: pane.title)
+        item.label = section.title
+        item.image = NSImage(systemSymbolName: section.symbol, accessibilityDescription: section.title)
         item.target = self
         item.action = #selector(selectToolbarItem(_:))
-        toolbarItems[pane] = item
+        toolbarItems[section] = item
         return item
     }
 
@@ -260,7 +247,10 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
         let spaceAccess: BrowserSpaceAccessController
         let dataDeleter: any BrowserSpaceDataDeleting
         let shortcuts: BrowserShortcutStore
-        let onSelectSection: (OrbitSettingsView.SectionID) -> Void
+        let onPanesChange: () -> Void
+        let onHeightChange: (CGFloat) -> Void
+
+        @AppStorage(OrbitSettingsView.SectionID.showsFeatureFlagsKey) private var showsFeatureFlags = false
 
         var body: some View {
             OrbitSettingsView(
@@ -268,20 +258,17 @@ final class OrbitSettingsWindowController: NSObject, NSWindowDelegate, NSToolbar
                 spaceAccess: spaceAccess,
                 dataDeleter: dataDeleter,
                 shortcuts: shortcuts,
-                selection: Binding(
-                    get: { sectionStore.section },
-                    set: { next in
-                        sectionStore.section = next
-                        onSelectSection(next)
-                    }
-                ),
-                focusedProviderID: $sectionStore.focusedProviderID
+                selection: $sectionStore.section,
+                focusedProviderID: $sectionStore.focusedProviderID,
+                onHeightChange: onHeightChange
             )
+            .onChange(of: showsFeatureFlags) { onPanesChange() }
+            .onChange(of: browser.core.state.offers(.extensions)) { onPanesChange() }
         }
     }
 }
 
-extension OrbitSettingsView.MacPane {
+extension OrbitSettingsView.SectionID {
     var toolbarItemIdentifier: NSToolbarItem.Identifier {
         NSToolbarItem.Identifier("orbit.settings.pane.\(rawValue)")
     }

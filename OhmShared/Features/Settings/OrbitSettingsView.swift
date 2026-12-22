@@ -19,142 +19,39 @@ extension Binding where Value == Bool {
 struct OrbitSettingsView: View {
     // MARK: - Types
 
-    #if os(macOS)
-        enum MacPane: String, CaseIterable, Identifiable, Hashable {
-            case general
-            case tabs
-            case spaces
-            case privacy
-            case passwords
-            case providers
-            case devices
-            case advanced
-
-            var id: String { rawValue }
-
-            var title: String {
-                switch self {
-                case .general: String(localized: "General")
-                case .tabs: String(localized: "Tabs")
-                case .spaces: String(localized: "Spaces")
-                case .privacy: String(localized: "Privacy")
-                case .passwords: String(localized: "Passwords")
-                case .providers: String(localized: "Providers")
-                case .devices: String(localized: "Devices")
-                case .advanced: String(localized: "Advanced")
-                }
-            }
-
-            var symbol: String {
-                switch self {
-                case .general: "gearshape"
-                case .tabs: "rectangle.topthird.inset.filled"
-                case .spaces: "square.grid.2x2"
-                case .privacy: "hand.raised"
-                case .passwords: "key"
-                case .providers: "cpu"
-                case .devices: "laptopcomputer.and.iphone"
-                case .advanced: "gearshape.2"
-                }
-            }
-
-            var preferredContentHeight: CGFloat {
-                switch self {
-                case .general: 200
-                case .tabs: 202
-                case .spaces: 340
-                case .privacy: 460
-                case .passwords: 500
-                case .providers: 560
-                case .devices: 520
-                case .advanced: 500
-                }
-            }
-
-            var defaultSection: SectionID {
-                switch self {
-                case .general: .general
-                case .tabs: .tabs
-                case .spaces: .spaces
-                case .privacy: .privacy
-                case .passwords: .passwords
-                case .providers: .aiAndMemory
-                case .devices: .devices
-                case .advanced: .shortcuts
-                }
-            }
-        }
-
-        enum PrivacySubpane: String, CaseIterable, Identifiable, Hashable {
-            case adBlocker
-            case browsingData
-
-            var id: String { rawValue }
-
-            var title: String {
-                switch self {
-                case .adBlocker: String(localized: "Ad Blocker")
-                case .browsingData: String(localized: "Browsing Data")
-                }
-            }
-        }
-
-        enum AdvancedSubpane: String, CaseIterable, Identifiable, Hashable {
-            case shortcuts
-            case engine
-            case extensions
-
-            var id: String { rawValue }
-
-            var title: String {
-                switch self {
-                case .shortcuts: String(localized: "Shortcuts")
-                case .engine: String(localized: "Engine")
-                case .extensions: String(localized: "Extensions")
-                }
-            }
-        }
-    #endif
-
+    /// The Settings sections. On the Mac each is a pane, in the toolbar's order, which is Safari's with Ohm's own
+    /// beside their nearest relative.
     enum SectionID: String, CaseIterable, Identifiable, Hashable {
         case general
         #if os(macOS)
             case tabs
         #endif
+        case passwords
+        #if os(macOS)
+            case search
+        #endif
+        case privacy
         case adBlocker
         case spaces
         #if os(macOS)
-            case shortcuts
             case extensions
-            case advanced
         #endif
         case aiAndMemory
         case devices
-        case passwords
-        case privacy
+        #if os(macOS)
+            case shortcuts
+            case advanced
+            case featureFlags
+        #endif
 
         var id: String { rawValue }
-
-        #if os(macOS)
-            var macPane: MacPane {
-                switch self {
-                case .general: .general
-                case .tabs: .tabs
-                case .spaces: .spaces
-                case .adBlocker, .privacy: .privacy
-                case .passwords: .passwords
-                case .aiAndMemory: .providers
-                case .devices: .devices
-                case .shortcuts, .extensions, .advanced: .advanced
-                }
-            }
-        #endif
 
         var title: String {
             switch self {
             case .general: String(localized: "General")
             #if os(macOS)
                 case .tabs: String(localized: "Tabs")
+                case .search: String(localized: "Search")
             #endif
             case .adBlocker: String(localized: "Ad Blocker")
             case .spaces: String(localized: "Spaces")
@@ -162,15 +59,21 @@ struct OrbitSettingsView: View {
                 case .shortcuts: String(localized: "Shortcuts")
                 case .extensions: String(localized: "Extensions")
                 case .advanced: String(localized: "Advanced")
+                case .featureFlags: String(localized: "Feature Flags")
             #endif
             case .aiAndMemory:
                 #if os(macOS)
-                    String(localized: "Providers")
+                    String(localized: "Ask")
                 #else
                     String(localized: "Ask & Memory")
                 #endif
             case .devices: String(localized: "Devices")
-            case .passwords: String(localized: "Passwords & Vault")
+            case .passwords:
+                #if os(macOS)
+                    String(localized: "Passwords")
+                #else
+                    String(localized: "Passwords & Vault")
+                #endif
             case .privacy: String(localized: "Privacy")
             }
         }
@@ -179,7 +82,8 @@ struct OrbitSettingsView: View {
             switch self {
             case .general: "gearshape"
             #if os(macOS)
-                case .tabs: "rectangle.topthird.inset.filled"
+                case .tabs: "square.on.square"
+                case .search: "magnifyingglass"
             #endif
             case .adBlocker: "shield.lefthalf.filled"
             case .spaces: "square.grid.2x2"
@@ -187,8 +91,14 @@ struct OrbitSettingsView: View {
                 case .shortcuts: "keyboard"
                 case .extensions: "puzzlepiece.extension"
                 case .advanced: "gearshape.2"
+                case .featureFlags: "flag.2.crossed"
             #endif
-            case .aiAndMemory: "cpu"
+            case .aiAndMemory:
+                #if os(macOS)
+                    "bubble.left.and.text.bubble.right"
+                #else
+                    "cpu"
+                #endif
             case .devices: "laptopcomputer.and.iphone"
             case .passwords: "key"
             case .privacy: "hand.raised"
@@ -276,8 +186,12 @@ struct OrbitSettingsView: View {
             case .adBlocking: return .adBlocker
             case .spaces: return .spaces
             #if os(macOS)
+                case .tabs: return .tabs
+                case .search: return .search
                 case .shortcuts: return .shortcuts
                 case .extensions: return .extensions
+                case .advanced: return .advanced
+                case .featureFlags: return .featureFlags
             #endif
             case .ask, .memory, .agents: return .aiAndMemory
             case .devices: return .devices
@@ -286,6 +200,22 @@ struct OrbitSettingsView: View {
             default: return .general
             }
         }
+
+        #if os(macOS)
+            /// Whether the toolbar offers Feature Flags, which Advanced turns on.
+            static let showsFeatureFlagsKey = "ohm.settings.showsFeatureFlags"
+
+            /// The panes the toolbar offers: Extensions where an engine runs them, and Feature Flags once asked for.
+            static func panes(offersExtensions: Bool, showsFeatureFlags: Bool) -> [SectionID] {
+                allCases.filter {
+                    switch $0 {
+                    case .extensions: offersExtensions
+                    case .featureFlags: showsFeatureFlags
+                    default: true
+                    }
+                }
+            }
+        #endif
     }
 
     // MARK: - Variables
@@ -297,15 +227,15 @@ struct OrbitSettingsView: View {
         let shortcuts: BrowserShortcutStore
         @Binding var sectionSelection: SectionID
         @Binding var focusedProviderID: String?
-        @State private var privacySubpane: PrivacySubpane = .adBlocker
-        @State private var advancedSubpane: AdvancedSubpane = .shortcuts
+        /// Has the window take the height of the pane it shows.
+        let onHeightChange: (CGFloat) -> Void
     #else
         var initialSection: SectionID = .general
         @State private var searchQuery = ""
         @State private var splitSelection: SectionID?
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+        var onDismiss: (() -> Void)? = nil
     #endif
-    var onDismiss: (() -> Void)? = nil
 
     @State private var searchCatalog: BrowserSearchCatalog
 
@@ -321,8 +251,8 @@ struct OrbitSettingsView: View {
             dataDeleter: any BrowserSpaceDataDeleting,
             shortcuts: BrowserShortcutStore,
             selection: Binding<SectionID>,
-            focusedProviderID: Binding<String?> = .constant(nil),
-            onDismiss: (() -> Void)? = nil
+            focusedProviderID: Binding<String?>,
+            onHeightChange: @escaping (CGFloat) -> Void
         ) {
             self.browser = browser
             self.spaceAccess = spaceAccess
@@ -330,7 +260,7 @@ struct OrbitSettingsView: View {
             self.shortcuts = shortcuts
             _sectionSelection = selection
             _focusedProviderID = focusedProviderID
-            self.onDismiss = onDismiss
+            self.onHeightChange = onHeightChange
             _searchCatalog = State(initialValue: BrowserSearchCatalog(core: browser.core))
         }
     #else
@@ -364,126 +294,54 @@ struct OrbitSettingsView: View {
     // MARK: - Actions - macOS Layout
 
     #if os(macOS)
-        private var availableAdvancedSubpanes: [AdvancedSubpane] {
-            browser.core.state.offers(.extensions)
-                ? [.shortcuts, .engine, .extensions]
-                : [.shortcuts, .engine]
-        }
-
+        /// The pane at its own height, which the window takes. It scrolls only on a screen too short for it.
         private var macBody: some View {
-            VStack(spacing: 0) {
-                macSubpaneHeader(for: sectionSelection.macPane)
-                macPaneContent(for: sectionSelection.macPane)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .onChange(of: sectionSelection, initial: true) { _, next in
-                syncSubpanes(for: next)
-            }
-            .onChange(of: browser.core.state.offers(.extensions)) { _, offers in
-                if !offers, advancedSubpane == .extensions {
-                    advancedSubpane = .shortcuts
-                }
-            }
-        }
-
-        @ViewBuilder
-        private func macSubpaneHeader(for pane: MacPane) -> some View {
-            switch pane {
-            case .privacy:
-                subpaneSegmentedBar(
-                    options: PrivacySubpane.allCases,
-                    selection: $privacySubpane,
-                    title: \.title
-                )
-            case .advanced:
-                subpaneSegmentedBar(
-                    options: availableAdvancedSubpanes,
-                    selection: $advancedSubpane,
-                    title: \.title
-                )
-            case .general, .tabs, .spaces, .passwords, .devices, .providers:
-                EmptyView()
-            }
-        }
-
-        private func subpaneSegmentedBar<Option: Identifiable & Hashable>(
-            options: [Option],
-            selection: Binding<Option>,
-            title: @escaping (Option) -> String
-        ) -> some View {
-            VStack(spacing: 0) {
-                Picker("", selection: selection) {
-                    ForEach(options) { option in
-                        Text(title(option)).tag(option)
+            ScrollView {
+                macPane
+                    .frame(width: OrbitSettingsMetrics.paneWidth)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        onHeightChange($0)
                     }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 360)
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
-                Divider()
             }
-            .frame(maxWidth: .infinity)
+            .scrollBounceBehavior(.basedOnSize)
         }
 
         @ViewBuilder
-        private func macPaneContent(for pane: MacPane) -> some View {
-            switch pane {
+        private var macPane: some View {
+            switch sectionSelection {
             case .general:
-                OrbitGeneralSettingsPane(browser: browser, searchCatalog: searchCatalog)
+                OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
             case .tabs:
-                OrbitTabsSettingsPane()
+                OrbitTabsSettingsPane(core: browser.core)
+            case .passwords:
+                // A grouped form has no height of its own to give the window.
+                OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
+                    .frame(height: 500)
+            case .search:
+                OrbitSearchSettingsPane(searchCatalog: searchCatalog)
+            case .privacy:
+                OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
+            case .adBlocker:
+                OrbitAdBlockerSettingsPane(
+                    browser: browser, core: browser.core, spaceAccess: spaceAccess, filterListUpdater: filterListUpdater
+                )
             case .spaces:
                 OrbitSpacesSettingsPane(browser: browser, spaceAccess: spaceAccess, dataDeleter: dataDeleter)
-            case .privacy:
-                switch privacySubpane {
-                case .adBlocker:
-                    OrbitAdBlockerSettingsPane(
-                        browser: browser,
-                        core: browser.core,
-                        spaceAccess: spaceAccess,
-                        filterListUpdater: filterListUpdater
-                    )
-                case .browsingData:
-                    OrbitPrivacySettingsPane(browser: browser, spaceAccess: spaceAccess)
-                }
-            case .passwords:
-                OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
-            case .providers:
-                OrbitAIMemorySettingsPane(
-                    browser: browser,
-                    ohm: ohm,
-                    focusedProviderID: $focusedProviderID,
-                    onOpenDevices: { sectionSelection = .devices }
-                )
+            case .extensions:
+                BrowserEngineExtensionSettingsPane(browser: browser, spaceAccess: spaceAccess, spaceID: nil)
+                    .frame(minHeight: OrbitSettingsMetrics.listHeight)
+            case .aiAndMemory:
+                OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, focusedProviderID: $focusedProviderID)
             case .devices:
                 OrbitDevicesSettingsPane(ohm: ohm)
-            case .advanced:
-                switch advancedSubpane {
-                case .shortcuts:
-                    OrbitShortcutsSettingsPane(shortcuts: shortcuts)
-                case .engine:
-                    OrbitEngineSettingsPane(browser: browser)
-                case .extensions:
-                    BrowserEngineExtensionSettingsPane(browser: browser, spaceAccess: spaceAccess, spaceID: nil)
-                }
-            }
-        }
-
-        private func syncSubpanes(for section: SectionID) {
-            switch section {
-            case .adBlocker:
-                privacySubpane = .adBlocker
-            case .privacy:
-                privacySubpane = .browsingData
             case .shortcuts:
-                advancedSubpane = .shortcuts
-            case .extensions:
-                advancedSubpane = browser.core.state.offers(.extensions) ? .extensions : .shortcuts
-            case .general, .tabs, .spaces, .devices, .passwords, .advanced, .aiAndMemory:
-                break
+                OrbitShortcutsSettingsPane(shortcuts: shortcuts)
+            case .advanced:
+                OrbitAdvancedSettingsPane(browser: browser, commandLineFailure: ohm?.commandLineFailure)
+            case .featureFlags:
+                OrbitFeatureFlagsSettingsPane()
             }
         }
     #endif
@@ -540,7 +398,7 @@ struct OrbitSettingsView: View {
         private func iosSectionView(for section: SectionID) -> some View {
             switch section {
             case .general:
-                OrbitGeneralSettingsPane(browser: browser, searchCatalog: searchCatalog)
+                OrbitGeneralSettingsPane(searchCatalog: searchCatalog)
             case .adBlocker:
                 OrbitAdBlockerSettingsPane(
                     browser: browser, core: browser.core, spaceAccess: spaceAccess, filterListUpdater: filterListUpdater
@@ -603,74 +461,3 @@ struct OrbitSettingsSpacePickerSection: View {
         }
     }
 }
-
-#if os(macOS)
-    struct OrbitMacSettingsScrollPane<Content: View>: View {
-        @ViewBuilder let content: () -> Content
-
-        var body: some View {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    content()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 20)
-            }
-        }
-    }
-
-    /// Flat macOS Preferences section with a bold header, aligned body, optional
-    /// footer caption, and no surrounding card box.
-    struct OrbitMacSettingsSection<Content: View, Footer: View>: View {
-        let title: LocalizedStringKey?
-        let showsDivider: Bool
-        @ViewBuilder let content: () -> Content
-        @ViewBuilder let footer: () -> Footer
-
-        init(
-            _ title: LocalizedStringKey? = nil,
-            showsDivider: Bool = true,
-            @ViewBuilder content: @escaping () -> Content,
-            @ViewBuilder footer: @escaping () -> Footer
-        ) {
-            self.title = title
-            self.showsDivider = showsDivider
-            self.content = content
-            self.footer = footer
-        }
-
-        var body: some View {
-            VStack(alignment: .leading, spacing: 10) {
-                if let title {
-                    Text(title)
-                        .font(.headline)
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    content()
-                }
-                footer()
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if showsDivider {
-                    Divider()
-                        .padding(.top, 6)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    extension OrbitMacSettingsSection where Footer == EmptyView {
-        init(
-            _ title: LocalizedStringKey? = nil,
-            showsDivider: Bool = true,
-            @ViewBuilder content: @escaping () -> Content
-        ) {
-            self.init(title, showsDivider: showsDivider, content: content) {
-                EmptyView()
-            }
-        }
-    }
-#endif

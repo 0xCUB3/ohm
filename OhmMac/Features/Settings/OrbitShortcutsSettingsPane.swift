@@ -62,47 +62,26 @@ struct OrbitShortcutsSettingsPane: View {
     var body: some View {
         let groups = model.commandGroups
 
-        Form {
-            Section {
-                TextField("Filter", text: $model.searchText, prompt: Text("Filter shortcuts…"))
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-
-                if let issue = model.validationIssue {
-                    Label(Self.message(for: issue), systemImage: "exclamationmark.triangle")
-                        .font(.callout)
-                        .foregroundStyle(OhmStatusTone.warning.color)
-                }
-
-                if model.hasOhmCustomizations {
-                    HStack {
-                        Spacer()
-                        Button(String(localized: SettingsLabel.resetOhmShortcuts.text), role: .destructive) {
-                            confirmingResetAll = true
-                        }
+        OrbitSettingsTable(
+            searchText: $model.searchText, emptyMessage: groups.isEmpty ? "No Shortcuts" : nil
+        ) {
+            ForEach(groups) { group in
+                Section(String(localized: group.section.title)) {
+                    ForEach(group.commands) { command in
+                        commandRow(for: command)
                     }
                 }
-            } footer: {
-                Text(SettingsLabel.shortcutGuidance.text)
             }
-
-            if groups.isEmpty {
-                Section {
-                    ContentUnavailableView.search(
-                        text: model.searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-                    )
-                }
+        } footer: {
+            if let issue = model.validationIssue {
+                OrbitSettingsCaption(failure: Self.message(for: issue))
             } else {
-                ForEach(groups) { group in
-                    Section(String(localized: group.section.title)) {
-                        ForEach(group.commands) { command in
-                            commandRow(for: command)
-                        }
-                    }
-                }
+                Text(SettingsLabel.shortcutGuidance.text).font(.subheadline).foregroundStyle(.secondary)
             }
+            Spacer()
+            Button(String(localized: SettingsLabel.resetOhmShortcuts.text)) { confirmingResetAll = true }
+                .disabled(!model.hasOhmCustomizations)
         }
-        .formStyle(.grouped)
         .background {
             OrbitShortcutRecorderMonitor(
                 isRecording: recordingCommand != nil,
@@ -179,16 +158,23 @@ struct OrbitShortcutsSettingsPane: View {
             ? String(localized: SettingsLabel.typeShortcut.text)
             : (model.shortcut(for: command)?.displayString ?? String(localized: "None"))
 
-        return HStack(spacing: 10) {
-            Image(systemName: command.symbol)
-                .foregroundStyle(.secondary)
-                .frame(width: 18, alignment: .center)
-                .accessibilityHidden(true)
-
+        return HStack {
             Text(command.title)
                 .lineLimit(1)
 
             Spacer(minLength: 8)
+
+            if model.isCustomized(command) {
+                Button {
+                    recordingCommand = nil
+                    model.reset(command)
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                }
+                .buttonStyle(.borderless)
+                .help("Reset to default")
+                .accessibilityLabel("Reset shortcut")
+            }
 
             if model.choosesPreference(command) {
                 Picker(
@@ -204,7 +190,8 @@ struct OrbitShortcutsSettingsPane: View {
                     }
                 }
                 .labelsHidden()
-                .fixedSize()
+                .controlSize(.small)
+                .orbitSettingsPopUpWidth(140)
                 .help("When a website uses the same shortcut")
             }
 
@@ -213,11 +200,11 @@ struct OrbitShortcutsSettingsPane: View {
                 recordingCommand = isRecording ? nil : command
             } label: {
                 Text(shortcutLabel)
-                    .font(.system(.callout, design: isRecording ? .default : .monospaced))
-                    .frame(minWidth: 56)
+                    .foregroundStyle(isRecording ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                    .frame(minWidth: 84, alignment: .trailing)
+                    .contentShape(.rect)
             }
-            .buttonStyle(.bordered)
-            .tint(isRecording ? .accentColor : nil)
+            .buttonStyle(.borderless)
             .help(String(localized: SettingsLabel.shortcutRecorderHelp.text))
             .accessibilityLabel(
                 String(
@@ -226,21 +213,8 @@ struct OrbitShortcutsSettingsPane: View {
                 )
             )
             .accessibilityValue(shortcutLabel)
-
-            if model.isCustomized(command) {
-                Button {
-                    recordingCommand = nil
-                    model.reset(command)
-                } label: {
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("Reset to default")
-                .accessibilityLabel("Reset shortcut")
-            }
         }
+        .orbitSettingsTableRow()
     }
 
     // MARK: - Actions - Messaging
