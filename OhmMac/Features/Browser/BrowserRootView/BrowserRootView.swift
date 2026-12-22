@@ -8,6 +8,8 @@ struct BrowserRootView: View {
     @State private var model: BrowserRootModel
     @State private var storedSidebarWidth: Double
 
+    private var extensionSpace: SpaceModel? { WebKitExtensionActions(model: model).space }
+
     init(
         browser: BrowserStore,
         pages: BrowserPagePool,
@@ -60,7 +62,10 @@ struct BrowserRootView: View {
         .onChange(of: model.isPrepared && !model.pages.showsOnlyNativeContent) { _, showsWeb in
             if showsWeb { model.prepareDeferredContentBlocking() }
         }
-        .modifier(BrowserExtensionListing(model: model))
+        // The shown Space's icons are there before any of its pages is.
+        .task(id: extensionSpace?.id) {
+            if let extensionSpace { model.browser.core.engines.macExtensions?.list(extensionSpace) }
+        }
         .modifier(BrowserExtensionSidePanelRegistration(host: model.extensionSidePanel, pages: model.pages))
         .modifier(BrowserPopupWindowPresentation(pages: model.pages))
         .modifier(BrowserRootWindowTitle(model: model))

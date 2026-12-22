@@ -65,6 +65,13 @@ final class WebKitExtensionTests: XCTestCase {
 
     private final class Delegate: NSObject, WKWebExtensionControllerDelegate {}
 
+    // MARK: - Variables
+
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let delegate = Delegate()
+
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: root) }
+
     // MARK: - Actions - Packages
 
     func testOnlyAPackageBothKeysSignedForItsOwnIdentifierVerifies() throws {
@@ -88,21 +95,11 @@ final class WebKitExtensionTests: XCTestCase {
     // MARK: - Actions - Profiles
 
     func testEachProfileKeepsItsOwnExtensionsBetweenLaunches() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
         let archive = try archive(
             [
                 "manifest.json":
                     #"{"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["https://example.com/*"]}"#
-            ], in: root)
-        let delegate = Delegate()
-        let packages = WebKitExtensionPackages(folder: root)
-        func profile(_ name: String) -> WebKitExtensionProfile {
-            WebKitExtensionProfile(
-                id: UUID(), folder: root.appendingPathComponent(name), packages: packages, store: .nonPersistent(),
-                delegate: delegate, pools: { [] })
-        }
-
+            ])
         let id = String(repeating: "b", count: 32)
         let first = profile("first")
         let web = try await WKWebExtension(resourceBaseURL: archive)
@@ -140,14 +137,12 @@ final class WebKitExtensionTests: XCTestCase {
     /// What an earlier release kept still runs: its own copy of the archive,
     /// and a record that says nothing of packages or websites allowed.
     func testAnExtensionAnEarlierReleaseKeptStillRuns() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
         let id = String(repeating: "d", count: 32)
         let archive = try archive(
             [
                 "manifest.json":
                     #"{"manifest_version":3,"name":"Old","version":"1.0","host_permissions":["https://example.com/*"]}"#
-            ], in: root)
+            ])
         let folder = root.appendingPathComponent("profile")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: archive, to: folder.appendingPathComponent("\(id).zip"))
@@ -155,10 +150,7 @@ final class WebKitExtensionTests: XCTestCase {
         try Data((kept + #""permissions":[],"sites":["https://example.com/*"]}]"#).utf8).write(
             to: folder.appendingPathComponent("extensions.json"))
 
-        let delegate = Delegate()
-        let profile = WebKitExtensionProfile(
-            id: UUID(), folder: folder, packages: WebKitExtensionPackages(folder: root), store: .nonPersistent(),
-            delegate: delegate, pools: { [] })
+        let profile = profile("profile")
         await profile.start()
         XCTAssertNotNil(profile.contexts[id])
         XCTAssertEqual(profile.record(id)?.pinned, false)
@@ -170,8 +162,6 @@ final class WebKitExtensionTests: XCTestCase {
     /// `strict-dynamic` makes WebKit refuse an extension's script without an
     /// event, which left Return YouTube Dislike waiting on YouTube.
     func testAnExtensionsListedScriptsRunOnceUnderAStrictPagePolicy() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
         let archive = try archive(
             [
                 "manifest.json": #"""
@@ -193,11 +183,8 @@ final class WebKitExtensionTests: XCTestCase {
                 """#,
                 "listed.js": "document.documentElement.dataset.listed = 'ran as ' + window.pageOwned;",
                 "unlisted.js": "document.documentElement.dataset.unlisted = 'ran';",
-            ], in: root)
-        let delegate = Delegate()
-        let profile = WebKitExtensionProfile(
-            id: UUID(), folder: root.appendingPathComponent("profile"), packages: WebKitExtensionPackages(folder: root),
-            store: .nonPersistent(), delegate: delegate, pools: { [] })
+            ])
+        let profile = profile("profile")
         await profile.start()
         let web = try await WKWebExtension(resourceBaseURL: archive)
         try await profile.install(
@@ -227,7 +214,13 @@ final class WebKitExtensionTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func archive(_ files: [String: String], in root: URL) throws -> URL {
+    private func profile(_ name: String) -> WebKitExtensionProfile {
+        WebKitExtensionProfile(
+            id: UUID(), folder: root.appendingPathComponent(name), packages: WebKitExtensionPackages(folder: root),
+            store: .nonPersistent(), delegate: delegate, pools: { [] })
+    }
+
+    private func archive(_ files: [String: String]) throws -> URL {
         let source = root.appendingPathComponent("source")
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         for (name, text) in files { try Data(text.utf8).write(to: source.appendingPathComponent(name)) }

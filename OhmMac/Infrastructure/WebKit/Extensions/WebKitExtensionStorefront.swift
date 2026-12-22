@@ -240,13 +240,11 @@ final class WebKitExtensionStorefront {
           new MutationObserver(schedule).observe(document.documentElement,
               { childList: true, subtree: true, characterData: true });
           window.__ohmStore = {
-            render: render,
             apply: function(next) {
               if (!next || next.id !== detailID()) return;
               state.id = next.id;
-              state.installed = !!(next && next.installed);
+              state.installed = !!next.installed;
               state.busy = !!next.busy;
-              if (!adopted || !adopted.isConnected) { adopted = null; }
               render();
             }
           };

@@ -21,11 +21,11 @@ struct OrbitWebsitePermissionsSheet: View {
                 .orbitSettingsList(empty: records.isEmpty && query.isEmpty ? "No Website Permissions" : nil)
         } actions: {
             Button("Remove") {
-                for id in selected { send(ResetSitePermission(recordID: id)) }
+                for id in selected { core.changeSitePermission(ResetSitePermission(recordID: id)) }
                 selected = []
             }
             .disabled(selected.isEmpty)
-            Button("Remove All") { send(ResetSpacePermissions(spaceID: space.id)) }
+            Button("Remove All") { core.changeSitePermission(ResetSpacePermissions(spaceID: space.id)) }
                 .disabled(records.isEmpty)
         }
     }
@@ -39,28 +39,9 @@ struct OrbitWebsitePermissionsSheet: View {
             Label(record.permission.title, systemImage: record.permission.symbol)
                 .labelStyle(.titleAndIcon)
                 .foregroundStyle(.secondary)
-            Picker(
-                record.permission.title,
-                selection: Binding(get: { record.decision.grants }, set: { decide($0, record) })
-            ) {
-                if record.permission.canBeAllowed || record.decision.grants { Text("Allow").tag(true) }
-                Text("Block").tag(false)
-            }
-            .labelsHidden()
-            .fixedSize()
-        }
-    }
-
-    private func decide(_ allows: Bool, _ record: SitePermissionRecordState) {
-        send(
-            DecideSitePermission(
-                spaceID: record.spaceID, origin: record.origin, permission: record.permission, detail: record.detail,
-                decision: allows ? .grantPersistently : .denyPersistently))
-    }
-
-    private func send(_ intent: some SitePermissionIntent) {
-        do { _ = try core.send(intent) } catch {
-            DiagnosticLog.pages.notice("The core refused a website permission: \(DiagnosticLog.describe(error))")
+            BrowserSitePermissionPicker(core: core, record: record) { Text(record.permission.title) }
+                .labelsHidden()
+                .fixedSize()
         }
     }
 }

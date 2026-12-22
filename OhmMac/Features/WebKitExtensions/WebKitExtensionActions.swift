@@ -32,7 +32,8 @@ struct WebKitExtensionActions: View {
     /// Every extension that is on, for the toolbar to show or to offer in its customization palette.
     var items: [Item] { enabled.map { Item(extensionID: $0.id, isPinned: $0.pinned) } }
 
-    private var space: SpaceModel? {
+    /// The shown Space, where its extensions may run and show.
+    var space: SpaceModel? {
         model.browser.isPrivateBrowsing || model.selectedSpaceIsLocked ? nil : model.browser.shownSpace
     }
 
