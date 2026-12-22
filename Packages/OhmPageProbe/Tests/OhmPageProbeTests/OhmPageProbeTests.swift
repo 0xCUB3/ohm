@@ -77,8 +77,8 @@ struct OhmPageProbeTests {
         #expect(snapScript.contains("apple-otpauth:"))
     }
 
-    @Test("ProbeScript supports iframe f1e1 refs, rootRef scoping, otpauth redaction, and waitForSelectorScript")
-    func iframeRootRefAndWaitScripts() {
+    @Test("ProbeScript supports iframe f1e1 refs, rootRef scoping, and otpauth redaction")
+    func iframeRootRefScripts() {
         let scoped = ProbeScript.snapshotScript(generation: 4, interactiveOnly: false, rootRef: "e2")
         #expect(scoped.contains("const ROOT_REF = \"e2\";"))
         #expect(scoped.contains("viewportOffsetForFrameChain"))
@@ -115,10 +115,6 @@ struct OhmPageProbeTests {
         let verifyScript = ProbeScript.verifyRefScript(ref: "f1e3", expectedGeneration: 4)
         #expect(actScript.contains("resolveProbeEntry"))
         #expect(verifyScript.contains("resolveProbeEntry"))
-
-        let waitScript = ProbeScript.waitForSelectorScript("#ready[data-ok='1']")
-        #expect(waitScript.contains("document.querySelector(sel)"))
-        #expect(waitScript.contains("#ready[data-ok='1']"))
     }
 
     @Test("ProbeScript computeLineDiff computes line-level additions and removals")
@@ -269,53 +265,6 @@ struct OhmPageProbeTests {
         #expect(hoverScript.contains("pointerover"))
         #expect(hoverScript.contains("mouseenter"))
     }
-}
-
-@Suite("Challenge detection")
-struct ChallengeDetectionTests {
-    @Test("Decodes kind, ref, and CSS bounds from the live probe payload")
-    func decodeLiveProbePayload() {
-        let raw: [String: Any] = [
-            "kind": "turnstile",
-            "ref": "f1e4",
-            "rect": ["x": 40.0, "y": 120.0, "width": 304.0, "height": 66.0],
-        ]
-        let decoded = ProbeScript.decodeChallenge(from: raw)
-        #expect(decoded?.kind == "turnstile")
-        #expect(decoded?.ref == "f1e4")
-        #expect(decoded?.rect == CGRect(x: 40, y: 120, width: 304, height: 66))
-    }
-
-    @Test("Null payload, empty kind, and zero-area rects all read as no challenge")
-    func emptyPayloads() {
-        #expect(ProbeScript.decodeChallenge(from: nil) == nil)
-        #expect(ProbeScript.decodeChallenge(from: "x") == nil)
-        #expect(ProbeScript.decodeChallenge(from: ["kind": ""]) == nil)
-        #expect(
-            ProbeScript.decodeChallenge(from: [
-                "kind": "recaptcha", "rect": ["x": 1.0, "y": 2.0, "width": 0.0, "height": 0.0],
-            ])?.rect == nil)
-    }
-
-    @Test("Tree scanner names vendors in order and ignores ordinary content")
-    func treeScanner() {
-        #expect(ProbeScript.detectChallenge(inTree: "- text: \"Submit\"") == nil)
-        #expect(ProbeScript.detectChallenge(inTree: "- iframe \"#g-recaptcha-response\" [ref=e7]")?.kind == "recaptcha")
-        #expect(ProbeScript.detectChallenge(inTree: "- iframe \"cf-chl-widget\" [ref=e2]")?.kind == "turnstile")
-        #expect(ProbeScript.detectChallenge(inTree: "- text: \"Verify you are human\"")?.kind == "image_text")
-        #expect(ProbeScript.detectChallenge(inTree: "- iframe \"t-captcha\" [ref=e3]")?.kind == "tencent")
-        #expect(ProbeScript.detectChallenge(inTree: "- iframe \"hcaptcha\") [ref=e1]")?.kind == "hcaptcha")
-        // Vendor order wins: recaptcha is listed before turnstile in the same tree.
-        #expect(ProbeScript.detectChallenge(inTree: "cf-chl g-recaptcha")?.kind == "recaptcha")
-    }
-
-    @Test("Detection scripts stay side-effect free and ref-free by design")
-    func scriptShape() {
-        #expect(ProbeScript.challengeDetectionScript.contains("#g-recaptcha-response"))
-        #expect(ProbeScript.challengeDetectionScript.contains("challenges.cloudflare.com"))
-        #expect(ProbeScript.challengeDetectionScript.contains("__ohmProbeMap"))
-    }
-
     @Test("Snapshot script prioritizes status/alert banners and emits required, aria-checked, and select options")
     func snapshotPriorityStatusAndFormHints() {
         let script = ProbeScript.snapshotScript(generation: 1, interactiveOnly: true)

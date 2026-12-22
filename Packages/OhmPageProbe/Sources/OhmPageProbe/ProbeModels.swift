@@ -57,22 +57,6 @@ public struct PageRef: Sendable, Codable, Equatable {
     }
 }
 
-/// Read-only description of an interstitial bot challenge detected on the page.
-public struct ChallengeDescriptor: Sendable, Codable, Equatable {
-    /// `recaptcha`, `turnstile`, `hcaptcha`, `tencent`, or `image_text`.
-    public let kind: String
-    /// Snapshot ref of the widget when the probe map already knows the element, else nil.
-    public let ref: String?
-    /// Widget bounds in viewport CSS pixels, ready for a coordinate click or OCR crop.
-    public let rect: CGRect?
-
-    public init(kind: String, ref: String? = nil, rect: CGRect? = nil) {
-        self.kind = kind
-        self.ref = ref
-        self.rect = rect
-    }
-}
-
 /// Overlay badge descriptor for `annotatedScreenshot` rendering over a captured page image.
 public struct AnnotatedOverlayDescriptor: Sendable, Codable, Equatable {
     public let ref: String

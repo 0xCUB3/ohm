@@ -200,7 +200,6 @@
             ),
             ("transcript", PageMediaScript.transcriptScript(language: nil, offset: 0, maxChars: 20_000)),
             ("media length", PageMediaScript.longestDurationScript),
-            ("challenge", ProbeScript.challengeDetectionScript),
         ]
 
         // MARK: - Tests

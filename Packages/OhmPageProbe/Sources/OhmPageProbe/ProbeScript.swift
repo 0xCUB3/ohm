@@ -1240,85 +1240,6 @@ public enum ProbeScript {
         return String(hash, radix: 16)
     }
 
-    /// Read-only detection script for interstitial bot challenges. Returns the first matched
-    /// `{ kind, ref, rect }` or `null`; never mutates the page, so it is safe on any document.
-    public static let challengeDetectionScript: String = """
-        (() => {
-          const q = (sel) => { try { return document.querySelector(sel); } catch (_) { return null; } };
-          const frameWith = (frag) => {
-            const list = Array.from(document.querySelectorAll('iframe'));
-            return list.find((f) => (f.src || '').indexOf(frag) !== -1) || null;
-          };
-          const refFor = (el) => {
-            if (!(globalThis.__ohmProbeMap instanceof Map)) return null;
-            for (const [raw, entry] of globalThis.__ohmProbeMap) {
-              if (entry && entry.el === el) return raw;
-            }
-            return null;
-          };
-          const match = () => {
-            let el = q('#g-recaptcha-response') || q('.g-recaptcha') || q('#recaptcha-anchor')
-              || q('.grecaptcha-badge') || frameWith('google.com/recaptcha');
-            if (el) return { kind: 'recaptcha', el };
-            el = q('#cf-chl') || q('#cf-chl-widget') || q('[id^="cf-chl-widget"]')
-              || q('#challenge-running') || frameWith('challenges.cloudflare.com');
-            if (el) return { kind: 'turnstile', el };
-            el = q('.h-captcha') || q('[id^="hcaptcha"]') || frameWith('hcaptcha.com');
-            if (el) return { kind: 'hcaptcha', el };
-            el = q('#t-captcha') || q('.tcaptcha-transform') || q('#TCaptcha_iframe') || frameWith('tcaptcha');
-            if (el) return { kind: 'tencent', el };
-            el = Array.from(document.querySelectorAll('iframe')).find((f) => (f.src || '').indexOf('captcha') !== -1) || null;
-            if (el) return { kind: 'image_text', el };
-            const bodyText = document.body ? (document.body.innerText || '') : '';
-            if (/verify you are human|protected by|checking your browser/i.test(bodyText)) {
-              return { kind: 'image_text', el: document.body };
-            }
-            return null;
-          };
-
-          const hit = match();
-          if (!hit || !hit.el) return null;
-          const box = hit.el.getBoundingClientRect();
-          return {
-            kind: hit.kind,
-            ref: refFor(hit.el),
-            rect: { x: box.left, y: box.top, width: box.width, height: box.height }
-          };
-        })()
-        """
-
-    /// Decodes `challengeDetectionScript` output; `null`, a missing kind, or a zero-area rect
-    /// all mean no challenge on the page.
-    public static func decodeChallenge(from raw: Any?) -> ChallengeDescriptor? {
-        guard let dict = raw as? [String: Any], let kind = dict["kind"] as? String, !kind.isEmpty else {
-            return nil
-        }
-        let ref = (dict["ref"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        let rect = decodeRect(dict["rect"]).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
-        return ChallengeDescriptor(kind: kind, ref: ref, rect: rect)
-    }
-
-    /// Fallback scanner over an already-captured accessibility tree, used when a bridge has no
-    /// dedicated challenge probe. Matched in vendor order, first hit wins.
-    public static func detectChallenge(inTree tree: String) -> ChallengeDescriptor? {
-        let lowered = tree.lowercased()
-        let pairs: [([String], String)] = [
-            (["g-recaptcha-response", "g-recaptcha", "recaptcha-anchor", "grecaptcha"], "recaptcha"),
-            (["cf-chl", "challenge-running", "challenges.cloudflare.com"], "turnstile"),
-            (["h-captcha", "hcaptcha"], "hcaptcha"),
-            (["t-captcha", "tcaptcha"], "tencent"),
-        ]
-        for (tokens, kind) in pairs where tokens.contains(where: { lowered.contains($0) }) {
-            return ChallengeDescriptor(kind: kind, ref: nil, rect: nil)
-        }
-        if lowered.contains("verify you are human") || lowered.contains("checking your browser")
-            || lowered.contains("protected by")
-        {
-            return ChallengeDescriptor(kind: "image_text", ref: nil, rect: nil)
-        }
-        return nil
-    }
-
     /// Whether an element's middle shows in the viewport, clear of the edges its scrollers clip and of a sticky or fixed
     /// bar lying over it.
     private static let inViewJSHelper = """
@@ -2013,21 +1934,6 @@ public enum ProbeScript {
               }
 
               return { succeeded: true, rect: rectObj, navigatedURL: location.href };
-            })()
-            """
-    }
-
-    /// Generates an isolated-world script checking whether `selector` matches an element in the document.
-    public static func waitForSelectorScript(_ selector: String) -> String {
-        let selectorJSON = encodeJSONString(selector)
-        return """
-            (() => {
-              try {
-                const sel = \(selectorJSON);
-                return typeof sel === 'string' && sel.length > 0 ? Boolean(document.querySelector(sel)) : false;
-              } catch (_) {
-                return false;
-              }
             })()
             """
     }
