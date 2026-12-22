@@ -582,7 +582,7 @@ or Developer ID identity. Ad-hoc signing changes the keychain trust identity on
 rebuilds and is rejected. A keychain item's access list trusts the signatures
 that created it, and a profile directory does not namespace it, so every Ohm
 bundle takes a Safe Storage item of its own keyed on its bundle ID: `Ohm Safe
-Storage` for `com.pauldavis.ohm`, `Ohm Review Safe Storage` for the review
+Storage` for `app.ohm.browser` and `com.pauldavis.ohm`, `Ohm Review Safe Storage` for the review
 package, `Ohm Chromium Baseline Safe Storage` for the baseline. A Ohm bundle
 never falls through to Chromium's shared `Chromium Safe Storage` item, whose
 access list is what made macOS ask for the login password when a differently

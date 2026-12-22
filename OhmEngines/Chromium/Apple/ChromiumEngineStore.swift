@@ -200,7 +200,11 @@
         /// The engines earlier versions of the app used.
         private func removeOthers(than package: Package) {
             let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-            for folder in folders where folder.lastPathComponent != package.id {
+            // An engine's folder is named after its checksum. Whatever else is here isn't ours to remove.
+            for folder in folders
+            where folder.lastPathComponent != package.id
+                && folder.lastPathComponent.wholeMatch(of: /[0-9a-f]{20}/) != nil
+            {
                 try? FileManager.default.removeItem(at: folder)
             }
         }
