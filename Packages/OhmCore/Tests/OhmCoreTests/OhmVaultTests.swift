@@ -7,11 +7,11 @@ import Testing
 
 @Suite("Ohm Vault: CXF import, origin policy, TOTP, WebAuthn passkeys, and secret redaction")
 struct OhmVaultTests {
-    // MARK: - 1. Apple Passwords / FIDO CXF Decoding & Deduplication
+    // MARK: - 1. Apple Passwords / FIDO CXF Decoding
 
     @Test(
-        "ASExportedCredentialData / ASImportableAccount decodes passwords, TOTP, and passkeys and deduplicates cleanly")
-    func cxfDecodingAndDeduplication() throws {
+        "ASExportedCredentialData / ASImportableAccount decodes passwords, TOTP, and passkeys")
+    func cxfDecoding() throws {
         guard #available(macOS 26.0, iOS 26.0, *) else {
             return
         }
@@ -97,59 +97,21 @@ struct OhmVaultTests {
         let batch = try OhmVaultCXFImporter.decodeJSON(encodedJSON)
 
         #expect(batch.exporterDisplayName == "Apple Passwords")
-        #expect(batch.logins.count == 2)
-        #expect(batch.passkeys.count == 1)
+        #expect(batch.items.map(\.title) == ["GitHub", "Example"])
 
-        let importedGH = try #require(batch.logins.first { $0.origin == "https://github.com" })
+        let importedGH = try #require(batch.items.first?.logins.first)
+        #expect(importedGH.origin == "https://github.com")
         #expect(importedGH.username == "alice")
         #expect(importedGH.password == "S3cur3-GH-Pass!")
         #expect(importedGH.totp?.algorithm == .sha1)
         #expect(importedGH.totp?.digits == 6)
 
-        let importedPK = try #require(batch.passkeys.first)
+        let importedPK = try #require(batch.items.first?.passkeys.first)
         #expect(importedPK.rpId == "github.com")
         #expect(importedPK.credentialID == passkeyCredID)
         #expect(importedPK.userHandle == userHandle)
         let parsedKey = try OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: importedPK.privateKeyData)
         #expect(parsedKey.publicKey.x963Representation == passkeyKey.publicKey.x963Representation)
-
-        // Deduplicate against an existing vault containing Example (exact duplicate) and a different GitHub password.
-        let existingExampleID = UUID()
-        let existingGHID = UUID()
-        let plan = OhmVaultCXFImporter.plan(
-            batch: batch,
-            existingLogins: [
-                CXFExistingLoginRecord(
-                    id: existingExampleID,
-                    origin: "https://example.com",
-                    username: "bob@example.com",
-                    password: "existing-secret"
-                ),
-                CXFExistingLoginRecord(
-                    id: existingGHID,
-                    origin: "https://github.com",
-                    username: "alice",
-                    password: "old-password"
-                ),
-            ],
-            existingPasskeys: []
-        )
-
-        #expect(plan.summary.newLogins == 0)
-        #expect(plan.summary.updatedLogins == 1)
-        #expect(plan.summary.duplicateLogins == 1)
-        #expect(plan.summary.totpCount == 1)
-        #expect(plan.summary.newPasskeys == 1)
-        #expect(plan.summary.duplicatePasskeys == 0)
-
-        // Re-planning with the passkey already present marks it as a duplicate.
-        let secondPlan = OhmVaultCXFImporter.plan(
-            batch: batch,
-            existingLogins: [],
-            existingPasskeys: [CXFExistingPasskeyKey(rpId: "github.com", credentialID: passkeyCredID)]
-        )
-        #expect(secondPlan.summary.newPasskeys == 0)
-        #expect(secondPlan.summary.duplicatePasskeys == 1)
     }
 
     // MARK: - 2. RFC 6238 TOTP Vectors
@@ -675,91 +637,6 @@ struct OhmVaultTests {
         #expect(fileSize <= 512 * 1024)
         let recentEntry = try #require(await bigLog.recent(limit: 1).first)
         #expect(recentEntry.detail?.count == VaultAuditEntry.maxDetailCharacters)
-    }
-
-    @Test("CXF planner keeps usernames case-sensitive, skips non-P-256 passkeys, and preserves TOTP-only entries")
-    func cxfPlannerHardening() throws {
-        let validP256Key = P256.Signing.PrivateKey()
-        let nonP256Key = P384.Signing.PrivateKey()
-        let totp = try VaultTOTPConfiguration(
-            secret: Data("12345678901234567890".utf8),
-            algorithm: .sha1,
-            digits: 6,
-            period: 30,
-            issuer: "Example",
-            accountName: "Alice"
-        )
-
-        let batch = CXFImportBatch(
-            exporterDisplayName: "Test Exporter",
-            exporterRelyingPartyIdentifier: "example.com",
-            timestamp: Date(timeIntervalSince1970: 1_700_000_000),
-            logins: [
-                CXFImportedLogin(
-                    itemID: Data([1]),
-                    title: "Example Upper",
-                    origin: "https://example.com",
-                    username: "Alice",
-                    password: "upper-password"
-                ),
-                CXFImportedLogin(
-                    itemID: Data([2]),
-                    title: "Example Lower",
-                    origin: "https://example.com",
-                    username: "alice",
-                    password: "lower-password"
-                ),
-                CXFImportedLogin(
-                    itemID: Data([3]),
-                    title: "Example TOTP Only",
-                    origin: "https://totp.example.com",
-                    username: "bob",
-                    password: nil,
-                    totp: totp
-                ),
-            ],
-            passkeys: [
-                CXFImportedPasskey(
-                    credentialID: Data([1, 2]),
-                    rpId: "example.com",
-                    userName: "alice",
-                    userDisplayName: "Alice",
-                    userHandle: Data([9]),
-                    privateKeyData: nonP256Key.derRepresentation
-                ),
-                CXFImportedPasskey(
-                    credentialID: Data([3, 4]),
-                    rpId: "example.com",
-                    userName: "alice",
-                    userDisplayName: "Alice",
-                    userHandle: Data([9]),
-                    privateKeyData: validP256Key.derRepresentation
-                ),
-            ]
-        )
-
-        let plan = OhmVaultCXFImporter.plan(batch: batch, existingLogins: [], existingPasskeys: [])
-        #expect(plan.summary.newLogins == 3)
-        #expect(plan.summary.totpCount == 1)
-        #expect(plan.summary.newPasskeys == 1)
-        #expect(plan.summary.skippedItems == 1)
-
-        // Updating existing `alice` does not collide with `Alice`.
-        let existingAliceID = UUID()
-        let secondPlan = OhmVaultCXFImporter.plan(
-            batch: batch,
-            existingLogins: [
-                CXFExistingLoginRecord(
-                    id: existingAliceID,
-                    origin: "https://example.com",
-                    username: "alice",
-                    password: "old-lower-password"
-                )
-            ],
-            existingPasskeys: []
-        )
-        #expect(secondPlan.summary.newLogins == 2)
-        #expect(secondPlan.summary.updatedLogins == 1)
     }
 
     @Test(

@@ -26,10 +26,10 @@ public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable 
 
     public var summary: String {
         switch self {
-        case .never: "Agents cannot use this credential."
-        case .ask: "Confirm with Touch ID or approval before each use."
-        case .whileUnlocked: "Agents can fill or sign while your device is unlocked."
-        case .always: "YOLO mode: agents fill passwords, 2FA codes, and passkeys automatically without prompting."
+        case .never: "Agents can’t use saved passwords."
+        case .ask: "Agents ask you before each use."
+        case .whileUnlocked: "Agents can use saved passwords while your device is unlocked."
+        case .always: "Agents fill passwords, verification codes and passkeys without asking."
         }
     }
 
@@ -595,6 +595,7 @@ public struct VaultAuditEntry: Codable, Equatable, Hashable, Sendable, Identifia
         case signPasskey = "sign_passkey"
         case createPasskey = "create_passkey"
         case importCXF = "import_cxf"
+        case exportCXF = "export_cxf"
     }
 
     public enum Outcome: String, Codable, Hashable, Sendable {

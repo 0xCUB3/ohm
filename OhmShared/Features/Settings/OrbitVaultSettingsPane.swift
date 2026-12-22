@@ -1,15 +1,16 @@
 import OhmCore
 import SwiftUI
 
-/// Settings pane for Ohm Vault: saved logins (passwords + TOTP), Ohm Vault passkeys,
-/// per-Space and per-credential Agent Access Policy, Apple Passwords / FIDO CXF import,
-/// and the local secret-free agent audit log.
+/// The Passwords pane: a Space's saved logins and passkeys, bringing them in from another app and
+/// sending them to one, and what agents may use.
 struct OrbitVaultSettingsPane: View {
     // MARK: - Types
 
-    private struct SpaceReloadKey: Hashable {
-        let id: UUID?
+    /// What the list was loaded for. It loads again when any of it changes.
+    private struct LoadKey: Hashable {
+        let spaceID: UUID?
         let isLocked: Bool
+        let savedRevision: Int
     }
 
     // MARK: - Variables
@@ -19,334 +20,226 @@ struct OrbitVaultSettingsPane: View {
 
     @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
     @State private var selectedSpaceID: UUID?
+    @State private var items: [VaultListItem] = []
     @State private var loadedSpaceID: UUID?
-    @State private var reloadGeneration = 0
-    @State private var summaries: [VaultCredentialSummary] = []
     @State private var auditEntries: [VaultAuditEntry] = []
-    @State private var isLoading = false
-    @State private var statusMessage: String?
+    @State private var showsActivity = false
+    /// Changes when a policy does, which `UserDefaults` keeps where no view sees it.
+    @State private var policyRevision = 0
 
     private var selectedSpace: SpaceModel? {
         browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
     }
 
-    private var reloadKey: SpaceReloadKey {
-        let space = selectedSpace
-        return SpaceReloadKey(id: space?.id, isLocked: space.map { spaceAccess.isLocked($0) } ?? false)
+    private var loadKey: LoadKey {
+        LoadKey(
+            spaceID: selectedSpace?.id, isLocked: selectedSpace.map { spaceAccess.isLocked($0) } ?? false,
+            savedRevision: vault?.imports.savedRevision ?? 0)
+    }
+
+    private func visibleItems(of space: SpaceModel) -> [VaultListItem]? {
+        loadedSpaceID == space.id ? items : nil
     }
 
     var body: some View {
-        Form {
-            OrbitSettingsSpacePickerSection(spaces: browser.spaceModels, selection: $selectedSpaceID)
+        content
+            .onAppear {
+                guard selectedSpaceID == nil else { return }
+                selectedSpaceID = vault?.imports.spaceID ?? browser.selectedSpaceID
+            }
+            .onChange(of: selectedSpaceID) { _, spaceID in
+                if let spaceID { vault?.imports.retarget(to: spaceID) }
+                vault?.exports.dismiss()
+            }
+            .task(id: loadKey) { await load() }
+    }
 
-            if let space = selectedSpace, let vault {
-                if spaceAccess.isLocked(space) {
-                    OrbitSettingsLockedSpaceSection(
-                        space: space,
-                        spaceAccess: spaceAccess,
-                        description: "Unlock \(space.settings.name) to view or manage Ohm Vault credentials."
+    // MARK: - Actions - Layout
+
+    #if os(macOS)
+        private var content: some View {
+            VStack(spacing: 0) {
+                OrbitSettingsForm {
+                    OrbitSettingsSpacePopUp(spaces: browser.spaceModels, selection: $selectedSpaceID)
+                    if let space = selectedSpace, let vault {
+                        if spaceAccess.isLocked(space) {
+                            lockedSection(space)
+                        } else {
+                            OrbitSettingsRow("Import and export") {
+                                OrbitVaultTransferControls(space: space, browser: browser, vault: vault)
+                            }
+                            OrbitSettingsPopUp("Agents can use passwords", selection: spacePolicy(of: space, in: vault))
+                            {
+                                policyChoices
+                            }
+                            .orbitSettingsGroup()
+                            OrbitSettingsCaption(
+                                Text(verbatim: spacePolicy(of: space, in: vault).wrappedValue.summary))
+                        }
+                    }
+                }
+                if let space = selectedSpace, let vault, !spaceAccess.isLocked(space) {
+                    OrbitVaultItemBrowser(
+                        items: visibleItems(of: space),
+                        policy: { itemPolicy(of: $0, in: space, vault: vault) },
+                        defaultPolicy: spacePolicy(of: space, in: vault).wrappedValue,
+                        exportSelection: { ids in
+                            OrbitVaultExportButton(
+                                title: "Export Selected…", space: space, ids: ids, browser: browser, vault: vault
+                            )
+                            .disabled(vault.imports.spaceID != nil)
+                        },
+                        footer: { Button("Agent Activity…") { showsActivity = true } }
                     )
                     .id(space.id)
-                } else {
-                    importSection(space: space, vault: vault)
-                    policySection(space: space, vault: vault)
-                    credentialsSection(space: space, vault: vault)
-                    auditSection(space: space)
+                    .padding(.top, -OrbitSettingsMetrics.margin)
+                    .sheet(isPresented: $showsActivity) {
+                        OrbitSettingsSheet {
+                            List { activityRows }
+                                .orbitSettingsList(empty: auditEntries.isEmpty ? "No Agent Activity" : nil)
+                        }
+                        .task { await loadActivity(of: space, from: vault) }
+                    }
                 }
             }
         }
-        .formStyle(.grouped)
-        .onAppear {
-            if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
-        }
-        .task(id: reloadKey) {
-            await reload(for: selectedSpace)
-        }
-        .onChange(of: vault?.lastImportSummary) { _, _ in
-            Task { await reload(for: selectedSpace) }
-        }
-    }
-
-    // MARK: - Actions - Sections
-
-    @ViewBuilder
-    private func importSection(space: SpaceModel, vault: OhmAgentVaultController) -> some View {
-        Section("Import from Apple Passwords") {
-            if let plan = vault.pendingCXFPlan {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Ready to import from \(plan.summary.exporterDisplayName)")
-                        .font(.headline)
-                    LabeledContent("New logins", value: "\(plan.summary.newLogins)")
-                    if plan.summary.updatedLogins > 0 {
-                        LabeledContent("Updated logins", value: "\(plan.summary.updatedLogins)")
-                    }
-                    if plan.summary.totpCount > 0 {
-                        LabeledContent("Verification codes (TOTP)", value: "\(plan.summary.totpCount)")
-                    }
-                    if plan.summary.newPasskeys > 0 {
-                        LabeledContent("New passkeys", value: "\(plan.summary.newPasskeys)")
-                    }
-                    if plan.summary.duplicateLogins + plan.summary.duplicatePasskeys > 0 {
-                        LabeledContent(
-                            "Duplicates skipped",
-                            value: "\(plan.summary.duplicateLogins + plan.summary.duplicatePasskeys)"
+    #else
+        private var content: some View {
+            Form {
+                if browser.spaceModels.count > 1 {
+                    Section { Picker("Space", selection: $selectedSpaceID) { spaceChoices } }
+                }
+                if let space = selectedSpace, let vault {
+                    if spaceAccess.isLocked(space) {
+                        lockedSection(space)
+                    } else {
+                        Section("Import and export") {
+                            OrbitVaultTransferControls(space: space, browser: browser, vault: vault)
+                        }
+                        Section {
+                            Picker("Agents can use passwords", selection: spacePolicy(of: space, in: vault)) {
+                                policyChoices
+                            }
+                            DisclosureGroup("Agent activity", isExpanded: $showsActivity) {
+                                if auditEntries.isEmpty { Text("No Agent Activity").foregroundStyle(.secondary) }
+                                activityRows
+                            }
+                            .task(id: showsActivity) {
+                                if showsActivity { await loadActivity(of: space, from: vault) }
+                            }
+                        } footer: {
+                            Text(verbatim: spacePolicy(of: space, in: vault).wrappedValue.summary)
+                        }
+                        OrbitVaultItemSection(
+                            items: visibleItems(of: space),
+                            policy: { itemPolicy(of: $0, in: space, vault: vault) },
+                            defaultPolicy: spacePolicy(of: space, in: vault).wrappedValue
                         )
-                    }
-                    HStack {
-                        Button("Cancel", role: .cancel) {
-                            vault.cancelPendingImport()
-                        }
-                        Spacer()
-                        Button("Import to \(space.settings.name)") {
-                            Task { await commitImport(space: space, vault: vault) }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(plan.summary.totalNewOrUpdated == 0)
+                        .id(space.id)
                     }
                 }
-                .padding(.vertical, 4)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Transfer passwords, passkeys, and verification codes securely without CSV files.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    #if os(macOS)
-                        Text("In Apple Passwords, choose File › Export Data to Another App… and pick Ohm.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    #else
-                        Text("In Apple Passwords, choose Export Data to Another App and pick Ohm.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    #endif
-                    #if os(macOS)
-                        HStack {
-                            Button("Open Apple Passwords…") {
-                                OrbitSettingsPlatform.openApplePasswordsApp()
-                            }
-                            Spacer()
-                            if vault.isImportingCXF {
-                                ProgressView().controlSize(.small)
-                            }
-                        }
-                    #endif
-                }
-                .padding(.vertical, 2)
             }
-
-            if let summary = vault.lastImportSummary {
-                Text(
-                    "Imported \(summary.newLogins) new logins, \(summary.updatedLogins) updated, \(summary.totpCount) TOTP codes, and \(summary.newPasskeys) passkeys from \(summary.exporterDisplayName)."
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            }
-            if let error = vault.importError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-            }
-            if let statusMessage {
-                Text(statusMessage)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .formStyle(.grouped)
         }
-    }
+    #endif
 
-    @ViewBuilder
-    private func policySection(space: SpaceModel, vault: OhmAgentVaultController) -> some View {
-        let defaultBinding = Binding<VaultAgentPolicy>(
-            get: { vault.spaceDefaultPolicy(for: space.id) },
-            set: { newValue in
-                guard !spaceAccess.isLocked(space) else { return }
-                vault.setSpaceDefaultPolicy(newValue, for: space.id)
-                Task { await reload(for: space) }
-            }
+    private func lockedSection(_ space: SpaceModel) -> some View {
+        OrbitSettingsLockedSpaceSection(
+            space: space, spaceAccess: spaceAccess,
+            description: "Unlock \(space.settings.name) to see its passwords."
         )
-        Section("Agent Access Policy") {
-            Picker("Space Default", selection: defaultBinding) {
-                ForEach(VaultAgentPolicy.allCases, id: \.self) { policy in
-                    Text(policy.title).tag(policy)
+        .id(space.id)
+    }
+
+    private var spaceChoices: some View {
+        ForEach(browser.spaceModels) { Text($0.settings.name).tag(Optional($0.id)) }
+    }
+
+    private var policyChoices: some View {
+        ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
+    }
+
+    private var activityRows: some View {
+        ForEach(auditEntries) { entry in
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(entry.action.title), \(entry.outcome.title.localizedLowercase)")
+                HStack {
+                    Text(verbatim: entry.rpId ?? entry.origin).lineLimit(1)
+                    Spacer()
+                    Text(entry.timestamp, format: .dateTime.month().day().hour().minute())
                 }
-            }
-            Text(vault.spaceDefaultPolicy(for: space.id).summary)
-                .font(.caption)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
-            Text("Private Spaces are always blocked from agentic vault operations.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private func credentialsSection(space: SpaceModel, vault: OhmAgentVaultController) -> some View {
-        let isCurrentSpaceLoaded = loadedSpaceID == space.id
-        let visibleSummaries = isCurrentSpaceLoaded ? summaries : []
-        Section("Saved Credentials & Passkeys (\(visibleSummaries.count))") {
-            if (isLoading || !isCurrentSpaceLoaded) && visibleSummaries.isEmpty {
-                ProgressView()
-            } else if visibleSummaries.isEmpty {
-                Text("No saved logins or passkeys in \(space.settings.name).")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(visibleSummaries) { item in
-                    HStack(spacing: 10) {
-                        Image(systemName: item.hasPasskey ? "person.badge.key.fill" : "key.fill")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.rpId ?? item.origin)
-                                .font(.body)
-                                .lineLimit(1)
-                            HStack(spacing: 6) {
-                                if !item.username.isEmpty {
-                                    Text(item.username)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                if item.hasTOTP {
-                                    Text("TOTP")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                }
-                                if item.hasPasskey {
-                                    Text("Passkey")
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        Spacer(minLength: 8)
-                        let spaceDefault = vault.spaceDefaultPolicy(for: space.id)
-                        Picker(
-                            "Agent Policy",
-                            selection: Binding<VaultAgentPolicy?>(
-                                get: { vault.credentialPolicyOverride(for: item.id, in: space.id) },
-                                set: { newPolicy in
-                                    guard !spaceAccess.isLocked(space) else { return }
-                                    vault.setCredentialPolicy(newPolicy, for: item.id, in: space.id)
-                                    Task { await reload(for: space) }
-                                }
-                            )
-                        ) {
-                            Text("Default (\(spaceDefault.title))").tag(Optional<VaultAgentPolicy>.none)
-                            Divider()
-                            ForEach(VaultAgentPolicy.allCases, id: \.self) { policy in
-                                Text(policy.title).tag(Optional(policy))
-                            }
-                        }
-                        .labelsHidden()
-                        #if os(macOS)
-                            .frame(width: 150)
-                        #else
-                            .pickerStyle(.menu)
-                            .fixedSize(horizontal: true, vertical: false)
-                        #endif
-                    }
-                }
             }
         }
     }
 
-    @ViewBuilder
-    private func auditSection(space: SpaceModel) -> some View {
-        let visibleEntries = loadedSpaceID == space.id ? auditEntries : []
-        Section("Recent Agent Vault Activity") {
-            if visibleEntries.isEmpty {
-                Text("No agent vault activity recorded yet.")
-                    .foregroundStyle(.secondary)
-            } else {
-                ForEach(visibleEntries.prefix(20)) { entry in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text("\(auditActionTitle(entry.action)) · \(auditOutcomeTitle(entry.outcome))")
-                                .font(.caption.weight(.medium))
-                            Spacer()
-                            Text(entry.timestamp, style: .relative)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        Text("\(entry.rpId ?? entry.origin) (\(entry.actor))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-            }
-        }
+    // MARK: - Actions - Policies
+
+    private func spacePolicy(of space: SpaceModel, in vault: OhmAgentVaultController) -> Binding<VaultAgentPolicy> {
+        _ = policyRevision
+        return Binding(
+            get: { vault.spaceDefaultPolicy(for: space.id) },
+            set: { policy in
+                guard !spaceAccess.isLocked(space) else { return }
+                vault.setSpaceDefaultPolicy(policy, for: space.id)
+                policyRevision += 1
+            })
     }
 
-    // MARK: - Actions - Data
+    private func itemPolicy(
+        of id: UUID, in space: SpaceModel, vault: OhmAgentVaultController
+    ) -> Binding<VaultAgentPolicy?> {
+        _ = policyRevision
+        return Binding(
+            get: { vault.credentialPolicyOverride(for: id, in: space.id) },
+            set: { policy in
+                guard !spaceAccess.isLocked(space) else { return }
+                vault.setCredentialPolicy(policy, for: id, in: space.id)
+                policyRevision += 1
+            })
+    }
 
-    private func reload(for targetSpace: SpaceModel? = nil) async {
-        if let targetSpace, selectedSpace?.id != targetSpace.id { return }
-        reloadGeneration &+= 1
-        let generation = reloadGeneration
-        guard let space = targetSpace ?? selectedSpace, let vault else {
-            summaries = []
+    // MARK: - Actions - Loading
+
+    private func load() async {
+        guard let space = selectedSpace, let vault, !spaceAccess.isLocked(space) else {
+            items = []
             auditEntries = []
+            showsActivity = false
             loadedSpaceID = nil
-            isLoading = false
             return
         }
-        guard !spaceAccess.isLocked(space) else {
-            summaries = []
-            auditEntries = []
-            loadedSpaceID = nil
-            isLoading = false
-            return
-        }
-        if loadedSpaceID != space.id {
-            summaries = []
-            auditEntries = []
-            loadedSpaceID = nil
-        }
-        isLoading = true
-        defer {
-            if !Task.isCancelled, reloadGeneration == generation, selectedSpace?.id == space.id {
-                isLoading = false
-            }
-        }
-        let nextSummaries = (try? await vault.listSummaries(in: space.id, browser: browser)) ?? []
-        let recentEntries = await vault.auditLog.recent(limit: 500)
-        guard !Task.isCancelled,
-            reloadGeneration == generation,
-            selectedSpace?.id == space.id,
-            !spaceAccess.isLocked(space)
-        else {
-            return
-        }
-        summaries = nextSummaries
-        auditEntries = Array(recentEntries.filter { $0.spaceID == space.id }.prefix(25))
+        let loaded = (try? await vault.listItems(in: space.id, browser: browser)) ?? []
+        guard !Task.isCancelled, !spaceAccess.isLocked(space) else { return }
+        items = loaded
         loadedSpaceID = space.id
     }
 
-    private func commitImport(space: SpaceModel, vault: OhmAgentVaultController) async {
-        do {
-            let summary = try await vault.commitPendingImport(into: space.id, browser: browser)
-            statusMessage = String(
-                localized: "Imported \(summary.totalNewOrUpdated) items into \(space.settings.name).")
-            await reload(for: space)
-        } catch {
-            statusMessage = error.localizedDescription
-        }
+    private func loadActivity(of space: SpaceModel, from vault: OhmAgentVaultController) async {
+        let entries = await vault.auditLog.recent(limit: 500)
+        guard !spaceAccess.isLocked(space) else { return }
+        auditEntries = Array(entries.filter { $0.spaceID == space.id }.prefix(50))
     }
+}
 
-    private func auditActionTitle(_ action: VaultAuditEntry.Action) -> String {
-        switch action {
-        case .list: String(localized: "Listed credentials")
+extension VaultAuditEntry.Action {
+    fileprivate var title: String {
+        switch self {
+        case .list: String(localized: "Listed passwords")
         case .fillPassword: String(localized: "Filled password")
         case .fillTOTP: String(localized: "Filled verification code")
-        case .signPasskey: String(localized: "Signed passkey")
+        case .signPasskey: String(localized: "Used passkey")
         case .createPasskey: String(localized: "Created passkey")
-        case .importCXF: String(localized: "Imported credentials")
+        case .importCXF: String(localized: "Imported passwords")
+        case .exportCXF: String(localized: "Exported passwords")
         }
     }
+}
 
-    private func auditOutcomeTitle(_ outcome: VaultAuditEntry.Outcome) -> String {
-        switch outcome {
+extension VaultAuditEntry.Outcome {
+    fileprivate var title: String {
+        switch self {
         case .allowed: String(localized: "Allowed")
         case .denied: String(localized: "Denied")
         case .failed: String(localized: "Failed")

@@ -233,7 +233,7 @@ final class BrowserMacShell {
         OrbitSettingsWindowController.shared.show(application: application, destination: .passwords)
         Task { @MainActor in
             if #available(macOS 26.0, *) {
-                await application.vault.receiveCredentialExchange(
+                await application.vault.imports.receive(
                     token: token,
                     into: spaceID,
                     browser: application.browser

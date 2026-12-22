@@ -316,9 +316,7 @@ struct OrbitSettingsView: View {
             case .tabs:
                 OrbitTabsSettingsPane(core: browser.core)
             case .passwords:
-                // A grouped form has no height of its own to give the window.
                 OrbitVaultSettingsPane(browser: browser, spaceAccess: spaceAccess)
-                    .frame(height: 500)
             case .search:
                 OrbitSearchSettingsPane(searchCatalog: searchCatalog)
             case .privacy:

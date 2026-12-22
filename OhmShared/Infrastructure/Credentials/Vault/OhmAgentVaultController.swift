@@ -9,8 +9,7 @@ import OhmPageProbe
 
 /// Coordinates Ohm Vault's agentic credentials: Keychain-backed passkeys, per-Space and
 /// per-credential `VaultAgentPolicy`, local secret-free audit log, ephemeral read-back
-/// redaction tracking, Apple Passwords / FIDO CXF import previews, and local WebAuthn
-/// virtual authenticator requests.
+/// redaction tracking, imports and exports, and local WebAuthn virtual authenticator requests.
 @Observable
 @MainActor
 final class OhmAgentVaultController {
@@ -28,13 +27,6 @@ final class OhmAgentVaultController {
         let preAuthorized: Bool
         let preAuthorizedUserVerified: Bool
         let expiresAt: Date
-    }
-
-    private struct PendingCXFImport {
-        let id: UUID
-        let spaceID: UUID
-        let batch: CXFImportBatch
-        var plan: CXFImportPlan
     }
 
     // MARK: - Static Variables
@@ -65,16 +57,14 @@ final class OhmAgentVaultController {
     @ObservationIgnored private var inFlightEvalCountByTab: [UUID: Int] = [:]
     @ObservationIgnored private var vaultFilledDocumentByTab: [UUID: Int] = [:]
 
-    /// Incoming Apple Passwords / FIDO CXF import awaiting user review in Settings.
-    private var pendingCXF: PendingCXFImport?
-    var pendingCXFPlan: CXFImportPlan? { pendingCXF?.plan }
-    var pendingCXFBatch: CXFImportBatch? { pendingCXF?.batch }
-    var pendingCXFSpaceID: UUID? { pendingCXF?.spaceID }
-    var lastImportSummary: CXFImportSummary?
-    var importError: String?
-    var isImportingCXF = false
-    private(set) var isCommittingCXF = false
-    @ObservationIgnored private var cxfGeneration: UInt64 = 0
+    /// Brings in what another app exports. Until a lock checker is set, every Space counts as locked.
+    @ObservationIgnored private(set) lazy var imports = VaultImport(
+        passkeyStore: passkeyStore, auditLog: auditLog,
+        isLocked: { [weak self] in self?.spaceLockChecker?($0) ?? true })
+    /// Sends a Space's passwords to another app. No agent bridge holds or names it.
+    @ObservationIgnored private(set) lazy var exports = VaultExport(
+        passkeyStore: passkeyStore, auditLog: auditLog, authenticator: deviceAuthenticator,
+        isLocked: { [weak self] in self?.spaceLockChecker?($0) ?? true })
 
     // MARK: - Initializers
 
@@ -503,6 +493,17 @@ final class OhmAgentVaultController {
         return summaries
     }
 
+    /// The logins and passkeys Settings lists for `spaceID`, by title. Reads no secrets.
+    func listItems(in spaceID: UUID, browser: BrowserStore) async throws -> [VaultListItem] {
+        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        let inventory = try await browser.savedCredentialInventory(in: spaceID)
+        let passkeys = try await passkeyStore.passkeys(in: spaceID)
+        return await Task.detached(priority: .userInitiated) {
+            let logins = inventory.descriptors.map { VaultListItem($0, extras: inventory.extras[$0.id]) }
+            return (logins + passkeys.map(VaultListItem.init)).sorted { $0.precedes($1) }
+        }.value
+    }
+
     // MARK: - Actions - WebAuthn Page Bridge
 
     /// Handles a `navigator.credentials.get` or `.create` request forwarded by a page's WebAuthn bridge.
@@ -643,248 +644,5 @@ final class OhmAgentVaultController {
     private func confirmPasskeyRequest(rpId: String, userName: String) async -> Bool {
         let reason = String(localized: "Sign in to \(rpId) as \(userName) with Ohm Vault passkey")
         return (try? await deviceAuthenticator.authenticate(reason: reason)) ?? false
-    }
-
-    // MARK: - Actions - Apple Passwords Credential Exchange (CXF)
-
-    /// Ingests an incoming `ASCredentialExchangeActivity` token via `ASCredentialImportManager`,
-    /// deduplicates against `spaceID`, and stages a preview for confirmation in Settings.
-    @available(macOS 26.0, iOS 26.0, *)
-    func receiveCredentialExchange(token: UUID, into spaceID: UUID, browser: BrowserStore) async {
-        guard !browser.isPrivateBrowsing else {
-            importError = OhmVaultError.privateSpaceBlocked.localizedDescription
-            return
-        }
-        isImportingCXF = true
-        importError = nil
-        defer { isImportingCXF = false }
-
-        do {
-            let batch = try await OhmVaultCXFImporter.importFromSystem(token: token)
-            try await stageImportBatch(batch, into: spaceID, browser: browser)
-        } catch {
-            importError = error.localizedDescription
-        }
-    }
-
-    /// Computes a deduplicated preview plan for `batch` against `spaceID` without mutating Keychain yet.
-    func stageImportBatch(_ batch: CXFImportBatch, into spaceID: UUID, browser: BrowserStore) async throws {
-        guard !isCommittingCXF else {
-            throw OhmVaultError.fillFailed("An Apple Passwords import is already in progress.")
-        }
-        cxfGeneration &+= 1
-        let stageGeneration = cxfGeneration
-        let existingCredentials = try await browser.credentialInventory(in: spaceID)
-        var existingLogins: [CXFExistingLoginRecord] = []
-        existingLogins.reserveCapacity(existingCredentials.count)
-        for cred in existingCredentials {
-            let extras = try? await browser.credentialExtras(id: cred.descriptor.id, in: spaceID)
-            existingLogins.append(
-                CXFExistingLoginRecord(
-                    id: cred.descriptor.id,
-                    origin: cred.descriptor.origin.description,
-                    username: cred.descriptor.username,
-                    password: cred.password,
-                    totpURI: extras?.codeLink
-                )
-            )
-        }
-        let existingPasskeys = try await passkeyStore.passkeys(in: spaceID).map {
-            CXFExistingPasskeyKey(rpId: $0.rpId, credentialID: $0.credentialID)
-        }
-        let plan = OhmVaultCXFImporter.plan(
-            batch: batch,
-            existingLogins: existingLogins,
-            existingPasskeys: existingPasskeys
-        )
-        guard !isCommittingCXF, cxfGeneration == stageGeneration else {
-            throw OhmVaultError.fillFailed("Apple Passwords import state changed while preparing preview.")
-        }
-        pendingCXF = PendingCXFImport(id: UUID(), spaceID: spaceID, batch: batch, plan: plan)
-    }
-
-    /// Commits the staged CXF import plan into Keychain-backed Ohm Vault (never writing plaintext to disk).
-    func commitPendingImport(into spaceID: UUID, browser: BrowserStore) async throws -> CXFImportSummary {
-        guard !isCommittingCXF else {
-            throw OhmVaultError.fillFailed("An Apple Passwords import is already in progress.")
-        }
-        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
-        guard spaceLockChecker?(spaceID) != true else { throw OhmVaultError.lockedSpaceBlocked }
-        guard browser.spaceModel(spaceID) != nil else {
-            throw OhmVaultError.fillFailed("The target Space no longer exists.")
-        }
-        guard let pending = pendingCXF else {
-            throw OhmVaultError.fillFailed("No pending Apple Passwords import to commit.")
-        }
-        guard pending.spaceID == spaceID else {
-            throw OhmVaultError.fillFailed("Staged Apple Passwords import belongs to a different Space.")
-        }
-
-        cxfGeneration &+= 1
-        isCommittingCXF = true
-        defer { isCommittingCXF = false }
-
-        let operationID = pending.id
-        var remainingLogins = pending.plan.logins
-        var remainingPasskeys = pending.plan.passkeys
-        var currentSummary = pending.plan.summary
-
-        func validateCommitState() throws {
-            guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
-            guard spaceLockChecker?(spaceID) != true else { throw OhmVaultError.lockedSpaceBlocked }
-            guard browser.spaceModel(spaceID) != nil else {
-                throw OhmVaultError.fillFailed("The target Space no longer exists.")
-            }
-            guard pendingCXF?.id == operationID else {
-                throw OhmVaultError.fillFailed("The staged Apple Passwords import changed while committing.")
-            }
-        }
-
-        func updatePendingPlan() {
-            guard pendingCXF?.id == operationID else { return }
-            pendingCXF?.plan = CXFImportPlan(
-                summary: currentSummary,
-                logins: remainingLogins,
-                passkeys: remainingPasskeys
-            )
-        }
-
-        while let item = remainingLogins.first {
-            switch item {
-            case .create(let incoming):
-                let normalizedPassword = incoming.password ?? ""
-                let hasTOTP = incoming.totp != nil
-                guard !normalizedPassword.isEmpty || hasTOTP,
-                    let url = URL(string: incoming.origin)
-                else {
-                    currentSummary = CXFImportSummary(
-                        exporterDisplayName: currentSummary.exporterDisplayName,
-                        newLogins: max(0, currentSummary.newLogins - 1),
-                        updatedLogins: currentSummary.updatedLogins,
-                        duplicateLogins: currentSummary.duplicateLogins,
-                        totpCount: max(0, currentSummary.totpCount - (hasTOTP ? 1 : 0)),
-                        newPasskeys: currentSummary.newPasskeys,
-                        duplicatePasskeys: currentSummary.duplicatePasskeys,
-                        skippedItems: currentSummary.skippedItems + 1
-                    )
-                    break
-                }
-                try validateCommitState()
-                let savedDescriptor = try await browser.saveCredential(
-                    username: incoming.username,
-                    password: normalizedPassword,
-                    for: url,
-                    in: spaceID,
-                    displayName: incoming.title.isEmpty ? nil : incoming.title
-                )
-                // Inherit the Space Default policy (which defaults safely to `.never` until changed).
-                setCredentialPolicy(nil, for: savedDescriptor.id, in: spaceID)
-                let notes = incoming.notes ?? ""
-                let codeLink = incoming.totp?.otpauthURI()
-                if !notes.isEmpty || codeLink != nil {
-                    // Convert the remaining entry to `.update` so a retry after an extras failure won't duplicate the login.
-                    remainingLogins[0] = .update(existingID: savedDescriptor.id, incoming: incoming)
-                    updatePendingPlan()
-                    try validateCommitState()
-                    try await browser.saveCredentialExtras(
-                        BrowserCredentialExtras(notes: notes, codeLink: codeLink),
-                        forCredential: savedDescriptor.id,
-                        in: spaceID
-                    )
-                }
-
-            case .update(let existingID, let incoming):
-                try validateCommitState()
-                let existingExtras = (try? await browser.credentialExtras(id: existingID, in: spaceID)) ?? .empty
-                let updatedExtras = BrowserCredentialExtras(
-                    notes: incoming.notes ?? existingExtras.notes,
-                    codeLink: incoming.totp?.otpauthURI() ?? existingExtras.codeLink
-                )
-                let existing = try await browser.credential(id: existingID, in: spaceID)
-                let normalizedPassword = incoming.password?.isEmpty == false ? incoming.password : nil
-                let edit = BrowserCredentialEdit(
-                    title: incoming.title.isEmpty ? (existing?.descriptor.displayName ?? "") : incoming.title,
-                    username: incoming.username,
-                    sites: existing?.descriptor.sites ?? [],
-                    password: normalizedPassword,
-                    extras: updatedExtras
-                )
-                try validateCommitState()
-                _ = try await browser.editCredential(id: existingID, in: spaceID, edit: edit)
-
-            case .duplicate:
-                break
-            }
-            remainingLogins.removeFirst()
-            updatePendingPlan()
-        }
-
-        while let item = remainingPasskeys.first {
-            switch item {
-            case .create(let incoming):
-                // Validate P-256 private key before storing in Keychain; skip unsupported curves cleanly
-                // without aborting the rest of the batch.
-                guard (try? OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: incoming.privateKeyData)) != nil
-                else {
-                    currentSummary = CXFImportSummary(
-                        exporterDisplayName: currentSummary.exporterDisplayName,
-                        newLogins: currentSummary.newLogins,
-                        updatedLogins: currentSummary.updatedLogins,
-                        duplicateLogins: currentSummary.duplicateLogins,
-                        totpCount: currentSummary.totpCount,
-                        newPasskeys: max(0, currentSummary.newPasskeys - 1),
-                        duplicatePasskeys: currentSummary.duplicatePasskeys,
-                        skippedItems: currentSummary.skippedItems + 1
-                    )
-                    break
-                }
-                let metadata = VaultPasskeyMetadata(
-                    spaceID: spaceID,
-                    credentialID: incoming.credentialID,
-                    rpId: incoming.rpId,
-                    userHandle: incoming.userHandle,
-                    userName: incoming.userName,
-                    userDisplayName: incoming.userDisplayName,
-                    signCount: 0,
-                    createdAt: incoming.createdAt ?? Date(),
-                    agentPolicy: nil,
-                    hasHMACSecretExtension: incoming.hasHMACSecretExtension,
-                    hasLargeBlobExtension: incoming.hasLargeBlobExtension
-                )
-                let record = VaultPasskeyRecord(metadata: metadata, privateKeyData: incoming.privateKeyData)
-                try validateCommitState()
-                try await passkeyStore.savePasskey(record, in: spaceID)
-            case .duplicate:
-                break
-            }
-            remainingPasskeys.removeFirst()
-            updatePendingPlan()
-        }
-
-        let summary = currentSummary
-        lastImportSummary = summary
-        if pendingCXF?.id == operationID {
-            pendingCXF = nil
-        }
-
-        await auditLog.record(
-            VaultAuditEntry(
-                spaceID: spaceID,
-                origin: "credential-exchange://\(summary.exporterDisplayName)",
-                actor: "user",
-                action: .importCXF,
-                outcome: .allowed,
-                detail:
-                    "newLogins=\(summary.newLogins), updatedLogins=\(summary.updatedLogins), totp=\(summary.totpCount), newPasskeys=\(summary.newPasskeys)"
-            )
-        )
-
-        return summary
-    }
-
-    func cancelPendingImport() {
-        guard !isCommittingCXF else { return }
-        cxfGeneration &+= 1
-        pendingCXF = nil
     }
 }

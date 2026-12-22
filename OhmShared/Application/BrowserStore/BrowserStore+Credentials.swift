@@ -45,6 +45,15 @@ extension BrowserStore {
         return CredentialInventory(descriptors: descriptors, unreadableCount: unreadableCount, extras: extras)
     }
 
+    /// Every login the Space's group keeps, secrets included, for an import
+    /// to compare against or an export the device owner allowed.
+    func credentialRecords(in spaceID: UUID) async throws -> [CredentialVaultRecord] {
+        _ = try requireSpace(spaceID)
+        var records: [CredentialVaultRecord] = []
+        for vault in credentialSpaceIDs(of: spaceID) { records += try await credentialVault.records(in: vault) }
+        return records
+    }
+
     /// The notes and code the login `id` keeps, from whichever vault of the
     /// Space's group keeps it, or nil when it keeps none.
     func credentialExtras(id: UUID, in spaceID: UUID) async throws -> BrowserCredentialExtras? {
@@ -454,6 +463,28 @@ extension BrowserStore {
             in: vaultID
         )
         return descriptor
+    }
+
+    /// Throws why the Space takes no passwords from another app: a private
+    /// window, or its password manager being off.
+    func requireImportAccess(in spaceID: UUID) throws {
+        if let refusal = try credentialAccess(.save, in: spaceID).refusal { throw CredentialVaultError(refusal) }
+    }
+
+    /// Saves a new login another app handed over, with its notes and code, in
+    /// the vault that keeps the group's new passwords and under the Space's
+    /// iCloud choice.
+    func importCredential(
+        _ credential: BrowserCredential, extras: BrowserCredentialExtras, in spaceID: UUID
+    ) async throws {
+        let space = try requireSpace(spaceID)
+        try requireImportAccess(in: spaceID)
+        let vaultID = try credentialVaultID(of: spaceID, keeping: nil)
+        var imported = credential.moved(to: vaultID)
+        imported.descriptor.isSynchronizable = space.settings.credentialPreferences.syncsOhmPasswordsWithICloud
+        try await credentialVault.save(imported, in: vaultID)
+        guard !extras.isEmpty else { return }
+        try await credentialVault.saveExtras(extras, for: imported.descriptor, in: vaultID)
     }
 
     @discardableResult

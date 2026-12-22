@@ -106,6 +106,23 @@ actor KeychainCredentialVault: CredentialVault {
         )
     }
 
+    /// Two reads of the Keychain for the whole Space, where asking for each
+    /// login by itself takes two for every one.
+    func records(in spaceID: UUID) async throws -> [CredentialVaultRecord] {
+        let companions = Dictionary(
+            try await store.items(in: extrasService(for: spaceID)).map { ($0.account, $0) }
+        ) { first, _ in first }
+        return try await store.items(in: service(for: spaceID)).compactMap { item in
+            guard let descriptor = try? codec.descriptor(from: item, expectedSpaceID: spaceID),
+                let credential = try? codec.credential(
+                    from: item, expectedID: descriptor.id, expectedSpaceID: spaceID)
+            else { return nil }
+            let extras = companions[item.account].flatMap { codec.extras(from: $0, expectedID: descriptor.id) }
+            return CredentialVaultRecord(credential: credential, extras: extras ?? .empty)
+        }
+        .sorted { Self.descriptorOrder($0.credential.descriptor, $1.credential.descriptor) }
+    }
+
     // MARK: - Actions - Writing
 
     func save(_ credential: BrowserCredential, in spaceID: UUID) async throws {

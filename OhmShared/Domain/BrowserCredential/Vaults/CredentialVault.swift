@@ -10,6 +10,12 @@ struct CredentialInventory: Sendable {
     var extras: [UUID: BrowserCredentialExtrasSummary] = [:]
 }
 
+/// A login with everything the vault keeps for it, secrets included.
+struct CredentialVaultRecord: Sendable {
+    let credential: BrowserCredential
+    let extras: BrowserCredentialExtras
+}
+
 protocol CredentialVault: Sendable {
     func descriptors(in spaceID: UUID) async throws -> [CredentialDescriptor]
     func descriptors(
@@ -28,6 +34,9 @@ protocol CredentialVault: Sendable {
     func inventory(in spaceID: UUID) async throws -> CredentialInventory
 
     func credential(id: UUID, in spaceID: UUID) async throws -> BrowserCredential?
+    /// Every readable login of the Space with its password, notes and code,
+    /// read together for an import to compare or an export to carry.
+    func records(in spaceID: UUID) async throws -> [CredentialVaultRecord]
     func save(_ credential: BrowserCredential, in spaceID: UUID) async throws
     /// Replaces one Space's complete credential inventory as one logical mutation.
     /// Implementations restore the prior inventory if any replacement write fails.
@@ -54,6 +63,17 @@ extension CredentialVault {
         CredentialInventory(
             descriptors: try await descriptors(in: spaceID),
             unreadableCount: try await unreadableCredentialCount(in: spaceID))
+    }
+
+    func records(in spaceID: UUID) async throws -> [CredentialVaultRecord] {
+        var records: [CredentialVaultRecord] = []
+        for descriptor in try await descriptors(in: spaceID) {
+            guard let credential = try await credential(id: descriptor.id, in: spaceID) else { continue }
+            records.append(
+                CredentialVaultRecord(
+                    credential: credential, extras: try await extras(id: descriptor.id, in: spaceID) ?? .empty))
+        }
+        return records
     }
 
     // MARK: - Actions - Moving

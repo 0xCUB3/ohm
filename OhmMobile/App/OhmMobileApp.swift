@@ -207,7 +207,7 @@ private final class BrowserMobileApplication {
                 let spaceID = self.browser.shownSpace?.id
             {
                 Task {
-                    await self.vault.receiveCredentialExchange(token: token, into: spaceID, browser: self.browser)
+                    await self.vault.imports.receive(token: token, into: spaceID, browser: self.browser)
                 }
             }
         }

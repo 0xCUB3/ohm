@@ -897,6 +897,8 @@ and
 `OHM_CREDENTIAL_PROVIDER_ENTITLEMENTS=OhmCredentialProviderExtension/CredentialExchange.entitlements`.
 Manual signing also needs `OHM_PROVISIONING_PROFILE_SPECIFIER` and
 `OHM_CREDENTIAL_PROVIDER_PROFILE_SPECIFIER`.
+Exporting from Ohm uses the same entitlement and the same
+`SupportsCredentialExchange` keys in the extension's `Info.plist`.
 
 For iOS, publish `OhmKernel.Native` for `ios-arm64` or `iossimulator-arm64`
 with `-p:PublishAotUsingRuntimePack=true`, package the dylib with
