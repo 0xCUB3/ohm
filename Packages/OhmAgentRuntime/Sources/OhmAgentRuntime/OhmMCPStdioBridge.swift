@@ -33,6 +33,7 @@ public struct OhmSocketClient: Sendable {
     public var timeoutSeconds: Int
     public var socketIsExplicit: Bool
     public var keyFileURL: URL?
+    public var chatID: UUID?
 
     public init(
         target: OhmLiveTarget = OhmLiveTarget(),
@@ -45,6 +46,7 @@ public struct OhmSocketClient: Sendable {
         self.socketIsExplicit = explicitSocket != nil
         self.nonce = target.nonce ?? environment["OHM_MCP_NONCE"]
         self.timeoutSeconds = timeoutSeconds
+        self.chatID = target.chatID
         if (self.nonce ?? "").isEmpty {
             let candidateKey = URL(fileURLWithPath: resolvedSocket)
                 .deletingLastPathComponent()
@@ -92,6 +94,14 @@ public struct OhmSocketClient: Sendable {
 
     public func ping() throws {
         _ = try call(method: "ping", params: [:])
+    }
+
+    /// The socket an agent may reach the person's tabs through in chat `chatID`, once Ohm knows which pages they took
+    /// out of it: nil when it doesn't answer and there are any, so the agent works without tabs rather than against them.
+    public func socket(forChat chatID: UUID, takenOutPages pages: [String]) -> String? {
+        let knows =
+            (try? call(method: OhmMCPProtocol.chatPagesMethod, params: ["chatID": chatID.uuidString, "pages": pages]))
+        return knows != nil || pages.isEmpty ? socketPath : nil
     }
 
     public func callTool(_ name: String, arguments: [String: Any] = [:]) throws -> String {
@@ -146,14 +156,11 @@ public struct OhmSocketClient: Sendable {
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
         if let nonce = resolvedNonce() {
-            let auth = try send(
-                fd: fd,
-                [
-                    "jsonrpc": "2.0", "id": 0, "method": "ohm_auth",
-                    "params": [
-                        "nonce": nonce, "clientName": MCPClientIdentity.commandName, "clientPID": Int(getpid()),
-                    ],
-                ])
+            var params: [String: Any] = [
+                "nonce": nonce, "clientName": MCPClientIdentity.commandName, "clientPID": Int(getpid()),
+            ]
+            if let chatID { params["chatID"] = chatID.uuidString }
+            let auth = try send(fd: fd, ["jsonrpc": "2.0", "id": 0, "method": "ohm_auth", "params": params])
             if let error = auth["error"] as? [String: Any] {
                 if error["code"] as? Int == -32001 { throw OhmSocketClientError.rejectedSessionKey }
                 throw OhmSocketClientError.toolFailed((error["message"] as? String) ?? "Ohm refused the connection.")
@@ -200,6 +207,8 @@ public enum OhmMCPStdioBridge {
         public var launchTimeoutSeconds: TimeInterval
         /// How long `ohm_auth` may wait, including an "Allow this app?" prompt in Ohm.
         public var authTimeoutSeconds: Int
+        /// The chat this bridge works for, which every connection names.
+        public var chatID: UUID?
 
         public init(
             socketPath: String = OhmUnixMCPServer.defaultSocketURL.path,
@@ -228,6 +237,7 @@ public enum OhmMCPStdioBridge {
                 keyFileURL: client.keyFileURL,
                 launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.backgroundLauncher
             )
+            chatID = client.chatID
         }
     }
 
@@ -687,6 +697,7 @@ private final class StdioSession {
         var params: [String: Any] = ["nonce": nonce, "clientPID": Int(getppid())]
         if let name = clientName ?? MCPClientIdentity.detectAncestorClientName() { params["clientName"] = name }
         if let clientVersion { params["clientVersion"] = clientVersion }
+        if let chatID = options.chatID { params["chatID"] = chatID.uuidString }
         guard
             let body = try? JSONSerialization.data(withJSONObject: [
                 "jsonrpc": "2.0", "id": "__ohm_auth__", "method": "ohm_auth", "params": params,

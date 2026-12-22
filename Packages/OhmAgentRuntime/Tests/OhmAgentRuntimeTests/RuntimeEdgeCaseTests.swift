@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import OhmPageProbe
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -306,6 +307,45 @@ struct RuntimeEdgeCaseTests {
         while kill(grandchild, 0) == 0, ContinuousClock.now < deadline { usleep(10_000) }
         #expect(kill(grandchild, 0) != 0, "grandchild \(grandchild) survived after isRunning probed exited leader")
         #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
+    }
+
+    @Test("A chat of ohmd names itself on every connection, and browses only once Ohm knows what is out of it")
+    func chatsOfTheDaemonNameThemselves() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-chat-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let chatID = UUID()
+        let told = Mutex<[UUID: [String]]>([:])
+        let named = Mutex<[UUID?]>([])
+        let nonce = OhmUnixMCPServer.generate256BitNonce()
+        let server = OhmUnixMCPServer(
+            socketURL: dir.appendingPathComponent("mcp.sock"), sessionNonce: nonce,
+            dispatcherFactory: { identity in
+                named.withLock { $0.append(identity.chatID) }
+                return AgentToolDispatcher()
+            },
+            onChatPages: { chatID, pages in told.withLock { $0[chatID] = pages } })
+        try await server.start()
+        let path = dir.appendingPathComponent("mcp.sock").path
+        let (target, rest) = OhmCLIArgParser.extractLiveTarget([
+            "mcp", "--chat", chatID.uuidString, "--socket", path, "--nonce", nonce,
+        ])
+        #expect(rest == ["mcp"])
+        let client = OhmSocketClient(target: target, timeoutSeconds: 10)
+
+        let socket = await Task.detached { client.socket(forChat: chatID, takenOutPages: ["ab12"]) }.value
+        #expect(socket == path)
+        #expect(told.withLock { $0 } == [chatID: ["ab12"]])
+        let bridge = StdioHarness(options: .init(client: client))
+        _ = try await bridge.request(1, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+        _ = try await Task.detached { try client.callTool("skills_list") }.value
+        #expect(named.withLock { $0 } == [chatID, chatID])
+        await server.stop()
+
+        // An Ohm that doesn't answer leaves a chat with pages out no tabs, and one with none its usual ones.
+        let refused = await Task.detached { client.socket(forChat: chatID, takenOutPages: ["ab12"]) }.value
+        #expect(refused == nil)
+        let usual = await Task.detached { client.socket(forChat: chatID, takenOutPages: []) }.value
+        #expect(usual == path)
     }
 
     @Test("ohm mcp outlives Ohm hanging up: the call gets a tool error, and the next call reconnects")

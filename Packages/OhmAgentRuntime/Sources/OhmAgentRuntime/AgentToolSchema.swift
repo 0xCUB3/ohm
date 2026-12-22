@@ -904,6 +904,13 @@ public actor AgentToolDispatcher {
         "browser_screenshot", "memory_read", "workspace_read", "vault_list",
     ]
 
+    /// The tabs one call was let into.
+    private final class ReachedTabs: Sendable {
+        let ids = Mutex<Set<UUID>>([])
+    }
+
+    @TaskLocal private static var reachedTabs: ReachedTabs?
+
     public func dispatch(
         _ call: AgentToolCall,
         context: AgentPolicyContext = AgentPolicyContext()
@@ -937,8 +944,20 @@ public actor AgentToolDispatcher {
             try enforceComputerUseGate(for: call.name, context: context)
             try await enforceDrivingSession(for: call.name, context: context)
 
-            let payload = try await executeTool(name: call.name, args: args, context: context)
-            return AgentToolResult(callID: call.id, toolName: call.name, isError: false, contentJSON: payload)
+            let reached = ReachedTabs()
+            let outcome: Result<String, any Error>
+            do {
+                outcome = .success(
+                    try await Self.$reachedTabs.withValue(reached) {
+                        try await executeTool(name: call.name, args: args, context: context)
+                    })
+            } catch {
+                outcome = .failure(error)
+            }
+            // What a call read of a page the person took out meanwhile stays here, a failed one's account included.
+            for tabID in reached.ids.withLock({ $0 }) { try await refuseTakenOut(tabID) }
+            return AgentToolResult(
+                callID: call.id, toolName: call.name, isError: false, contentJSON: try outcome.get())
         } catch RichToolError.stopped(let payload) {
             return AgentToolResult(callID: call.id, toolName: call.name, isError: true, contentJSON: payload)
         } catch let error as AgentDispatchError where error == .humanDriving {
@@ -2241,6 +2260,7 @@ public actor AgentToolDispatcher {
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
             let authorized = try await resolveAndAuthorizeTabID(from: ["tabID": tabID.uuidString], bridge: bridge)
             let page = try await bridge.readPage(tabID: authorized)
+            try await refuseTakenOut(authorized)
             recordPageRead(page)
             let text = (["# \(page.title)", page.url] + page.paragraphs).joined(separator: "\n\n")
             return AgentResourceContent(uri: uri, mimeType: "text/markdown", text: text)
@@ -2991,6 +3011,7 @@ public actor AgentToolDispatcher {
             markCredentialed(origin: targetOrigin)
         }
         try await checkStillAllowed(toolName, context: context)
+        try await refuseTakenOut(tabID)
         let result = try await bridge.act(
             tabID: tabID, ref: resolvedRef, action: action, text: text, clearFirst: clearFirst,
             expectedGeneration: expectedGeneration)
@@ -3058,14 +3079,19 @@ public actor AgentToolDispatcher {
 
     /// The open tab `id`, unless it is private or the person took it out of the chat.
     func readableTab(_ id: UUID, bridge: any OhmBrowserBridge) async throws -> AgentTabSummary {
+        try await refuseTakenOut(id)
+        guard let tab = await bridge.listTabs(includePrivate: false).first(where: { $0.id == id && !$0.isPrivate })
+        else { throw AgentDispatchError.privateSpaceReadBlocked }
+        Self.reachedTabs?.ids.withLock { _ = $0.insert(id) }
+        return tab
+    }
+
+    private func refuseTakenOut(_ id: UUID) async throws {
         var gate = AgentTabGate()
         gate.look(
             isOwn: false, isGranted: false, personAskedToSee: false,
-            isTakenOut: await bridge.takenOutTabs().contains(id))
+            isTakenOut: await bridge?.takenOutTabs().contains(id) ?? false)
         guard gate.read() else { throw AgentDispatchError.tabTakenOut }
-        guard let tab = await bridge.listTabs(includePrivate: false).first(where: { $0.id == id && !$0.isPrivate })
-        else { throw AgentDispatchError.privateSpaceReadBlocked }
-        return tab
     }
 
     /// Whether a tab the agent may use comes forward.

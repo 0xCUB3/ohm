@@ -87,6 +87,9 @@ final class OhmMacExternalAgentHost {
     private var server: OhmUnixMCPServer?
     private var controlServer: LocalUnixJSONControlServer?
     private var clients: [UUID: Client] = [:]
+    /// The tabs taken out of each chat `ohmd` runs, by the page the device it is for named. A tab stays out as long as
+    /// that page does, wherever it goes meanwhile.
+    private var takenOut: [UUID: [String: Set<UUID>]] = [:]
     /// The socket opened, or being opened.
     private var socket: URL?
     /// The socket path and inode this host actually bound and owns.
@@ -192,6 +195,7 @@ final class OhmMacExternalAgentHost {
                 onClientConnectionsChanged: { [weak self] _ in
                     Task { @MainActor in self?.releaseDisconnectedClients() }
                 },
+                onChatPages: { [weak self] chatID, pages in await self?.takeOut(pages, of: chatID) },
                 policyContextProvider: { [weak self] in
                     await self?.policy() ?? AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look)
                 })
@@ -300,6 +304,13 @@ final class OhmMacExternalAgentHost {
         let bridge = OhmOhmBrowserBridge(
             application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli",
             opensForPerson: identity.isOneCommand)
+        if let chatID = identity.chatID {
+            // A chat Ohm hasn't heard about, such as after it opened again, reads no tab until it has.
+            bridge.takenOut = { [weak self, unowned application] in
+                self?.takenOut[chatID].map { $0.values.reduce(into: []) { $0.formUnion($1) } }
+                    ?? Set(OhmMacDeviceLinkHost.openPages(in: application.browser.core).map(\.id))
+            }
+        }
         // The person's memory isn't isolated, so a test launch never opens it.
         let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
         let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
@@ -312,6 +323,16 @@ final class OhmMacExternalAgentHost {
             return try await client.run(code, policy, isOneCommand: identity.isOneCommand)
         }
         return client.dispatcher
+    }
+
+    /// Takes the pages with these fingerprints out of chat `chatID`, and puts back every other.
+    private func takeOut(_ pages: [String], of chatID: UUID) {
+        let earlier = takenOut[chatID] ?? [:]
+        let open = pages.isEmpty ? [] : OhmMacDeviceLinkHost.openPages(in: application.browser.core)
+        takenOut[chatID] = Set(pages).reduce(into: [:]) { result, page in
+            result[page] = (earlier[page] ?? []).union(
+                open.filter { BrowserAskPageContext.fingerprint(of: $0.address) == page }.map(\.id))
+        }
     }
 
     private func releaseDisconnectedClients() {

@@ -445,7 +445,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let page = page(request.activeTabURL, title: request.activeTabTitle)
         let out = Set(request.takenOutPages ?? [])
         // Every Space's, a locked one's too: it may open while the agent works.
-        let open = out.isEmpty && page == nil ? [] : openPages()
+        let open = out.isEmpty && page == nil ? [] : Self.openPages(in: application.browser.core)
         guard
             let thread = ask()?.hostTurn(
                 sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
@@ -460,9 +460,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     /// This Mac's open web pages, by the address a paired device would give them.
-    private func openPages() -> [(id: UUID, address: String)] {
-        let core = application.browser.core
-        return core.state.workspaces.values.filter { !$0.kind.isPrivate }.flatMap(\.spaces.models)
+    static func openPages(in core: OhmKernel) -> [(id: UUID, address: String)] {
+        core.state.workspaces.values.filter { !$0.kind.isPrivate }.flatMap(\.spaces.models)
             .flatMap(\.tabs.models).compactMap { tab in
                 guard let url = tab.url.flatMap(URL.init(string:)), url.webScheme != nil,
                     let address = core.linkToCopy(url, title: tab.displayTitle).url?.absoluteString

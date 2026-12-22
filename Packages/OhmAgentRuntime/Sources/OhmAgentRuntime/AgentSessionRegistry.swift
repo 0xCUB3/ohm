@@ -418,10 +418,13 @@ public enum OhmCLITopRoute: Sendable, Equatable {
 public struct OhmLiveTarget: Sendable, Equatable {
     public var socketPath: String?
     public var nonce: String?
+    /// The chat an `ohm mcp` works for, when `ohmd` runs it for one.
+    public var chatID: UUID?
 
-    public init(socketPath: String? = nil, nonce: String? = nil) {
+    public init(socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil) {
         self.socketPath = socketPath
         self.nonce = nonce
+        self.chatID = chatID
     }
 
     public var isSpecified: Bool { socketPath != nil || nonce != nil }
@@ -548,7 +551,7 @@ public enum OhmCLIArgParser {
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
-    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce"]
+    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat"]
     private static let computerStringFlags: [String: String] = [
         "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
     ]
@@ -566,7 +569,11 @@ public enum OhmCLIArgParser {
         var i = 0
         while i < args.count {
             if liveTargetFlags.contains(args[i]), i + 1 < args.count, !args[i + 1].hasPrefix("--") {
-                if args[i] == "--socket" { target.socketPath = args[i + 1] } else { target.nonce = args[i + 1] }
+                switch args[i] {
+                case "--socket": target.socketPath = args[i + 1]
+                case "--chat": target.chatID = UUID(uuidString: args[i + 1])
+                default: target.nonce = args[i + 1]
+                }
                 i += 2
             } else {
                 rest.append(args[i])

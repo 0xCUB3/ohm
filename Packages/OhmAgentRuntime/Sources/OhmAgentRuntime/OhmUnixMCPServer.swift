@@ -170,6 +170,7 @@ public actor OhmUnixMCPServer {
     public let allowWorkspaceTools: Bool
     private let dispatcherSource: DispatcherSource
     private let clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?
+    private let onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)?
     private let onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?
     private var policyContextProvider: @Sendable () async -> AgentPolicyContext
     private var targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?
@@ -221,6 +222,7 @@ public actor OhmUnixMCPServer {
         self.targetTabPolicyContextProvider = targetTabPolicyContextProvider
         self.clientAuthorizationHandler = clientAuthorizationHandler
         self.onClientConnectionsChanged = onClientConnectionsChanged
+        onChatPages = nil
     }
 
     /// Per-client mode for external apps. Binding allocates no dispatcher, REPL, or memory state; `dispatcherFactory`
@@ -234,6 +236,7 @@ public actor OhmUnixMCPServer {
         dispatcherFactory: @escaping @Sendable (_ clientInfo: MCPClientIdentity) async -> AgentToolDispatcher,
         clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)? = nil,
         onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)? = nil,
+        onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)? = nil,
         policyContextProvider: @escaping @Sendable () async -> AgentPolicyContext = { AgentPolicyContext() },
         targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)? = nil
     ) {
@@ -248,6 +251,7 @@ public actor OhmUnixMCPServer {
         self.targetTabPolicyContextProvider = targetTabPolicyContextProvider
         self.clientAuthorizationHandler = clientAuthorizationHandler
         self.onClientConnectionsChanged = onClientConnectionsChanged
+        self.onChatPages = onChatPages
     }
 
     public static func generate256BitNonce() -> String {
@@ -554,7 +558,8 @@ public actor OhmUnixMCPServer {
                 policyContextProvider: policyContextProvider,
                 targetTabPolicyContextProvider: targetTabPolicyContextProvider,
                 clientAuthorizationHandler: clientAuthorizationHandler,
-                onClientConnectionsChanged: onClientConnectionsChanged
+                onClientConnectionsChanged: onClientConnectionsChanged,
+                onChatPages: onChatPages
             )
             acceptQueue.async {
                 Self.serveClient(session: session, context: context)
@@ -702,7 +707,8 @@ public actor OhmUnixMCPServer {
                             $0.isEmpty ? nil : String($0.prefix(60))
                         },
                         clientPID: (params?["clientPID"] as? NSNumber)?.int32Value,
-                        peerPID: session.peerPID
+                        peerPID: session.peerPID,
+                        chatID: (params?["chatID"] as? String).flatMap(UUID.init(uuidString:))
                     )
                     if let handler = context.clientAuthorizationHandler,
                         case .deny(let reason) = blockingAwait({ await handler(identity) })
@@ -792,6 +798,13 @@ public actor OhmUnixMCPServer {
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.initializeResult(params: params, pack: context.pack))
 
         case "notifications/initialized", "initialized", "ping":
+            return OhmMCPProtocol.result(id: id, [String: Any]())
+
+        case OhmMCPProtocol.chatPagesMethod where context.onChatPages != nil:
+            guard let chatID = (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),
+                let pages = params?["pages"] as? [String]
+            else { return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing chatID or pages") }
+            await context.onChatPages?(chatID, pages)
             return OhmMCPProtocol.result(id: id, [String: Any]())
 
         case "tools/list":
@@ -905,6 +918,7 @@ private struct ServeContext: Sendable {
     let targetTabPolicyContextProvider: (@Sendable (UUID?) async -> AgentPolicyContext)?
     let clientAuthorizationHandler: (@Sendable (MCPClientIdentity) async -> MCPClientAuthDecision)?
     let onClientConnectionsChanged: (@Sendable ([MCPConnectedClient]) -> Void)?
+    let onChatPages: (@Sendable (_ chatID: UUID, _ takenOut: [String]) async -> Void)?
 
     /// What this socket says its tools do: a chat's own pack, or the current one for other apps.
     var pack: AskPack {

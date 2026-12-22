@@ -619,7 +619,9 @@ private actor HeadlessAgentRunner {
             .deletingLastPathComponent()
             .appendingPathComponent("ohm")
             .path
-        let transport = reusableTransport ?? selected.makeTransport(ohmBinaryPath: ohmPath)
+        let transport =
+            reusableTransport
+            ?? selected.makeTransport(ohmBinaryPath: ohmPath, ohmMCPBaseArgs: ["mcp", "--chat", sessionID.uuidString])
 
         var state =
             sessions[sessionID]
@@ -699,6 +701,7 @@ private actor HeadlessAgentRunner {
                 modelID: modelID,
                 effort: effort,
                 workspacePath: validatedWorkspace,
+                takenOutPages: request.takenOutPages ?? [],
                 transport: transport
             )
         }
@@ -761,12 +764,15 @@ private actor HeadlessAgentRunner {
         modelID: String?,
         effort: HarnessReasoningEffort,
         workspacePath: String?,
+        takenOutPages: [String],
         transport: any HarnessTransport
     ) async {
-        let liveClient = OhmSocketClient()
+        let liveClient = OhmSocketClient(timeoutSeconds: 10)
+        // Ohm hears which pages the person took out before the agent may ask it for any.
         let liveSocket =
             OhmSocketClient.isOwnedLiveSocket(at: URL(fileURLWithPath: liveClient.socketPath))
-            ? liveClient.socketPath : nil
+            ? await Task.detached { liveClient.socket(forChat: sessionID, takenOutPages: takenOutPages) }.value : nil
+        guard sessions[sessionID]?.activeTurnID == turnID else { return }
         let cwd = workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
         // Remote turns always run in Guard mode; never escalate to `.fullAccess` from a peer request.
         let policy = AgentPolicyContext(

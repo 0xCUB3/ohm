@@ -1,5 +1,6 @@
 import AppKit
 import OhmAgentRuntime
+import OhmCore
 import WebKit
 import XCTest
 
@@ -202,6 +203,99 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         takenOut = []
         let listed = await bridge.listTabs(includePrivate: false).map(\.id)
         XCTAssertTrue(listed.contains(tabID))
+    }
+
+    /// What a step was already reading of the page as the person took it out never reaches the agent.
+    func testAStepUnderWayAsItsTabIsTakenOutAnswersNothingOfIt() async throws {
+        let app = try BrowserMacApplication()
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Opened</title><p>Private words</p>")
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let bridge = OhmOhmBrowserBridge(application: app).hand(for: UUID())
+        var takenOut: Set<UUID> = []
+        bridge.takenOut = { takenOut }
+        let tabID = try await bridge.openTab(url: server.url, background: true).id
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await dispatcher.resetScopeForNewRun(personWords: "", personRequest: "", attachedTabs: [tabID])
+        await dispatcher.startDriving(attachedTabs: 1)
+        let script =
+            "document.title = 'Running'; await new Promise((r) => setTimeout(r, 2000)); return document.body.innerText"
+        let call = AgentToolCall(
+            name: "browser_evaluate",
+            argumentsJSON: OhmJSON.string(["tabID": tabID.uuidString, "expression": script]))
+        let context = AgentPolicyContext(
+            trustDialMode: .ask, approvalHandler: { _ in true }, permissions: { AgentPermissions(mode: .handsFree) })
+
+        let whole = await dispatcher.dispatch(call, context: context)
+        XCTAssertTrue(whole.contentJSON.contains("Private words"), whole.contentJSON)
+
+        let reset = try await bridge.evaluateScript(tabID: tabID, expression: "document.title = 'Waiting'")
+        XCTAssertTrue(reset.contains("Waiting"))
+        try await waitUntil("the title to change back") { space.tabs.model(tabID)?.displayTitle == "Waiting" }
+        let running = Task { await dispatcher.dispatch(call, context: context) }
+        try await waitUntil("the script to start") { space.tabs.model(tabID)?.displayTitle == "Running" }
+        takenOut = [tabID]
+        let refused = await running.value
+        XCTAssertTrue(refused.isError)
+        XCTAssertFalse(refused.contentJSON.contains("Private words"), refused.contentJSON)
+        XCTAssertTrue(refused.contentJSON.contains("You took this page out of the chat."), refused.contentJSON)
+    }
+
+    /// A chat `ohmd` runs reaches Ohm as any command line agent does, and says which chat it is. The pages out of that
+    /// one stay out of it alone.
+    func testAChatOfTheDaemonFollowsThePagesTakenOutOfIt() async throws {
+        guard BrowserLaunchEnvironment.current.requiresIsolation else {
+            return XCTFail("Only an isolated run may listen, or the test would take the person's own socket.")
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(
+            path: "ohm-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let socket = folder.appending(path: "mcp.sock")
+        setenv("OHM_ENABLE_EXTERNAL_CLI", "1", 1)
+        setenv("OHM_MCP_SOCKET", socket.path, 1)
+        let app = try BrowserMacApplication()
+        let host = OhmMacExternalAgentHost(application: app)
+        defer {
+            host.stop()
+            unsetenv("OHM_ENABLE_EXTERNAL_CLI")
+            unsetenv("OHM_MCP_SOCKET")
+            try? FileManager.default.removeItem(at: folder)
+        }
+        host.start()
+        try await waitUntil("the command line's socket") { OhmSocketClient.isOwnedLiveSocket(at: socket) }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let tabID = try Self.openTab("https://out.ohm.test/", in: space, of: app.browser)
+        let address = try XCTUnwrap(
+            OhmMacDeviceLinkHost.openPages(in: app.browser.core).first { $0.id == tabID }?.address)
+        let (chatID, otherID) = (UUID(), UUID())
+        func sees(_ chatID: UUID?) async throws -> Bool {
+            let client = OhmSocketClient(
+                target: OhmLiveTarget(socketPath: socket.path, chatID: chatID), timeoutSeconds: 20)
+            return try await Task.detached { try client.callTool("browser_tabs") }.value.contains(tabID.uuidString)
+        }
+        func takeOut(_ pages: [String], of chatID: UUID) async {
+            let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+            let answered = await Task.detached { client.socket(forChat: chatID, takenOutPages: pages) }.value
+            XCTAssertEqual(answered, socket.path)
+        }
+
+        let unknown = try await sees(chatID)
+        XCTAssertFalse(unknown, "A chat Ohm hasn't heard about reads no tab")
+        await takeOut([], of: otherID)
+        await takeOut([BrowserAskPageContext.fingerprint(of: address)], of: chatID)
+        let seen = try await [sees(chatID), sees(otherID), sees(nil)]
+        XCTAssertEqual(seen, [false, true, true])
+        let client = OhmSocketClient(
+            target: OhmLiveTarget(socketPath: socket.path, chatID: chatID), timeoutSeconds: 20)
+        await assertRefused("browser_read") {
+            _ = try await Task.detached { try client.callTool("browser_read", arguments: ["tabID": tabID.uuidString]) }
+                .value
+        }
+
+        await takeOut([], of: chatID)
+        let back = try await sees(chatID)
+        XCTAssertTrue(back)
     }
 
     // MARK: - Actions - Private windows

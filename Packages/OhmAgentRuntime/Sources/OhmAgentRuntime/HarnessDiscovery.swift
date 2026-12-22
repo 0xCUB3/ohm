@@ -726,7 +726,10 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
     }
 
     /// Constructs the on-demand CLI transport for this harness so `OhmMacAskBackend`, `ohm`, and `ohmd` share one factory.
-    public func makeTransport(ohmBinaryPath: String = OhmCLIArgParser.currentExecutablePath()) -> any HarnessTransport {
+    /// `ohmMCPBaseArgs` starts the agent's own `ohm`, such as for one chat of `ohmd`.
+    public func makeTransport(
+        ohmBinaryPath: String = OhmCLIArgParser.currentExecutablePath(), ohmMCPBaseArgs: [String] = ["mcp"]
+    ) -> any HarnessTransport {
         switch harnessKind {
         case .claudeCode:
             var resolvedExtraEnv = extraEnvironment
@@ -738,6 +741,7 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
             return ClaudeCodeHarness(
                 executablePath: executablePath,
                 ohmBinaryPath: ohmBinaryPath,
+                ohmMCPBaseArgs: ohmMCPBaseArgs,
                 extraEnvironment: resolvedExtraEnv
             )
         case .codex:
@@ -751,6 +755,7 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 executablePath: executablePath,
                 mode: .appServer,
                 ohmBinaryPath: ohmBinaryPath,
+                ohmMCPBaseArgs: ohmMCPBaseArgs,
                 extraEnvironment: resolvedExtraEnv
             )
         case .acp, .foundationModels, .swiftLite:
@@ -795,6 +800,7 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 arguments: args,
                 displayName: displayName,
                 ohmExecutablePath: ohmBinaryPath,
+                ohmMCPBaseArgs: ohmMCPBaseArgs,
                 authMethodID: resolvedAuthMethod,
                 extraEnvironment: resolvedExtraEnv,
                 strippedEnvironmentKeys: resolvedStrippedEnv

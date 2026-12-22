@@ -19,6 +19,8 @@ private actor PersonsTabBridge: OhmBrowserBridge {
     /// Every way an agent read the page.
     private(set) var reads: [String] = []
     private var isTakenOut = false
+    /// Whether the person takes the page out while the next step on it runs.
+    private var isLeaving = false
 
     // MARK: - Initializers
 
@@ -29,6 +31,11 @@ private actor PersonsTabBridge: OhmBrowserBridge {
     // MARK: - Actions
 
     func takeOut(_ isTakenOut: Bool) { self.isTakenOut = isTakenOut }
+    func takeOutDuringNextStep() { isLeaving = true }
+    private func runStep() {
+        if isLeaving { isTakenOut = true }
+        isLeaving = false
+    }
     func takenOutTabs() async -> Set<UUID> { isTakenOut ? [tabID] : [] }
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
         (isTakenOut ? [] : [AgentTabSummary(id: tabID, title: "Talk", urlString: address, isActive: true)]) + copies
@@ -64,6 +71,7 @@ private actor PersonsTabBridge: OhmBrowserBridge {
     }
     func readPage(tabID: UUID) async throws -> AgentPageReadResult {
         reads.append("read")
+        runStep()
         return AgentPageReadResult(title: "Talk", url: address, paragraphs: ["Hello"], links: [])
     }
     func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
@@ -77,6 +85,7 @@ private actor PersonsTabBridge: OhmBrowserBridge {
     }
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
         if tabID == self.tabID { visible.append("act") }
+        runStep()
         return AgentActResult(ok: true, ref: ref, action: action)
     }
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
@@ -146,6 +155,32 @@ struct ReadAndActToolTests {
             #expect(!result.isError, "\(name): \(result.contentJSON)")
         }
         #expect(await bridge.reads == ["read", "snapshot"])
+    }
+
+    @Test("A page taken out while a call works on it gives that call nothing more")
+    func pagesTakenOutDuringACall() async throws {
+        let context = AgentPolicyContext(
+            trustDialMode: .ask, approvalHandler: { _ in true },
+            permissions: { AgentPermissions(mode: .handsFree, runsCommands: true) })
+        for name in ["browser_read", "browser_batch"] {
+            let bridge = PersonsTabBridge()
+            let tabID = await bridge.tabID
+            let dispatcher = AgentToolDispatcher(bridge: bridge)
+            await dispatcher.resetScopeForNewRun(personWords: "", personRequest: "", attachedTabs: [tabID])
+            await dispatcher.startDriving(attachedTabs: 1)
+            await bridge.takeOutDuringNextStep()
+            let step: [String: Any] = ["ref": "e1", "action": "hover"]
+            let result = await dispatcher.dispatch(
+                AgentToolCall(
+                    name: name,
+                    argumentsJSON: OhmJSON.string(["tabID": tabID.uuidString, "actions": [step, step]])),
+                context: context)
+            #expect(result.isError)
+            #expect(result.contentJSON.contains("You took this page out of the chat."), "\(name)")
+            #expect(!result.contentJSON.contains("Hello"))
+            #expect(!result.contentJSON.contains("video.test"), "\(name) says where the page is")
+            #expect(await bridge.visible == (name == "browser_batch" ? ["act"] : []))
+        }
     }
 
     private func run(
