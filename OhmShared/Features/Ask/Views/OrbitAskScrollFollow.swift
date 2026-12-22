@@ -1,13 +1,8 @@
 import SwiftUI
 
-/// Shared Ask transcript scroll container with native macOS 15 / iOS 18 scroll-phase
-/// and scroll-geometry tracking. Unpins only when the person actively drags away from
-/// the bottom, stays pinned across streaming deltas, math layout growth, and approval
-/// cards, and shows a minimal circular jump-to-bottom button while scrolled up.
-struct OrbitAskTranscriptScrollView<Content: View>: View {
-    // MARK: - Types
-
-    private struct ScrollMetrics: Equatable {
+/// Whether a chat keeps its latest line in view.
+enum OrbitAskScrollFollow {
+    struct Metrics: Equatable {
         let contentOffsetY: CGFloat
         let contentHeight: CGFloat
         /// What no bar or keyboard covers.
@@ -18,10 +13,32 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
         }
     }
 
+    /// How near the end counts as being there.
+    private static let threshold: CGFloat = 24
+
+    /// Only the person scrolling up stops a chat following, and only coming back to its end starts it again.
+    /// Text that wraps, a card that folds or an estimate that is put right moves the content too, and none of
+    /// that is the person.
+    static func follows(_ follows: Bool, from old: Metrics, to new: Metrics, phase: ScrollPhase) -> Bool {
+        let isLaidOutAlike =
+            abs(new.contentHeight - old.contentHeight) < 0.5 && abs(new.viewportHeight - old.viewportHeight) < 0.5
+        // A mouse wheel or the keyboard scrolls without a phase.
+        let isPerson = phase == .interacting || phase == .decelerating || (phase == .idle && isLaidOutAlike)
+        let movedUp = new.contentOffsetY < old.contentOffsetY - 0.5
+        // Past the end, the content only springs back.
+        if isPerson, movedUp, new.distanceFromBottom > 2 { return false }
+        return follows || new.distanceFromBottom <= threshold
+    }
+}
+
+/// Shared Ask transcript scroll container with native macOS 15 / iOS 18 scroll-phase
+/// and scroll-geometry tracking. Unpins only when the person actively drags away from
+/// the bottom, stays pinned across streaming deltas, math layout growth, and approval
+/// cards, and shows a minimal circular jump-to-bottom button while scrolled up.
+struct OrbitAskTranscriptScrollView<Content: View>: View {
     // MARK: - Static Variables
 
     private static var bottomSentinelID: String { "ask-transcript-bottom" }
-    private static var pinThreshold: CGFloat { 24 }
 
     // MARK: - Variables
 
@@ -51,39 +68,29 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
             }
             .id(scrollIdentity)
             .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(isFollowing ? .bottom : .top, for: .sizeChanges)
             .onScrollPhaseChange { _, newPhase in
                 scrollPhase = newPhase
             }
-            .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
+            .onScrollGeometryChange(for: OrbitAskScrollFollow.Metrics.self) { geometry in
                 let insets = geometry.contentInsets
-                return ScrollMetrics(
+                return OrbitAskScrollFollow.Metrics(
                     contentOffsetY: geometry.contentOffset.y + insets.top,
                     contentHeight: geometry.contentSize.height,
                     viewportHeight: geometry.bounds.height - insets.top - insets.bottom
                 )
             } action: { oldMetrics, newMetrics in
-                let distance = newMetrics.distanceFromBottom
                 let grew = newMetrics.contentHeight > oldMetrics.contentHeight + 0.5
-                let shrankViewport = newMetrics.viewportHeight < oldMetrics.viewportHeight - 0.5
-                let scrolledUp = newMetrics.contentOffsetY < oldMetrics.contentOffsetY - 0.5
-                let contentDidNotShrink = newMetrics.contentHeight >= oldMetrics.contentHeight - 0.5
-                let viewportDidNotGrow = newMetrics.viewportHeight <= oldMetrics.viewportHeight + 0.5
-
-                if distance <= Self.pinThreshold {
-                    isFollowing = true
+                isFollowing = OrbitAskScrollFollow.follows(
+                    isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase)
+                if isFollowing {
                     hasUnseenUpdates = false
-                } else {
-                    if scrollPhase == .interacting
-                        || scrollPhase == .decelerating
-                        || (scrolledUp && contentDidNotShrink && viewportDidNotGrow)
-                    {
-                        isFollowing = false
-                    }
-                    if isFollowing, grew || shrankViewport {
+                    // The scroll view keeps its end in view as it grows. This catches what it misses.
+                    if newMetrics.distanceFromBottom > 1, scrollPhase == .idle {
                         scrollToBottom(proxy: proxy, animated: false)
-                    } else if !isFollowing, grew, isRunning {
-                        hasUnseenUpdates = true
                     }
+                } else if grew, isRunning {
+                    hasUnseenUpdates = true
                 }
             }
             .onChange(of: scrollIdentity) { _, _ in

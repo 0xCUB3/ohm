@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "ask-readable-replies",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Ask's replies are easier to read, with real lists, clearer headings, roomier lines, and tables that wrap to fit."
+    },
+    {
+      "id": "ask-follows-replies",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "A chat stays at its latest line while Ask replies, until you scroll up."
+    }
+  ]
+}

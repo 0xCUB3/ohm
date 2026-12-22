@@ -105,6 +105,7 @@ struct OrbitMobileAskConversation: View {
                             thread: chat,
                             ask: ask,
                             isCompact: horizontalSizeClass != .regular,
+                            bodyFontSize: 16,
                             onEditAndResend: { model.send(.typedPrompt($0)) },
                             onOpenSettings: { model.openSettings(section: .devices) },
                             showsShareButton: true

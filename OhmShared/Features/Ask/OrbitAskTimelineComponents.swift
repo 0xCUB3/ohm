@@ -943,10 +943,8 @@ struct OrbitAskWorkTimelineView<DetailAccessory: View>: View {
     private func narrationRow(_ text: String) -> some View {
         OrbitAskMarkdownView(
             text: text,
-            bodyFont: .system(size: bodyFontSize),
-            mathFontSize: bodyFontSize + 0.5
+            fontSize: bodyFontSize
         )
-        .lineSpacing(4)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     }
 

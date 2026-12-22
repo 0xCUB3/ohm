@@ -31,10 +31,27 @@ enum BrowserAskMathParser {
     enum Block: Hashable {
         case paragraph(String)
         case heading(level: Int, text: String)
+        case list([ListItem])
         case code(language: String?, code: String)
         case displayMath(String)
         case table(headers: [String], alignments: [TableAlignment], rows: [[String]])
         case divider
+    }
+
+    struct ListItem: Hashable {
+        enum Marker: Hashable {
+            case bullet
+            /// As written, such as `3.`.
+            case number(String)
+            case task(isDone: Bool)
+        }
+
+        var marker: Marker
+        /// How many lists it is inside of, 0 for an item of the outermost one.
+        var depth: Int
+        var text: String
+        /// A blank line came before it.
+        var isLoose = false
     }
 
     enum InlineSegment: Hashable {
@@ -54,8 +71,46 @@ enum BrowserAskMathParser {
         var mathBlock: (closing: String, lines: [String])?
         let lines = text.components(separatedBy: "\n")
         var lineIndex = 0
+        var list: [ListItem] = []
+        /// Where the text of each open list's items starts.
+        var listIndents: [Int] = []
+        var isAfterBlank = false
+
+        func endList() {
+            if !list.isEmpty { result.append(.list(list)) }
+            list = []
+            listIndents = []
+        }
+
+        /// Takes `line` when it starts a list item or goes on with one.
+        func addsToList(_ line: String) -> Bool {
+            let indent = line.prefix { $0 == " " || $0 == "\t" }.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+            guard let item = listItem(line.trimmingCharacters(in: .whitespaces)) else {
+                // A line right below an item belongs to it, as does an indented one after a blank line.
+                guard !list.isEmpty, !isAfterBlank || indent >= 2 else { return false }
+                list[list.count - 1].text += (isAfterBlank ? "\n\n" : "\n") + line.trimmingCharacters(in: .whitespaces)
+                return true
+            }
+            if list.isEmpty, case .number(let number) = item.marker, number.dropLast() != "1", !paragraph.isEmpty {
+                return false
+            }
+            endParagraphText()
+            while let last = listIndents.last, indent < last { listIndents.removeLast() }
+            // Two spaces nest too, which many models write below a numbered item.
+            list.append(
+                ListItem(
+                    marker: item.marker, depth: listIndents.count, text: item.text,
+                    isLoose: isAfterBlank && !list.isEmpty))
+            listIndents.append(indent + 2)
+            return true
+        }
 
         func endParagraph() {
+            endList()
+            endParagraphText()
+        }
+
+        func endParagraphText() {
             if !paragraph.isEmpty {
                 result.append(.paragraph(paragraph.joined(separator: "\n")))
                 paragraph = []
@@ -175,22 +230,23 @@ enum BrowserAskMathParser {
                     result.append(part)
                 }
             } else if trimmed.isEmpty {
-                endParagraph()
+                endParagraphText()
+                isAfterBlank = true
+                lineIndex += 1
+                continue
             } else if let heading = parseHeading(trimmed) {
                 endParagraph()
                 result.append(.heading(level: heading.level, text: heading.text))
             } else if isQuoteLine(trimmed) {
+                endList()
                 if let last = paragraph.last, !isQuoteLine(last) { endParagraph() }
                 paragraph.append(trimmed)
-            } else {
+            } else if !addsToList(line) {
+                endList()
                 if let last = paragraph.last, isQuoteLine(last) { endParagraph() }
-                if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                    let indent = line.prefix(while: { $0 == " " })
-                    paragraph.append("\(indent)• \(trimmed.dropFirst(2))")
-                } else {
-                    paragraph.append(line)
-                }
+                paragraph.append(line)
             }
+            isAfterBlank = false
             lineIndex += 1
         }
 
@@ -200,7 +256,10 @@ enum BrowserAskMathParser {
         if let openMath = mathBlock {
             // Unclosed display math while streaming: render cleanly as raw text until closed.
             let body = openMath.lines.joined(separator: "\n")
-            if !body.isEmpty { paragraph.append(body) }
+            if !body.isEmpty {
+                endList()
+                paragraph.append(body)
+            }
         }
         endParagraph()
         return result
@@ -211,6 +270,23 @@ enum BrowserAskMathParser {
         let length = trimmed.prefix(while: { $0 == first }).count
         guard length >= 3 else { return nil }
         return (first, length)
+    }
+
+    private static func listItem(_ trimmed: String) -> (marker: ListItem.Marker, text: String)? {
+        guard let space = trimmed.firstIndex(of: " ") else { return nil }
+        let marker = trimmed[..<space]
+        let text = trimmed[space...].trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        if ["-", "*", "+", "•"].contains(marker) {
+            for (box, isDone) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] where text.hasPrefix(box) {
+                return (.task(isDone: isDone), String(text.dropFirst(box.count)))
+            }
+            return (.bullet, text)
+        }
+        guard marker.count <= 4, marker.hasSuffix(".") || marker.hasSuffix(")"), !marker.dropLast().isEmpty,
+            marker.dropLast().allSatisfy({ $0.isASCII && $0.isNumber })
+        else { return nil }
+        return (.number(String(marker)), text)
     }
 
     private static func isHorizontalRule(_ trimmed: String) -> Bool {
@@ -1150,9 +1226,27 @@ struct BrowserAskRichParagraph: View {
             markdown: text,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
-            return parsed
+            return styled(parsed)
         }
         return AttributedString(text)
+    }
+
+    /// Inline code a little smaller than the text around it, which it otherwise outgrows.
+    private func sized(_ text: AttributedString) -> AttributedString {
+        var text = text
+        for run in text.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            text[run.range].font = .system(size: mathFontSize * 0.88, design: .monospaced)
+        }
+        return text
+    }
+
+    /// Sets inline code on a ground of its own, so it stands out of the sentence.
+    private static func styled(_ parsed: AttributedString) -> AttributedString {
+        var parsed = parsed
+        for run in parsed.runs where run.inlinePresentationIntent?.contains(.code) == true {
+            parsed[run.range].backgroundColor = .primary.opacity(0.08)
+        }
+        return parsed
     }
 
     static func linkedMathFallback(latex: String, raw: String, link: URL) -> AttributedString {
@@ -1229,7 +1323,7 @@ struct BrowserAskRichParagraph: View {
     var body: some View {
         let runs = Self.inlineRuns(in: text)
         if runs.count == 1, case .attributed(let attributed) = runs[0] {
-            Text(attributed)
+            Text(sized(attributed))
                 .font(font)
                 .foregroundStyle(isMuted ? .secondary : .primary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1243,7 +1337,7 @@ struct BrowserAskRichParagraph: View {
             runs.reduce(Text("")) { partial, run in
                 switch run {
                 case .attributed(let attributed):
-                    partial + Text(attributed)
+                    partial + Text(sized(attributed))
                 case .math(let latex, let raw, let url):
                     if let url {
                         partial + Text(Self.linkedMathFallback(latex: latex, raw: raw, link: url))
@@ -1278,8 +1372,7 @@ struct BrowserAskRichParagraph: View {
 /// - Replies containing `ohm-visual`, `svg`, or `mermaid` render in strictly sandboxed zero-network cards.
 struct OrbitAskMarkdownView: View {
     let text: String
-    var bodyFont: Font = .system(size: 14)
-    var mathFontSize: CGFloat = 14.5
+    var fontSize: CGFloat = 14
 
     var body: some View {
         if OrbitAskRichBlockParser.containsRichVisual(text) {
@@ -1288,11 +1381,7 @@ struct OrbitAskMarkdownView: View {
                 ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                     switch segment {
                     case .markdown(let chunk):
-                        OrbitAskMarkdownChunkView(
-                            text: chunk,
-                            bodyFont: bodyFont,
-                            mathFontSize: mathFontSize
-                        )
+                        OrbitAskMarkdownChunkView(text: chunk, metrics: OrbitAskTextMetrics(size: fontSize))
                     case .chart(let spec, let rawJSON):
                         OrbitAskChartCard(spec: spec, rawJSON: rawJSON)
                     case .visual(let kind, let source):
@@ -1301,146 +1390,212 @@ struct OrbitAskMarkdownView: View {
                 }
             }
         } else {
-            OrbitAskMarkdownChunkView(
-                text: text,
-                bodyFont: bodyFont,
-                mathFontSize: mathFontSize
-            )
+            OrbitAskMarkdownChunkView(text: text, metrics: OrbitAskTextMetrics(size: fontSize))
         }
+    }
+}
+
+/// The measures of a reply's text, all from its size, as T3 Code sets them.
+private struct OrbitAskTextMetrics {
+    // MARK: - Static Variables
+
+    /// The height of a line of text, and of a heading, in parts of its size.
+    private static let line: CGFloat = 1.625
+    private static let headingLine: CGFloat = 1.3
+    /// What the system font takes for a line by itself.
+    private static let naturalLine: CGFloat = 1.19
+
+    // MARK: - Variables
+
+    let size: CGFloat
+
+    var font: Font { .system(size: size) }
+    var mathSize: CGFloat { size + 0.5 }
+    var lineSpacing: CGFloat { size * (Self.line - Self.naturalLine) }
+    /// Between blocks: the gap, and the half line on either side that line spacing leaves out.
+    var blockSpacing: CGFloat { size * 0.74 + lineSpacing }
+    var itemSpacing: CGFloat { size * 0.28 + lineSpacing }
+    /// What a heading keeps above it besides.
+    var headingSpacing: CGFloat { size * 0.6 }
+    var indent: CGFloat { size * 1.43 }
+
+    // MARK: - Actions
+
+    func headingSize(_ level: Int) -> CGFloat {
+        let scale: CGFloat =
+            switch level {
+            case ...1: 1.43
+            case 2: 1.29
+            case 3: 1.14
+            default: 1
+            }
+        return (size * scale).rounded()
+    }
+
+    func headingLineSpacing(_ level: Int) -> CGFloat {
+        headingSize(level) * (Self.headingLine - Self.naturalLine)
     }
 }
 
 private struct OrbitAskMarkdownChunkView: View {
     let text: String
-    let bodyFont: Font
-    let mathFontSize: CGFloat
+    let metrics: OrbitAskTextMetrics
 
     var body: some View {
         let blocks = BrowserAskMathParser.blocks(in: text)
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+        VStack(alignment: .leading, spacing: metrics.blockSpacing) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 switch block {
                 case .heading(let level, let title):
-                    let headingSize: CGFloat = level <= 1 ? 17 : (level == 2 ? 15.5 : 14.5)
+                    let size = metrics.headingSize(level)
                     BrowserAskRichParagraph(
-                        text: title,
-                        font: .system(size: headingSize, weight: .semibold),
-                        mathFontSize: headingSize
+                        text: title, font: .system(size: size, weight: .semibold), mathFontSize: size,
+                        isMuted: level >= 6
                     )
-                    .padding(.top, level <= 2 ? 6 : 4)
+                    .lineSpacing(metrics.headingLineSpacing(level))
+                    .padding(.top, index == 0 ? 0 : metrics.headingSpacing)
+                    .accessibilityAddTraits(.isHeader)
                 case .divider:
                     Divider()
-                        .padding(.vertical, 4)
                 case .paragraph(let body):
-                    let firstLine =
-                        body.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
-                        .map(String.init) ?? ""
-                    if BrowserAskMathParser.isQuoteLine(firstLine) {
-                        let quoteText = body.split(separator: "\n", omittingEmptySubsequences: false)
-                            .map { line -> String in
-                                let s = String(line)
-                                if s.hasPrefix("> ") { return String(s.dropFirst(2)) }
-                                if s == ">" { return "" }
-                                return s
-                            }
-                            .joined(separator: "\n")
+                    let lines = body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+                    if BrowserAskMathParser.isQuoteLine(lines.first ?? "") {
+                        let quote = lines.map { line in
+                            line == ">" ? "" : line.hasPrefix("> ") ? String(line.dropFirst(2)) : line
+                        }
                         BrowserAskRichParagraph(
-                            text: quoteText,
-                            font: bodyFont,
-                            mathFontSize: mathFontSize,
-                            isMuted: true
+                            text: quote.joined(separator: "\n"), font: metrics.font, mathFontSize: metrics.mathSize
                         )
-                        .padding(.leading, 12)
-                        .padding(.vertical, 4)
+                        .padding(.leading, metrics.size)
                         .overlay(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                                .fill(.quaternary)
-                                .frame(width: 2.5)
+                            Rectangle().fill(.primary.opacity(0.35)).frame(width: 2)
                         }
                     } else {
-                        BrowserAskRichParagraph(text: body, font: bodyFont, mathFontSize: mathFontSize)
+                        BrowserAskRichParagraph(text: body, font: metrics.font, mathFontSize: metrics.mathSize)
                     }
+                case .list(let items):
+                    OrbitAskMarkdownListView(items: items, metrics: metrics)
                 case .displayMath(let latex):
-                    BrowserAskDisplayMathBlock(latex: latex, fontSize: mathFontSize + 1)
+                    BrowserAskDisplayMathBlock(latex: latex, fontSize: metrics.mathSize + 1)
                 case .code(let language, let code):
                     OrbitAskCodeBlockView(language: language, code: code)
                 case .table(let headers, let alignments, let rows):
-                    OrbitAskMarkdownTableView(
-                        headers: headers,
-                        alignments: alignments,
-                        rows: rows,
-                        bodyFont: bodyFont,
-                        mathFontSize: mathFontSize
-                    )
+                    OrbitAskMarkdownTableView(headers: headers, alignments: alignments, rows: rows, metrics: metrics)
                 }
             }
         }
+        .lineSpacing(metrics.lineSpacing)
         .textSelection(.enabled)
     }
 }
 
+/// Markers hang in front of their items, so wrapped lines stay with the text.
+private struct OrbitAskMarkdownListView: View {
+    let items: [BrowserAskMathParser.ListItem]
+    let metrics: OrbitAskTextMetrics
+
+    /// Room for the longest number, so a list's items line up.
+    private var markerWidth: CGFloat {
+        let digits =
+            items.map { item in
+                if case .number(let number) = item.marker { number.count } else { 0 }
+            }.max() ?? 0
+        return max(metrics.indent - metrics.size * 0.4, CGFloat(digits) * metrics.size * 0.6)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: metrics.itemSpacing) {
+            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                HStack(alignment: .firstTextBaseline, spacing: metrics.size * 0.4) {
+                    marker(of: item)
+                        .frame(width: markerWidth, alignment: .trailing)
+                        .textSelection(.disabled)
+                    BrowserAskRichParagraph(text: item.text, font: metrics.font, mathFontSize: metrics.mathSize)
+                }
+                .padding(.leading, CGFloat(item.depth) * (markerWidth + metrics.size * 0.4))
+                .padding(.top, item.isLoose ? metrics.size * 0.4 : 0)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func marker(of item: BrowserAskMathParser.ListItem) -> some View {
+        switch item.marker {
+        case .bullet:
+            Text(verbatim: ["•", "◦", "▪"][min(item.depth, 2)]).font(metrics.font)
+        case .number(let number):
+            Text(verbatim: number).font(metrics.font).monospacedDigit()
+        case .task(let isDone):
+            Image(systemName: isDone ? "checkmark.square.fill" : "square")
+                .font(.system(size: metrics.size * 0.9))
+                .foregroundStyle(isDone ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .accessibilityLabel(isDone ? "Done" : "Not done")
+        }
+    }
+}
+
+/// Rows with lines between them, as wide as the reply. Cells wrap, and a table with many columns scrolls.
 private struct OrbitAskMarkdownTableView: View {
+    // MARK: - Static Variables
+
+    private static let minimumColumnWidth: CGFloat = 84
+
+    // MARK: - Variables
+
     let headers: [String]
     let alignments: [BrowserAskMathParser.TableAlignment]
     let rows: [[String]]
-    let bodyFont: Font
-    let mathFontSize: CGFloat
+    let metrics: OrbitAskTextMetrics
+
+    @State private var width: CGFloat = 0
+
+    // MARK: - Body
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+        ScrollView(.horizontal) {
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
-                    ForEach(Array(headers.enumerated()), id: \.offset) { col, header in
-                        let alignment = col < alignments.count ? alignments[col] : .leading
-                        BrowserAskRichParagraph(
-                            text: header,
-                            font: bodyFont.weight(.semibold),
-                            mathFontSize: mathFontSize
-                        )
-                        .multilineTextAlignment(alignment.textAlignment)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .gridColumnAlignment(alignment.horizontalAlignment)
+                    ForEach(Array(headers.enumerated()), id: \.offset) { column, header in
+                        cell(header, in: column, font: metrics.font.weight(.semibold))
                     }
                 }
-                .background(.quaternary)
-
-                Rectangle()
-                    .fill(.separator)
-                    .frame(height: 0.5)
-                    .gridCellUnsizedAxes(.horizontal)
-
-                ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    Rectangle()
+                        .fill(.separator)
+                        .frame(height: 0.5)
+                        .gridCellUnsizedAxes(.horizontal)
                     GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { col, cell in
-                            let alignment = col < alignments.count ? alignments[col] : .leading
-                            BrowserAskRichParagraph(
-                                text: cell,
-                                font: bodyFont,
-                                mathFontSize: mathFontSize
-                            )
-                            .multilineTextAlignment(alignment.textAlignment)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .gridColumnAlignment(alignment.horizontalAlignment)
+                        ForEach(Array(row.enumerated()), id: \.offset) { column, text in
+                            cell(text, in: column, font: metrics.font)
                         }
-                    }
-
-                    if rowIndex < rows.count - 1 {
-                        Rectangle()
-                            .fill(.separator)
-                            .frame(height: 0.5)
-                            .gridCellUnsizedAxes(.horizontal)
                     }
                 }
             }
-            .textSelection(.enabled)
+            .frame(width: max(width, CGFloat(headers.count) * Self.minimumColumnWidth), alignment: .leading)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(.separator, lineWidth: 0.5)
+        .scrollIndicators(.automatic)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .onGeometryChange(for: CGFloat.self) {
+            $0.size.width
+        } action: {
+            width = $0
         }
+    }
+
+    private func cell(_ text: String, in column: Int, font: Font) -> some View {
+        let alignment = column < alignments.count ? alignments[column] : .leading
+        return BrowserAskRichParagraph(text: text, font: font, mathFontSize: metrics.mathSize)
+            .multilineTextAlignment(alignment.textAlignment)
+            .padding(.vertical, 7)
+            .padding(.leading, column == 0 ? 0 : 12)
+            .padding(.trailing, column == headers.count - 1 ? 0 : 12)
+            // The last column takes what the others leave.
+            .frame(
+                maxWidth: column == headers.count - 1 ? .infinity : nil,
+                alignment: Alignment(horizontal: alignment.horizontalAlignment, vertical: .top)
+            )
+            .gridColumnAlignment(alignment.horizontalAlignment)
     }
 }
 
@@ -1464,34 +1619,31 @@ private struct OrbitAskCodeBlockView: View {
                 Spacer(minLength: 8)
                 OrbitCopyButton(text: code, compact: true)
             }
-            .padding(.horizontal, 12)
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
             .padding(.vertical, 6)
-            .background {
-                Rectangle().fill(.quaternary)
-            }
-
-            Rectangle()
-                .fill(.separator)
-                .frame(height: 0.5)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(verbatim: code)
                     .font(.system(size: 12.5, design: .monospaced))
                     .foregroundStyle(.primary)
                     .textSelection(.enabled)
-                    .padding(12)
+                    .lineSpacing(4)
+                    .fixedSize()
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(.quaternary.opacity(0.45))
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(.separator, lineWidth: 0.5)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

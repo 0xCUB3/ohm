@@ -62,6 +62,7 @@ final class OrbitAgentBeadsController {
             let prose: String
             switch block {
             case .heading(_, let title), .paragraph(let title): prose = title
+            case .list(let items): prose = items.first?.text ?? ""
             case .displayMath, .code, .table, .divider: continue
             }
             let text = BrowserAskMathParser.inlineSegments(in: prose).map { segment in

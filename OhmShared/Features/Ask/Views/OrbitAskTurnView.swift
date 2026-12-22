@@ -114,10 +114,8 @@ struct OrbitAskTurnView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     OrbitAskMarkdownView(
                         text: turn.reply,
-                        bodyFont: .system(size: bodyFontSize),
-                        mathFontSize: bodyFontSize + 0.5
+                        fontSize: bodyFontSize
                     )
-                    .lineSpacing(4)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
                     if !turn.state.isRunning {
@@ -176,6 +174,7 @@ struct OrbitAskTurnView: View {
                 Text(verbatim: turn.displayPrompt)
                     .font(.system(size: bodyFontSize))
                     .foregroundStyle(.primary)
+                    .lineSpacing(4)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(12)

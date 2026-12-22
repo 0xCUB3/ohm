@@ -235,6 +235,39 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
     }
 
+    func testListsKeepTheirMarkersNestingAndWrappedLines() {
+        let markdown = """
+            Here is why:
+            - **First**: one
+              goes on
+            - Second
+              - [x] Nested
+
+            1. One
+
+            2. Two
+            Done in 2019. That was it.
+
+            After
+            """
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: markdown),
+            [
+                .paragraph("Here is why:"),
+                .list([
+                    .init(marker: .bullet, depth: 0, text: "**First**: one\ngoes on"),
+                    .init(marker: .bullet, depth: 0, text: "Second"),
+                    .init(marker: .task(isDone: true), depth: 1, text: "Nested"),
+                    .init(marker: .number("1."), depth: 0, text: "One", isLoose: true),
+                    .init(marker: .number("2."), depth: 0, text: "Two\nDone in 2019. That was it.", isLoose: true),
+                ]),
+                .paragraph("After"),
+            ])
+        XCTAssertEqual(
+            BrowserAskMathParser.blocks(in: "It came out in\n2019. A good year."),
+            [.paragraph("It came out in\n2019. A good year.")])
+    }
+
     func testCombiningMarkAfterInlineMathKeepsMathRunAndDropsPlaceholder() {
         let runs = BrowserAskRichParagraph.inlineRuns(in: "a **$x$**\u{0301}b")
         var mathValues: [String] = []
