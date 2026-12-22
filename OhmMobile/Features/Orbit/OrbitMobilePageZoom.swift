@@ -135,9 +135,26 @@ struct OrbitMobileOverviewReveal: Transition {
 
     func body(content: Content, phase: TransitionPhase) -> some View {
         content
-            .visualEffect { [reduceMotion] effect, _ in
-                effect.scaleEffect(phase.isIdentity || reduceMotion ? 1 : 0.94)
-            }
+            .modifier(Depth(scale: phase.isIdentity || reduceMotion ? 1 : 0.94).ignoredByLayout())
             .opacity(phase.isIdentity ? 1 : 0)
+    }
+
+    // MARK: - Types
+
+    /// How far back the overview stands. A `visualEffect` here had its scroll
+    /// view take its top inset twice for a frame as the transition ended.
+    private struct Depth: GeometryEffect {
+        var scale: CGFloat
+
+        var animatableData: CGFloat {
+            get { scale }
+            set { scale = newValue }
+        }
+
+        func effectValue(size: CGSize) -> ProjectionTransform {
+            ProjectionTransform(
+                CGAffineTransform(translationX: size.width * (1 - scale) / 2, y: size.height * (1 - scale) / 2)
+                    .scaledBy(x: scale, y: scale))
+        }
     }
 }
