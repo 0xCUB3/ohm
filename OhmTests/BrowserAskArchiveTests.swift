@@ -1556,6 +1556,34 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.finishStream()
     }
 
+    @MainActor
+    func testWritingInsteadOfAnsweringDeclinesTheApprovalAndRedirectsTheChat() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let approval = BrowserAskApproval(id: UUID(), summary: "Submit form", site: "example.com", toolName: "act")
+        let backend = StubEventStreamBackend()
+        let store = AskSessionStore(
+            local: backend,
+            remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
+            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        )
+        let thread = store.startThread()
+        store.send("Submit", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.approval(approval))
+        await waitUntil { store.thread(thread.id)?.pendingApproval == approval }
+
+        XCTAssertTrue(store.enqueue("Use the other form", in: thread.id))
+
+        let turns = try XCTUnwrap(store.thread(thread.id)?.turns)
+        XCTAssertEqual(turns.map(\.prompt), ["Submit", "Use the other form"])
+        XCTAssertEqual(turns[0].actionReceipts.map(\.outcome), [.skipped])
+        XCTAssertEqual(turns[0].state, .redirected)
+        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
+        backend.finishStream()
+    }
+
     func testApprovalSanitizesHiddenCharactersInInitAndDecode() throws {
         let id = UUID()
         let rawCandidatePath = "/tmp/team-\u{1F468}\u{200D}\u{1F4BB}/project"

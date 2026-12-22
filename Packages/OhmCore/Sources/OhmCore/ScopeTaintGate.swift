@@ -9,13 +9,20 @@ public struct ScopeTaintGate: Sendable, Equatable, Codable {
     public var keepOnThisMac: Bool = false
     public var cloudDispatchAllowed: Bool = false
     public var egressAllowed: Bool = false
+    /// Whether the person allowed the site the last request names, in this turn.
+    public var egressApproved: Bool = false
+    /// Whether the last request came in Full Access, which opens new sites without asking.
+    public var egressHasFullAccess: Bool = false
+    /// Whether the last request carries text from a signed-in page to another site.
+    public var egressCarriesSignedInText: Bool = false
     public var readGrants: Int = 0
 
     public init() {}
 
     // gdp: law Private space grants zero agent reads: isPrivateSpace implies readGrants == 0
     // gdp: law Local-only lock forbids cloud dispatch: keepOnThisMac implies !cloudDispatchAllowed
-    // gdp: law Tainted credentialed run blocks unapproved egress: (readUntrusted && readCredentialed) implies !egressAllowed
+    // gdp: law Outside Full Access a tainted credentialed run blocks unapproved egress: (readUntrusted && readCredentialed && egressAllowed && !egressHasFullAccess) implies egressApproved
+    // gdp: law Signed-in text never leaves unapproved in any mode: (egressCarriesSignedInText && egressAllowed) implies egressApproved
     // gdp: law Read grants are never negative: readGrants >= 0
     // gdp: law Private space never dispatches to cloud: isPrivateSpace implies !cloudDispatchAllowed
 
@@ -37,6 +44,7 @@ public struct ScopeTaintGate: Sendable, Equatable, Codable {
         readUntrusted = true
         if readCredentialed {
             egressAllowed = false
+            egressApproved = false
         }
     }
 
@@ -44,6 +52,7 @@ public struct ScopeTaintGate: Sendable, Equatable, Codable {
         readCredentialed = true
         if readUntrusted {
             egressAllowed = false
+            egressApproved = false
         }
     }
 
@@ -55,11 +64,18 @@ public struct ScopeTaintGate: Sendable, Equatable, Codable {
         }
     }
 
-    public mutating func requestOutOfScopeEgress(approved: Bool) {
-        if readUntrusted && readCredentialed {
-            egressAllowed = false
+    /// Decides one request to a site outside the turn's scope. `approved` is the person's answer for that site in
+    /// this turn, never something a page said, and the next request starts over.
+    public mutating func requestOutOfScopeEgress(
+        approved: Bool, hasFullAccess: Bool = false, carriesSignedInText: Bool = false
+    ) {
+        egressApproved = approved
+        egressHasFullAccess = hasFullAccess
+        egressCarriesSignedInText = carriesSignedInText
+        if approved {
+            egressAllowed = true
         } else {
-            egressAllowed = approved
+            egressAllowed = hasFullAccess && !carriesSignedInText
         }
     }
 
@@ -70,6 +86,9 @@ public struct ScopeTaintGate: Sendable, Equatable, Codable {
         self.keepOnThisMac = keepOnThisMac
         cloudDispatchAllowed = false
         egressAllowed = false
+        egressApproved = false
+        egressHasFullAccess = false
+        egressCarriesSignedInText = false
         readGrants = 0
     }
 }

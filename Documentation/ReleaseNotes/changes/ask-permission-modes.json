@@ -1,0 +1,34 @@
+{
+  "entries": [
+    {
+      "id": "ask-full-access-works-alone",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Full Access, once called Automatic, now lets Ask finish a task on its own. It asks only before it pays, and before it sends text from a page you're signed in to somewhere else."
+    },
+    {
+      "id": "ask-mode-names-new-sites",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask asks before it opens a new site after reading a page you're signed in to, and names the address, instead of stopping with an error."
+    },
+    {
+      "id": "ask-approvals-wait",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "An approval waits for as long as you need, right above the message field, and Ask no longer mistakes the wait for a broken page."
+    },
+    {
+      "id": "ask-payments-switch",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "A Danger Zone in Ask settings lets Ask pay without asking in Full Access. It's off by default and stays on this Mac."
+    },
+    {
+      "id": "ask-resume-continues",
+      "category": "fixed",
+      "platforms": ["mac", "ios"],
+      "message": "Resuming a chat after you took over its page goes on with the task from where you left the page."
+    }
+  ]
+}

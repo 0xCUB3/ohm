@@ -609,7 +609,8 @@ public actor CodexHarness: HarnessTransport {
                 let lastActivity = ActivityClock()
                 let watchdog = lastActivity.startWatchdog(
                     timeoutSeconds: idleTimeout,
-                    isBusy: request.isToolCallBusy
+                    isBusy: request.isToolCallBusy,
+                    isWaitingForPerson: request.isWaitingForPerson
                 ) {
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                 }
@@ -1343,7 +1344,8 @@ public actor CodexHarness: HarnessTransport {
                 domain: "",
                 actionSummary: summary,
                 reversibility: .irreversible,
-                detail: ApprovalTextSanitizer.bounded(detailSource, limit: 16_000)
+                detail: ApprovalTextSanitizer.bounded(detailSource, limit: 16_000),
+                kind: .command, isSwitchedOff: true
             )
 
         case "item/fileChange/requestApproval":
@@ -1360,7 +1362,8 @@ public actor CodexHarness: HarnessTransport {
                 domain: "",
                 actionSummary: summary,
                 reversibility: .irreversible,
-                detail: ApprovalTextSanitizer.bounded(changes.joined(separator: "\n"), limit: 16_000)
+                detail: ApprovalTextSanitizer.bounded(changes.joined(separator: "\n"), limit: 16_000),
+                kind: .command, isSwitchedOff: true
             )
 
         default:
@@ -1400,7 +1403,8 @@ public actor CodexHarness: HarnessTransport {
         let clock = ActivityClock()
         let watchdog = clock.startWatchdog(
             timeoutSeconds: idleTimeout,
-            isBusy: request.isToolCallBusy
+            isBusy: request.isToolCallBusy,
+            isWaitingForPerson: request.isWaitingForPerson
         ) {
             SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
         }
@@ -1589,7 +1593,9 @@ public actor CodexHarness: HarnessTransport {
                     bufferedDeltasByItemID.removeAll()
                     return [
                         .toolCallStarted(name: detail.name, callID: itemID),
-                        .toolCallDetail(callID: itemID, kind: detail.kind, target: detail.target, count: detail.count),
+                        .toolCallDetail(
+                            callID: itemID, kind: detail.kind, target: detail.target, count: detail.count,
+                            intent: HarnessToolKind.intent(in: item)),
                     ]
                 } else if itemType == "agentMessage" {
                     let phase = item["phase"] as? String
@@ -1662,8 +1668,12 @@ public actor CodexHarness: HarnessTransport {
                     let exitCode = (item["exitCode"] as? Int) ?? (item["exit_code"] as? Int) ?? 0
                     let isFailed = status == "failed" || exitCode != 0 || CodexHarness.codexItemHasError(item)
                     return [
-                        .toolCallFinished(name: detail.name, callID: itemID, isError: isFailed),
-                        .toolCallDetail(callID: itemID, kind: detail.kind, target: detail.target, count: detail.count),
+                        .toolCallFinished(
+                            name: detail.name, callID: itemID, isError: isFailed,
+                            failure: isFailed ? HarnessEvent.failureText(item["error"] ?? item["result"]) : nil),
+                        .toolCallDetail(
+                            callID: itemID, kind: detail.kind, target: detail.target, count: detail.count,
+                            intent: HarnessToolKind.intent(in: item)),
                     ]
                 } else if itemType == "reasoning" {
                     if !streamedReasoningItemIDs.contains(itemID), let text = CodexHarness.reasoningText(from: item) {
@@ -1771,6 +1781,8 @@ public actor CodexHarness: HarnessTransport {
         args.append(contentsOf: [
             "-c", "mcp_servers.ohm.command=\(tomlQuotedString(ohmBinaryPath))",
             "-c", "mcp_servers.ohm.args=\(jsonStringArray(mcpArgs))",
+            // A tool call can wait a day for the person's answer.
+            "-c", "mcp_servers.ohm.tool_timeout_sec=86400",
         ])
         for tool in AgentToolCatalog.askMCPTools {
             args.append(contentsOf: ["-c", "mcp_servers.ohm.tools.\(tool.name).approval_mode=\"approve\""])
@@ -2127,13 +2139,19 @@ public actor CodexHarness: HarnessTransport {
                     finalText = ""
                     return [
                         .toolCallStarted(name: detail.name, callID: id),
-                        .toolCallDetail(callID: id, kind: detail.kind, target: detail.target, count: detail.count),
+                        .toolCallDetail(
+                            callID: id, kind: detail.kind, target: detail.target, count: detail.count,
+                            intent: HarnessToolKind.intent(in: item)),
                     ]
                 }
                 if type == "item.completed" || (type == "item.updated" && (status == "completed" || isFailed)) {
                     return [
-                        .toolCallFinished(name: detail.name, callID: id, isError: isFailed),
-                        .toolCallDetail(callID: id, kind: detail.kind, target: detail.target, count: detail.count),
+                        .toolCallFinished(
+                            name: detail.name, callID: id, isError: isFailed,
+                            failure: isFailed ? HarnessEvent.failureText(item["error"] ?? item["result"]) : nil),
+                        .toolCallDetail(
+                            callID: id, kind: detail.kind, target: detail.target, count: detail.count,
+                            intent: HarnessToolKind.intent(in: item)),
                     ]
                 }
                 return []

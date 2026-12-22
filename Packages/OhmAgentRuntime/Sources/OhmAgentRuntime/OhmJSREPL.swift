@@ -91,6 +91,10 @@ private final class TerminateFlag: Sendable {
         state.withLock { $0.shouldTerminate = true }
     }
 
+    func extend(to deadline: Date) {
+        state.withLock { $0.deadline = max($0.deadline, deadline) }
+    }
+
     func shouldStop() -> Bool {
         state.withLock { $0.shouldTerminate || Date() >= $0.deadline }
     }
@@ -176,7 +180,15 @@ public final class REPLEvaluationToken: Sendable {
 
     public let policyContext: AgentPolicyContext
     private let control = Mutex(ControlState())
-    private let activity = Mutex<(logs: [String], pending: [(id: Int, label: String)], nextID: Int)>(([], [], 0))
+    private struct Activity {
+        var logs: [String] = []
+        var pending: [(id: Int, label: String)] = []
+        var nextID = 0
+        var waitingForPerson = 0
+        var lastAnswerAt: Date?
+    }
+
+    private let activity = Mutex(Activity())
     private let ownership = Mutex<(tabs: Set<UUID>, ownsEveryTab: Bool, isSettled: Bool)>(([], false, false))
 
     public init(policyContext: AgentPolicyContext) {
@@ -271,9 +283,16 @@ public final class REPLEvaluationToken: Sendable {
         let policy = policyContext
         var approvalHandler: (@Sendable (AgentApprovalRequest) async -> Bool)?
         if let handler = policy.approvalHandler {
-            approvalHandler = { request in
+            approvalHandler = { [self] request in
                 relabel("\(tool) (waiting for approval: \(request.actionSummary))")
-                defer { relabel(tool) }
+                activity.withLock { $0.waitingForPerson += 1 }
+                defer {
+                    activity.withLock { state in
+                        state.waitingForPerson -= 1
+                        state.lastAnswerAt = Date()
+                    }
+                    relabel(tool)
+                }
                 return await handler(request)
             }
         }
@@ -286,8 +305,18 @@ public final class REPLEvaluationToken: Sendable {
                 isHumanDirectAction: policy.isHumanDirectAction,
                 computerUseEnabled: policy.computerUseEnabled,
                 memoryAccess: policy.memoryAccess,
-                approvalHandler: approvalHandler
+                approvalHandler: approvalHandler,
+                permissions: { await policy.currentPermissions() },
+                onUnaskedPayment: policy.onUnaskedPayment
             ))
+    }
+
+    /// When the evaluation runs out of its `seconds`: the person's time to answer isn't counted against it.
+    func deadline(after seconds: TimeInterval) -> Date? {
+        activity.withLock { state in
+            if state.waitingForPerson > 0 { return Date().addingTimeInterval(seconds) }
+            return state.lastAnswerAt?.addingTimeInterval(seconds)
+        }
     }
 
     func timedOut(after seconds: TimeInterval) -> OhmJSREPLError {
@@ -440,6 +469,11 @@ public final class OhmJSREPL: @unchecked Sendable {
 
         hostTimer.schedule(deadline: .now() + timeout)
         hostTimer.setEventHandler {
+            if let later = token.deadline(after: timeout), later > Date() {
+                terminateFlag.extend(to: later)
+                hostTimer.schedule(deadline: .now() + min(1, max(0.01, later.timeIntervalSinceNow)))
+                return
+            }
             controller.complete(.failure(token.timedOut(after: timeout)))
         }
         hostTimer.resume()

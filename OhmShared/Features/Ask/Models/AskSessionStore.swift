@@ -42,7 +42,7 @@ private struct AskMacModels: Codable, Sendable {
 final class AskSessionStore {
     // MARK: - Static Variables
 
-    private static let fullAccessKey = "ohm.ask.fullAccess"
+    static let fullAccessKey = "ohm.ask.fullAccess"
     private static let deltaBatchInterval: Duration = .milliseconds(50)
     private static let prewarmDebounce: Duration = .milliseconds(150)
     /// How often, and how many times, to ask a Mac still checking its agents what it found.
@@ -1131,7 +1131,7 @@ final class AskSessionStore {
     /// prompt only.
     func send(
         _ prompt: String, in id: UUID, page: BrowserAskPageContext? = nil, attachments: [BrowserAskAttachment] = [],
-        turnID: UUID? = nil, clearsPendingAttachments: Bool = true, keepQueue: Bool = false
+        turnID: UUID? = nil, clearsPendingAttachments: Bool = true, keepQueue: Bool = false, continues: Bool = false
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, let thread = thread(id) else { return }
@@ -1183,7 +1183,11 @@ final class AskSessionStore {
             modelID: turnModelID, effortID: turnEffortID, workspacePath: thread.workspacePath,
             clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
             remoteSessionID: thread.remoteSessionID, page: page, boundTabID: thread.boundTabID,
-            spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns)
+            spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
+            personWords: (priorTurns.map(\.displayPrompt) + [prompt]).joined(separator: "\n"),
+            // Going on with a task is still about what the person asked before.
+            personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [prompt])
+                .joined(separator: "\n"))
         let backend = backend(for: thread.hostDeviceID)
         let events = backend.run(request)
         let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning in
@@ -1289,6 +1293,12 @@ final class AskSessionStore {
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let thread = thread(threadID) else { return false }
+        if let waiting = thread.runningTurn?.pendingApprovals, !waiting.isEmpty {
+            // Writing something else instead of answering says no, and what to do instead.
+            for approval in waiting { answer(approval.id, allowed: false) }
+            send(trimmed, in: threadID, page: page, attachments: attachments)
+            return true
+        }
         if thread.isRunning {
             attachedPagesByThreadID[threadID] = nil
             attachmentsByThreadID[threadID] = nil
@@ -1808,13 +1818,24 @@ final class AskSessionStore {
         update(id) { $0.leaseHeldByUser = true }
     }
 
-    /// The person hands the page back to thread `id`'s hand.
+    /// The person hands the page back to thread `id`'s hand, which goes on with the task it was stopped in, from the
+    /// page as they left it.
     func handBack(_ id: UUID) {
         guard let thread = thread(id) else { return }
         beginLease(id)
         update(id) { $0.leaseHeldByUser = false }
         let backend = backend(for: thread.hostDeviceID)
-        Task { await backend.restoreLease(threadID: id, tabID: thread.boundTabID) }
+        let wasStopped = thread.turns.last?.state == .stopped
+        Task { [weak self] in
+            await backend.restoreLease(threadID: id, tabID: thread.boundTabID)
+            guard wasStopped, let self, let current = self.thread(id), !current.isRunning, !current.leaseHeldByUser
+            else {
+                return
+            }
+            send(
+                String(localized: "I’m done with the page. Go on with the task from how it is now."), in: id,
+                clearsPendingAttachments: false, continues: true)
+        }
     }
 
     func togglePin(_ id: UUID) {
@@ -1969,7 +1990,7 @@ final class AskSessionStore {
                         narrationStart: narration.isEmpty ? nil : offset - narration.count)
                 )
             }
-        case .stepDetail(let callID, let detail, let kind):
+        case .stepDetail(let callID, let detail, let kind, let intent):
             setTurn(turnID, in: id) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 if let detail, !detail.isEmpty {
@@ -1978,15 +1999,17 @@ final class AskSessionStore {
                 if let kind {
                     turn.steps[index].kind = kind
                 }
+                if let intent { turn.steps[index].intent = intent }
             }
         case .previewTabs(let ids):
             let previous = previewTabIDs[id, default: []].filter { !ids.contains($0) }
             previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))
-        case .stepFinished(let callID, let isError):
+        case .stepFinished(let callID, let isError, let failure):
             setTurn(turnID, in: id) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
                 turn.steps[index].isFinished = true
                 turn.steps[index].isError = isError
+                turn.steps[index].failure = failure
             }
         case .approval(let approval):
             setTurn(turnID, in: id) { turn in
@@ -2043,6 +2066,14 @@ final class AskSessionStore {
                 guard !turn.actionReceipts.contains(where: { $0.folderPath == path })
                 else { return }
                 turn.actionReceipts.append(receipt)
+            }
+            save()
+        case .paidUnasked(let summary, let site):
+            setTurn(turnID, in: id) {
+                $0.actionReceipts.append(
+                    BrowserAskActionReceipt(
+                        outcome: .allowed, summary: String(localized: "Paid without asking: \(summary)"),
+                        detail: site.isEmpty ? nil : site))
             }
             save()
         case .memoryUsed(let spaceID, let receipts):

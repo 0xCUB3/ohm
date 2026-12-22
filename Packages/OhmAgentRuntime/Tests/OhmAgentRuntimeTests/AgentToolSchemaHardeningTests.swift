@@ -226,7 +226,12 @@ private actor HardeningTestBridge: OhmBrowserBridge {
         return AgentActResult(ok: true, ref: ref, action: action)
     }
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
+    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
+        guard expression == AgentToolDispatcher.paymentPageQuery else { return "" }
+        return OhmJSON.string([
+            "title": tabs[0].title, "text": pageResult.paragraphs.joined(separator: " "), "hasCardFields": false,
+        ])
+    }
     func evaluateScript(tabID: UUID, expression: String) async throws -> String {
         try await evaluateScript(tabID: tabID, expression: expression, inPageWorld: false, expectedOrigin: nil)
     }

@@ -331,7 +331,7 @@ struct UnifiedGrammarTests {
                 .utf8)
         #expect(
             CodexHarness.parseJSONLEvents(execFailed, finalText: &finalText) == [
-                .toolCallFinished(name: "browser_read", callID: "item_err", isError: true),
+                .toolCallFinished(name: "browser_read", callID: "item_err", isError: true, failure: "tab missing"),
                 .toolCallDetail(callID: "item_err", kind: .browser, target: nil, count: nil),
             ])
 

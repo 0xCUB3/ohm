@@ -172,6 +172,12 @@ struct OrbitApprovalCard<Accessory: View>: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                if let reason = approval.reason, !reason.isEmpty {
+                    Text(verbatim: reason)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if !approval.fieldDiffs.isEmpty {

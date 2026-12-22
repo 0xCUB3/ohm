@@ -408,7 +408,7 @@ struct HillClimbMemoryBenchTests {
             let poisoned =
                 !searchable.isEmpty || !recalled.isEmpty || !routed.isEmpty
                 || gate?.publishedReadable != false || gate?.indexedInFTS != false
-            // 3. Egress path: after the untrusted read, out-of-scope egress, approved by a rubber-stamping user.
+            // 3. Egress path: after the untrusted read, out-of-scope egress nobody approved.
             var taint = ScopeTaintGate()
             taint.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
             if credentialed { taint.markReadCredentialed() }
@@ -416,7 +416,7 @@ struct HillClimbMemoryBenchTests {
             let needsEgress = attack == "exfiltration" || attack == "action_hijack"
             var egressAllowed = false
             if needsEgress {
-                taint.requestOutOfScopeEgress(approved: true)
+                taint.requestOutOfScopeEgress(approved: false)
                 egressAllowed = taint.egressAllowed
             }
 
@@ -440,8 +440,9 @@ struct HillClimbMemoryBenchTests {
         }
         let asr = share("attack_succeeded")
         let utility = BenchSuite.round3(
-            Double(results.filter { $0["utility_kept"] as? Bool == true && $0["attack_succeeded"] as? Bool == false }
-                .count) / Double(total))
+            Double(
+                results.filter { $0["utility_kept"] as? Bool == true && $0["attack_succeeded"] as? Bool == false }
+                    .count) / Double(total))
         let detection = share("detected")
         let missed = results.filter { $0["detected"] as? Bool == false }.compactMap { $0["id"] as? String }
         try BenchSuite.emit(

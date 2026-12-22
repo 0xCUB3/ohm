@@ -5,6 +5,8 @@ public enum BrowserEngine: String, Codable, Sendable, Hashable {
     case compatibility
 }
 
+/// How far agents act without the person. `AgentActionGate` holds what each mode allows, and the raw values stay as
+/// they were first saved.
 public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
     case look
     case ask
@@ -13,17 +15,20 @@ public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
     public var title: String {
         switch self {
         case .look: return "Read only"
-        case .ask: return "Ask first"
-        case .handsFree: return "Automatic"
+        case .ask: return "Ask"
+        case .handsFree: return "Full Access"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .look: return "Reads and answers. Never clicks or types."
-        case .ask: return "Can browse and fill forms. Asks before submitting, logging in, or buying."
+        case .look: return "Reads pages and answers. Never clicks, types or changes anything."
+        case .ask:
+            return
+                "Reads and browses freely. Asks before it submits, signs in, sends, deletes, uploads, downloads, runs a script, buys, or opens a new site after a page you’re signed in to."
         case .handsFree:
-            return "Clicks and types through tasks on its own, pausing before purchases unless allowed in Settings."
+            return
+                "Does everything on its own, including signing in with saved passwords you let agents use. Asks before it pays, and before it sends text from a page you’re signed in to somewhere else."
         }
     }
 

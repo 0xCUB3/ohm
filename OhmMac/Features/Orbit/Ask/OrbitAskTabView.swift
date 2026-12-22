@@ -475,11 +475,38 @@ private struct OrbitAskTabContent: View {
             } else {
                 transcriptArea(contentWidth: width)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                approvalDock.frame(maxWidth: isDrawer ? .infinity : width)
                 composerBar()
                     .frame(maxWidth: isDrawer ? .infinity : width)
             }
         }
 
+    }
+
+    /// The chat's waiting approval, above the message field, where scrolling the chat never takes it out of view.
+    @ViewBuilder
+    private var approvalDock: some View {
+        if let thread, let approval = thread.pendingApproval {
+            let isRemoteHost = thread.hostDeviceID != nil
+            OrbitAskApprovalView(
+                approval: approval,
+                isRemoteHost: isRemoteHost,
+                isResolving: ask.resolvingApprovalIDs.contains(approval.id),
+                errorMessage: ask.approvalErrorsByID[approval.id],
+                pendingApprovalCount: thread.turns.last?.pendingApprovals.count ?? 0,
+                answer: { ask.answer(approval.id, allowed: $0, chosenWorkspacePath: $1) },
+                takeOver: approval.kind == .action && thread.boundTabID != nil ? { ask.takeOver(thread.id) } : nil,
+                allowAlways: { ask.allowAlways(approval.id) },
+                onPickLocalFolder: { completion in
+                    OrbitAskComposerView.pickLocalFolder(startingAt: thread.workspacePath, completion: completion)
+                }
+            )
+            .id(approval.id)
+            .padding(.horizontal, OrbitTokens.inset)
+            .padding(.bottom, 8)
+            .transition(
+                .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
+        }
     }
 
     private func newThread() {
@@ -739,6 +766,7 @@ private struct OrbitAskTabContent: View {
                                 turn: turn,
                                 thread: thread,
                                 ask: ask,
+                                showsApproval: false,
                                 isCompact: isDrawer,
                                 bodyFontSize: bodySize,
                                 onEditAndResend: { prompt in

@@ -19,6 +19,8 @@ struct OrbitAIMemorySettingsPane: View {
         @Binding var focusedProviderID: String?
         @State private var showsMemory = false
         @State private var showsTrustedSites = false
+        @State private var paysWithoutAsking = OhmAskPayments.areAllowed
+        @State private var confirmsPayments = false
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @State private var chosenScope = ProviderSettingsScope.thisMac
     #else
@@ -69,6 +71,7 @@ struct OrbitAIMemorySettingsPane: View {
                     OrbitSettingsForm {
                         permissionRows(macs)
                         if macs.scope == .thisMac, let memory = ohm?.intelligence?.memory { memoryRows(memory) }
+                        if macs.scope == .thisMac { dangerRows(ask) }
                     }
                 }
                 .onChange(of: macs.scope) { scopeWarning = nil }
@@ -155,6 +158,47 @@ struct OrbitAIMemorySettingsPane: View {
                     OrbitSettingsCaption(Text(verbatim: note))
                 }
             }
+        }
+
+        /// Payments without asking belong to this Mac alone: `OhmAskPayments` keeps them out of every sync, and only
+        /// the person's own yes here turns them on.
+        @ViewBuilder
+        private func dangerRows(_ ask: AskSessionStore) -> some View {
+            OrbitSettingsRow("Danger Zone") {
+                Toggle(
+                    "Allow payments without asking",
+                    isOn: Binding(
+                        get: { paysWithoutAsking },
+                        set: { wanted in
+                            if wanted {
+                                confirmsPayments = true
+                            } else {
+                                OhmAskPayments.allow(false)
+                                paysWithoutAsking = OhmAskPayments.areAllowed
+                            }
+                        })
+                )
+                .accessibilityIdentifier("orbit-ask-payments-without-asking")
+            }
+            .orbitSettingsGroup()
+            .alert("Let Ask spend money without asking?", isPresented: $confirmsPayments) {
+                Button("Cancel", role: .cancel) {}
+                    .keyboardShortcut(.defaultAction)
+                Button("Allow Payments", role: .destructive) {
+                    OhmAskPayments.allow(true)
+                    paysWithoutAsking = OhmAskPayments.areAllowed
+                }
+            } message: {
+                Text(
+                    "Ask will be able to spend real money with the cards and accounts you’re signed in to. A page can mislead it into buying something you don’t want, and purchases may not be refundable."
+                )
+            }
+            OrbitSettingsCaption(
+                Text(
+                    ask.trust.dial == .handsFree
+                        ? "For this Mac only. Each payment made this way is noted in its chat."
+                        : "For this Mac only, and only when Agent permissions is Full Access."),
+                underCheckbox: true)
         }
 
         private func trustedSitesSheet(_ ask: AskSessionStore) -> some View {

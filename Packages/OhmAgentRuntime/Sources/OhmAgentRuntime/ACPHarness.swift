@@ -372,7 +372,8 @@ public actor ACPHarness: HarnessTransport {
                 let clock = ActivityClock()
                 let watchdog = clock.startWatchdog(
                     timeoutSeconds: idleTimeout,
-                    isBusy: request.isToolCallBusy
+                    isBusy: request.isToolCallBusy,
+                    isWaitingForPerson: request.isWaitingForPerson
                 ) {
                     SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
                 }
@@ -1215,7 +1216,9 @@ public actor ACPHarness: HarnessTransport {
                     let detail = toolDetail(from: update, name: name, cachedKind: toolKinds[callID])
                     if detail.kind != .other { toolKinds[callID] = detail.kind }
                     out.append(
-                        .toolCallDetail(callID: callID, kind: detail.kind, target: detail.target, count: detail.count))
+                        .toolCallDetail(
+                            callID: callID, kind: detail.kind, target: detail.target, count: detail.count,
+                            intent: HarnessToolKind.intent(in: update)))
                 }
                 return out
             }
@@ -1224,13 +1227,19 @@ public actor ACPHarness: HarnessTransport {
                 let cachedKind = toolKinds.removeValue(forKey: callID)
                 toolNames.removeValue(forKey: callID)
                 ohmMCPCallIDs.remove(callID)
-                var out: [HarnessEvent] = [.toolCallFinished(name: name, callID: callID, isError: status == "failed")]
+                let isError = status == "failed"
+                var out: [HarnessEvent] = [
+                    .toolCallFinished(
+                        name: name, callID: callID, isError: isError,
+                        failure: isError ? HarnessEvent.failureText(update["content"] ?? update["rawOutput"]) : nil)
+                ]
                 if hasDetailFields {
                     let detail = toolDetail(from: update, name: name, cachedKind: cachedKind)
                     if !detail.didScrubRuntimePath {
                         out.append(
                             .toolCallDetail(
-                                callID: callID, kind: detail.kind, target: detail.target, count: detail.count))
+                                callID: callID, kind: detail.kind, target: detail.target, count: detail.count,
+                                intent: HarnessToolKind.intent(in: update)))
                     }
                 }
                 return out
@@ -1240,7 +1249,9 @@ public actor ACPHarness: HarnessTransport {
                 if detail.kind != .other { toolKinds[callID] = detail.kind }
                 if !detail.didScrubRuntimePath {
                     return [
-                        .toolCallDetail(callID: callID, kind: detail.kind, target: detail.target, count: detail.count)
+                        .toolCallDetail(
+                            callID: callID, kind: detail.kind, target: detail.target, count: detail.count,
+                            intent: HarnessToolKind.intent(in: update))
                     ]
                 }
             }
@@ -1780,7 +1791,8 @@ public actor ACPHarness: HarnessTransport {
             domain: "",
             actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180),
             reversibility: .irreversible,
-            detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 16_000)
+            detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 16_000),
+            kind: .command, isSwitchedOff: true
         )
     }
 }

@@ -892,7 +892,7 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     case reasoningDelta(String)
     case modelResolved(String)
     case toolCallStarted(id: String, toolName: String)
-    case toolCallDetail(id: String, detail: String, kind: String? = nil)
+    case toolCallDetail(id: String, detail: String, kind: String? = nil, intent: String? = nil)
     case toolCallFinished(id: String, isError: Bool)
     case approvalRequired(RemoteChatApproval)
     case completed(finalText: String?)

@@ -440,6 +440,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: savedACP,
+            personWait: host.dispatcher.personWait,
             server: host.server)
         await active.transport.prewarm(request: harnessRequest)
         if !hasActiveTurn(for: threadID) {
@@ -521,7 +522,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         host.activeTurn = (request.turnID, policy)
-        await prepareDispatcher(host.dispatcher, for: targetTabID)
+        await prepareDispatcher(host.dispatcher, for: targetTabID, personWords: request.personWords)
         async let validatedWorkspaceTask = host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
         async let mcpSocketPathTask = host.server.socketURL.path
         async let mcpNonceTask = host.server.sessionNonce
@@ -682,6 +683,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: savedACP,
+            personWait: host.dispatcher.personWait,
             server: host.server)
         let readPage: BrowserAskReadPage? =
             contextIsPrivate
@@ -715,11 +717,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
             case .toolCallStarted(let name, let callID):
                 sawOutput = true
                 continuation.yield(.stepStarted(id: callID, toolName: name))
-            case .toolCallDetail(let callID, let kind, let target, _):
+            case .toolCallDetail(let callID, let kind, let target, _, let intent):
                 continuation.yield(
-                    .stepDetail(id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue)))
-            case .toolCallFinished(_, let callID, let isError):
-                continuation.yield(.stepFinished(id: callID, isError: isError))
+                    .stepDetail(
+                        id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
+            case .toolCallFinished(_, let callID, let isError, let failure):
+                continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
             case .approvalRequired(let approval): continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
             case .usage: break
             case .completed(let text):
@@ -771,6 +774,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         mcpSocketPath: String,
         mcpNonce: String,
         resumeSessionID: String?,
+        personWait: AgentToolDispatcher.PersonWait,
         server: OhmUnixMCPServer
     ) -> HarnessRequest {
         HarnessRequest(
@@ -787,7 +791,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpNonce: mcpNonce,
             resumeSessionID: resumeSessionID,
             persistSession: true,
-            isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false })
+            isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
+            isWaitingForPerson: { [personWait] in personWait.isWaiting })
     }
 
     /// The turn's prompt, followed by the files attached to it: each one's
@@ -1117,10 +1122,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     /// Resets per-turn taint scope and loop breaker on the thread's dispatcher
     /// and binds it to the turn's tab, dropping any previous turn's tab grant.
-    private func prepareDispatcher(_ dispatcher: AgentToolDispatcher, for tabID: UUID?) async {
+    private func prepareDispatcher(
+        _ dispatcher: AgentToolDispatcher, for tabID: UUID?, personWords: String
+    ) async {
         await dispatcher.resetLoopBreaker()
         await dispatcher.replaceAttachedTab(tabID)
-        await dispatcher.resetScopeForNewRun()
+        await dispatcher.resetScopeForNewRun(personWords: personWords)
         if tabID == nil {
             await dispatcher.handBack(attachedTabs: 1)
         } else {
@@ -1178,34 +1185,23 @@ final class OhmAskApprovalRouter {
         let threadID: UUID
         let turnID: UUID
         let answer: CheckedContinuation<Bool, Never>
-        var timeoutTask: Task<Void, Never>?
     }
 
     private struct PendingWorkspace {
         let threadID: UUID
         let turnID: UUID
         let answer: CheckedContinuation<WorkspaceApprovalDecision, Never>
-        var timeoutTask: Task<Void, Never>?
     }
-
-    // MARK: - Static Variables
-
-    static let defaultTimeout: Duration = .seconds(180)
 
     // MARK: - Variables
 
-    private let timeout: Duration
     private let isRunning: (_ threadID: UUID, _ turnID: UUID) -> Bool
     private var pending: [UUID: Pending] = [:]
     private var pendingWorkspace: [UUID: PendingWorkspace] = [:]
 
     // MARK: - Initializers
 
-    init(
-        timeout: Duration = defaultTimeout,
-        isRunning: @escaping (_ threadID: UUID, _ turnID: UUID) -> Bool
-    ) {
-        self.timeout = timeout
+    init(isRunning: @escaping (_ threadID: UUID, _ turnID: UUID) -> Bool) {
         self.isRunning = isRunning
     }
 
@@ -1237,19 +1233,21 @@ final class OhmAskApprovalRouter {
                     guard self?.isRunning(threadID, turnID) == true else { return }
                     events.yield(.workspaceBound(path: event.path, created: event.created))
                 }
+            },
+            permissions: { await OhmAskTrust.saved.permissions },
+            onUnaskedPayment: { request in
+                events.yield(.paidUnasked(summary: request.actionSummary, site: request.domain))
             }
         )
     }
 
     func answer(_ approvalID: UUID, allowed: Bool) {
         guard let entry = pending.removeValue(forKey: approvalID) else { return }
-        entry.timeoutTask?.cancel()
         entry.answer.resume(returning: allowed)
     }
 
     func answerWorkspace(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String?) {
         guard let entry = pendingWorkspace.removeValue(forKey: approvalID) else { return }
-        entry.timeoutTask?.cancel()
         entry.answer.resume(
             returning: WorkspaceApprovalDecision(allowed: allowed, chosenWorkspacePath: chosenWorkspacePath))
     }
@@ -1262,7 +1260,6 @@ final class OhmAskApprovalRouter {
         }
         for approvalID in pendingIDs {
             guard let entry = pending.removeValue(forKey: approvalID) else { continue }
-            entry.timeoutTask?.cancel()
             entry.answer.resume(returning: false)
         }
         let workspaceIDs = pendingWorkspace.compactMap { id, entry in
@@ -1270,7 +1267,6 @@ final class OhmAskApprovalRouter {
         }
         for approvalID in workspaceIDs {
             guard let entry = pendingWorkspace.removeValue(forKey: approvalID) else { continue }
-            entry.timeoutTask?.cancel()
             entry.answer.resume(returning: WorkspaceApprovalDecision(allowed: false))
         }
     }
@@ -1288,31 +1284,19 @@ final class OhmAskApprovalRouter {
         case .ask: break
         }
         let requestID = request.requestID
-        let timeoutDuration = timeout
         return await withTaskCancellationHandler {
             await withCheckedContinuation { answer in
                 guard !Task.isCancelled, isRunning(threadID, turnID) else {
                     answer.resume(returning: false)
                     return
                 }
-                let timeoutTask = Task { @MainActor [weak self] in
-                    do {
-                        try await Task.sleep(for: timeoutDuration)
-                    } catch {
-                        return
-                    }
-                    guard !Task.isCancelled, let entry = self?.pending.removeValue(forKey: requestID) else { return }
-                    events.yield(.approvalExpired(requestID))
-                    entry.answer.resume(returning: false)
-                }
                 pending[requestID] = Pending(
-                    threadID: threadID, turnID: turnID, answer: answer, timeoutTask: timeoutTask)
+                    threadID: threadID, turnID: turnID, answer: answer)
                 events.yield(.approval(Self.approval(request)))
             }
         } onCancel: {
             Task { @MainActor [weak self] in
                 if let entry = self?.pending.removeValue(forKey: requestID) {
-                    entry.timeoutTask?.cancel()
                     events.yield(.approvalResolved(requestID))
                     entry.answer.resume(returning: false)
                 }
@@ -1327,34 +1311,25 @@ final class OhmAskApprovalRouter {
         guard !Task.isCancelled, isRunning(threadID, turnID) else {
             return WorkspaceApprovalDecision(allowed: false)
         }
+        // Full Access works in the folder the agent found once the person let agents edit files and run commands.
+        let permissions = OhmAskTrust.saved.permissions
+        if permissions.hasFullAccess, permissions.runsCommands, request.kind == .confirmCandidate {
+            return WorkspaceApprovalDecision(allowed: true)
+        }
         let requestID = request.requestID
-        let timeoutDuration = timeout
         return await withTaskCancellationHandler {
             await withCheckedContinuation { answer in
                 guard !Task.isCancelled, isRunning(threadID, turnID) else {
                     answer.resume(returning: WorkspaceApprovalDecision(allowed: false))
                     return
                 }
-                let timeoutTask = Task { @MainActor [weak self] in
-                    do {
-                        try await Task.sleep(for: timeoutDuration)
-                    } catch {
-                        return
-                    }
-                    guard !Task.isCancelled, let entry = self?.pendingWorkspace.removeValue(forKey: requestID) else {
-                        return
-                    }
-                    events.yield(.approvalExpired(requestID))
-                    entry.answer.resume(returning: WorkspaceApprovalDecision(allowed: false))
-                }
                 pendingWorkspace[requestID] = PendingWorkspace(
-                    threadID: threadID, turnID: turnID, answer: answer, timeoutTask: timeoutTask)
+                    threadID: threadID, turnID: turnID, answer: answer)
                 events.yield(.approval(Self.workspaceApproval(request)))
             }
         } onCancel: {
             Task { @MainActor [weak self] in
                 if let entry = self?.pendingWorkspace.removeValue(forKey: requestID) {
-                    entry.timeoutTask?.cancel()
                     events.yield(.approvalResolved(requestID))
                     entry.answer.resume(returning: WorkspaceApprovalDecision(allowed: false))
                 }
@@ -1365,7 +1340,9 @@ final class OhmAskApprovalRouter {
     static func approval(_ request: AgentApprovalRequest) -> BrowserAskApproval {
         BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain, toolName: request.toolName,
-            detail: request.detail, isUndoable: request.proposedAction.tier < .tier2Irreversible)
+            detail: request.detail, actionVerb: request.kind == .pay ? String(localized: "Pay") : nil,
+            isUndoable: request.proposedAction.tier < .tier2Irreversible && request.signedInTextSource == nil,
+            reason: request.reason)
     }
 
     static func workspaceApproval(_ request: WorkspaceApprovalRequest) -> BrowserAskApproval {

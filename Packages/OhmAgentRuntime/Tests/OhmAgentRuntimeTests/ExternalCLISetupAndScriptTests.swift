@@ -356,7 +356,7 @@ struct ScriptOwnedTabTests {
     func humanTakeoverKeepsTab() async throws {
         let bridge = ScriptBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge)
-        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 0.2)
+        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 2)
         let run = Task { try await repl.evaluate("await withTab('https://a.example.com/', () => sleep(5000))") }
         while await bridge.settled.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         await dispatcher.humanTakeover()
@@ -383,7 +383,7 @@ struct ComputerToolGateTests {
                 AgentPolicyContext(isPrivateSpace: true, trustDialMode: .handsFree, computerUseEnabled: true),
                 AgentDispatchError.privateSpaceReadBlocked.description
             ),
-            (AgentPolicyContext(trustDialMode: .look, computerUseEnabled: true), "is not allowed in look mode"),
+            (AgentPolicyContext(trustDialMode: .look, computerUseEnabled: true), "is not allowed in Read only mode"),
         ] {
             let bridge = ScriptBridge()
             let dispatcher = AgentToolDispatcher(bridge: bridge)
@@ -432,7 +432,7 @@ struct ComputerToolGateTests {
         #expect(await bridge.computerCalls.count == 2)
     }
 
-    @Test("Protected apps are refused, and apps that run commands ask even when hands-free")
+    @Test("Protected apps are refused, and apps that run commands ask in Full Access while that switch is off")
     func protectedApps() async throws {
         let bridge = ScriptBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge)

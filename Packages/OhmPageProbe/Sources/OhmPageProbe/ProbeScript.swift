@@ -1024,7 +1024,8 @@ public enum ProbeScript {
                     el.isContentEditable ||
                     (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes((el.getAttribute('type') || el.type || 'text').toLowerCase()))
                   );
-                  const submitLike = (tag === 'button' && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
+                  // A button outside a form submits nothing, whatever its type says.
+                  const submitLike = (tag === 'button' && !!el.form && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
                     (tag === 'input' && (typeLower === 'submit' || typeLower === 'image'));
 
                   let val = null;

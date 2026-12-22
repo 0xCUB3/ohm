@@ -174,6 +174,10 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     /// Whether this step was interrupted before finishing (stop, steer/redirect, or quit)
     /// rather than failing or completing normally; `nil` for non-interrupted and legacy steps.
     var wasInterrupted: Bool? = nil
+    /// What the step is for, in the agent's own few words, shown in place of the tool's name. Display text only.
+    var intent: String? = nil
+    /// Why the step failed, as the agent was told, or nil when it didn't.
+    var failure: String? = nil
     /// Character offset into `BrowserAskTurn.reasoning` when this step began,
     /// or `nil` for legacy steps persisted before offsets were recorded.
     var reasoningOffset: Int? = nil
@@ -211,6 +215,8 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         isFinished = try values.decodeIfPresent(Bool.self, forKey: .isFinished) ?? false
         isError = try values.decodeIfPresent(Bool.self, forKey: .isError) ?? false
         wasInterrupted = try values.decodeIfPresent(Bool.self, forKey: .wasInterrupted)
+        intent = try values.decodeIfPresent(String.self, forKey: .intent)
+        failure = try values.decodeIfPresent(String.self, forKey: .failure)
         reasoningOffset = try values.decodeIfPresent(Int.self, forKey: .reasoningOffset)
         narrationStart = try values.decodeIfPresent(Int.self, forKey: .narrationStart)
     }
@@ -231,6 +237,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     var kind: Kind = .action
     var candidatePath: String? = nil
     var detail: String? = nil
+    /// Why the person is asked, in one sentence.
+    var reason: String? = nil
     /// Staged dry-run changes (`field → new value`) a Tier 1 action would
     /// commit; empty for an action that runs as is.
     var fieldDiffs: [String: String] = [:]
@@ -243,7 +251,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     init(
         id: UUID, summary: String, site: String, toolName: String,
         kind: Kind = .action, candidatePath: String? = nil, detail: String? = nil,
-        fieldDiffs: [String: String] = [:], actionVerb: String? = nil, isUndoable: Bool = false
+        fieldDiffs: [String: String] = [:], actionVerb: String? = nil, isUndoable: Bool = false,
+        reason: String? = nil
     ) {
         self.id = id
         self.summary = ApprovalTextSanitizer.sanitize(summary)
@@ -255,6 +264,7 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
         self.fieldDiffs = Self.sanitizeFieldDiffs(fieldDiffs)
         self.actionVerb = actionVerb.map(ApprovalTextSanitizer.sanitize)
         self.isUndoable = isUndoable
+        self.reason = reason.map(ApprovalTextSanitizer.sanitize)
     }
 
     init(from decoder: any Decoder) throws {
@@ -269,7 +279,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
             detail: try values.decodeIfPresent(String.self, forKey: .detail),
             fieldDiffs: try values.decodeIfPresent([String: String].self, forKey: .fieldDiffs) ?? [:],
             actionVerb: try values.decodeIfPresent(String.self, forKey: .actionVerb),
-            isUndoable: try values.decodeIfPresent(Bool.self, forKey: .isUndoable) ?? false
+            isUndoable: try values.decodeIfPresent(Bool.self, forKey: .isUndoable) ?? false,
+            reason: try values.decodeIfPresent(String.self, forKey: .reason)
         )
     }
 
@@ -1013,6 +1024,10 @@ struct BrowserAskTurnRequest: Sendable {
     /// Prior finished turns of this thread (oldest first), used to construct an in-memory
     /// handoff packet whenever a fresh harness or paired Mac takes over mid-conversation.
     var priorTurns: [BrowserAskTurn] = []
+    /// What the person wrote in the chat, with no page's text in it.
+    var personWords = ""
+    /// The last of those words: what the person asks for now.
+    var personRequest = ""
 }
 
 /// What a backend reports while a turn runs.
@@ -1023,8 +1038,11 @@ enum BrowserAskEvent: Sendable {
     case reasoningDelta(String)
     case modelResolved(String)
     case stepStarted(id: String, toolName: String)
-    case stepDetail(id: String, detail: String?, kind: BrowserAskStepKind? = nil)
-    case stepFinished(id: String, isError: Bool)
+    case stepDetail(id: String, detail: String?, kind: BrowserAskStepKind? = nil, intent: String? = nil)
+    /// `failure` says why a failed step failed.
+    case stepFinished(id: String, isError: Bool, failure: String? = nil)
+    /// A payment went ahead because the person turned on payments without asking.
+    case paidUnasked(summary: String, site: String)
     /// Local presentation only. No images or tab IDs are relayed or archived.
     case previewTabs(Set<UUID>)
     case approval(BrowserAskApproval)

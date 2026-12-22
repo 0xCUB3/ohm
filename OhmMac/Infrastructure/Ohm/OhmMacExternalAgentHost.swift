@@ -308,7 +308,8 @@ final class OhmMacExternalAgentHost {
         AgentPolicyContext(
             trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
             computerUseEnabled: OhmMacComputer.isEnabled,
-            approvalHandler: { [weak self] request in await self?.approves(request) ?? false })
+            approvalHandler: { [weak self] request in await self?.approves(request) ?? false },
+            permissions: { await OhmAskTrust.saved.permissions })
     }
 
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
@@ -324,7 +325,8 @@ final class OhmMacExternalAgentHost {
         let names = Set(server?.connectedClients.map(\.identity.displayName) ?? [])
         let agent = names.count == 1 ? names.first : nil
         let action = BrowserAgentAction(
-            agentName: agent ?? String(localized: "A command line agent"), summary: request.actionSummary,
+            agentName: agent ?? String(localized: "A command line agent"),
+            summary: [request.actionSummary, request.reason].compactMap(\.self).joined(separator: "\n\n"),
             site: request.domain, isUndoable: request.proposedAction.tier < .tier2Irreversible)
         let question = Question()
         return await withTaskCancellationHandler {
@@ -353,8 +355,10 @@ final class OhmMacExternalAgentHost {
         return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
     }
 
-    private func confirmDeviceControl(summary: String, isUndoable: Bool = true) async -> Bool {
-        if OhmAskTrust.saved.dial == .handsFree {
+    /// Asks before the command line changes Device Link. What lets another device reach this Mac is Ohm's own safety,
+    /// so it asks in every mode.
+    private func confirmDeviceControl(summary: String, isUndoable: Bool = true, opensMac: Bool = false) async -> Bool {
+        if !opensMac, OhmAskTrust.saved.dial == .handsFree {
             return true
         }
         let action = BrowserAgentAction(
@@ -459,7 +463,7 @@ final class OhmMacExternalAgentHost {
                 enabled
                 ? String(localized: "Turn on Device Link hosting on this Mac")
                 : String(localized: "Turn off Device Link hosting on this Mac")
-            guard await confirmDeviceControl(summary: summary) else {
+            guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
             }
             await deviceLink.setHosting(enabled)
@@ -505,7 +509,7 @@ final class OhmMacExternalAgentHost {
                 enabled
                 ? String(localized: "Allow “\(peer.name)” to sync unlocked Spaces and tabs")
                 : String(localized: "Stop syncing unlocked Spaces and tabs with “\(peer.name)”")
-            guard await confirmDeviceControl(summary: summary) else {
+            guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
             }
             await deviceLink.setSyncGranted(enabled, for: peer.id)
@@ -523,7 +527,7 @@ final class OhmMacExternalAgentHost {
                     enableSync
                     ? String(localized: "Pair with “\(hostLabel)” and enable Direct Sync")
                     : String(localized: "Pair with “\(hostLabel)” over Device Link")
-                guard await confirmDeviceControl(summary: summary, isUndoable: false) else {
+                guard await confirmDeviceControl(summary: summary, isUndoable: false, opensMac: true) else {
                     return ["ok": false, "error": "Cancelled in Ohm."]
                 }
                 if enableSync && !deviceLink.isPeerSyncEnabled {
@@ -563,7 +567,7 @@ final class OhmMacExternalAgentHost {
                 grantsPeerSync
                 ? String(localized: "Create a pairing invite that grants Direct Sync")
                 : String(localized: "Create a Device Link pairing invite")
-            guard await confirmDeviceControl(summary: summary) else {
+            guard await confirmDeviceControl(summary: summary, opensMac: true) else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
             }
             if !deviceLink.isHosting {
@@ -657,7 +661,9 @@ final class OhmMacExternalAgentHost {
             case "ask", "askandtabs", "ask+tabs": access = .askAndTabs
             default: return ["ok": false, "error": "Unknown access '\(rawAccess)'. Use 'tabs' or 'ask'."]
             }
-            guard await confirmDeviceControl(summary: String(localized: "Change Device Link access for “\(peer.name)”"))
+            guard
+                await confirmDeviceControl(
+                    summary: String(localized: "Change Device Link access for “\(peer.name)”"), opensMac: true)
             else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
             }

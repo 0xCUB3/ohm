@@ -414,14 +414,14 @@ struct OhmJSREPLTextAndTimeoutTests {
         #expect(await bridge.lastSnapshotRootRef == "e2")
     }
 
-    @Test("A timeout keeps the logs printed so far and names the tool call or approval it was stuck on")
+    @Test("A timeout keeps the logs so far, names the tool call it was stuck on, and never cuts off an approval")
     func timeoutKeepsLogsAndPendingContext() async throws {
         let bridge = MockBrowserBridge()
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.5)
-        let stalledApproval = AgentPolicyContext(
+        let slowAnswer = AgentPolicyContext(
             trustDialMode: .ask,
             approvalHandler: { _ in
-                try? await Task.sleep(for: .seconds(5))
+                try? await Task.sleep(for: .seconds(1.2))
                 return false
             })
         let error = await #expect(throws: OhmJSREPLError.self) {
@@ -429,19 +429,18 @@ struct OhmJSREPLTextAndTimeoutTests {
                 """
                 await attachActiveBrowserTab();
                 console.log('step 1: attached');
-                console.log('step 2: clicking checkout');
-                await click('r2_checkout');
+                console.log('step 2: opening checkout');
+                await navigate('https://shop.example/checkout');
                 console.log('never printed');
-                """, context: stalledApproval)
+                """, context: slowAnswer)
         }
         let message = "\(try #require(error))"
-        #expect(message.hasPrefix("Timed out after 0.5s"), "\(message)")
-        #expect(message.contains("step 1: attached\nstep 2: clicking checkout"), "\(message)")
+        #expect(!message.contains("Timed out"), "\(message)")
+        #expect(message.contains("declined"), "\(message)")
+        #expect(message.contains("step 1: attached\nstep 2: opening checkout"), "\(message)")
         #expect(!message.contains("never printed"))
-        #expect(message.contains("waiting for approval"), "\(message)")
-        #expect(message.contains("browser_act"), "\(message)")
 
-        // A slow tool call (no approval) is named too; a flood of logs keeps only the latest ones.
+        // A slow tool call is named; a flood of logs keeps only the latest ones.
         await bridge.setIODelay(.seconds(3))
         let slow = await #expect(throws: OhmJSREPLError.self) {
             _ = try await repl.evaluate(
@@ -559,7 +558,7 @@ private actor ScopedReadBridge: OhmBrowserBridge {
     }
 }
 
-@Suite("Ref-scoped reads keep page refs; checkout approval matches whole words")
+@Suite("Ref-scoped reads keep page refs; account buttons speak for themselves")
 struct ScopedReadAndApprovalWordTests {
     @Test("locator('e3').textContent() then locator('e1').click() clicks the real e1, and Place order still asks")
     func textContentKeepsRefs() async throws {
@@ -590,31 +589,13 @@ struct ScopedReadAndApprovalWordTests {
         #expect(await bridge.base.recordedActions.map(\.ref) == ["g1-f0-e1"])
     }
 
-    @Test("Checkout approval keywords match at word boundaries, not inside other words")
-    func approvalKeywordsMatchWords() {
-        func asks(_ ref: String, text: String? = nil, domain: String = "shop.example.com") -> Bool {
-            AgentToolDispatcher.requiresCheckoutOrSubmitApproval(action: "click", ref: ref, text: text, domain: domain)
+    @Test("A button that grants access or deletes an account says so itself")
+    func accountButtons() {
+        for name in ["Authorize app", "Delete account", "deleteAccount", "Allow access", "Yes, delete my account"] {
+            #expect(AgentToolDispatcher.grantsAccessOrDeletesAccount(targetName: name), "\(name)")
         }
-        for ref in [
-            "Place order", "place_order", "place-order", "placeOrder", "Pay now", "pay", "pay_now", "pay-now",
-            "Payment",
-            "checkout", "r_checkout", "Proceed to Checkout", "submit_payment", "Submit payment", "buy now", "Buy_Now",
-            "confirm_order", "Confirm order", "wire", "Wire funds", "transfer", "Transfer money", "delete account",
-            "delete_account", "deleteAccount", "oauth", "Sign in with OAuth2", "Authorize app", "purchase", "Purchased",
-            "Allow consent", "r_pay", "r_oauth", "r_delete_account",
-        ] {
-            #expect(asks("e3 \(ref)"), "\(ref)")
+        for name in ["Don't want a purchase", "Next step", "Email", "Confirm", "Display settings", "Order history"] {
+            #expect(!AgentToolDispatcher.grantsAccessOrDeletesAccount(targetName: name), "\(name)")
         }
-        for domain in ["checkout.stripe.com", "www.paypal.com", "pay.example.com", "secure.authorize.net"] {
-            #expect(asks("e3", domain: domain), "\(domain)")
-        }
-        #expect(asks("e3", text: #"{"name":"processPayment"}"#))
-        for ref in [
-            "Display settings", "Wireless headphones", "Repay later", "Hardwired", "Order history", "Place an ad",
-            "Buy again later", "Displays", "Spayed pets", "Overpay notice",
-        ] {
-            #expect(!asks("e3 \(ref)"), "\(ref)")
-        }
-        #expect(!asks("e3 Wireless", domain: "wireless.example.com"))
     }
 }

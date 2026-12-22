@@ -155,7 +155,8 @@ public enum OhmMCPProtocol {
         `browser_navigate` (`goto`/`back`/`forward`/`reload`) and `browser_focus` change what they are looking at, so use \
         them there only when that is the result they want. When you need clicks, scrolling or another page just to find \
         something out, work in a hidden `browser_copy`. `browser_open` leaves a new tab they keep. `tabID` defaults to the \
-        attached/active tab. Public URLs/APIs: `browser_fetch`. Multi-step JS: `browser_repl`. Localhost debug: \
+        attached/active tab. Background tabs work fully: call `browser_focus` only when the user asks to be shown a page. \
+        Public URLs/APIs: `browser_fetch`. Multi-step JS: `browser_repl`. Localhost debug: \
         `browser_console`/`browser_network`. Private Space tabs are off-limits. On `kind: "stopped_by_user"`, stop \
         immediately.
         """

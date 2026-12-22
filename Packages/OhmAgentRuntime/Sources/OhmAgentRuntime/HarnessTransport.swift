@@ -615,12 +615,10 @@ final class ActivityClock: Sendable {
     func withWatchdogPaused<T>(_ body: () async -> T) async -> T {
         state.withLock {
             $0.pausedCount += 1
-            if $0.pauseStartedAt == nil { $0.pauseStartedAt = Date() }
         }
         defer {
             state.withLock {
                 $0.pausedCount = max(0, $0.pausedCount - 1)
-                if $0.pausedCount == 0 { $0.pauseStartedAt = nil }
                 $0.lastActivity = Date()
             }
         }
@@ -631,6 +629,7 @@ final class ActivityClock: Sendable {
         timeoutSeconds: TimeInterval,
         maxBusyPauseSeconds: TimeInterval = 600.0,
         isBusy: (@Sendable () -> Bool)? = nil,
+        isWaitingForPerson: (@Sendable () -> Bool)? = nil,
         onTimeout: @escaping @Sendable () -> Void
     ) -> Task<Void, Never> {
         let pollNanoseconds = UInt64(min(0.5, max(0.01, timeoutSeconds / 4)) * 1_000_000_000)
@@ -639,16 +638,23 @@ final class ActivityClock: Sendable {
                 try? await Task.sleep(nanoseconds: pollNanoseconds)
                 if Task.isCancelled { break }
                 let busy = isBusy?() == true
+                let waiting = isWaitingForPerson?() == true
                 let timedOut = self.state.withLock { state -> Bool in
                     let now = Date()
-                    if busy || state.pausedCount > 0 {
+                    // The person takes as long as they like to answer.
+                    if waiting || state.pausedCount > 0 {
+                        state.pauseStartedAt = nil
+                        state.lastActivity = now
+                        return false
+                    }
+                    if busy {
                         let start = state.pauseStartedAt ?? now
                         state.pauseStartedAt = start
                         if now.timeIntervalSince(start) >= maxBusyPauseSeconds {
                             state.timeoutReason = .maxBusyDuration
                             return true
                         }
-                        if busy { state.lastActivity = now }
+                        state.lastActivity = now
                         return false
                     }
                     state.pauseStartedAt = nil
@@ -859,6 +865,24 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return nil
     }
 
+    /// The `intent` an agent gave a tool call, found wherever it hands its arguments over, cut to one short line.
+    static func intent(in call: [String: Any]?) -> String? {
+        guard let call else { return nil }
+        if let raw = call["intent"] as? String {
+            let line = raw.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+            let text = ApprovalTextSanitizer.bounded(line, limit: 80).trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
+        }
+        for key in ["arguments", "input", "rawInput", "args", "Arguments", "tool_input"] {
+            if let nested = call[key] as? [String: Any] {
+                if let intent = intent(in: nested) { return intent }
+            } else if let json = call[key] as? String, let intent = intent(in: OhmJSON.parseObject(json)) {
+                return intent
+            }
+        }
+        return nil
+    }
+
     /// Extracts the first non-empty string (or first element of a `urls` array) from tool arguments and scrubs URLs.
     static func extractTarget(
         from input: [String: Any]?,
@@ -978,12 +1002,37 @@ public enum HarnessEvent: Sendable, Equatable {
     case reasoningDelta(String)
     case modelResolved(String)
     case toolCallStarted(name: String, callID: String)
-    case toolCallDetail(callID: String, kind: HarnessToolKind, target: String?, count: Int?)
-    case toolCallFinished(name: String, callID: String, isError: Bool)
+    /// `intent` is the agent's own short name for what the call is for, shown as it is and never acted on.
+    case toolCallDetail(callID: String, kind: HarnessToolKind, target: String?, count: Int?, intent: String? = nil)
+    /// `failure` is what a failed call told the agent, as `failureText` cuts it.
+    case toolCallFinished(name: String, callID: String, isError: Bool, failure: String? = nil)
     case approvalRequired(AgentApprovalRequest)
     case usage(inputTokens: Int, outputTokens: Int, costMicros: Int64)
     case completed(finalText: String)
     case failed(message: String)
+}
+
+extension HarnessEvent {
+    /// The message in a failed tool call's `output`, whichever shape an agent hands it on in, short enough for a row.
+    static func failureText(_ output: Any?) -> String? {
+        let text: String?
+        switch output {
+        case let string as String: text = string
+        case let list as [Any]: text = list.lazy.compactMap { failureText($0) }.first
+        case let object as [String: Any]:
+            if let message = object["message"] as? String {
+                text = message
+            } else {
+                text =
+                    ["text", "error", "content", "structured_content"].lazy.compactMap { failureText(object[$0]) }
+                    .first
+            }
+        default: text = nil
+        }
+        guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        if text.hasPrefix("{"), let object = OhmJSON.parseObject(text), let inner = failureText(object) { return inner }
+        return ApprovalTextSanitizer.bounded(text, limit: 600)
+    }
 }
 
 public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIterable {
@@ -1016,6 +1065,8 @@ public struct HarnessRequest: Sendable {
     /// off, no MCP server, and none of the person's instruction files.
     public let forbidsTools: Bool
     public let isToolCallBusy: (@Sendable () -> Bool)?
+    /// Whether one of the turn's tool calls waits for the person, which never counts as an agent that stopped.
+    public let isWaitingForPerson: (@Sendable () -> Bool)?
 
     /// Private Space is always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
     /// Full Access means a CLI's own unscoped `bypassPermissions` / `danger-full-access` tools, so it needs a folder
@@ -1089,8 +1140,10 @@ public struct HarnessRequest: Sendable {
         their tab only when the result they want is something happening there. When you need clicks, scrolling or another page \
         just to find something out, do it in a `browser_copy`. When an answer mentions a place in a page, such as a time in a \
         video, a heading or a passage, make it a Markdown link the way the read's `cite` shows; clicking it takes them there. Reload or navigate the current/attached tab in place with `browser_navigate` \
-        (`action`: `reload`, `goto`, `back`, or `forward`; `tabID` defaults to the attached/active tab); use \
-        `browser_focus` to bring a tab forward and `browser_open` only for a new tab. Unknown URL: `browser_search` \
+        (`action`: `reload`, `goto`, `back`, or `forward`; `tabID` defaults to the attached/active tab), and use \
+        `browser_open` only for a new tab. Tabs you open stay in the background and work fully there: never call \
+        `browser_focus` for your own work, only when the user asks to be shown a page. A call that waits for the \
+        user's approval takes as long as they take: never repeat it. Unknown URL: `browser_search` \
         (auto-fetches top hits). Known public URLs: `browser_fetch`. JS- or cookie-heavy pages: \
         `browser_open(returnRead: true)`. Multi-step forms: `browser_batch`. On CAPTCHA/bot check, stop and tell the \
         user.
@@ -1194,7 +1247,8 @@ public struct HarnessRequest: Sendable {
             resumeSessionID: resumeSessionID,
             persistSession: persistSession,
             forbidsTools: forbidsTools,
-            isToolCallBusy: isToolCallBusy
+            isToolCallBusy: isToolCallBusy,
+            isWaitingForPerson: isWaitingForPerson
         )
     }
 
@@ -1216,7 +1270,8 @@ public struct HarnessRequest: Sendable {
         resumeSessionID: String? = nil,
         persistSession: Bool = false,
         forbidsTools: Bool = false,
-        isToolCallBusy: (@Sendable () -> Bool)? = nil
+        isToolCallBusy: (@Sendable () -> Bool)? = nil,
+        isWaitingForPerson: (@Sendable () -> Bool)? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -1236,6 +1291,7 @@ public struct HarnessRequest: Sendable {
         self.persistSession = policyContext.isPrivateSpace ? false : persistSession
         self.forbidsTools = forbidsTools
         self.isToolCallBusy = isToolCallBusy
+        self.isWaitingForPerson = isWaitingForPerson
     }
 }
 

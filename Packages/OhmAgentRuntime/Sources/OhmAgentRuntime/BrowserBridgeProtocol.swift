@@ -520,7 +520,7 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
 /// must apply it again to the app it resolved, because a `pid`, window or display name can point somewhere else.
 public enum BrowserComputerAppProtection: Sendable, Equatable {
     case standard
-    /// Can run commands or change security settings: every action asks, even hands-free.
+    /// Can run commands or change security settings: every action asks unless the person lets agents run commands.
     case alwaysAsk
     /// Ohm itself (an agent could answer its own approvals), password managers and system security prompts.
     case refused

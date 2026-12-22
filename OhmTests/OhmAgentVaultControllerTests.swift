@@ -1242,7 +1242,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertNil(controller.credentialPolicyOverride(for: descriptor.id, in: sourceSpace))
     }
 
-    func testOhmAskTrustDecisionBlocksTaintedAction() {
+    func testOhmAskTrustFollowsThePermissionMode() {
         var trust = OhmAskTrust(dial: .handsFree, trustedSites: ["bank.example"])
         trust.trust("bank.example")
         let readAction = ProposedBrowserAction(kind: .read, origin: "https://bank.example", targetSummary: "Read page")
@@ -1261,15 +1261,17 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(
             askTrusted.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
 
-        // Tainted credentialed irreversible write MUST return `.block`, never `.ask` or `.allow`.
+        // A submit after a signed-in page runs in Full Access, and waits for the person even on a trusted site in Ask.
         var tainted = ScopeTaintGate()
         tainted.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
         tainted.markReadUntrusted()
         tainted.markReadCredentialed()
         XCTAssertEqual(
-            trust.decision(for: writeAction, taint: tainted, sourceOrigin: "https://evil.example"),
-            .block
-        )
+            trust.decision(for: writeAction, taint: tainted, sourceOrigin: "https://evil.example"), .allow)
+        XCTAssertEqual(
+            askTrusted.decision(for: writeAction, taint: tainted, sourceOrigin: "https://evil.example"), .ask)
+        let payment = ProposedBrowserAction(kind: .pay, origin: "https://bank.example", targetSummary: "Pay")
+        XCTAssertEqual(trust.decision(for: payment, taint: tainted, sourceOrigin: "https://bank.example"), .ask)
     }
 }
 

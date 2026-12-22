@@ -455,7 +455,7 @@ private actor HeadlessAgentRunner {
 
     private let server: DeviceLinkHostServer
     private let providerSettings: LocalProviderSettingsService
-    private let approvalLedger = RemoteApprovalLedger(timeout: .seconds(180))
+    private let approvalLedger = RemoteApprovalLedger(timeout: .seconds(86_400))
     private var sessions: [UUID: SessionState] = [:]
 
     init(
@@ -809,13 +809,13 @@ private actor HeadlessAgentRunner {
                 await emit(
                     .toolCallStarted(id: callID, toolName: name),
                     sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
-            case .toolCallDetail(let callID, let kind, let target, _):
-                if let target, !target.isEmpty {
+            case .toolCallDetail(let callID, let kind, let target, _, let intent):
+                if target?.isEmpty == false || intent != nil {
                     await emit(
-                        .toolCallDetail(id: callID, detail: target, kind: kind.rawValue),
+                        .toolCallDetail(id: callID, detail: target ?? "", kind: kind.rawValue, intent: intent),
                         sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
                 }
-            case .toolCallFinished(_, let callID, let isError):
+            case .toolCallFinished(_, let callID, let isError, _):
                 await emit(
                     .toolCallFinished(id: callID, isError: isError),
                     sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)

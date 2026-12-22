@@ -115,7 +115,16 @@ struct StateMachinesAndOhmTokensTests {
         #expect(gate.readUntrusted && gate.egressAllowed)
         gate.markReadCredentialed()
         #expect(gate.readUntrusted && gate.readCredentialed && !gate.egressAllowed)
-        gate.requestOutOfScopeEgress(approved: true)
+        gate.requestOutOfScopeEgress(approved: false)
+        #expect(!gate.egressAllowed)
+        gate.requestOutOfScopeEgress(approved: false, hasFullAccess: true)
+        #expect(gate.egressAllowed)
+        gate.requestOutOfScopeEgress(approved: false, hasFullAccess: true, carriesSignedInText: true)
+        #expect(!gate.egressAllowed)
+        // The person's approval covers the one request it names.
+        gate.requestOutOfScopeEgress(approved: true, carriesSignedInText: true)
+        #expect(gate.egressAllowed)
+        gate.requestOutOfScopeEgress(approved: false)
         #expect(!gate.egressAllowed)
 
         // Taint persists across configure until resetForNewRun

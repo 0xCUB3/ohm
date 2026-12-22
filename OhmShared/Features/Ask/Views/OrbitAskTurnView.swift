@@ -15,6 +15,8 @@ struct OrbitAskTurnView: View {
     var resolvingApprovalIDs: Set<UUID> = []
     var approvalErrorsByID: [UUID: String] = [:]
     var pendingApprovalCount: Int = 0
+    /// Off where the approval sits above the message field instead.
+    var showsApproval = true
     let answer: (UUID, Bool, String?) -> Void
     var takeOver: (() -> Void)? = nil
     var retry: (() -> Void)? = nil
@@ -135,7 +137,7 @@ struct OrbitAskTurnView: View {
                 #endif
             }
 
-            if let approval = turn.approval {
+            if showsApproval, let approval = turn.approval {
                 OrbitAskApprovalView(
                     approval: approval,
                     isRemoteHost: isRemoteHost,
@@ -734,6 +736,7 @@ extension OrbitAskTurnView {
         thread: BrowserAskThread,
         ask: AskSessionStore,
         showsPrompt: Bool = true,
+        showsApproval: Bool = true,
         isCompact: Bool = false,
         bodyFontSize: CGFloat = 14,
         onEditAndResend: ((String) -> Void)? = nil,
@@ -761,6 +764,7 @@ extension OrbitAskTurnView {
             resolvingApprovalIDs: ask.resolvingApprovalIDs,
             approvalErrorsByID: ask.approvalErrorsByID,
             pendingApprovalCount: turn.pendingApprovals.count,
+            showsApproval: showsApproval,
             answer: { approvalID, allowed, path in
                 ask.answer(approvalID, allowed: allowed, chosenWorkspacePath: path)
             },

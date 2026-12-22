@@ -356,9 +356,8 @@ enum OhmAskTrustDecision: Equatable, Sendable {
 /// How far Ask's agents on this Mac act on their own: the Trust Dial and the
 /// sites where they act without asking. Kept for next launch and read again
 /// at every approval, so a change reaches a running turn's next action.
-/// Whatever the dial or a site's grant says, `ActionBlastRadiusGate` still
-/// holds every send, submit, payment and other irreversible action for the
-/// person's OK, and blocks tainted actions outright.
+/// `ActionBlastRadiusGate` says what each mode may do; a trusted site only
+/// spares the person the questions about drafts there.
 struct OhmAskTrust: Hashable, Sendable {
     // MARK: - Static Variables
 
@@ -381,11 +380,18 @@ struct OhmAskTrust: Hashable, Sendable {
 
     // MARK: - Actions
 
-    /// Evaluates `action` against `taint` and the user's trust dial: returns
-    /// `.ask` when `taint` is missing (fail closed), `.block` when the
-    /// blast-radius gate refuses a tainted action (never offer an approval
-    /// prompt), `.ask` when explicit approval is required, or `.allow` when
-    /// the dial is hands-free or the action's site is trusted.
+    /// What agents may do on this Mac now.
+    @MainActor var permissions: AgentPermissions {
+        AgentPermissions(
+            mode: dial, paysWithoutAsking: OhmAskPayments.areAllowed,
+            runsCommands: UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey))
+    }
+
+    /// Evaluates `action` against `taint` and the person's mode: `.ask` when
+    /// `taint` is missing (fail closed) or the gate wants the person's OK,
+    /// `.block` when it refuses, or `.allow` when the mode or the trusted site
+    /// lets it through.
+    @MainActor
     func decision(
         for action: ProposedBrowserAction,
         taint: ScopeTaintGate? = nil,
@@ -394,8 +400,9 @@ struct OhmAskTrust: Hashable, Sendable {
         guard let taint else { return .ask }
         let siteHost = URL(string: action.origin)?.host ?? action.origin
         return
-            switch ActionBlastRadiusGate.evaluate(action: action, taint: taint, sourceOrigin: sourceOrigin ?? "")
-            .disposition
+            switch ActionBlastRadiusGate.evaluate(
+                action: action, taint: taint, sourceOrigin: sourceOrigin ?? "", permissions: permissions
+            ).disposition
         {
         case .blockTainted: .block
         case .requireExplicitApproval: .ask

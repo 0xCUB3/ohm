@@ -348,7 +348,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                         let lastActivity = ActivityClock()
                         let watchdog = lastActivity.startWatchdog(
                             timeoutSeconds: idleTimeout,
-                            isBusy: activeRequest.isToolCallBusy
+                            isBusy: activeRequest.isToolCallBusy,
+                            isWaitingForPerson: activeRequest.isWaitingForPerson
                         ) {
                             SubprocessLifecycle.terminateProcessGroup(pid: warmPID)
                         }
@@ -514,7 +515,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 let lastActivity = ActivityClock()
                 let watchdog = lastActivity.startWatchdog(
                     timeoutSeconds: idleTimeout,
-                    isBusy: request.isToolCallBusy
+                    isBusy: request.isToolCallBusy,
+                    isWaitingForPerson: request.isWaitingForPerson
                 ) {
                     SubprocessLifecycle.terminateProcessGroup(pid: childPID)
                 }
@@ -906,6 +908,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
         }
         if request.mcpSocketPath != nil {
             env["ENABLE_TOOL_SEARCH"] = "false"
+            // A tool call can wait a day for the person's answer.
+            env["MCP_TOOL_TIMEOUT"] = "86400000"
         }
         if request.usesLeanProfile {
             env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
@@ -1063,7 +1067,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
                     out.append(.toolCallStarted(name: call.canonicalName, callID: call.id))
                     let detail = toolDetail(name: call.canonicalName, input: call.input)
                     out.append(
-                        .toolCallDetail(callID: call.id, kind: detail.kind, target: detail.target, count: detail.count))
+                        .toolCallDetail(
+                            callID: call.id, kind: detail.kind, target: detail.target, count: detail.count,
+                            intent: HarnessToolKind.intent(in: call.input)))
                 }
                 if let resolvedModel, !resolvedModel.isEmpty { out.append(.modelResolved(resolvedModel)) }
                 return out
@@ -1088,7 +1094,8 @@ public actor ClaudeCodeHarness: HarnessTransport {
                 }
                 let isError = (item["is_error"] as? Bool) ?? false
                 return .toolCallFinished(
-                    name: toolNames.removeValue(forKey: callID) ?? "tool", callID: callID, isError: isError)
+                    name: toolNames.removeValue(forKey: callID) ?? "tool", callID: callID, isError: isError,
+                    failure: isError ? HarnessEvent.failureText(item["content"]) : nil)
             }
         }
 

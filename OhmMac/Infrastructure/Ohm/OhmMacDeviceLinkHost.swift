@@ -410,11 +410,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .reasoningDelta(let chunk): return .reasoningDelta(chunk)
         case .modelResolved(let label): return .modelResolved(label)
         case .stepStarted(let id, let toolName): return .toolCallStarted(id: id, toolName: toolName)
-        case .stepDetail(let id, let detail, let kind):
-            guard let detail, !detail.isEmpty else { return nil }
-            return .toolCallDetail(id: id, detail: detail, kind: kind?.rawValue)
+        case .stepDetail(let id, let detail, let kind, let intent):
+            guard detail?.isEmpty == false || intent != nil else { return nil }
+            return .toolCallDetail(id: id, detail: detail ?? "", kind: kind?.rawValue, intent: intent)
         case .previewTabs: return nil
-        case .stepFinished(let id, let isError): return .toolCallFinished(id: id, isError: isError)
+        case .stepFinished(let id, let isError, _): return .toolCallFinished(id: id, isError: isError)
         case .approval(let approval): return .approvalRequired(Self.approval(approval))
         case .completed(let finalText):
             let wireFinalText = finalText.flatMap { $0.utf8.count > 256_000 ? nil : $0 }
@@ -422,7 +422,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .failed(let message): return .failed(message: message)
         case .stopped: return .stopped
         case .reply, .approvalResolved, .approvalExpired, .approvalsSynced, .actionReceiptsSynced,
-            .workspacePathSynced, .workspaceBound, .memoryUsed, .pageRead, .remoteSession:
+            .workspacePathSynced, .workspaceBound, .paidUnasked, .memoryUsed, .pageRead, .remoteSession:
             return nil
         }
     }
@@ -573,7 +573,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     /// Prompts the host Mac's owner before upgrading a paired `Tabs & Read Ask` peer to
-    /// `Run Ask & Tabs`. Never auto-approves, even in Hands-Free mode, and never elevates an
+    /// `Run Ask & Tabs`. Never auto-approves, even in Full Access, and never elevates an
     /// unpaired or revoked device.
     private func requestAskAccess(from peer: PeerContext) async -> RemoteAccessUpgradeResponse {
         guard let existing = bridge.device(fingerprint: peer.publicKeyFingerprint) else {
@@ -617,7 +617,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             dial == .look
             ? String(
                 localized:
-                    "Access granted, but the host Mac’s Trust Dial is set to Look Only. Switch to Ask or Hands-Free in Settings → AI & Memory to run remote Ask."
+                    "Access granted, but the host Mac lets agents read only. Choose Ask or Full Access in Settings → AI & Memory to run remote Ask."
             )
             : nil
         return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve, message: note)
