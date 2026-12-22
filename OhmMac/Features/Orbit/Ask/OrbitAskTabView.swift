@@ -417,13 +417,21 @@ private struct OrbitAskTabContent: View {
         if let thread, let approval = thread.pendingApproval {
             let isRemoteHost = thread.hostDeviceID != nil
             if let model, let page = approvalPage(of: thread) {
-                OrbitAskPagePicture(
-                    model: model, entry: page, isLive: true, isCompact: isDrawer, maximumHeight: isDrawer ? 200 : 300
-                )
+                Button {
+                    if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
+                    model.showAgentTab(page.tab.id)
+                } label: {
+                    OrbitAskPagePicture(
+                        model: model, entry: page, isLive: true, isCompact: isDrawer,
+                        maximumHeight: isDrawer ? 200 : 300
+                    )
+                    .id(page.tab.id)
+                }
+                .buttonStyle(.plain)
+                .help("Go to This Tab")
+                .accessibilityLabel("The page this is about")
                 .padding(.horizontal, OrbitTokens.inset)
                 .padding(.bottom, 8)
-                .accessibilityLabel("The page this is about")
-                .id(page.tab.id)
             }
             OrbitAskApprovalView(
                 approval: approval,

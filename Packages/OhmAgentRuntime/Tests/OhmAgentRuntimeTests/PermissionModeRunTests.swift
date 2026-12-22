@@ -16,6 +16,7 @@ private actor RefundRunBridge: OhmBrowserBridge {
 
     static let support = "https://support.google.com/googleplay/answer/2479637"
     static let orders = "https://play.google.com/store/account/orderhistory"
+    static let signIn = "https://shop.example/login"
     static let checkout = "https://shop.example/checkout/review"
     static let pages: [String: Page] = [
         support: Page(
@@ -91,6 +92,7 @@ private actor RefundRunBridge: OhmBrowserBridge {
     }
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
+        if expression == AgentToolDispatcher.signInPageQuery { return url == Self.signIn ? "yes" : "no" }
         guard expression == AgentToolDispatcher.paymentPageQuery else { return "" }
         return OhmJSON.string(["title": page.title, "text": page.text, "hasCardFields": false])
     }
@@ -252,6 +254,36 @@ struct PermissionModeRunTests {
         await asking.dispatcher.resetScopeForNewRun(personWords: "find me a flight", personRequest: "find me a flight")
         #expect(await !asking.go("https://flights.example/").isError)
         #expect(await asking.bridge.asked.count == 1)
+    }
+
+    @Test("A sign-in waits for the person in every mode, and goes on by itself once they're in")
+    func signIn() async {
+        for mode in [TrustDialMode.ask, .handsFree] {
+            let run = await Run(mode, answers: nil)
+            await run.bridge.show(RefundRunBridge.signIn)
+            #expect(await run.call("browser_wait_for_sign_in", [:]).contentJSON.contains("Nobody can answer"))
+
+            let bridge = run.bridge
+            let context = AgentPolicyContext(
+                trustDialMode: .ask,
+                approvalHandler: { request in
+                    await bridge.ask(request)
+                    await bridge.show(RefundRunBridge.checkout)
+                    // Nobody presses anything: the wait withdraws the question.
+                    try? await Task.sleep(for: .seconds(60))
+                    return false
+                },
+                permissions: { AgentPermissions(mode: mode) })
+            let result = await run.dispatcher.dispatch(
+                AgentToolCall(name: "browser_wait_for_sign_in", argumentsJSON: "{}"), context: context)
+            #expect(!result.isError && result.contentJSON.contains("shop.example"))
+            #expect(await bridge.asked.map(\.toolName) == [AgentToolDispatcher.signInTool])
+            #expect(await bridge.acted.isEmpty)
+        }
+
+        let declined = await Run(.handsFree, answers: false)
+        await declined.bridge.show(RefundRunBridge.signIn)
+        #expect(await declined.call("browser_wait_for_sign_in", [:]).isError)
     }
 
     @Test("An action waits for the person as long as it takes")

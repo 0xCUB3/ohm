@@ -1145,8 +1145,8 @@ public struct HarnessRequest: Sendable {
         `browser_focus` for your own work, only when the user asks to be shown a page. A call that waits for the \
         user's approval takes as long as they take: never repeat it. Unknown URL: `browser_search` \
         (auto-fetches top hits). Known public URLs: `browser_fetch`. JS- or cookie-heavy pages: \
-        `browser_open(returnRead: true)`. Multi-step forms: `browser_batch`. On CAPTCHA/bot check, stop and tell the \
-        user.
+        `browser_open(returnRead: true)`. Multi-step forms: `browser_batch`. When a page needs the user to sign in, or to pass \
+        a CAPTCHA/bot check, call `browser_wait_for_sign_in` and go on afterwards instead of ending your turn.
         """
 
     private static let browserAgentPreamble = """

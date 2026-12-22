@@ -270,10 +270,12 @@ struct OrbitApprovalCard<Accessory: View>: View {
 
             Spacer(minLength: 0)
 
-            Button(String(localized: "Don’t Allow"), action: onSkip)
-                .buttonStyle(.bordered)
-                .disabled(isResolving)
-                .accessibilityIdentifier("\(accessibilityPrefix)-skip")
+            Button(
+                approval.asksToSignIn ? String(localized: "Not Now") : String(localized: "Don’t Allow"), action: onSkip
+            )
+            .buttonStyle(.bordered)
+            .disabled(isResolving)
+            .accessibilityIdentifier("\(accessibilityPrefix)-skip")
 
             #if os(iOS)
                 if let takeOver {

@@ -1337,10 +1337,14 @@ final class OhmAskApprovalRouter {
     }
 
     static func approval(_ request: AgentApprovalRequest) -> BrowserAskApproval {
-        BrowserAskApproval(
+        let signsIn = request.toolName == AgentToolDispatcher.signInTool
+        return BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain, toolName: request.toolName,
-            detail: request.detail, actionVerb: request.kind == .pay ? String(localized: "Pay") : nil,
-            isUndoable: request.proposedAction.tier < .tier2Irreversible && request.signedInTextSource == nil,
+            detail: request.detail,
+            actionVerb: signsIn
+                ? String(localized: "I’ve Signed In") : request.kind == .pay ? String(localized: "Pay") : nil,
+            isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
+                && request.signedInTextSource == nil,
             reason: request.reason, tabID: request.tabID)
     }
 

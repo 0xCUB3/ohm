@@ -249,6 +249,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     var actionVerb: String? = nil
     /// Whether the action can be undone once committed.
     var isUndoable: Bool = false
+    /// Whether Ask waits for the person to sign in, rather than for a yes.
+    var asksToSignIn: Bool { toolName == "browser_wait_for_sign_in" }
 
     init(
         id: UUID, summary: String, site: String, toolName: String,

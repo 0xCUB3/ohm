@@ -437,6 +437,13 @@ public enum AgentToolCatalog {
             isIdempotent: true
         ),
         AgentToolDefinition(
+            name: "browser_wait_for_sign_in",
+            description:
+                "When a page needs the user to sign in, enter a code or pass a check you can't do yourself (try `vault_fill` first), call this instead of ending your turn. It asks them, waits as long as they take, notices when they're in and returns the page they land on, so you go straight on.",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"tabID":{"type":"string"}},"additionalProperties":false}"#
+        ),
+        AgentToolDefinition(
             name: "browser_navigate",
             description:
                 "Reload or navigate a tab in place (`tabID` defaults to the attached/active tab), replacing what the person is looking at there; use it when they want that tab to go somewhere. `action` is goto (requires `url`), back, forward, or reload (optional `engine`: compatibility or default). Use `browser_open` only for a new tab.",
@@ -690,8 +697,9 @@ public enum AgentToolCatalog {
     public static let allTools: [AgentToolDefinition] = definitions.map(\.namingItsIntent)
 
     public static let mcpToolNames: Set<String> = [
-        "browser_tabs", "browser_open", "browser_close", "browser_focus", "browser_navigate",
-        "browser_snapshot", "browser_read", "browser_transcript", "browser_copy", "browser_show", "browser_act",
+        "browser_tabs", "browser_open", "browser_close", "browser_focus", "browser_wait_for_sign_in",
+        "browser_navigate", "browser_snapshot", "browser_read", "browser_transcript", "browser_copy", "browser_show",
+        "browser_act",
         "browser_batch", "browser_screenshot", "browser_evaluate", "browser_repl", "browser_fetch", "browser_search",
         "browser_console",
         "browser_network", "browser_spaces", "computer",
@@ -1009,6 +1017,11 @@ public actor AgentToolDispatcher {
             let ok = await bridge.focusTab(id: tabID)
             if ok { attachedTabID = tabID }
             return encodeJSON(["ok": ok, "tabID": tabID.uuidString])
+
+        case "browser_wait_for_sign_in":
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            return try await waitForSignIn(tabID: tabID, bridge: bridge, context: context)
 
         case "browser_navigate":
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
@@ -2477,6 +2490,62 @@ public actor AgentToolDispatcher {
             hasCardFields: names.contains { $0.contains("card number") || $0.contains("cvc") || $0.contains("cvv") })
     }
 
+    // MARK: - Waiting for the Person
+
+    /// Asks the person to sign in on the page in `tabID`, and goes on by itself once they have, or once they say so.
+    /// It allows nothing: what comes after passes every check as before.
+    private func waitForSignIn(tabID: UUID, bridge: any OhmBrowserBridge, context: AgentPolicyContext) async throws
+        -> String
+    {
+        let start = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        let host = URL(string: start)?.host ?? ""
+        let request = AgentApprovalRequest(
+            toolName: Self.signInTool, domain: host, actionSummary: "Sign in to \(host) to go on",
+            reversibility: .ohmCanUndo, tabID: tabID, targetOrigin: Self.strictCanonicalOrigin(forURLString: start),
+            reason: "Click the page to open it. Ask carries on by itself once you’re signed in.")
+        guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
+        personWait.begin()
+        defer { personWait.end() }
+        let answered = await withTaskGroup(of: Bool.self) { group in
+            group.addTask { await handler(request) }
+            group.addTask { await self.noticesSignIn(tabID: tabID, from: start, bridge: bridge) }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        try Task.checkCancellation()
+        guard answered else { throw AgentDispatchError.declinedByPerson(request) }
+        invalidatePendingGrantsOnMutation()
+        let end = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: end))
+        return encodeJSON([
+            "ok": true, "tabID": tabID.uuidString, "url": end,
+            "stillAsksForSignIn": await asksForSignIn(tabID: tabID, bridge: bridge),
+        ])
+    }
+
+    /// True once the page has left its sign-in for two looks in a row, so a redirect on the way doesn't count. False
+    /// when the wait ends first, or the tab is gone.
+    private func noticesSignIn(tabID: UUID, from start: String, bridge: any OhmBrowserBridge) async -> Bool {
+        let hadForm = await asksForSignIn(tabID: tabID, bridge: bridge)
+        var isIn = false
+        while !Task.isCancelled {
+            try? await Task.sleep(for: Self.signInPollInterval)
+            let url = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            guard !url.isEmpty, !Task.isCancelled else { return false }
+            let asks = await asksForSignIn(tabID: tabID, bridge: bridge)
+            let looksIn = !asks && (hadForm || url != start)
+            if looksIn, isIn { return true }
+            isIn = looksIn
+        }
+        return false
+    }
+
+    /// Whether the page is still one to sign in on. One that doesn't answer is loading, so it still is.
+    private func asksForSignIn(tabID: UUID, bridge: any OhmBrowserBridge) async -> Bool {
+        (try? await bridge.evaluateReadOnly(tabID: tabID, expression: Self.signInPageQuery)) != "no"
+    }
+
     // MARK: - Snapshots & Actions Helpers
 
     /// Reads and compacts a short excerpt of `tabID` for Turn-1 prompt context while preserving
@@ -2914,8 +2983,27 @@ public actor AgentToolDispatcher {
         })()
         """
 
+    /// Asks the person for a sign-in only they can do.
+    public static let signInTool = "browser_wait_for_sign_in"
+    private static let signInPollInterval: Duration = .seconds(1)
+
+    /// "yes" while the page takes a password or a code, or its address is a step of signing in, and "no" after.
+    public static let signInPageQuery = """
+        (() => {
+          if (document.readyState === 'loading') return 'yes';
+          const shown = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+          const field = Array.from(document.querySelectorAll('input')).some((el) => shown(el) && (el.type === 'password'
+            || /username|current-password|one-time-code|webauthn/.test(el.autocomplete || '')
+            || /\\b(otp|totp|2fa|mfa|passcode|verification.?code)\\b/i.test([el.name, el.id].join(' '))));
+          const step = /(^|[\\/._-])(log-?in|sign-?in|signon|sso|saml2?|oauth2?|authorize|auth|challenge|2fa|mfa|two-?factor|verify|identifier|checkpoint)([\\/._-]|$)/i;
+          return field || step.test(location.pathname) || /^(login|signin|sso|auth|accounts|idp)\\./i.test(location.hostname)
+            ? 'yes' : 'no';
+        })()
+        """
+
     public static func safeEvaluateExpression(for query: String) -> String? {
         switch query {
+        case "sign_in_page": signInPageQuery
         case "title": "document.title || ''"
         case "url": "location.href || ''"
         case "selection": "(window.getSelection ? String(window.getSelection()) : '')"
