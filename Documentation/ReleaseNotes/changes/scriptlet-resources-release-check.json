@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "scriptlet-resources-release-check",
+      "category": "internal",
+      "message": "Local release installs stop when the scriptlet resources that block YouTube's ads can't be downloaded.",
+      "platforms": ["mac"]
+    }
+  ]
+}

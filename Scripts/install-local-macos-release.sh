@@ -121,6 +121,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM HUP
 
+# --- Scriptlet resources: the app downloads them at runtime and says nothing
+# when they are missing, so a build that could never fetch them stops here. ---
+python3 Scripts/control-plane/ublock-resources/ublock_resources.py published --require
+
 # --- Chromium engine: resolved first, so a missing engine stops the install
 # before the builds. The published engine is cached by its tag. ---
 if [[ -n "${OHM_CHROMIUM_APP:-}" ]]; then

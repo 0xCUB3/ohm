@@ -44,7 +44,11 @@ The resources that scriptlets and redirect filters name are downloaded the same
 way, from uBlock Origin's own release, which
 `Scripts/control-plane/ublock-resources` converts into the engine's format and
 publishes as a release asset. They are data the engine loads, not part of
-Ohm's binary.
+Ohm's binary. Without them the engine runs no scriptlets: requests are still
+blocked and elements hidden, but ads a page's own data carries, as YouTube's do,
+still play. A maintainer releases them with
+`ublock_resources.py publish`, and `ublock_resources.py published --require`
+checks that what the app downloads is the pinned file.
 
 uBlock Origin's lists wrap platform-specific rules in `!#if` blocks, which the
 engine would read as comments. `FilterListText` resolves them for the platform
