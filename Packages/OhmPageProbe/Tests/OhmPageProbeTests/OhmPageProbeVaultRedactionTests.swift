@@ -281,10 +281,7 @@ struct OhmPageProbeVaultRedactionTests {
         config.userContentController.add(handler, contentWorld: isolatedWorld, name: "ohmWebAuthn")
         config.userContentController.addUserScript(
             WKUserScript(
-                source: ProbeScript.webAuthnIsolatedRelayScript(
-                    handlerName: "ohmWebAuthn",
-                    channelNonce: channelNonce
-                ),
+                source: ProbeScript.webAuthnIsolatedRelayScript(channelNonce: channelNonce),
                 injectionTime: .atDocumentStart,
                 forMainFrameOnly: false,
                 in: isolatedWorld

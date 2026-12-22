@@ -165,7 +165,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             controller.add(webAuthnProxy, contentWorld: .page, name: "ohmWebAuthn")
             controller.addUserScript(
                 WKUserScript(
-                    source: ProbeScript.webAuthnPageBridgeScript(handlerName: "ohmWebAuthn"),
+                    source: ProbeScript.webAuthnPageBridgeScript,
                     injectionTime: .atDocumentStart,
                     forMainFrameOnly: true,
                     in: .page

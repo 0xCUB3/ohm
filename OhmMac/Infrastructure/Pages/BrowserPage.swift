@@ -438,10 +438,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             }
             _ = scripting.install(
                 BrowserContentScript(
-                    source: ProbeScript.webAuthnIsolatedRelayScript(
-                        handlerName: "ohmWebAuthn",
-                        channelNonce: webAuthnRelayNonce
-                    ),
+                    source: ProbeScript.webAuthnIsolatedRelayScript(channelNonce: webAuthnRelayNonce),
                     handlerName: "ohmWebAuthn",
                     mainFrameOnly: true
                 )
