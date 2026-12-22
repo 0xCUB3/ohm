@@ -205,7 +205,6 @@ private struct OrbitOptionDoubleTapHost: NSViewRepresentable {
         var onDoubleTap: @MainActor () -> Void = {}
         private var optionDownTimestamp: TimeInterval?
         private var lastCleanReleaseTimestamp: TimeInterval?
-        private var interruptedByKey = false
 
         override var events: NSEvent.EventTypeMask { [.flagsChanged, .keyDown] }
 
@@ -217,29 +216,19 @@ private struct OrbitOptionDoubleTapHost: NSViewRepresentable {
         }
 
         private func hear(_ event: NSEvent) {
-            guard let window, window.isKeyWindow, event.window === window else {
+            guard event.type == .flagsChanged, let window, window.isKeyWindow, event.window === window else {
                 reset()
-                return
-            }
-            guard event.type == .flagsChanged else {
-                interruptedByKey = true
-                optionDownTimestamp = nil
-                lastCleanReleaseTimestamp = nil
                 return
             }
 
             let flags = event.modifierFlags.intersection(Self.relevantModifiers)
             if flags == [.option] {
-                if optionDownTimestamp == nil {
-                    optionDownTimestamp = event.timestamp
-                    interruptedByKey = false
-                }
+                optionDownTimestamp = optionDownTimestamp ?? event.timestamp
             } else if flags.isEmpty {
                 guard let downTime = optionDownTimestamp else { return }
                 optionDownTimestamp = nil
-                guard !interruptedByKey, event.timestamp - downTime <= Self.maximumHoldDuration else {
+                guard event.timestamp - downTime <= Self.maximumHoldDuration else {
                     lastCleanReleaseTimestamp = nil
-                    interruptedByKey = false
                     return
                 }
                 if let prev = lastCleanReleaseTimestamp, event.timestamp - prev <= Self.maximumDoubleTapInterval {
@@ -256,7 +245,6 @@ private struct OrbitOptionDoubleTapHost: NSViewRepresentable {
         private func reset() {
             optionDownTimestamp = nil
             lastCleanReleaseTimestamp = nil
-            interruptedByKey = false
         }
     }
 

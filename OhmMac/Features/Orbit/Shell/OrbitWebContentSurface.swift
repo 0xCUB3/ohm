@@ -20,8 +20,8 @@ struct OrbitWebContentSurface: View {
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The panes' shares while a seam is dragged. The saved ones stay as the drag found them until it ends.
     @State private var liveSplitFractions: [CGFloat]?
-    @State private var activeDragStartFractions: [CGFloat]?
     @State private var activeSplitDropEdge: HorizontalEdge?
 
     private var activeSpace: SpaceModel? {
@@ -109,10 +109,7 @@ struct OrbitWebContentSurface: View {
         .onChange(of: canAcceptSplitDrop) { _, allowed in
             if !allowed { activeSplitDropEdge = nil }
         }
-        .onChange(of: shownCards.count) { _, _ in
-            activeDragStartFractions = nil
-            liveSplitFractions = nil
-        }
+        .onChange(of: shownCards.count) { liveSplitFractions = nil }
     }
 
     @ViewBuilder
@@ -145,8 +142,6 @@ struct OrbitWebContentSurface: View {
             let totalGap = gap * CGFloat(max(0, count - 1))
             let usableWidth = max(1, proxy.size.width - totalGap)
             let savedFractions = savedSplitFractions(for: count)
-            let dragBaseFractions =
-                (activeDragStartFractions?.count == count ? activeDragStartFractions : nil) ?? savedFractions
             let fractions = (liveSplitFractions?.count == count ? liveSplitFractions : nil) ?? savedFractions
             let widths = paneWidths(usableWidth: usableWidth, fractions: fractions)
 
@@ -163,9 +158,9 @@ struct OrbitWebContentSurface: View {
                 // Unified resize seams centered inside each 5 pt frosted gap.
                 ForEach(0..<max(0, count - 1), id: \.self) { dividerIndex in
                     let xOffset = leadingOffset(forDivider: dividerIndex, widths: widths, gap: gap)
-                    let evaluate = { (base: [CGFloat], deltaX: CGFloat) in
+                    let evaluate = { (deltaX: CGFloat) in
                         evaluateSplitDrag(
-                            from: base, dividerIndex: dividerIndex, deltaX: deltaX, usableWidth: usableWidth)
+                            from: savedFractions, dividerIndex: dividerIndex, deltaX: deltaX, usableWidth: usableWidth)
                     }
                     let label = count > 2 ? "Resize Split Divider \(dividerIndex + 1)" : "Resize Split Panes"
                     let toSeamEvaluation: (SplitDragEvaluation) -> OrbitResizeSeam.DragEvaluation = { eval in
@@ -177,26 +172,20 @@ struct OrbitWebContentSurface: View {
                     }
 
                     OrbitResizeSeam(
-                        restingEvaluation: toSeamEvaluation(evaluate(savedFractions, 0)),
+                        restingEvaluation: toSeamEvaluation(evaluate(0)),
                         minimumDistance: 2,
                         adjustStep: 0.05,
                         accessibilityLabel: label,
                         accessibilityIdentifier: "orbit-split-seam-handle",
-                        anchor: { dragBaseFractions[dividerIndex] },
-                        evaluate: { _, translation in toSeamEvaluation(evaluate(dragBaseFractions, translation)) },
+                        anchor: { savedFractions[dividerIndex] },
+                        evaluate: { _, translation in toSeamEvaluation(evaluate(translation)) },
                         onDragChanged: { _, translation in
-                            let started = activeDragStartFractions?.count == count ? activeDragStartFractions : nil
-                            let base = started ?? savedFractions
-                            if started == nil { activeDragStartFractions = base }
-                            liveSplitFractions = evaluate(base, translation).visualFractions
+                            liveSplitFractions = evaluate(translation).visualFractions
                         },
                         onDragEnded: { _, translation, evaluation, reduceMotion in
-                            let base = activeDragStartFractions?.count == count ? activeDragStartFractions : nil
-                            let eval = evaluate(base ?? savedFractions, translation)
                             let commit = {
-                                activeDragStartFractions = nil
                                 liveSplitFractions = nil
-                                commitSplitFractions(eval.committedFractions)
+                                commitSplitFractions(evaluate(translation).committedFractions)
                             }
                             if evaluation.panel.zone == .minLimit || evaluation.panel.zone == .maxLimit {
                                 withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring, commit)
@@ -205,7 +194,6 @@ struct OrbitWebContentSurface: View {
                             }
                         },
                         onDragCancelled: { reduceMotion in
-                            activeDragStartFractions = nil
                             if liveSplitFractions != nil {
                                 withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
                                     liveSplitFractions = nil
@@ -213,12 +201,9 @@ struct OrbitWebContentSurface: View {
                             }
                         },
                         onAdjust: { deltaFraction in
-                            commitSplitFractions(
-                                evaluate(savedSplitFractions(for: count), deltaFraction * usableWidth)
-                                    .committedFractions)
+                            commitSplitFractions(evaluate(deltaFraction * usableWidth).committedFractions)
                         },
                         onDoubleClick: {
-                            activeDragStartFractions = nil
                             liveSplitFractions = nil
                             equalizeSplitFractions(count: count)
                         }
