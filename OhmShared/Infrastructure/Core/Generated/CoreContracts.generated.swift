@@ -43358,6 +43358,11 @@ struct ShortcutCommand: Hashable, Sendable {
         number: nil,
         defaultShortcuts: [
             ShortcutDefault(
+                platform: DevicePlatform.desktop,
+                keys: KeyCombination(key: "a", isSpecialKey: false, modifiers: [.command, .control]),
+                yieldsToOverrides: true
+            ),
+            ShortcutDefault(
                 platform: DevicePlatform.mobile,
                 keys: KeyCombination(key: "j", isSpecialKey: false, modifiers: [.command]),
                 yieldsToOverrides: true

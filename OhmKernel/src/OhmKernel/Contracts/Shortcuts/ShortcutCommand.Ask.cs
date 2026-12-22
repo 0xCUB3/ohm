@@ -2,9 +2,9 @@ using static OhmKernel.Contracts.ShortcutModifiers;
 
 namespace OhmKernel.Contracts;
 
-/// Ohm's Ask commands. Desktop gives the panel and the full Ask tab yielding
-/// defaults so persisted custom chords keep their keys; Ask About This Page
-/// binds Command-J on iPad and stays unbound on Desktop until bound.
+/// Ohm's Ask commands. Desktop gives all three yielding defaults on the A key
+/// so persisted custom chords keep their keys; Ask About This Page binds
+/// Command-J on iPad, which jumps to the selection in Safari on the Mac.
 public sealed partial class ShortcutCommand {
     #region Static Variables
 
@@ -23,7 +23,10 @@ public sealed partial class ShortcutCommand {
 
     public static readonly ShortcutCommand AskAboutPage = new(Kinds.AskAboutPage, name: "askAboutPage",
         ShortcutSection.View, title: "Ask About This Page", symbol: "text.bubble",
-        shortcuts: [new(DevicePlatform.Mobile, Character("j", Command), YieldsToOverrides: true)],
+        shortcuts: [
+            new(DevicePlatform.Desktop, Character("a", Command | Control), YieldsToOverrides: true),
+            new(DevicePlatform.Mobile, Character("j", Command), YieldsToOverrides: true)
+        ],
         searchTerms: "Ask AI assistant summarize explain page", supportedOn: platform => platform.OffersAsk,
         actsOnPage: true, availableWhen: (_, page) => page?.HasDocument ?? false,
         perform: run => run.Request(new AskAboutPage()));
