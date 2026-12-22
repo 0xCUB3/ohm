@@ -97,8 +97,8 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
 }
 
 /// A chat in a source list, in two lines: its title with what it is doing or when it last did something,
-/// then what it works on, the Mac it runs on and the agents that answered. Every row has both lines, so
-/// the list keeps one rhythm.
+/// then what it works on, the Mac it runs on and the agents that answered, or `summary` where the list says
+/// what each chat came to. Every row has both lines, so the list keeps one rhythm.
 struct OrbitAskSidebarRowContent: View {
     // MARK: - Variables
 
@@ -106,6 +106,7 @@ struct OrbitAskSidebarRowContent: View {
     let showHost: Bool
     let isSelected: Bool
     var hidesRelativeTime: Bool = false
+    var summary: String?
 
     // MARK: - Body
 
@@ -123,7 +124,11 @@ struct OrbitAskSidebarRowContent: View {
                 Spacer(minLength: 6)
                 if !hidesRelativeTime { OrbitAskRowTime(snapshot: snapshot, isSelected: isSelected) }
             }
-            OrbitAskRowDetails(snapshot: snapshot, showHost: showHost)
+            if let summary {
+                Text(verbatim: summary).lineLimit(1).truncationMode(.tail)
+            } else {
+                OrbitAskRowDetails(snapshot: snapshot, showHost: showHost)
+            }
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)

@@ -11,6 +11,8 @@ struct OrbitAskComposerView: View {
     private static let suggestionRowHeight: CGFloat = 32
     private static let composerFontSize: CGFloat = 14
     private static let minimumComposerTextHeight: CGFloat = 38
+    /// Pasted text longer than this, in characters or lines, becomes a file.
+    private static let longPaste = (characters: 4000, lines: 80)
     private static let composerCornerRadius: CGFloat = 16
 
     // MARK: - Types
@@ -60,6 +62,8 @@ struct OrbitAskComposerView: View {
     @State private var selectedRowID: String?
     @State private var suggestionsDismissed = false
     @State private var caret = 0
+    /// The earlier prompt the field shows, counted from the newest.
+    @State private var recalledPrompt: Int?
     /// The chip the arrows reached, which Backspace removes.
     @State private var selectedChipID: String?
     @State private var composerCardHeight: CGFloat = 0
@@ -439,7 +443,7 @@ struct OrbitAskComposerView: View {
         }
     }
 
-    nonisolated private static func writeTempAttachmentPNG(_ data: Data, named filename: String) -> URL? {
+    nonisolated private static func writeTempAttachment(_ data: Data, named filename: String) -> URL? {
         let folder = FileManager.default.temporaryDirectory
             .appending(path: "Ohm Ask Attachments/\(UUID().uuidString)", directoryHint: .isDirectory)
         let file = folder.appending(path: filename)
@@ -716,7 +720,7 @@ struct OrbitAskComposerView: View {
                 provider.loadObject(ofClass: NSImage.self) { object, _ in
                     let file = (object as? NSImage)?.tiffRepresentation
                         .flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
-                        .flatMap { Self.writeTempAttachmentPNG($0, named: "Dropped Image.png") }
+                        .flatMap { Self.writeTempAttachment($0, named: "Dropped Image.png") }
                     Task { @MainActor in finish(file, true) }
                 }
             }
@@ -724,8 +728,8 @@ struct OrbitAskComposerView: View {
         return handled
     }
 
-    /// Intercepts copied Finder files and clipboard images as attachments; returns `false` so
-    /// plain text falls through to AppKit's native `NSTextView.paste(_:)`.
+    /// Intercepts copied Finder files, clipboard images and long text as attachments; returns `false` so
+    /// other text falls through to AppKit's native `NSTextView.paste(_:)`. Paste and Match Style keeps any text.
     private func pasteAttachmentIfAvailable() -> Bool {
         let board = NSPasteboard.general
         if let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
@@ -734,7 +738,13 @@ struct OrbitAskComposerView: View {
             attach(files, to: thread?.id)
             return true
         }
-        if board.string(forType: .string) == nil {
+        if let text = board.string(forType: .string) {
+            guard text.count > Self.longPaste.characters || text.split(separator: "\n").count > Self.longPaste.lines,
+                let file = Self.writeTempAttachment(Data(text.utf8), named: String(localized: "Pasted Text") + ".txt")
+            else { return false }
+            attach([file], to: thread?.id)
+            return true
+        } else {
             let pngData = board.data(forType: .png)
             let tiffData = pngData == nil ? board.data(forType: .tiff) : nil
             if pngData != nil || tiffData != nil {
@@ -744,7 +754,7 @@ struct OrbitAskComposerView: View {
                     let data =
                         pngData
                         ?? tiffData.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
-                    let file = data.flatMap { Self.writeTempAttachmentPNG($0, named: "Pasted Image.png") }
+                    let file = data.flatMap { Self.writeTempAttachment($0, named: "Pasted Image.png") }
                     await MainActor.run { finish(file, true) }
                 }
                 return true
@@ -763,8 +773,7 @@ struct OrbitAskComposerView: View {
     private func handleKey(_ key: OrbitAskComposerTextView.Key) -> Bool {
         switch key {
         case .up, .down:
-            let step = key == .up ? -1 : 1
-            return moveSuggestion(by: step) || (key == .up && recallLastPrompt())
+            return moveSuggestion(by: key == .up ? -1 : 1) || recallPrompt(older: key == .up)
         case .left:
             return caretOffset == 0 && selectChip(by: -1)
         case .right:
@@ -818,8 +827,31 @@ struct OrbitAskComposerView: View {
         return true
     }
 
-    private func recallLastPrompt() -> Bool {
-        guard draftText.isEmpty, let prompt = thread?.turns.last?.displayPrompt, !prompt.isEmpty else { return false }
+    /// What the person asked before, newest first: in this chat, or in the Space's chats before this one has any.
+    private var earlierPrompts: [String] {
+        var turns = thread?.turns ?? []
+        if turns.isEmpty, let model, let spaceID = model.browser.shownSpace?.id {
+            turns = ask.chats(
+                in: spaceID, isSpaceLocked: model.lockedSpaceIDs.contains,
+                spaceIDForTab: ask.spaceIDForTab ?? { _ in nil }
+            )
+            .flatMap(\.turns).sorted { $0.startedAt < $1.startedAt }
+        }
+        var seen = Set<String>()
+        return turns.reversed().map(\.displayPrompt).filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    /// Goes to an older prompt, or back to a newer one and in the end the empty field, as a shell does. It never
+    /// replaces anything the person typed.
+    private func recallPrompt(older: Bool) -> Bool {
+        let prompts = earlierPrompts
+        let length = draftText.utf16.count
+        let shown = recalledPrompt.flatMap { prompts.indices.contains($0) && prompts[$0] == draftText ? $0 : nil }
+        guard shown == nil ? draftText.isEmpty && older : caret == 0 || caret == length else { return false }
+        let next = (shown ?? -1) + (older ? 1 : -1)
+        guard next < prompts.count else { return shown != nil }
+        let prompt = next < 0 ? "" : prompts[next]
+        recalledPrompt = next < 0 ? nil : next
         caret = prompt.utf16.count
         ask.setDraft(prompt, for: thread?.id)
         return true

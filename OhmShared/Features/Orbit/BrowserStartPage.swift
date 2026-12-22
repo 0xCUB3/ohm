@@ -74,7 +74,9 @@ struct BrowserStartPage<Favorites: View>: View {
                             }
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns)) {
                                 ForEach(tabs.prefix(expanded ? tabs.count : columns * 3), id: \.tab.id) { entry in
-                                    row(entry.tab.displayTitle) {
+                                    row {
+                                        Text(verbatim: entry.tab.displayTitle).lineLimit(1)
+                                    } action: {
                                         guard closed.contains(where: { $0.tab.id == entry.tab.id }) else { return }
                                         reopen(entry.tab.id)
                                     }
@@ -87,7 +89,9 @@ struct BrowserStartPage<Favorites: View>: View {
                             Text("Recent Chats").font(Self.headingFont)
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns)) {
                                 ForEach(threads.prefix(columns * 3)) { thread in
-                                    row(thread.title) {
+                                    row {
+                                        chatRow(thread)
+                                    } action: {
                                         guard chats.contains(where: { $0.id == thread.id }) else { return }
                                         ohm?.intelligence?.ask.selectThread(
                                             thread.id, isSpaceLocked: access.lockedSpaceIDs.contains,
@@ -141,20 +145,33 @@ struct BrowserStartPage<Favorites: View>: View {
 
     // MARK: - Actions - Shortcuts
 
-    private func row(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(verbatim: title)
-                .lineLimit(1)
+    /// A chat with its state, when it last did something, and what it is doing or came to.
+    @ViewBuilder
+    private func chatRow(_ thread: BrowserAskThread) -> some View {
+        if let ask = ohm?.intelligence?.ask {
+            OrbitAskSidebarRowContent(
+                snapshot: .from(thread: thread, ask: ask), showHost: false, isSelected: false,
+                summary: thread.shortLiveSummary
+            )
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func row(@ViewBuilder content: () -> some View, action: @escaping () -> Void) -> some View {
+        // Half a one-line row, so that one is a capsule and a taller one keeps its corners.
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return Button(action: action) {
+            content()
                 .padding(.horizontal, 16)
                 .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                 #if os(macOS)
                     .background(
                         Color(nsColor: colorScheme == .dark ? .quaternaryLabelColor : .controlBackgroundColor),
-                        in: .capsule)
+                        in: shape)
                 #else
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: .capsule)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
                 #endif
-                .contentShape(.capsule)
+                .contentShape(shape)
         }
         .buttonStyle(.plain)
     }
