@@ -309,6 +309,8 @@ struct BrowserLocationButton: View {
     var inSidebar = false
     var compact = false
     var showsCloseButton = false
+    /// Whether there is room beside the address for what else a page says. A narrow tab keeps all it has for the address.
+    @State private var isRoomy = true
 
     private var page: BrowserPage? {
         model.selectedSpaceIsLocked || model.browser.shownTab?.surface.showsPage != true ? nil : model.pages.activePage
@@ -380,7 +382,7 @@ struct BrowserLocationButton: View {
                 )
                 .contentShape(Rectangle())
             }
-            .padding(.leading, !inSidebar && page != nil ? 26 : 0)
+            .padding(.leading, !inSidebar && page != nil && isRoomy ? 26 : 0)
             .accessibilityLabel("Smart Search Field")
             .accessibilityValue(label)
             .modifier(
@@ -389,7 +391,7 @@ struct BrowserLocationButton: View {
                 }
             )
             if let page {
-                BrowserEngineIndicator(page: page)
+                if isRoomy { BrowserEngineIndicator(page: page) }
                 BrowserTranslationButton(page: page)
             }
             if inSidebar {
@@ -409,6 +411,11 @@ struct BrowserLocationButton: View {
         }
         .buttonStyle(.plain)
         .padding(.horizontal, inSidebar ? 12 : 8)
+        .onGeometryChange(for: Bool.self) {
+            inSidebar || $0.size.width >= 240
+        } action: {
+            isRoomy = $0
+        }
         .overlay(alignment: .bottomLeading) {
             if let page, page.live.isLoading {
                 GeometryReader { proxy in
