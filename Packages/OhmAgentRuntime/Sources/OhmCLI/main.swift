@@ -1528,15 +1528,11 @@ struct OhmCLI {
             return URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
         }()
 
-        let contextPrompt = await OhmContextLayer.buildSystemPrompt(
-            prompt: opts.prompt,
-            isPrivateSpace: opts.isPrivate,
-            includeMCPToolGuidance: true,
-            permissionMode: effectivePermissionMode,
-            workingDirectory: workingDirectoryURL
-        )
-
-        var systemPromptParts: [String] = [contextPrompt]
+        var systemPromptParts = [
+            OhmContextLayer.execPrompt(
+                isPrivateSpace: opts.isPrivate, permissionMode: effectivePermissionMode,
+                workingDirectory: workingDirectoryURL)
+        ]
         if let space = opts.space, !space.isEmpty, !opts.isPrivate {
             systemPromptParts.append("Target Ohm Space: \(space)")
         }

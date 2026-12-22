@@ -527,20 +527,6 @@ struct ReplErrorTextAndContextCutTests {
         #expect(OhmSocketClient.plainMessage(#"outer(invalidArguments("Say \"hi\""))"#) == #"Say "hi""#)
         #expect(OhmSocketClient.plainMessage("privateSpaceReadBlocked") == "privateSpaceReadBlocked")
     }
-
-    @Test("The prompt's live snapshot is cut on a line boundary, never mid-ref")
-    func liveSnapshotCutsOnLineBoundary() async {
-        let lines = (1...400).map { #"[e\#($0)] button "Delete item number \#($0) from the cart""# }
-        let snap = AgentSnapshotResult(
-            tree: lines.joined(separator: "\n"), diff: "", generation: 2,
-            url: "https://shop.example.com/", title: "Cart", refsCount: lines.count)
-        let prompt = await OhmContextLayer.buildSystemPrompt(prompt: "Hi", initialSnapshot: snap)
-        let body = prompt.components(separatedBy: "```\n")[1]
-        let shown = body.components(separatedBy: "\n").filter { $0.hasPrefix("[e") }
-        #expect(!shown.isEmpty)
-        #expect(shown.allSatisfy { lines.contains($0) }, "\(shown.last ?? "")")
-        #expect(body.contains("… (truncated)"))
-    }
 }
 
 /// Answers like the live probe: a full snapshot mints generation 1, and a `rootRef` read stays in that generation

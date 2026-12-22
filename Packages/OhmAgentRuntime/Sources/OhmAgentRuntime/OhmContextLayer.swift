@@ -2,27 +2,6 @@ import Foundation
 import OhmCore
 import OhmMemory
 
-/// User-attached page element, file, snippet, URL, or image descriptor layered into a harness turn.
-public struct OhmContextAttachment: Sendable, Equatable, Codable, Hashable {
-    public enum Kind: String, Sendable, Codable, Hashable {
-        case element
-        case url
-        case file
-        case text
-        case image
-    }
-
-    public let kind: Kind
-    public let title: String
-    public let detail: String
-
-    public init(kind: Kind, title: String, detail: String) {
-        self.kind = kind
-        self.title = title
-        self.detail = detail
-    }
-}
-
 /// One finished Ask message as the handoff packet sees it.
 public struct HarnessHandoffTurn: Sendable, Equatable {
     public enum Role: Sendable, Equatable { case user, assistant }
@@ -60,229 +39,27 @@ public struct HarnessHandoffPacket: Sendable, Equatable {
     public let transferredTurnCount: Int
     public let omittedTurnCount: Int
 
-    public init(text: String, transferredTurnCount: Int, omittedTurnCount: Int) {
-        self.text = text
-        self.transferredTurnCount = transferredTurnCount
-        self.omittedTurnCount = omittedTurnCount
-    }
-
     /// Inline delivery: history first, then the real request.
     public func wrapping(_ userText: String) -> String {
         "\(text)\n\nUser message:\n\(userText)"
     }
 }
 
-/// Builds the layered Ohm browser/memory/skills context prompt for any wrapped harness
-/// (`claude`, `codex`, `acp`, `foundationModels`), strictly enforcing Private Space zero-I/O isolation.
-public struct OhmContextLayer: Sendable {
-    public struct BuildResult: Sendable, Equatable {
-        public let systemPrompt: String
-        public let staticSystemPrompt: String
-        public let dynamicContextPrompt: String
-        public let siteMemoryCount: Int
-        public let ftsRecallCount: Int
-        public let matchedSkillName: String?
-
-        public init(
-            systemPrompt: String,
-            staticSystemPrompt: String = "",
-            dynamicContextPrompt: String = "",
-            siteMemoryCount: Int,
-            ftsRecallCount: Int,
-            matchedSkillName: String?
-        ) {
-            self.systemPrompt = systemPrompt
-            self.staticSystemPrompt = staticSystemPrompt.isEmpty ? systemPrompt : staticSystemPrompt
-            self.dynamicContextPrompt = dynamicContextPrompt
-            self.siteMemoryCount = siteMemoryCount
-            self.ftsRecallCount = ftsRecallCount
-            self.matchedSkillName = matchedSkillName
-        }
-    }
-
-    /// Static role + Ohm MCP tool guidance (independent of tab/prompt/memory), suitable for pre-warmed sessions.
-    public static func staticSystemPrompt(
-        isPrivateSpace: Bool = false,
-        includeMCPToolGuidance: Bool = true,
-        permissionMode: HarnessPermissionMode = .guardMode,
-        workingDirectory: URL? = nil
+/// What a harness turn is told besides the person's own words. A Private Space's turns get none of it.
+public enum OhmContextLayer {
+    /// The instructions `ohm exec` starts an agent with.
+    public static func execPrompt(
+        isPrivateSpace: Bool, permissionMode: HarnessPermissionMode, workingDirectory: URL
     ) -> String {
         let pack = AskPack.current
-        var parts = [pack[.exec]]
         if isPrivateSpace {
-            parts.append(pack[.execPrivateSpace])
+            return [pack[.exec], pack[.execPrivateSpace], pack[.execPrivateSpaceTools]].joined(separator: "\n\n")
         }
-        parts.append(
-            contentsOf: staticTailSections(
-                isPrivateSpace: isPrivateSpace,
-                includeMCPToolGuidance: includeMCPToolGuidance,
-                permissionMode: permissionMode,
-                workingDirectory: workingDirectory
-            ))
+        var parts = [pack[.exec], pack[.execTools]]
+        if permissionMode == .fullAccess {
+            parts.append(pack[.execWorkspace].replacingOccurrences(of: "{{workspace}}", with: workingDirectory.path))
+        }
         return parts.joined(separator: "\n\n")
-    }
-
-    private static func staticTailSections(
-        isPrivateSpace: Bool,
-        includeMCPToolGuidance: Bool,
-        permissionMode: HarnessPermissionMode,
-        workingDirectory: URL?
-    ) -> [String] {
-        var tail: [String] = []
-        if includeMCPToolGuidance {
-            tail.append(AskPack.current[isPrivateSpace ? .execPrivateSpaceTools : .execTools])
-        }
-
-        if permissionMode == .fullAccess, !isPrivateSpace, let workingDirectory {
-            tail.append(
-                AskPack.current[.execWorkspace].replacingOccurrences(of: "{{workspace}}", with: workingDirectory.path))
-        }
-        return tail
-    }
-
-    public static func build(
-        prompt: String,
-        activeTab: AgentTabSummary? = nil,
-        attachedTabs: [AgentTabSummary] = [],
-        attachments: [OhmContextAttachment] = [],
-        memoryVault: MemoryVault? = nil,
-        isPrivateSpace: Bool = false,
-        includeMCPToolGuidance: Bool = true,
-        ftsLimit: Int = 5,
-        permissionMode: HarnessPermissionMode = .guardMode,
-        workingDirectory: URL? = nil,
-        initialSnapshot: AgentSnapshotResult? = nil,
-        compactContext: Bool = false,
-        memoryBundle: MemoryBundle = .empty
-    ) async -> BuildResult {
-        let effectivePrivate = isPrivateSpace || (activeTab?.isPrivate ?? false)
-        let visibleTabs = effectivePrivate ? [] : attachedTabs.filter { !$0.isPrivate }
-        let resolvedActiveTab: AgentTabSummary? =
-            effectivePrivate
-            ? nil
-            : (activeTab ?? visibleTabs.first(where: \.isActive) ?? visibleTabs.first)
-
-        let activeURLString = resolvedActiveTab?.urlString ?? ""
-        let activeHost = URL(string: activeURLString)?.host?.lowercased()
-
-        var siteBlocks: [MemoryBlock] = []
-        var ftsHits: [MemorySearchHit] = []
-        if !effectivePrivate, !compactContext, let memoryVault {
-            if let host = activeHost, !host.isEmpty {
-                siteBlocks = (try? await memoryVault.readSiteBlocks(host: host, isPrivateSpace: false)) ?? []
-            }
-            let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            let recallQuery =
-                trimmedPrompt.isEmpty
-                ? (resolvedActiveTab?.title ?? activeHost ?? "")
-                : trimmedPrompt
-            if !recallQuery.isEmpty {
-                let clampedLimit = max(1, min(ftsLimit, 20))
-                ftsHits =
-                    (try? await memoryVault.search(
-                        query: recallQuery,
-                        limit: clampedLimit,
-                        isPrivateSpace: false
-                    )) ?? []
-            }
-        }
-
-        let matchedSkill = (effectivePrivate || compactContext) ? nil : matchingSkill(for: URL(string: activeURLString))
-
-        let pack = AskPack.current
-        let intro = pack[.exec]
-        var dynamicSections: [String] = []
-
-        if effectivePrivate {
-            dynamicSections.append(pack[.execPrivateSpace])
-        } else if resolvedActiveTab != nil || !visibleTabs.isEmpty {
-            var tabLines: [String] = ["## Browser Context"]
-            if let tab = resolvedActiveTab {
-                tabLines.append("- Active tab title: \(tab.title)")
-                tabLines.append("- Active tab URL: \(tab.urlString)")
-                if let host = activeHost, !host.isEmpty {
-                    tabLines.append("- Active host: \(host)")
-                }
-            }
-            let otherTabs = visibleTabs.filter { $0.id != resolvedActiveTab?.id }
-            if !otherTabs.isEmpty {
-                tabLines.append("- Attached tabs (\(visibleTabs.count) total):")
-                for tab in otherTabs {
-                    tabLines.append("  - \(tab.title) (\(tab.urlString)) [id: \(tab.id.uuidString)]")
-                }
-            }
-            dynamicSections.append(tabLines.joined(separator: "\n"))
-        }
-
-        if !effectivePrivate, !memoryBundle.isEmpty {
-            dynamicSections.append(memoryBundle.renderedPrompt)
-        }
-
-        if !siteBlocks.isEmpty, let host = activeHost {
-            var memLines = ["## Site Memory (\(host))"]
-            for block in siteBlocks {
-                memLines.append("- [^\(block.id)] \(block.content)")
-            }
-            dynamicSections.append(memLines.joined(separator: "\n"))
-        }
-
-        if !ftsHits.isEmpty {
-            var recallLines = ["## Memory Recall"]
-            for hit in ftsHits {
-                recallLines.append("- [\(hit.relativePath) ^\(hit.blockID)] \(hit.snippet)")
-            }
-            dynamicSections.append(recallLines.joined(separator: "\n"))
-        }
-
-        if let skill = matchedSkill {
-            dynamicSections.append("## Matched Site Skill: \(skill.name) (\(skill.domain))\n\(skill.markdown)")
-        }
-
-        if !attachments.isEmpty {
-            var attLines = ["## Attached Context"]
-            for item in attachments {
-                attLines.append("- [\(item.kind.rawValue)] \(item.title): \(item.detail)")
-            }
-            dynamicSections.append(attLines.joined(separator: "\n"))
-        }
-
-        if !effectivePrivate, !compactContext, let snap = initialSnapshot, !snap.tree.isEmpty {
-            // Cut on a line boundary: a half line would offer a ref under a clipped label as live.
-            let compactTree = AgentToolDispatcher.compactSnapshotTree(
-                snap.tree, maxChars: 7000, footer: "… (truncated)")
-            dynamicSections.append(
-                """
-                ## Active Tab Live Snapshot (gen \(snap.generation), \(snap.refsCount) refs)
-                These `[eN]` / `[f1eN]` refs are LIVE right now for `\(snap.url)`. When the task is to act, use them without calling `browser_snapshot` first:
-                ```
-                \(compactTree)
-                ```
-                """)
-        }
-
-        let tail = staticTailSections(
-            isPrivateSpace: effectivePrivate,
-            includeMCPToolGuidance: includeMCPToolGuidance,
-            permissionMode: permissionMode,
-            workingDirectory: workingDirectory
-        )
-        let fullPrompt = ([intro] + dynamicSections + tail).joined(separator: "\n\n")
-        let staticPrompt = staticSystemPrompt(
-            isPrivateSpace: effectivePrivate,
-            includeMCPToolGuidance: includeMCPToolGuidance,
-            permissionMode: permissionMode,
-            workingDirectory: workingDirectory
-        )
-        let dynamicPrompt = effectivePrivate ? "" : dynamicSections.joined(separator: "\n\n")
-
-        return BuildResult(
-            systemPrompt: fullPrompt,
-            staticSystemPrompt: staticPrompt,
-            dynamicContextPrompt: dynamicPrompt,
-            siteMemoryCount: siteBlocks.count,
-            ftsRecallCount: ftsHits.count,
-            matchedSkillName: matchedSkill?.name
-        )
     }
 
     /// Per-turn dynamic context for a host that carries only the page and its routed memory: the page line, then the
@@ -346,23 +123,6 @@ public struct OhmContextLayer: Sendable {
             .replacingOccurrences(of: "\"", with: "&quot;")
             .replacingOccurrences(of: "\r", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
-    }
-
-    /// Hosts that serve several apps, keyed by path prefix (Sheets lives at `docs.google.com/spreadsheets`).
-    private static let pathSkillOverrides: [(host: String, pathPrefix: String, skill: String)] = [
-        ("docs.google.com", "/spreadsheets", "google-sheets")
-    ]
-
-    /// Path-aware site skill lookup: a matching path override wins, otherwise falls back to host matching.
-    public static func matchingSkill(for url: URL?) -> SiteSkill? {
-        let host = url?.host?.lowercased()
-        let path = url?.path.lowercased() ?? ""
-        if let override = pathSkillOverrides.first(where: {
-            $0.host == host && (path == $0.pathPrefix || path.hasPrefix($0.pathPrefix + "/"))
-        }) {
-            return SkillsCatalog.show(name: override.skill)
-        }
-        return SkillsCatalog.matching(host: host)
     }
 
     /// Builds a bounded, secret-scrubbed in-memory handoff packet.
@@ -447,33 +207,5 @@ public struct OhmContextLayer: Sendable {
             line += "\n  Steps: \(turn.steps.joined(separator: " · "))"
         }
         return line
-    }
-
-    public static func buildSystemPrompt(
-        prompt: String,
-        activeTab: AgentTabSummary? = nil,
-        attachedTabs: [AgentTabSummary] = [],
-        attachments: [OhmContextAttachment] = [],
-        memoryVault: MemoryVault? = nil,
-        isPrivateSpace: Bool = false,
-        includeMCPToolGuidance: Bool = true,
-        ftsLimit: Int = 5,
-        permissionMode: HarnessPermissionMode = .guardMode,
-        workingDirectory: URL? = nil,
-        initialSnapshot: AgentSnapshotResult? = nil
-    ) async -> String {
-        await build(
-            prompt: prompt,
-            activeTab: activeTab,
-            attachedTabs: attachedTabs,
-            attachments: attachments,
-            memoryVault: memoryVault,
-            isPrivateSpace: isPrivateSpace,
-            includeMCPToolGuidance: includeMCPToolGuidance,
-            ftsLimit: ftsLimit,
-            permissionMode: permissionMode,
-            workingDirectory: workingDirectory,
-            initialSnapshot: initialSnapshot
-        ).systemPrompt
     }
 }
