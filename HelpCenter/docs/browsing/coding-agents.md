@@ -28,7 +28,7 @@ Run `ohm --help` for every command, and `ohm doctor` when an agent can't connect
 - **Ask**: they read and browse freely, and Ohm asks before they submit, sign in, send, delete, upload, download, run a script or buy.
 - **Full Access**: they work on their own, and Ohm still asks before a payment.
 
-When Ohm asks, it names what the agent wants to do and the site. Choose **Don't Allow** or **Allow**. For something that can be undone, you can also choose to always allow it on that site. **Trusted sites** in **Settings > Ask** lists those sites.
+When Ohm asks, it names what the agent wants to do and the site. Choose **Don't Allow** or **Allow**. For something that can be undone, you can also choose to always allow it on that site. **Manage Trusted Sites…** in **Settings > Ask** lists those sites.
 
 ## What agents can reach
 
@@ -36,6 +36,6 @@ When Ohm asks, it names what the agent wants to do and the site. Choose **Don't 
 - Never a private window. Agents don't see its tabs and can't open one.
 - Only web pages, never Ohm's own pages, such as Settings.
 - Not your passwords. An agent can ask Ohm to fill in a saved sign-in you let agents use, which Ohm does without showing the agent the password. Ohm's own password suggestions open only for your clicks and keys.
-- Other apps only while **Settings > Advanced > Let agents see and control other apps** is on.
+- Other apps only while **Settings > Advanced > Let command line agents use other apps** is on.
 
 Any program that runs as you on your Mac can run the command. Use agents you trust, and turn the command line off when you don't need it.

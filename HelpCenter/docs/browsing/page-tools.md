@@ -25,15 +25,13 @@ Downloaded language packs are shared with other apps and remain on the device af
 
 ## Read and search
 
-- **Reader** converts a supported article into a focused reading surface. Use the page controls, menu, command palette, or assign a shortcut. Reader works on WebKit pages. On Mac, open a Chromium page in WebKit to read it in Reader.
+- **Reader** converts a supported article into a focused reading surface. Use the page controls, menu, command bar, or assign a shortcut. Reader works on WebKit pages. On Mac, open a Chromium page in WebKit to read it in Reader.
 - **Find in Page** uses **Command-F**. Step through matches and close Find when finished. On a Chromium page, Find shows how many matches there are and which one is selected; on a WebKit page, it shows whether there is a match.
 - **Zoom In**, **Zoom Out**, and **Actual Size** use **Command-+**, **Command--**, and **Command-0**.
 
-Set a default zoom for pages in **Settings → Appearance**, from **50% to 300%**.
-
 ## Video and audio
 
-Use the sidebar’s Now Playing controls for eligible active media. On Mac, supported videos can open in **Picture in Picture**. Drag the player where you want it, or flick it toward a corner to snap it there. Resize it by dragging an edge or corner where the resize cursor appears. Use the gear in the player to open **Settings → General → Picture in Picture**. Choose when videos float automatically, whether they return inline when their tab regains focus, and whether the player shows a border or uses square corners. The preview updates as you make changes. The border uses your window border width and the video’s Space theme. To block automatic PiP for a site in its Space, open **Site Controls → Site Settings**. Availability depends on the website and its player.
+On Mac, supported videos can open in **Picture in Picture**. Drag the player where you want it, or flick it toward a corner to snap it there. Resize it by dragging an edge or corner where the resize cursor appears. Availability depends on the website and its player.
 
 ## Copy and share
 
@@ -49,12 +47,12 @@ Use the sidebar’s Now Playing controls for eligible active media. On Mac, supp
 
 **File → Open File…** offers the archive format of the focused page's engine. Chromium cannot open a `.webarchive`, and WebKit cannot open an `.mhtml` file.
 
-Export and Share are available through menus and the command palette even when no default shortcut is assigned.
+Export and Share are available through menus and the command bar even when no default shortcut is assigned.
 
 ## Reload choices
 
 **Command-R** performs a normal reload. **Shift-Command-R** reloads from the origin when a cached response is not what you need. **Command-.** stops the current load.
 
-## Content and site controls
+## Site permissions
 
-The contextual site controls also expose the page's engine, Reader and turning content blocking off for the site where the engine offers them, permissions, extension actions, and developer status. Decisions for camera, microphone, automatic downloads, popups, or external-app handoff are remembered within the current Space.
+Choices you save for camera, microphone, automatic downloads, popups or opening other apps stay within the current Space. See [Site permissions](../privacy/content-blocking-and-site-permissions.md#site-permissions).

@@ -14,7 +14,7 @@ Many Ohm actions stay out of the toolbar and sidebar. This is the practical map 
 - Swipe vertically on the address capsule to move between the page and tab viewer.
 - Swipe left or right on the address bar to move through the Space's tabs. In a Split View, it moves card by card first.
 - Swipe in from a page's left edge to go back, and from its right edge to go forward.
-- Swipe from the sidebar’s chosen edge to reveal it. Set a left- or right-side sidebar in **Settings → Appearance**.
+- Swipe from the sidebar’s chosen edge to reveal it.
 - Swipe or scroll the Space picker to move between Spaces.
 - Touch and hold tabs, folders, and Space controls for context actions. Touch and hold a link to open it in Peek.
 
@@ -30,11 +30,10 @@ Many Ohm actions stay out of the toolbar and sidebar. This is the practical map 
 
 - Right-click a tab, folder, Space, or link for its contextual actions.
 - Command-click tabs and folders to select several items; Shift-click to select a range.
-- Drag a webpage link to pull out a live Peek. **Settings → Links → Drag links to Peek** controls this gesture; hold Option to use the opposite behavior.
+- Drag a webpage link to pull out a live Peek. Hold **Option** to drag the link itself.
 - Middle-click a current tab to close it.
 - Middle-click a pinned or saved item to unload its live page while keeping the durable item.
 - Double-click the saved-location indicator on a saved tab, or its pinned tile when applicable, to return to the saved home URL.
-- Turn on **Focus follows pointer** in **Settings → Tabs** if moving the pointer between Split View cards should move focus too.
 
 ## Dragging without losing work
 

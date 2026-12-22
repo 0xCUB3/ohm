@@ -38,7 +38,7 @@ If a page doesn't work, try it in the other engine. Right-click **Reload**, or p
 - **Reload in Chromium** or **Reload in WebKit** reloads this page there. It stays there while you're on that website. Your other pages keep opening where they did.
 - **Always Use Chromium on example.com** reloads the page there and remembers the website. A check mark shows it's on. Choose it again to go back to the engine the website opens in by default. In a private window the choice lasts until you quit Ohm.
 
-The same choices are in a tab's menu, the **Page** menu and the command palette. A page with unsaved changes can ask you to stay first, as it does when you close it.
+The same choices are in a tab's menu, the **Page** menu and the command bar. A page with unsaved changes can ask you to stay first, as it does when you close it.
 
 The page keeps its tab, place, zoom and history. What you see stays on screen until the other engine has drawn it.
 
@@ -48,7 +48,7 @@ While a page isn't in your default engine, the engine's name shows beside its ad
 
 ## Website rules
 
-**Always Use** saves a website rule. Rules are listed under **Ohm Settings → Advanced → Site rules**, where you can add a website before you visit it, change its engine, or remove it to return it to your default engine.
+**Always Use** saves a website rule. To see your rules, open **Ohm Settings → Advanced** and select **Manage Site Rules…**. There you can add a website before you visit it, change its engine, or remove it to return it to your default engine.
 
 Rules match the website's scheme, host and port. A rule for `example.com` does not cover its subdomains.
 
