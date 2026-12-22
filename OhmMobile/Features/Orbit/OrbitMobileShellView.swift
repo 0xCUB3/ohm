@@ -255,7 +255,6 @@ struct OrbitMobileShellView: View {
         model.commandContext(
             transientBrowsing: transientBrowsing,
             layoutDirection: layoutDirection,
-            usesPageToolbars: false,
             togglePrivateBrowsing: togglePrivateBrowsing,
             openInPrivateBrowsing: { url in openInPrivateBrowsing?(url) },
             openNewTab: model.openNewTabAndSearch,

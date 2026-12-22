@@ -25,6 +25,7 @@ struct BrowserPageNavigationCommitted: BrowserPageEngineEvent {
         if !isLoading {
             page.completedNavigationCount += 1
             Task { [weak page] in await page?.refreshReaderModeAvailability() }
+            Task { [weak page] in await page?.translation.look(at: page?.translationDocument) }
         }
         let authentication = page.httpAuthenticationSession
         Task { await authentication.authenticationSucceeded() }

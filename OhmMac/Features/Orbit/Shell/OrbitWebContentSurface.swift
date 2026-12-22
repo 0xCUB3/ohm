@@ -502,7 +502,8 @@ struct OrbitWebContentSurface: View {
                         focusRestorationGate: BrowserWebFocusRestorationGate(
                             browserChromeOwnsFocus: model.chromeOwnsFocus,
                             pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
-                        )
+                        ),
+                        report: model.chrome.showNotice
                     )
                     .overlay {
                         OrbitSelectionActionsOverlay(

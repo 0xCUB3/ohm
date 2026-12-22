@@ -15,7 +15,7 @@ On Mac, the Settings sidebar lists General, Tabs, Search, Appearance, Links, Eng
 
 ## General
 
-Make Ohm your default browser, choose what happens when Ohm opens, and pick the default Space. General also holds automatic page translation and spell checking. On Mac, **Picture in Picture** has separate options for switching tabs, switching apps, and leaving the macOS desktop where Ohm is playing video. General also includes **Developer toolbar on local pages**. On iPhone and iPad, **Start on new tab** opens Ohm on a new tab in the default Space, and **Allow floating sidebar** lets the sidebar float over the page instead of filling the screen.
+Make Ohm your default browser, choose what happens when Ohm opens, and pick the default Space. General also holds spell checking. On Mac, **Picture in Picture** has separate options for switching tabs, switching apps, and leaving the macOS desktop where Ohm is playing video. General also includes **Developer toolbar on local pages**. On iPhone and iPad, **Start on new tab** opens Ohm on a new tab in the default Space, and **Allow floating sidebar** lets the sidebar float over the page instead of filling the screen.
 
 ## Tabs
 

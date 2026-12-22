@@ -288,6 +288,9 @@ extension BrowserPage: WKNavigationDelegate {
         Task { [weak self] in
             await self?.refreshReaderModeAvailability()
         }
+        Task { [weak self] in
+            await self?.translation.look(at: self?.translationDocument)
+        }
         Task {
             await httpAuthenticationSession.authenticationSucceeded()
         }

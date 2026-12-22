@@ -100,11 +100,9 @@ struct MobileBrowserCommand {
     static let collapseAllFolders = MobileBrowserCommand(
         .collapseAllFolders, isEnabled: { $0.canCollapseAllFolders }, run: { $0.collapseAllFolders() })
     static let toggleTranslationToolbar = MobileBrowserCommand(
-        .toggleTranslationToolbar, isAvailable: { $0.canToggleTranslationToolbar },
-        isEnabled: { $0.canToggleTranslationToolbar },
-        run: { context in
-            context.setTranslationToolbarVisible(!context.isTranslationToolbarVisible)
-        })
+        .toggleTranslationToolbar, menuTitle: { $0?.translation?.actionTitle },
+        isAvailable: { $0.translation?.isOffered == true }, isEnabled: { $0.translation?.isOffered == true },
+        run: { $0.translation?.act() })
     static let showHistory = MobileBrowserCommand(.showHistory) { $0.presentHistory() }
     static let showArchive = MobileBrowserCommand(.showArchive) { $0.presentArchive() }
     static let showDownloads = MobileBrowserCommand(.showDownloads) { $0.presentDownloads() }

@@ -19,6 +19,7 @@ struct BrowserPageLoadingChanged: BrowserPageEngineEvent {
             page.hasCommittedNavigationAwaitingCompletion = false
             page.completedNavigationCount += 1
             Task { [weak page] in await page?.refreshReaderModeAvailability() }
+            Task { [weak page] in await page?.translation.look(at: page?.translationDocument) }
         }
     }
 }

@@ -69,7 +69,7 @@ Tap **Control-Tab** to jump to the tab you used last. On a Mac, hold it to see y
 | Action | Default |
 | --- | --- |
 | Show or Hide Reader | Unassigned |
-| Show or Hide Translation Toolbar | Shift-Command-L |
+| Translate Page or View Original | Shift-Command-L |
 | Toggle Content Blocking | Unassigned |
 | Find in Page | Command-F |
 | Find Next | Command-G |

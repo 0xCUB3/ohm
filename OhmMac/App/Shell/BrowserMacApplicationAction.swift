@@ -22,14 +22,8 @@ struct BrowserMacApplicationAction: Hashable {
     static let gettingStarted = BrowserMacApplicationAction(
         name: "getting-started", title: "Getting Started with Ohm", symbol: "graduationcap"
     ) { $0.openGettingStarted() }
-    /// Translates the whole shown page, offered while the translation toolbar
-    /// is.
-    static let translatePage = BrowserMacApplicationAction(
-        name: "translate-page", title: "Translate Page", symbol: "translate", offeredWith: .toggleTranslationToolbar,
-        isEnabled: { $0.pageActions?.canPerform(.toggleTranslationToolbar) == true },
-        perform: { $0.pageActions?.translatePage() })
     static let all: [BrowserMacApplicationAction] = [
-        about, updates, settings, passwords, gettingStarted, translatePage,
+        about, updates, settings, passwords, gettingStarted,
     ]
 
     // MARK: - Variables
@@ -41,9 +35,6 @@ struct BrowserMacApplicationAction: Hashable {
     let symbol: String?
     /// The key that runs it with Command, or none.
     let keyEquivalent: String
-    /// The shortcut command the device must offer for the menu to show the
-    /// action, or nil when it always shows.
-    let offeredWith: ShortcutCommand?
     private let availability: @MainActor (BrowserMacShell) -> Bool
     private let run: @MainActor (BrowserMacShell) -> Void
 
@@ -51,24 +42,18 @@ struct BrowserMacApplicationAction: Hashable {
 
     private init(
         name: String, title: LocalizedStringResource, symbol: String? = nil, keyEquivalent: String = "",
-        offeredWith: ShortcutCommand? = nil, isEnabled: @escaping @MainActor (BrowserMacShell) -> Bool = { _ in true },
+        isEnabled: @escaping @MainActor (BrowserMacShell) -> Bool = { _ in true },
         perform: @escaping @MainActor (BrowserMacShell) -> Void
     ) {
         self.name = name
         self.title = title
         self.symbol = symbol
         self.keyEquivalent = keyEquivalent
-        self.offeredWith = offeredWith
         availability = isEnabled
         run = perform
     }
 
     // MARK: - Actions - Running
-
-    /// Whether the menu shows the action, as the read model `state` says.
-    func isOffered(in state: CoreState) -> Bool {
-        offeredWith?.isOffered(in: state) ?? true
-    }
 
     /// Whether `shell` can run the action now.
     func isEnabled(in shell: BrowserMacShell) -> Bool {

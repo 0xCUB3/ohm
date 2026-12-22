@@ -178,14 +178,12 @@ struct BrowserMacCommand {
         run: { _ = $0.shownPage?.showWebInspector() })
     static let toggleTranslationToolbar = BrowserMacCommand(
         .toggleTranslationToolbar, actsOnPage: true,
-        isAvailable: { $0.supportsPageCapability(.translation) && $0.shownPage?.readerModeState.isActive != true },
-        title: {
-            $0.shownPage?.translation.showsToolbar == true ? "Hide Translation Toolbar" : "Show Translation Toolbar"
+        isAvailable: {
+            $0.supportsPageCapability(.translation) && $0.shownPage?.readerModeState.isActive != true
+                && $0.shownPage?.translation.isOffered == true
         },
-        run: { actions in
-            guard let page = actions.shownPage, !page.readerModeState.isActive else { return }
-            page.translation.toggleToolbarVisibility()
-        })
+        title: { $0.shownPage?.translation.actionTitle },
+        run: { $0.shownPage?.translation.act() })
     static let toggleDeveloperToolbar = BrowserMacCommand(
         .toggleDeveloperToolbar, isAvailable: { $0.pages.hasActivePage },
         title: {

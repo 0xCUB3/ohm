@@ -7,6 +7,7 @@ struct OrbitLiveWebPane: View {
     let page: BrowserPage
     let isPageActive: Bool
     let focusRestorationGate: BrowserWebFocusRestorationGate
+    let report: (BrowserNotice) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -18,6 +19,7 @@ struct OrbitLiveWebPane: View {
                 focusRestorationGate: focusRestorationGate
             )
             .modifier(BrowserPagePermissionPrompts(page: page))
+            .modifier(BrowserPageTranslationHost(translation: page.translation, report: report))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if page.showsFailure {
@@ -204,7 +206,8 @@ struct OrbitPeekOverlayView: View {
                                 focusRestorationGate: BrowserWebFocusRestorationGate(
                                     browserChromeOwnsFocus: model.chromeOwnsFocus,
                                     pageChromeOwnsFocus: page.isFindPresented || page.showsFailure
-                                )
+                                ),
+                                report: model.chrome.showNotice
                             )
                         } else {
                             Color(nsColor: .windowBackgroundColor)

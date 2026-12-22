@@ -31,7 +31,7 @@ final class BrowserSharedPageRuntimeTests: XCTestCase {
         XCTAssertTrue(second.isMirroringPage(for: tabs[0].id))
     }
 
-    func testClosingAWindowReleasesOnlyItsClaimAndTransfersRouting() throws {
+    func testClosingAWindowReleasesOnlyItsClaimAndTransfersRouting() async throws {
         let tab = TabState.Seed.startPage()
         let space = makeSpace(tabs: [tab])
         let runtimeStore = BrowserPageRuntimeStore()
@@ -42,10 +42,8 @@ final class BrowserSharedPageRuntimeTests: XCTestCase {
         second.present(tab: tab.id, in: space.id)
         second.setWindowFocused(true)
         let page = try XCTUnwrap(second.activePage)
-        page.translation.setActive(true, in: try XCTUnwrap(page.translationDocument))
-        page.translation.sourceID = "es"
-        page.translation.targetID = "en"
-        page.translation.start()
+        page.translation.offer(from: "es", to: "en", in: try XCTUnwrap(page.translationDocument))
+        await page.translation.start()
         second.releaseWindowPresentation()
         XCTAssertTrue(first.presentedPage(for: tab.id) === page)
         XCTAssertTrue(page.host === first)

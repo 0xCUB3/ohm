@@ -8,7 +8,6 @@ extension MobileBrowserRootModel {
     func commandContext(
         transientBrowsing: BrowserTransientBrowsingCoordinator,
         layoutDirection: LayoutDirection,
-        usesPageToolbars: Bool,
         togglePrivateBrowsing: @escaping () -> Void,
         openInPrivateBrowsing: @escaping (URL) -> Void,
         openNewTab: @escaping () -> Void,
@@ -58,9 +57,7 @@ extension MobileBrowserRootModel {
             isOffered: { [state = browser.core.state] in $0.isOffered(in: state) },
             readerModeActionTitle: pageActions?.readerModeActionTitle ?? "Show Reader",
             canToggleReaderMode: pageActions?.readerModeState.canToggle == true,
-            canToggleTranslationToolbar: usesPageToolbars && pageActions?.isAvailable == true
-                && pageActions?.readerModeState.isActive != true,
-            isTranslationToolbarVisible: pageActions?.activePage?.translation.showsToolbar == true,
+            translation: pageActions?.readerModeState.isActive == true ? nil : pageActions?.activePage?.translation,
             contentBlockingActionTitle: siteBlockingSwitch?.title ?? "Turn Off Blocking on This Site",
             openNewTab: openNewTab,
             togglePrivateBrowsing: togglePrivateBrowsing,
@@ -187,10 +184,6 @@ extension MobileBrowserRootModel {
                 self.browser.restoreArchivedTab(tabID)
             },
             toggleReaderMode: { pageActions?.toggleReaderMode() },
-            setTranslationToolbarVisible: { visible in
-                guard usesPageToolbars, pageActions?.readerModeState.isActive != true else { return }
-                pageActions?.activePage?.translation.setToolbarVisible(visible)
-            },
             toggleContentBlocking: {
                 guard let siteBlockingSwitch, (try? self.browser.core.send(siteBlockingSwitch.intent)) != nil else {
                     return

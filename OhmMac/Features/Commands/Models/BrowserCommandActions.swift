@@ -328,12 +328,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
         shownPage?.choose(choice)
     }
 
-    /// Translates the whole shown page, which its translation toolbar then
-    /// follows.
-    func translatePage() {
-        shownPage?.translation.present()
-    }
-
     func copyPageLink() {
         guard commandPage?.copyPageLink() == true else { return }
         chrome.showURLCopiedFeedback()

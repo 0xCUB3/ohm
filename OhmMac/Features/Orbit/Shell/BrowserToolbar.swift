@@ -388,7 +388,10 @@ struct BrowserLocationButton: View {
                     locationContextMenu
                 }
             )
-            if let page { BrowserEngineIndicator(page: page) }
+            if let page {
+                BrowserEngineIndicator(page: page)
+                BrowserTranslationButton(page: page)
+            }
             if inSidebar {
                 Menu {
                     pageMenuItems
@@ -458,6 +461,9 @@ struct BrowserLocationButton: View {
                     Button("Copy Link", systemImage: "link", action: actions.copyPageLink)
                     if actions.commandPageSupports(.find) {
                         Button("Find on Page", systemImage: "magnifyingglass", action: actions.presentFind)
+                    }
+                    if let page, !page.readerModeState.isActive {
+                        BrowserTranslationMenuItem(translation: page.translation)
                     }
                     Divider()
                 }

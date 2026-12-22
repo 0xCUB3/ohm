@@ -280,6 +280,9 @@ struct OrbitMobilePageCardView: View {
                         onFocusTap: onFocusTap
                     )
                     .modifier(BrowserSitePermissionHost(page: page))
+                    .modifier(
+                        BrowserPageTranslationHost(translation: page.translation) { model.pages.notices.show($0) }
+                    )
                     .id(page.tabID)
                 }
             }

@@ -27,9 +27,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// Each command's item, whose chord and visibility follow the read model,
     /// with the title it was made with.
     private var commandItems: [(command: ShortcutCommand, item: NSMenuItem, title: String)] = []
-    /// Each application action's item, whose visibility follows the read
-    /// model.
-    private var actionItems: [(action: BrowserMacApplicationAction, item: NSMenuItem)] = []
     /// The menus that hold commands, whose separators follow what is offered.
     private var commandMenus: [NSMenu] = []
     /// The Page menu, which ends with a row for each engine the shown page
@@ -58,8 +55,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
     /// Makes these menus the application's: the application menu, then the
     /// core's menus of Ohm's commands in the core's order, with AppKit's
     /// Edit menu after File, then Window and Help. AppKit's own items join the
-    /// core's menus where the Mac keeps them: whole-page translation leads
-    /// Page, and full screen ends View.
+    /// core's menus where the Mac keeps them: full screen ends View.
     func install() {
         let bar = BrowserMacMainMenu()
         bar.shell = shell
@@ -67,7 +63,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         for menu in ShortcutMenu.all {
             let items = submenu(String(localized: menu.title), in: bar)
             if menu == .page {
-                applicationItem(.translatePage, in: items)
                 pageMenu = items
             }
             let groups: [[ShortcutCommand]]
@@ -390,9 +385,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         for (command, item, _) in commandItems {
             item.isHidden = !command.isOffered(in: state) || BrowserMacCommand.of(command)?.isOfferedInMenuBar == false
         }
-        for (action, item) in actionItems {
-            item.isHidden = !action.isOffered(in: state)
-        }
         for menu in commandMenus {
             var lastShown: NSMenuItem?
             for item in menu.items {
@@ -435,7 +427,6 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         item.target = self
         item.representedObject = action
         menu.addItem(item)
-        actionItems.append((action, item))
     }
 
     /// The Edit menu's text submenus, which AppKit's responder chain answers

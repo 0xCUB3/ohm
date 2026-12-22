@@ -34,8 +34,8 @@ struct MobileBrowserCommandContext {
     let isOffered: @MainActor (ShortcutCommand) -> Bool
     let readerModeActionTitle: LocalizedStringResource
     let canToggleReaderMode: Bool
-    let canToggleTranslationToolbar: Bool
-    let isTranslationToolbarVisible: Bool
+    /// The shown page's translation, outside Reader.
+    let translation: BrowserPageTranslation?
     let contentBlockingActionTitle: LocalizedStringResource
 
     let openNewTab: () -> Void
@@ -71,7 +71,6 @@ struct MobileBrowserCommandContext {
     let selectSpace: (UUID) -> Void
     let reopenArchivedTab: (UUID) -> Void
     let toggleReaderMode: () -> Void
-    let setTranslationToolbarVisible: (Bool) -> Void
     let toggleContentBlocking: () async -> Void
     let pickElementToBlock: () -> Void
     let hasBlockedElements: Bool

@@ -191,6 +191,9 @@ struct OrbitMobileTabMenu: View {
 
         if tab.surface == .webPage {
             Section {
+                if let page, !page.readerModeState.isActive {
+                    BrowserTranslationMenuItem(translation: page.translation)
+                }
                 if let onFindOnPage {
                     Button("Find on Page", systemImage: "text.page.badge.magnifyingglass", action: onFindOnPage)
                 }
