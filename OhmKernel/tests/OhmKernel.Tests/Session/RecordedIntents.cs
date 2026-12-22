@@ -119,8 +119,8 @@ internal static class RecordedIntents {
             "space.remove" => [new FinishDeletingSpace(workspace, window ?? Guid.Empty, Id("spaceId"), Argument("operationID"))],
             "preferences.set" => [new SetAppPreferences(workspace, Preferred(current.AppPreferences ?? AppPreferences.Default,
                 Text("preference"), arguments["value"]!))],
-            "preferences.translation_rule" => [new SetTranslationRule(workspace, Text("sourceID"), Text("targetID"),
-                arguments["isEnabled"]!.GetValue<bool>())],
+            "preferences.translation_rule" => [new SetAppPreferences(workspace, Translating(current.AppPreferences ?? AppPreferences.Default,
+                Text("sourceID"), Text("targetID"), arguments["isEnabled"]!.GetValue<bool>()))],
             "preferences.import" => [new ImportAppPreferences(workspace, Legacy(arguments["legacy"]!.AsObject()))],
             "space.browsing_preferences" => Browsing(workspace, Id("spaceId"), StoredSessionCodec.DecodeBrowsingPreferences(arguments["value"])),
             "space.search_provider.upsert" => Upserted(workspace, Id("spaceId"), arguments),
@@ -218,6 +218,11 @@ internal static class RecordedIntents {
     /// `current` with the one preference a recorded `preferences.set` named
     /// set to the value it recorded, in its stored spelling. The recorded
     /// close choice predates separate pinned and saved choices, so it sets both.
+    /// The preferences with one source language's translation rule recorded,
+    /// as the settings that wrote one rule at a time left them.
+    private static AppPreferences Translating(AppPreferences current, string source, string target, bool isEnabled) =>
+        current with { TranslationRules = AutomaticTranslationRules.Restore(current.TranslationRules).Set(source, target, isEnabled).Rules };
+
     private static AppPreferences Preferred(AppPreferences current, string preference, JsonNode value) => preference switch {
         "checksSpelling" => current with { ChecksSpelling = value.GetValue<bool>() },
         "startupBehavior" => current with { Startup = StoredSessionCodec.ParseStartupBehavior(value)! },

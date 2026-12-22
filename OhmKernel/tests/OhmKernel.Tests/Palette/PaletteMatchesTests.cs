@@ -120,27 +120,6 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal("https://www.google.com/search?q=fresh%20coffee", Assert.IsType<PaletteAddressTarget>(search.Commit.Target).Address);
     }
 
-    /// Local aliases may rename and find entries, but cannot offer an unavailable command.
-    [Fact]
-    public void LocalizedPaletteAliasesUseTheOfferedCatalog() {
-        var (session, space) = PaletteSession([]);
-        using var device = new TestDevice(session);
-        var window = device.Open(space);
-        var origin = new PaletteOrigin(window, space, device.Tab(window, space), null, PaletteSurface.Location);
-        var aliases = new PaletteTextAliases([
-            new(ShortcutCommand.ShowHistory, "Afficher le journal", "Présentation"),
-            new(ShortcutCommand.FindNext, "Journal suivant", "Modification")
-        ], [new(SettingsDestination.Search, "Recherche", "commandes de recherche")]);
-
-        var commands = Ranked(device.Query(new LocalizedPaletteMatches(Matching(origin, "journal"), aliases)));
-        Assert.Contains(commands, row => row.Row.Command == ShortcutCommand.ShowHistory && row.Row.Title == "Afficher le journal");
-        Assert.DoesNotContain(commands, row => row.Row.Command == ShortcutCommand.FindNext);
-
-        var settings = Ranked(device.Query(new LocalizedPaletteMatches(Matching(origin, "commandes de recherche"), aliases)));
-        var destination = Assert.Single(settings, row => row.Row.SettingsPage == SettingsDestination.Search.Name);
-        Assert.Equal(SettingsDestination.Search, Assert.IsType<PaletteSettingsMove>(destination.Primary.Move).Destination);
-    }
-
     /// A preview ranks the Space's remembered card, and cannot activate or learn a result.
     [Fact]
     public void PalettePreviewRanksTheRememberedSpaceWithoutChangingIt() {

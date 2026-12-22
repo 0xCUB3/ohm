@@ -148,7 +148,7 @@ public sealed partial class BrowserContractsTests {
             var (_, opened) = TestWorkspaces.OpenStored(app);
             _ = DrainLaunch(app, [.. answered, .. opened]);
             Transport(app, new OpenCloudTransport(TransportSchema, Legacy: null));
-            Transport(app, new ResetCloudTransport(OverwritesCloud: true));
+            app.CloudTransport.Reset(overwritesCloud: true);
             Assert.True(Transport(app, new SettleCloudOverwrite()).OverwritesCloud);
         }
         using var relaunched = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
@@ -173,7 +173,7 @@ public sealed partial class BrowserContractsTests {
                 adopted.OverwritesCloud, adopted.EngineState));
             Assert.Empty(KeptFields(app, "space:A"));
             Assert.False(File.Exists(marker));
-            Transport(app, new ResetCloudTransport(OverwritesCloud: true));
+            app.CloudTransport.Reset(overwritesCloud: true);
             Transport(app, new ObserveCloudAccountChange(CloudAccountTransition.SignOut));
             Transport(app, new SaveCloudEngineState([9]));
             Transport(app, new RecordCloudFields([new("space:A", [1], 3)], []));
@@ -199,7 +199,7 @@ public sealed partial class BrowserContractsTests {
         using (var connection = OhmKernel.Application.SqliteConnection.Open(directory.File, OhmKernel.Application.Sqlite.OpenReadWrite))
             connection.Execute("CREATE TRIGGER refuse_cloud_transport BEFORE INSERT ON device_cloud_transport "
                 + "BEGIN SELECT RAISE(ABORT, 'refused'); END");
-        var refused = Assert.Throws<Rejected>(() => app.Send(new ResetCloudTransport(OverwritesCloud: false)));
+        var refused = Assert.Throws<Rejected>(() => app.CloudTransport.Reset(overwritesCloud: false));
         Assert.IsType<SaveFailed>(refused.Rejection);
 
         using (var connection = OhmKernel.Application.SqliteConnection.Open(directory.File, OhmKernel.Application.Sqlite.OpenReadWrite))
@@ -208,7 +208,8 @@ public sealed partial class BrowserContractsTests {
         Assert.True(Transport(app, new FinishCloudMerge(Begin(), Succeeded: true, FullSnapshot: false)).RequiresFullPull);
 
         // Once StartOver saves successfully, NeedsRecovery clears and a normal merge finishes clean.
-        Assert.False(Transport(app, new ResetCloudTransport(OverwritesCloud: false)).RequiresFullPull);
+        app.CloudTransport.Reset(overwritesCloud: false);
+        Assert.False(app.Query(new CloudTransport()).RequiresFullPull);
         Assert.False(Transport(app, new FinishCloudMerge(Begin(), Succeeded: true, FullSnapshot: false)).RequiresFullPull);
     }
 }

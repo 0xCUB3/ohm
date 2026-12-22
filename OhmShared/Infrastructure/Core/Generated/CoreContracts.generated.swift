@@ -326,36 +326,12 @@ extension NotificationPermissionRequest {
     }
 }
 
-extension PaletteLimiting {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension PaletteMatches {
     func isRefreshed(by change: Change) -> Bool {
         switch change {
         case .appPreferencesChanged, .archiveChanged, .enginesChanged, .foldersChanged, .historyChanged, .pageChanged, .pageOpened, .pageRemoved, .searchCatalogChanged, .spaceLockChanged, .spaceSettingsChanged, .spacesChanged, .tabsChanged, .transientPagePromoted, .windowChanged, .windowClosed, .workspaceChanged, .workspaceClosed: true
         default: false
         }
-    }
-}
-
-extension PaletteOffering {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension PaletteSectionMove {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension PaletteSectionOrder {
-    func isRefreshed(by change: Change) -> Bool {
-        false
     }
 }
 
@@ -1353,10 +1329,8 @@ enum Rejection: Equatable, Error, Sendable {
     case syncStagingRefused(SyncStagingRefused)
     case tabAlreadyExists(TabAlreadyExists)
     case tabAlreadyHasPage(TabAlreadyHasPage)
-    case tabCannotBeTidied(TabCannotBeTidied)
     case tabLimitReached(TabLimitReached)
     case tabWindowDropUnavailable(TabWindowDropUnavailable)
-    case tidyTopicNeedsTwoTabs(TidyTopicNeedsTwoTabs)
     case transientAlreadyCompleted(TransientAlreadyCompleted)
     case translationRuleLimitReached(TranslationRuleLimitReached)
     case unknownAgentSession(UnknownAgentSession)
@@ -2245,11 +2219,6 @@ enum Rejection: Equatable, Error, Sendable {
         if case .tabAlreadyHasPage(let value) = self { value } else { nil }
     }
 
-    /// The `TabCannotBeTidied` this rejection carries, or nil for another member.
-    var tabCannotBeTidied: TabCannotBeTidied? {
-        if case .tabCannotBeTidied(let value) = self { value } else { nil }
-    }
-
     /// The `TabLimitReached` this rejection carries, or nil for another member.
     var tabLimitReached: TabLimitReached? {
         if case .tabLimitReached(let value) = self { value } else { nil }
@@ -2258,11 +2227,6 @@ enum Rejection: Equatable, Error, Sendable {
     /// The `TabWindowDropUnavailable` this rejection carries, or nil for another member.
     var tabWindowDropUnavailable: TabWindowDropUnavailable? {
         if case .tabWindowDropUnavailable(let value) = self { value } else { nil }
-    }
-
-    /// The `TidyTopicNeedsTwoTabs` this rejection carries, or nil for another member.
-    var tidyTopicNeedsTwoTabs: TidyTopicNeedsTwoTabs? {
-        if case .tidyTopicNeedsTwoTabs(let value) = self { value } else { nil }
     }
 
     /// The `TransientAlreadyCompleted` this rejection carries, or nil for another member.
@@ -3730,10 +3694,6 @@ extension Change {
 
 // MARK: - Records
 
-struct AcceptSiteControl: Intent, SiteControlsIntent, Equatable, Sendable {
-    let target: SiteControlTarget
-}
-
 struct AcknowledgeDownloads: Intent, DownloadIntent, Equatable, Sendable {
     let profileID: UUID
 }
@@ -3883,10 +3843,6 @@ struct AdoptOpenWindows: Intent, WindowIntent, Equatable, Sendable {
 
 struct AdoptSetupCompletion: Intent, SetupFlowIntent, Equatable, Sendable {
     let completed: Bool
-}
-
-struct AdoptSetupDraft: Intent, SetupDraftIntent, Equatable, Sendable {
-    let draft: Data?
 }
 
 struct AdoptShiftedDigitShortcuts: Intent, ShortcutIntent, Equatable, Sendable {
@@ -4772,10 +4728,6 @@ struct CancelEngineDownload: Equatable, Sendable {
     let downloadID: String
 }
 
-struct CancelExtensionInstall: Intent, ExtensionIntent, Equatable, Sendable {
-    let installID: UUID
-}
-
 struct CancelExtensionReview: Intent, Equatable, Sendable {
     let windowID: UUID
     let installID: UUID
@@ -5631,10 +5583,6 @@ struct CopyLinkUrls: Equatable, Sendable {
 
 struct CopyPlainText: Equatable, Sendable {
     let text: String
-}
-
-struct CopySiteControlLink: Intent, SiteControlsIntent, Equatable, Sendable {
-    let target: SiteControlTarget
 }
 
 struct CosmeticFilters: Equatable, Sendable {
@@ -8446,10 +8394,6 @@ struct LayoutInspector: PageRequest, Equatable, Sendable {
     let height: Double
 }
 
-struct LeavePageFailure: Intent, PageIntent, Equatable, Sendable {
-    let pageID: UUID
-}
-
 struct LeaveSplit: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
@@ -8623,13 +8567,6 @@ struct LocalDocumentPlacement: Equatable, Sendable {
     let windowID: UUID?
     let spaceID: UUID?
     let opensWindow: Bool
-}
-
-struct LocalizedPaletteMatches: Query, Equatable, Sendable {
-    typealias Answer = PaletteFrame
-
-    let match: PaletteMatches
-    let aliases: PaletteTextAliases
 }
 
 struct LockAllSpaces: Intent, SpaceAccessIntent, Equatable, Sendable {
@@ -9931,13 +9868,6 @@ struct PageSecurityFacts: Equatable, Sendable {
     var errorPage: Bool
 }
 
-struct PageSiteControls: Query, Equatable, Sendable {
-    typealias Answer = SiteControlsContent
-
-    let pageID: UUID
-    let hasCertificate: Bool
-}
-
 struct PageSnapshot: Equatable, Sendable {
     static let blank = PageSnapshot(
         url: nil,
@@ -10025,12 +9955,6 @@ struct PaletteArchiveTarget: Equatable, Sendable {
     let tabID: UUID
 }
 
-struct PaletteCommandAlias: Equatable, Sendable {
-    var command: ShortcutCommand
-    var title: String
-    var sectionTitle: String
-}
-
 struct PaletteCommandMove: Equatable, Sendable {
     let command: ShortcutCommand
     let remember: RememberPalettePick?
@@ -10083,14 +10007,6 @@ struct PaletteKeyChoice: Equatable, Sendable {
     let move: PaletteMove
 }
 
-struct PaletteLimiting: Query, Equatable, Sendable {
-    typealias Answer = PalettePreferences
-
-    let preferences: PalettePreferences
-    let source: PaletteSource
-    let limit: Int
-}
-
 struct PaletteMatches: Query, Equatable, Sendable {
     typealias Answer = PaletteFrame
 
@@ -10112,14 +10028,6 @@ struct PaletteNativeOpenMove: Equatable, Sendable {
 }
 
 struct PaletteNextMove: Equatable, Sendable {
-}
-
-struct PaletteOffering: Query, Equatable, Sendable {
-    typealias Answer = PalettePreferences
-
-    let preferences: PalettePreferences
-    let source: PaletteSource
-    let isEnabled: Bool
 }
 
 struct PaletteOpeningUnavailable: Equatable, Sendable {
@@ -10248,26 +10156,6 @@ struct PaletteScopeMove: Equatable, Sendable {
     let field: PaletteFieldText
 }
 
-struct PaletteSectionMove: Query, Equatable, Sendable {
-    typealias Answer = PalettePreferences
-
-    let preferences: PalettePreferences
-    let source: PaletteSource
-    let index: Int
-}
-
-struct PaletteSectionOrder: Query, Equatable, Sendable {
-    typealias Answer = PalettePreferences
-
-    let preferences: PalettePreferences
-}
-
-struct PaletteSettingsAlias: Equatable, Sendable {
-    var destination: SettingsDestination
-    var title: String
-    var terms: String
-}
-
 struct PaletteSettingsMove: Equatable, Sendable {
     let destination: SettingsDestination
     let remember: RememberPalettePick?
@@ -10300,11 +10188,6 @@ struct PaletteTabChoices: Equatable, Sendable {
 
 struct PaletteTabTarget: Equatable, Sendable {
     let tabID: UUID
-}
-
-struct PaletteTextAliases: Equatable, Sendable {
-    var commands: [PaletteCommandAlias]
-    var settings: [PaletteSettingsAlias]
 }
 
 struct PaletteTilePaint: Equatable, Sendable {
@@ -11216,15 +11099,7 @@ struct ReselectSidebarItems: Equatable, Sendable {
     let expectedRevision: Int?
 }
 
-struct ResetCloudTransport: Intent, CloudTransportIntent, Equatable, Sendable {
-    let overwritesCloud: Bool
-}
-
 struct ResetDeviceAppearance: Intent, DeviceAppearanceIntent, Equatable, Sendable {
-}
-
-struct ResetLookAndFeelGroup: Intent, DeviceAppearanceIntent, Equatable, Sendable {
-    let group: LookAndFeelGroup
 }
 
 struct ResetPageScale: PageRequest, Equatable, Sendable {
@@ -11821,11 +11696,6 @@ struct SetAppearanceAccent: Intent, DeviceAppearanceIntent, Equatable, Sendable 
     let value: BrandColor?
 }
 
-struct SetAppearanceColor: Intent, DeviceAppearanceIntent, Equatable, Sendable {
-    let color: AppearanceColor
-    let value: BrandColor?
-}
-
 struct SetAppearanceNumber: Intent, DeviceAppearanceIntent, Equatable, Sendable {
     let number: AppearanceNumber
     let value: Double
@@ -12051,13 +11921,6 @@ struct SetSplitIcon: Intent, SessionIntent, Equatable, Sendable {
     let spaceID: UUID
     let groupID: UUID
     let emoji: String?
-}
-
-struct SetTranslationRule: Intent, SessionIntent, Equatable, Sendable {
-    let workspaceID: UUID
-    let sourceLanguage: String
-    let targetLanguage: String
-    let isEnabled: Bool
 }
 
 struct SettingsActionControl: Sendable {
@@ -13879,17 +13742,6 @@ struct SweepExpiredRecords: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
 }
 
-struct SwipeNeighborTabs: Equatable, Sendable {
-    let previousTabID: UUID?
-    let nextTabID: UUID?
-}
-
-struct SwipeNeighbors: Query, Equatable, Sendable {
-    typealias Answer = SwipeNeighborTabs
-
-    let windowID: UUID
-}
-
 struct SwitchSpaceChoice: Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
@@ -13996,10 +13848,6 @@ struct TabAppearance: Equatable, Sendable {
     var color: BrandColor?
     var statusStyle: TabStatusStyle
     var showsAudioVisualizer: Bool
-}
-
-struct TabCannotBeTidied: Equatable, Sendable {
-    let tabID: UUID
 }
 
 struct TabContent: Equatable, Sendable {
@@ -14234,21 +14082,6 @@ struct TearOffPermission: Equatable, Sendable {
 
 struct TidyOpenTabs: Equatable, Sendable {
     let spaceID: UUID
-}
-
-struct TidyTabs: Intent, SessionIntent, Equatable, Sendable {
-    let workspaceID: UUID
-    let spaceID: UUID
-    let topics: [TidyTopic]
-}
-
-struct TidyTopic: Equatable, Sendable {
-    var title: String
-    var tabIDs: [UUID]
-}
-
-struct TidyTopicNeedsTwoTabs: Equatable, Sendable {
-    let title: String
 }
 
 struct TintSplit: Intent, SessionIntent, Equatable, Sendable {

@@ -55,12 +55,6 @@ Both licenses ship beside the icons, in
 The icons are trademarks of their owners and identify the agents a person can
 choose.
 
-When the person turns on Tidy, Crest downloads, as data and at runtime, the
-MIT-licensed [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M)
-word-vector table by Minish Lab from Hugging Face, at a pinned revision checked
-by SHA-256. It is not shipped with Crest, and it is deleted when Tidy is
-turned off.
-
 Beyond these, the apps link only Apple platform frameworks supplied by the macOS
 and iOS SDKs: AuthenticationServices, CloudKit, LocalAuthentication,
 Security, SwiftUI, and WebKit.

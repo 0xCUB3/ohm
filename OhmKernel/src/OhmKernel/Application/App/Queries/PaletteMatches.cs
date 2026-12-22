@@ -27,10 +27,7 @@ public sealed record PaletteMatches(PaletteOrigin Origin, string Text, PaletteNa
     #region Actions - Answering
 
     /// Captures the window's inputs, then ranks and projects them outside the lock.
-    internal override PaletteFrame Answer(OhmApp app) => Answer(app, aliases: null);
-
-    /// Applies local text only to the destinations already offered by the catalog.
-    internal PaletteFrame Answer(OhmApp app, PaletteTextAliases? aliases) {
+    internal override PaletteFrame Answer(OhmApp app) {
         var device = app.Device;
         DevicePlatform platform = device.Platform;
         Palette palette;
@@ -48,17 +45,6 @@ public sealed record PaletteMatches(PaletteOrigin Origin, string Text, PaletteNa
             var settings = surface.OffersSettings ? catalog.Pages : [];
             inputs = Narrowing.Apply(new PaletteRankingInput(Text, commands, settings, [], Provider: null, Scope: null,
                 AllowsCompletion, platform.Palette.SupportsPasteAndGo ? Pasteboard : null), device.SearchCatalog);
-        }
-        if (aliases is not null) {
-            var commandText = aliases.Commands.ToLookup(alias => alias.Command);
-            var settingsText = aliases.Settings.ToLookup(alias => alias.Destination.Name);
-            inputs = inputs with {
-                Commands = [.. inputs.Commands.Select(command => commandText[command.Command].FirstOrDefault() is { } alias
-                    ? command with { Title = alias.Title, SectionTitle = alias.SectionTitle, ExtraTerms = $"{command.Title} {command.SectionTitle}" }
-                    : command)],
-                SettingsPages = [.. inputs.SettingsPages.Select(page => settingsText[page.Name].FirstOrDefault() is { } alias
-                    ? page with { Title = alias.Title, Terms = $"{alias.Terms} {page.Title} {page.Terms}" } : page)]
-            };
         }
         return palette.Frame(Origin, platform, inputs, Remote);
     }

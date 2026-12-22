@@ -13,22 +13,28 @@ public sealed partial class BrowserContractsTests {
     #region Actions - Tests
 
     /// Only a Group carries the group mark, in its record and in the stored
-    /// session, so every folder writes exactly what it wrote before Groups.
+    /// session, so every folder writes exactly what it wrote before Groups. A
+    /// Group an earlier release's Tidy made keeps that release's mark too.
     [Fact]
     public void OnlyAGroupWritesTheGroupMark() {
         var (space, folder, group) = (Fixed(1_300), Fixed(1_301), Fixed(1_302));
-        var session = SessionOf(SpaceOf(space, Fixed(1_303), folders: [FolderOf(folder, "Plain", location: "current"), GroupOf(group)],
+        var tidied = GroupOf(group);
+        tidied["madeByTidy"] = true;
+        var session = SessionOf(SpaceOf(space, Fixed(1_303), folders: [FolderOf(folder, "Plain", location: "current"), tidied],
             tabs: [TabOf(Fixed(1_304), folder: folder), TabOf(Fixed(1_305), folder: group)]));
         var journal = new JournalUnderTest(Fixed(1_306));
 
         journal.Stage(session);
 
         Assert.False(journal.Value(SyncRecordKind.Folder, folder)!.ContainsKey("isGroup"));
+        Assert.False(journal.Value(SyncRecordKind.Folder, folder)!.ContainsKey("madeByTidy"));
         Assert.True(journal.Value(SyncRecordKind.Folder, group)!["isGroup"]!.GetValue<bool>());
+        Assert.True(journal.Value(SyncRecordKind.Folder, group)!["madeByTidy"]!.GetValue<bool>());
         var stored = SpaceIn(journal.Materialize(session), space)!["folders"]!.AsArray()
             .ToDictionary(item => StoredSessionCodec.Identity(item!["id"]), item => item!.AsObject());
         Assert.False(stored[folder].ContainsKey("isGroup"));
         Assert.True(stored[group]["isGroup"]!.GetValue<bool>());
+        Assert.True(stored[group]["madeByTidy"]!.GetValue<bool>());
     }
 
     /// One device moves a Group's last tab out, which marks the Group emptied,

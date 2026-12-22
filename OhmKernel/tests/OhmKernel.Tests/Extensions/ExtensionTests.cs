@@ -161,13 +161,5 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(new EndExtensionInstall(copying), binding.Commands[^1]);
         var copied = Assert.IsType<ExtensionInstallChanged>(app.Drain().Last()).Install;
         Assert.Equal((ExtensionInstallStage.Installed, null, 1), (copied.Stage, copied.Failure, copied.InstalledCount));
-
-        var canceled = Guid.NewGuid();
-        app.Send(new InstallExtension(canceled, first, "notes", [second], PreApproved: true));
-        app.Drain();
-        var stopped = Assert.Single(app.Send(new CancelExtensionInstall(canceled)).OfType<ExtensionInstallChanged>()).Install;
-        Assert.Equal(new EndExtensionInstall(canceled), binding.Commands[^1]);
-        Assert.Equal((ExtensionInstallStage.Failed, ExtensionInstallFailure.Canceled), (stopped.Stage, stopped.Failure));
-        Assert.Empty(app.Send(new CancelExtensionInstall(canceled)));
     }
 }

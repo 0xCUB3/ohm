@@ -85,8 +85,9 @@ internal sealed class CloudTransportStore {
         }
     }
 
-    /// Starts the transport's state over, as `ResetCloudTransport` does.
-    /// Throws `Rejected` with `SaveFailed`, keeping what was there.
+    /// Starts the transport's state over. With `overwritesCloud`, this
+    /// device's copy then overwrites the cloud's until everything it staged has
+    /// uploaded. Throws `Rejected` with `SaveFailed`, keeping what was there.
     public void Reset(bool overwritesCloud) {
         lock (gate) StartOver(overwritesCloud);
     }

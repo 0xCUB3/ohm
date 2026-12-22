@@ -47,15 +47,6 @@ public sealed record AppPreferences(StartupBehavior Startup, bool OffersTranslat
 
     #endregion
 
-    #region Actions - Translation
-
-    /// Records a source language's translation choice through the rule set's
-    /// alias rules.
-    internal AppPreferences WithTranslationRule(string source, string target, bool isEnabled) =>
-        this with { TranslationRules = AutomaticTranslationRules.Restore(TranslationRules).Set(source, target, isEnabled).Rules };
-
-    #endregion
-
     #region Actions - Equality
 
     public bool Equals(AppPreferences? other) => other is not null

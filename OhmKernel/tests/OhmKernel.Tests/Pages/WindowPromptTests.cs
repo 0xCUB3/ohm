@@ -1272,8 +1272,7 @@ public sealed partial class BrowserContractsTests {
         } else {
             app.Send(new InstallExtension(bare, first, "reader", [], PreApproved: false));
             Assert.Equal(new DownloadExtension(bare, firstProfile, "reader"), binding.Commands[^1]);
-            app.Send(new CancelExtensionInstall(bare));
-            Assert.Equal(new EndExtensionInstall(bare), binding.Commands[^1]);
+            app.Report(chromium, new ExtensionInstallFailed(bare, firstProfile, ExtensionInstallFailure.Refused));
         }
 
         var reviewed = Guid.NewGuid();
@@ -1286,7 +1285,6 @@ public sealed partial class BrowserContractsTests {
         if (refuses) {
             commands = binding.Commands.Count;
             Assert.Equal(new PromptAnswerNeedsWindow(asked), Refusal(app, answer));
-            Assert.Equal(new ExtensionInstallNeedsReview(reviewed), Refusal(app, new CancelExtensionInstall(reviewed)));
             Assert.Equal(commands, binding.Commands.Count);
             Assert.Single(app.Query(new WindowPromptQueue(window)).Waiting);
             app.Send(new AnswerWindowPrompt(window, answer));

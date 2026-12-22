@@ -12,7 +12,6 @@ internal sealed class DeviceAdoption {
     public static readonly DeviceAdoption LinkPreferences = new(marker: "link-preferences", olderBuildsRead: false);
     /// The cloud transport's state, which the transport kept in a file of its own.
     public static readonly DeviceAdoption CloudTransport = new(marker: "cloud-transport", olderBuildsRead: false);
-    public static readonly DeviceAdoption SetupDraft = new(marker: "setup-draft", olderBuildsRead: false);
     public static readonly DeviceAdoption SetupCompletion = new(marker: "setup-completion", olderBuildsRead: false);
     /// The windows the Chromium composition kept open for its next launch,
     /// which it listed in its defaults.
@@ -37,7 +36,7 @@ internal sealed class DeviceAdoption {
     public static readonly DeviceAdoption DeviceAppearance = new(marker: "device-appearance", olderBuildsRead: false);
 
     public static IReadOnlyList<DeviceAdoption> All { get; } =
-        [WindowRecords, SitePermissions, Shortcuts, LinkPreferences, CloudTransport, SetupDraft, SetupCompletion, OpenWindows,
+        [WindowRecords, SitePermissions, Shortcuts, LinkPreferences, CloudTransport, SetupCompletion, OpenWindows,
             ShiftedDigitShortcuts, PageZoom, BackgroundPageActivity, HighFrameRate, CloudSyncEnabled, SpaceDownloads, DeviceAppearance];
 
     #endregion

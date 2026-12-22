@@ -133,10 +133,6 @@ public sealed record SpaceState(
     /// or null; see <see cref="SidebarOutline.Neighbor"/>.
     public Guid? Neighbor(Guid tabId, IReadOnlySet<Guid> available) => Sidebar.Neighbor(tabId, available, Folders, Shows);
 
-    /// The tab a swipe in <paramref name="direction"/> from the shown tab reaches,
-    /// or null at either end; see <see cref="SidebarOutline.Swipe"/>.
-    public Guid? Swipe(Guid shownTabId, AdjacentDirection direction) => Sidebar.Swipe(shownTabId, direction, Folders, Shows);
-
     /// The Space as a menu row draws it: its ohm, from its symbol and look.
     internal MenuIcon MenuIcon => new SpaceOhmMenuIcon(Settings.Symbol, Settings.Look);
 

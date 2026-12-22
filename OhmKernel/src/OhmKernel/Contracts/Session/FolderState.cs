@@ -11,9 +11,9 @@ namespace OhmKernel.Contracts;
 /// <see cref="IsGroup"/> marks a group: a single-level folder of open tabs that
 /// holds no folders and sits in no folder. A folder of the open tabs, a group
 /// among them, goes when its last tab leaves it; a saved folder stays empty.
-/// <see cref="MadeByTidy"/> marks a group Tidy made, which a later Tidy fills
-/// with the open tabs of the same topic rather than making another; it syncs
-/// with the group, and counts only while the folder is a group.
+/// <see cref="MadeByTidy"/> marks a group an earlier release's Tidy made. Nothing
+/// makes one now; the mark stays in the group's records, so releases that read
+/// it still find it.
 [Observed]
 public sealed record FolderState(
     Guid Id,
@@ -72,12 +72,6 @@ public sealed record FolderState(
     /// Whether collapsing every folder closes this one: an open folder, at
     /// any depth. A group keeps its own state.
     internal bool CollapsesWithAll => !IsGroup && !IsCollapsed;
-
-    /// Whether Tidy files the open tabs of a topic named `matchKey` into this
-    /// folder: a group Tidy made, at the top level of the open tabs, whose
-    /// title matches.
-    internal bool TakesTidyTopic(string matchKey) => MadeByTidy && IsGroup && FolderTree.PlacesGroup(Location, ParentId)
-        && matchKey.Length > 0 && MatchKey(Title) == matchKey;
 
     #endregion
 
