@@ -171,6 +171,8 @@ struct BrowserMacWindowKind: Hashable {
     func host(_ content: some View, in window: NSWindow) {
         let controller = NSHostingController(rootView: content)
         if let sizingOptions { controller.sizingOptions = sizingOptions }
+        // A browser window's toolbar is its own; see `BrowserWindowToolbar`.
+        controller.sceneBridgingOptions = .title
         window.contentViewController = controller
         window.setContentSize(contentSize)
     }

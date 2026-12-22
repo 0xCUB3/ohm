@@ -1,4 +1,5 @@
 import AppKit
+import QuickLook
 import SwiftUI
 
 /// The window owns the chrome. The same page stays mounted when either pane changes.
@@ -12,7 +13,6 @@ struct OrbitMacShellView: View {
     @Environment(\.browserRootStylesWindow) private var stylesWindow
     @Environment(\.browserMacWindows) private var windows
     @Environment(\.controlActiveState) private var controlActiveState
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
@@ -34,6 +34,7 @@ struct OrbitMacShellView: View {
     /// Counts the passages handed to Ask Side, each of which focuses its field.
     @State private var askFocusRequest = 0
     @State private var agentBeads = OrbitAgentBeadsController()
+    @State private var askHeader = OrbitAskHeader()
     @State private var isReaderFocusMode = false
     @State private var deferredDownloadsTask: Task<Void, Never>?
     @State private var quickSwitcher = OrbitQuickTabSwitcherController()
@@ -59,9 +60,6 @@ struct OrbitMacShellView: View {
     private var activeDrawerThreadID: UUID? {
         isAskDrawerVisible ? drawerSelectedThreadID : nil
     }
-
-    /// Whether the toolbar has a part of its own above Ask.
-    private var dividesToolbar: Bool { inspector.wrappedValue && usesToolbar }
 
     private var paneAnimation: Animation? {
         reduceMotion ? nil : .default
@@ -180,13 +178,18 @@ struct OrbitMacShellView: View {
             .onChange(of: model.browser.shownSpace?.id) { _, _ in
                 if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
                 quickSwitcher.cancel()
+                model.chrome.downloadPreviewURL = nil
             }
+            .onChange(of: model.browser.shownSpace?.profileID) { _, _ in model.chrome.downloadPreviewURL = nil }
+            // Shown from the shell, which stays when the button it came from goes.
+            .quickLookPreview(Bindable(model.chrome).downloadPreviewURL)
             .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
                 quickSwitcher.cancel()
                 if isLocked {
                     deferredDownloadsTask?.cancel()
                     deferredDownloadsTask = nil
                     model.chrome.isDownloadsPresented = false
+                    model.chrome.downloadPreviewURL = nil
                     model.chrome.dismissCommandPalette()
                     if paletteController.isPresented { paletteController.dismiss(restoreFocus: false) }
                 }
@@ -366,15 +369,15 @@ struct OrbitMacShellView: View {
             rootShellStack
             .environment(model)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            // AppKit centers the native traffic lights in its unified titlebar. The page draws
-            // through it, and the only visible navigation controls live in the sidebar.
-            .toolbar(usesToolbar ? .automatic : (sidebarTitlebar ? .visible : .hidden), for: .windowToolbar)
-            .toolbarBackgroundVisibility(sidebarTitlebar ? .hidden : .automatic, for: .windowToolbar)
             // The hosted window's titlebar is transparent and takes no toolbar background of its own.
             .background {
                 (tint ?? .clear).ignoresSafeArea()
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
                 TitlebarAppearance(scheme: accent?.toolbarScheme)
+                if stylesWindow {
+                    BrowserToolbarBridge(
+                        model: model, agentBeads: agentBeads, askHeader: askHeader, update: updateToolbar)
+                }
             }
             .orbitOptionDoubleTap {
                 if paletteController.isPresented {
@@ -403,15 +406,6 @@ struct OrbitMacShellView: View {
                 setReaderFocusMode(!isReaderFocusMode)
             }
             .animation(reduceMotion ? nil : OrbitTokens.floatAppearSpring, value: quickSwitcher.isVisible)
-            .onChange(of: dividesToolbar) { _, divides in
-                guard let window = model.pages.presentationWindow else { return }
-                guard !divides else { return BrowserToolbarArrangement.setShowsAsk(true, in: window) }
-                Task {
-                    // Ask's buttons leave once it has slid away.
-                    try? await Task.sleep(for: .milliseconds(280))
-                    if !dividesToolbar { BrowserToolbarArrangement.setShowsAsk(false, in: window) }
-                }
-            }
             .onChange(of: isAskDrawerVisible, initial: true) { _, visible in
                 if model.chrome.isAskDrawerPresented != visible {
                     model.chrome.isAskDrawerPresented = visible
@@ -500,6 +494,26 @@ struct OrbitMacShellView: View {
         stylesWindow && !isContentFullscreen && !isReaderFocusMode && !layout.showsSidebar
     }
 
+    private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
+        actions.toggleSidebar = toggleSidebarLayout
+        actions.setLayout = { layout = $0 }
+        actions.ask = toggleAskDrawer
+        actions.askTab = openAskTab
+        actions.editor = { palette(fieldOnly: true) }
+        state.ohm = ohm
+        state.windows = windows
+        // AppKit centers the native traffic lights in its unified titlebar. In the vertical layout the page
+        // draws through it, and the only visible navigation controls live in the sidebar.
+        state.set(\.style, usesToolbar ? .items : (sidebarTitlebar ? .titleBar : .none))
+        state.set(\.layout, layout)
+        state.set(\.showsSidebar, showsSidebar)
+        state.set(\.isEditing, paletteController.isPresented)
+        state.set(\.showsAsk, inspector.wrappedValue)
+        state.set(\.canShowAsk, canShowAskDrawer)
+        state.set(\.activeDrawerThreadID, activeDrawerThreadID)
+        state.set(\.pageWidth, detailFrame.width)
+    }
+
     private func palette(fieldOnly: Bool) -> OrbitCommandPaletteOverlay {
         OrbitCommandPaletteOverlay(
             model: model,
@@ -532,18 +546,6 @@ struct OrbitMacShellView: View {
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
                 .frame(minWidth: layout.showsSidebar ? 256 : 210)
                 .navigationSplitViewColumnWidth(min: layout.showsSidebar ? 256 : 210, ideal: 256, max: 420)
-                .toolbar(removing: .sidebarToggle)
-                .toolbar {
-                    if sidebarTitlebar {
-                        if #available(macOS 26, *) {
-                            ToolbarSpacer(.flexible, placement: .navigation)
-                        } else {
-                            ToolbarItem(placement: .navigation) {
-                                Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
-                            }
-                        }
-                    }
-                }
             } detail: {
                 browserDetail
             }
@@ -687,6 +689,7 @@ struct OrbitMacShellView: View {
                     boundThreadID: $drawerSelectedThreadID,
                     isDrawerPresented: isAskDrawerVisible,
                     focusRequest: askFocusRequest,
+                    header: askHeader,
                     usesWindowToolbar: usesToolbar,
                     onOpenSettings: openSettingsDestination,
                     onExpandToFullTab: promoteDrawerToFullTab,
@@ -702,20 +705,6 @@ struct OrbitMacShellView: View {
                 }
             }
         }
-        .toolbar(id: BrowserToolbarArrangement.identifier(for: model.windowID)) {
-            if usesToolbar {
-                BrowserToolbar(
-                    model: model, layout: $layout, sidebar: showsSidebar,
-                    detailWidth: detailFrame.width,
-                    editor: paletteController.isPresented ? palette(fieldOnly: true) : nil,
-                    onToggleSidebar: toggleSidebarLayout,
-                    agentBeads: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-                    canShowAsk: canShowAskDrawer, onAsk: toggleAskDrawer, onAskTab: openAskTab,
-                    scheme: toolbarAccent?.toolbarScheme ?? colorScheme
-                )
-            }
-        }
-        .modifier(BrowserToolbarExtensions(model: model))
     }
 
     // MARK: - Actions - Page selection

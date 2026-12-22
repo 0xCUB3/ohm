@@ -22,7 +22,6 @@ final class BrowserMacWindowController: NSObject {
     let windowID: UUID
     let window: BrowserMacWindow
     private let activity: BrowserMacWindowActivity
-    private let toolbarArrangement: BrowserToolbarArrangement
     /// What goes with the window when it closes, which the window's opener
     /// decided.
     private let closed: @MainActor (BrowserMacWindowController) -> Void
@@ -42,7 +41,6 @@ final class BrowserMacWindowController: NSObject {
         window = kind.makeWindow(identifiedBy: windowID)
         window.closeGate = closeGate
         activity = BrowserMacWindowActivity(following: window)
-        toolbarArrangement = BrowserToolbarArrangement(of: window, identifiedBy: windowID)
         super.init()
         kind.host(
             content(window)
@@ -111,7 +109,6 @@ final class BrowserMacWindowController: NSObject {
     @objc private func windowWillClose() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
         activity.end()
-        toolbarArrangement.end()
         closed(self)
         // AppKit keeps the frame the window last saved. The name goes with the
         // window, since AppKit gives it to no other window while this one is

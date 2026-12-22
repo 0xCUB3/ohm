@@ -22,6 +22,8 @@ struct BrowserBlockingButton: View {
         return BrowserShieldTarget(pageID: page.corePage.id, spaceID: space.id, url: url)
     }
 
+    var isShown: Bool { target != nil }
+
     var body: some View {
         if let target, let page = model.pages.activePage {
             let core = model.browser.core
@@ -40,6 +42,15 @@ struct BrowserBlockingButton: View {
                 BrowserBlockingPopover(model: model, page: page, target: target) { isPresented = false }
             }
             .onChange(of: target) { isPresented = false }
+        }
+    }
+
+    // MARK: - Actions - Popover
+
+    @ViewBuilder
+    func popover(close: @escaping () -> Void) -> some View {
+        if let target, let page = model.pages.activePage {
+            BrowserBlockingPopover(model: model, page: page, target: target, close: close)
         }
     }
 }

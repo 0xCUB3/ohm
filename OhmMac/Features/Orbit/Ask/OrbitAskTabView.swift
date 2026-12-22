@@ -38,6 +38,8 @@ struct OrbitAskTabView: View {
     var isDrawerPresented: Bool = true
     /// Focuses the composer each time it changes.
     var focusRequest = 0
+    /// What the conversation's header shows, for the window's toolbar to show in its place.
+    var header: OrbitAskHeader?
     var usesWindowToolbar = false
     var onOpenSettings: ((BrowserSettingsDestination?) -> Void)? = nil
     var onExpandToFullTab: (() -> Void)? = nil
@@ -45,6 +47,7 @@ struct OrbitAskTabView: View {
     var onCloseDrawer: (() -> Void)? = nil
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @State private var ownHeader = OrbitAskHeader()
 
     // MARK: - Body
 
@@ -52,6 +55,7 @@ struct OrbitAskTabView: View {
         Group {
             if let ask = ohm?.intelligence?.ask {
                 OrbitAskTabContent(
+                    header: header ?? ownHeader,
                     ask: ask,
                     ohm: ohm,
                     boundThreadID: boundThreadID,
@@ -96,6 +100,7 @@ private struct OrbitAskTabContent: View {
 
     // MARK: - Variables
 
+    let header: OrbitAskHeader
     let ask: AskSessionStore
     let ohm: OhmIntelligenceHost?
     let boundThreadID: Binding<UUID?>?
@@ -112,9 +117,7 @@ private struct OrbitAskTabContent: View {
     @State private var focusRequest = 0
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @State private var liveHistoryWidth: Double?
-    @State private var showsThreadList = false
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
-    @State private var recentlySettledID: UUID?
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var threadPendingDeletion: BrowserAskThread?
@@ -148,7 +151,7 @@ private struct OrbitAskTabContent: View {
         return ask.visibleThread(id: candidate, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab)?.id
     }
     private var visibleThreadID: UUID? {
-        guard !showsThreadList, !isDrawer || isDrawerPresented else { return nil }
+        guard !header.showsThreadList, !isDrawer || isDrawerPresented else { return nil }
         return activeThreadID
     }
     private var thread: BrowserAskThread? {
@@ -194,28 +197,28 @@ private struct OrbitAskTabContent: View {
                     conversation(width: pane.size.width, inlineHistory: inlineHistory)
                 }
             }
-            .onChange(of: inlineHistory) { _, _ in showsThreadList = false }
+            .onChange(of: inlineHistory) { _, _ in header.showsThreadList = false }
         }
         .environment(\.orbitAskVisualTabs, visualTabs)
-        .toolbar {
-            // Always there, so the toolbar never starts over. The window's arrangement shows them with Ask.
-            if usesWindowToolbar {
-                ToolbarItem(id: BrowserToolbarArrangement.askItems[0]) { historyButton }
-                ToolbarItem(id: BrowserToolbarArrangement.askItems[1]) { newThreadButton }
-                ToolbarItem(id: BrowserToolbarArrangement.askItems[2]) { overflowMenu.disabled(thread == nil) }
-            }
+        .onAppear {
+            header.content = OrbitAskHeader.Content(
+                history: { NSHostingView(rootView: part { historyButton }) },
+                threads: { NSHostingController(rootView: part { threadPopover }) },
+                newThread: newThread,
+                actions: { NSHostingMenu(rootView: part { threadActions }) })
         }
+        .onChange(of: thread?.id, initial: true) { _, id in header.threadID = id }
         .onChange(of: isDrawerPresented) { _, presented in
             guard !presented else { return }
-            showsThreadList = false
+            header.showsThreadList = false
             if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
         }
         .onChange(of: activeThreadID) { left, _ in
-            showsThreadList = false
+            header.showsThreadList = false
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
         }
         .onChange(of: externalFocusRequest) { _, _ in
-            showsThreadList = false
+            header.showsThreadList = false
             requestComposerFocus()
         }
         .onChange(of: visibleThreadID, initial: true) { _, viewedID in
@@ -236,13 +239,13 @@ private struct OrbitAskTabContent: View {
                 ask.visibleThread(id: boundID, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) == nil
             {
                 boundThreadID?.wrappedValue = nil
-                showsThreadList = false
+                header.showsThreadList = false
             }
-            if let settledID = recentlySettledID,
+            if let settledID = header.recentlySettledID,
                 ask.visibleThread(id: settledID, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) == nil
             {
                 undoClearTask?.cancel()
-                recentlySettledID = nil
+                header.recentlySettledID = nil
             }
             if let pending = threadPendingDeletion,
                 !ask.isThreadVisible(pending, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
@@ -253,6 +256,7 @@ private struct OrbitAskTabContent: View {
         .onDisappear {
             ask.setViewedThread(nil, forSurface: surfaceID)
             if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
+            header.reset()
         }
         .task(id: thread?.id) {
             if let id = thread?.id { await ask.refreshMemoryReceipts(in: id) }
@@ -288,7 +292,7 @@ private struct OrbitAskTabContent: View {
                 if ask.isThreadVisible(thread, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) {
                     ask.deleteThread(thread.id)
                     if activeThreadID == thread.id {
-                        showsThreadList = false
+                        header.showsThreadList = false
                     }
                 }
                 threadPendingDeletion = nil
@@ -341,7 +345,7 @@ private struct OrbitAskTabContent: View {
             ask.bindThread(created.id, toTab: model?.browser.shownTab?.id, spaceID: model?.browser.shownSpace?.id)
             boundThreadID.wrappedValue = created.id
         }
-        showsThreadList = false
+        header.showsThreadList = false
         return created
     }
 
@@ -477,20 +481,27 @@ private struct OrbitAskTabContent: View {
 
     private var historyButton: some View {
         Button("Conversation History", systemImage: "clock.arrow.circlepath") {
-            showsThreadList.toggle()
+            header.showsThreadList.toggle()
         }
         .help("Conversation History")
         .accessibilityIdentifier("orbit-ask-drawer-threads")
-        .popover(isPresented: $showsThreadList, arrowEdge: .bottom) {
-            threadList(inline: false).frame(width: 320, height: 360)
+        .popover(isPresented: Bindable(header).showsThreadList, arrowEdge: .bottom) {
+            threadPopover
         }
     }
+
+    /// A part of the header the window's toolbar shows, outside this view's environment.
+    private func part(@ViewBuilder _ content: @escaping () -> some View) -> some View {
+        OrbitAskHeader.Part(header: header, content: content).environment(model).environment(ohm)
+    }
+
+    private var threadPopover: some View { threadList(inline: false).frame(width: 320, height: 360) }
 
     private func threadList(inline: Bool) -> some View {
         OrbitAskThreadSidebar(
             ask: ask,
             selectedThreadID: activeThreadID,
-            recentlySettledID: recentlySettledID,
+            recentlySettledID: header.recentlySettledID,
             onSelect: { id in
                 selectThread(id)
                 requestComposerFocus()
@@ -502,7 +513,7 @@ private struct OrbitAskTabContent: View {
             spaceIDForTab: spaceIDForTab,
             onNewThread: inline ? { newThread() } : nil,
             onExitSearch: {
-                showsThreadList = false
+                header.showsThreadList = false
                 requestComposerFocus()
             }
         )
@@ -510,92 +521,96 @@ private struct OrbitAskTabContent: View {
 
     private var overflowMenu: some View {
         Menu("More actions", systemImage: "ellipsis") {
-            Group {
-                if let thread {
-                    if thread.canSettle || thread.isSettled {
-                        Button {
-                            toggleSettle(thread)
-                        } label: {
-                            Label(
-                                thread.isSettled ? "Reopen" : "Settle",
-                                systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                            )
-                        }
-                    }
-                    Button {
-                        ask.togglePin(thread.id)
-                    } label: {
-                        Label(thread.isPinned ? "Unpin" : "Pin", systemImage: thread.isPinned ? "pin.slash" : "pin")
-                    }
-                    if thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
-                        Button {
-                            if thread.leaseHeldByUser { ask.handBack(thread.id) } else { ask.takeOver(thread.id) }
-                        } label: {
-                            Label(
-                                thread.leaseHeldByUser ? "Resume" : "Take Over",
-                                systemImage: thread.leaseHeldByUser ? "play.circle" : "hand.raised"
-                            )
-                        }
-                    }
-                    if !thread.turns.isEmpty {
-                        Button {
-                            copyTranscript(thread)
-                        } label: {
-                            Label("Copy Transcript", systemImage: "doc.on.doc")
-                        }
-                    }
-                    if let workspacePath = thread.workspacePath {
-                        Divider()
-                        if thread.hostDeviceID == nil {
-                            Button {
-                                OrbitAskComposerView.chooseWorkspaceFolder(
-                                    currentPath: workspacePath,
-                                    originThreadID: thread.id,
-                                    originHostDeviceID: thread.hostDeviceID,
-                                    ask: ask,
-                                    currentThreadID: { activeThreadID },
-                                    ensureThread: ensureActiveThread
-                                )
-                            } label: {
-                                Label("Change Project Folder…", systemImage: "folder.badge.plus")
-                            }
-                            .disabled(thread.isRunning)
-                            Button {
-                                NSWorkspace.shared.activateFileViewerSelecting([
-                                    URL(fileURLWithPath: workspacePath, isDirectory: true)
-                                ])
-                            } label: {
-                                Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
-                            }
-                        }
-                        Button(role: .destructive) {
-                            ask.setWorkspace(nil, for: thread.id)
-                        } label: {
-                            Label("Clear Project Folder", systemImage: "xmark.circle")
-                        }
-                        .disabled(thread.isRunning)
-                    }
-                    Divider()
-                    Button(role: .destructive) {
-                        threadPendingDeletion = thread
-                    } label: {
-                        Label("Delete Thread", systemImage: "trash")
-                    }
-                } else {
-                    Button {
-                        let created = ask.startThread(select: boundThreadID == nil)
-                        selectThread(created.id)
-                        requestComposerFocus()
-                    } label: {
-                        Label("New Thread", systemImage: "square.and.pencil")
-                    }
-                }
-            }
-            .labelStyle(.titleAndIcon)
+            threadActions
         }
         .menuIndicator(.hidden)
         .help("More actions")
         .accessibilityIdentifier("orbit-ask-overflow-menu")
+    }
+
+    private var threadActions: some View {
+        Group {
+            if let thread {
+                if thread.canSettle || thread.isSettled {
+                    Button {
+                        toggleSettle(thread)
+                    } label: {
+                        Label(
+                            thread.isSettled ? "Reopen" : "Settle",
+                            systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
+                        )
+                    }
+                }
+                Button {
+                    ask.togglePin(thread.id)
+                } label: {
+                    Label(thread.isPinned ? "Unpin" : "Pin", systemImage: thread.isPinned ? "pin.slash" : "pin")
+                }
+                if thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
+                    Button {
+                        if thread.leaseHeldByUser { ask.handBack(thread.id) } else { ask.takeOver(thread.id) }
+                    } label: {
+                        Label(
+                            thread.leaseHeldByUser ? "Resume" : "Take Over",
+                            systemImage: thread.leaseHeldByUser ? "play.circle" : "hand.raised"
+                        )
+                    }
+                }
+                if !thread.turns.isEmpty {
+                    Button {
+                        copyTranscript(thread)
+                    } label: {
+                        Label("Copy Transcript", systemImage: "doc.on.doc")
+                    }
+                }
+                if let workspacePath = thread.workspacePath {
+                    Divider()
+                    if thread.hostDeviceID == nil {
+                        Button {
+                            OrbitAskComposerView.chooseWorkspaceFolder(
+                                currentPath: workspacePath,
+                                originThreadID: thread.id,
+                                originHostDeviceID: thread.hostDeviceID,
+                                ask: ask,
+                                currentThreadID: { activeThreadID },
+                                ensureThread: ensureActiveThread
+                            )
+                        } label: {
+                            Label("Change Project Folder…", systemImage: "folder.badge.plus")
+                        }
+                        .disabled(thread.isRunning)
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([
+                                URL(fileURLWithPath: workspacePath, isDirectory: true)
+                            ])
+                        } label: {
+                            Label("Reveal in Finder", systemImage: "arrow.up.forward.square")
+                        }
+                    }
+                    Button(role: .destructive) {
+                        ask.setWorkspace(nil, for: thread.id)
+                    } label: {
+                        Label("Clear Project Folder", systemImage: "xmark.circle")
+                    }
+                    .disabled(thread.isRunning)
+                }
+                Divider()
+                Button(role: .destructive) {
+                    threadPendingDeletion = thread
+                } label: {
+                    Label("Delete Thread", systemImage: "trash")
+                }
+            } else {
+                Button {
+                    let created = ask.startThread(select: boundThreadID == nil)
+                    selectThread(created.id)
+                    requestComposerFocus()
+                } label: {
+                    Label("New Thread", systemImage: "square.and.pencil")
+                }
+            }
+        }
+        .labelStyle(.titleAndIcon)
     }
 
     private func copyTranscript(_ thread: BrowserAskThread) {
@@ -619,7 +634,7 @@ private struct OrbitAskTabContent: View {
             } else {
                 ask.selectThread(nil, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
             }
-            showsThreadList = false
+            header.showsThreadList = false
             return
         }
         guard ask.visibleThread(id: id, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup) != nil else {
@@ -631,7 +646,7 @@ private struct OrbitAskTabContent: View {
         } else {
             ask.selectThread(id, isSpaceLocked: lockedCheck, spaceIDForTab: tabSpaceLookup)
         }
-        showsThreadList = false
+        header.showsThreadList = false
     }
 
     private func toggleSettle(_ thread: BrowserAskThread) {
@@ -661,24 +676,24 @@ private struct OrbitAskTabContent: View {
                 selectThread(buckets.pinned.first?.id ?? buckets.active.first?.id ?? buckets.working.first?.id)
             }
         }
-        recentlySettledID = id
+        header.recentlySettledID = id
         undoClearTask?.cancel()
         undoClearTask = Task {
             try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled && recentlySettledID == id {
-                withAnimation(.easeOut(duration: 0.18)) { recentlySettledID = nil }
+            if !Task.isCancelled && header.recentlySettledID == id {
+                withAnimation(.easeOut(duration: 0.18)) { header.recentlySettledID = nil }
             }
         }
     }
 
     private func undoSettle() {
-        guard let id = recentlySettledID,
+        guard let id = header.recentlySettledID,
             ask.visibleThread(id: id, isSpaceLocked: isSpaceLocked, spaceIDForTab: spaceIDForTab) != nil
         else { return }
         undoClearTask?.cancel()
         ask.unsettleThread(id)
         selectThread(id)
-        withAnimation(.easeOut(duration: 0.16)) { recentlySettledID = nil }
+        withAnimation(.easeOut(duration: 0.16)) { header.recentlySettledID = nil }
     }
 
     private func ensureActiveThread() -> BrowserAskThread {

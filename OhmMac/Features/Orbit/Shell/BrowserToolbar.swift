@@ -1,238 +1,260 @@
+import AppKit
+import Observation
 import SwiftUI
 
-struct BrowserToolbar: CustomizableToolbarContent {
+/// What the toolbar's items show and do. The window's shell keeps it current, and each item reads only what
+/// it shows, so a change to one leaves the others alone.
+@Observable
+@MainActor
+final class BrowserToolbarState {
+    // MARK: - Types
+
+    /// What the items do in the shell, whose anchor in the window owns this.
+    final class Actions {
+        var toggleSidebar: @MainActor () -> Void = {}
+        var setLayout: @MainActor (BrowserTabLayout) -> Void = { _ in }
+        var ask: @MainActor () -> Void = {}
+        var askTab: @MainActor () -> Void = {}
+        var editor: @MainActor () -> OrbitCommandPaletteOverlay? = { nil }
+    }
+
+    /// Stays out of VoiceOver's way: the toolbar names it after its item, a group around a control of the
+    /// same name.
+    private final class Host<Content: View>: NSHostingView<Content> {
+        override func isAccessibilityElement() -> Bool { false }
+    }
+
     // MARK: - Variables
 
     let model: BrowserRootModel
-    @Binding var layout: BrowserTabLayout
-    let sidebar: Bool
-    let detailWidth: CGFloat
-    let editor: OrbitCommandPaletteOverlay?
-    let onToggleSidebar: () -> Void
     let agentBeads: OrbitAgentBeadsController
-    let activeDrawerThreadID: UUID?
-    let canShowAsk: Bool
-    let onAsk: () -> Void
-    let onAskTab: () -> Void
-    /// What the toolbar's own ground calls for, which a page's color can change.
-    let scheme: ColorScheme
-    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @Environment(\.browserMacWindows) private var windows
-    @Environment(\.layoutDirection) private var layoutDirection
+    let askHeader: OrbitAskHeader
+    @ObservationIgnored weak var actions: Actions?
+    @ObservationIgnored weak var ohm: OhmIntelligenceHost?
+    @ObservationIgnored weak var windows: BrowserMacWindows?
+    var style = BrowserWindowToolbar.Style.none
+    var layout = BrowserTabLayout.standard
+    var showsSidebar = false
+    var isEditing = false
+    /// Whether Ask is open beside the page, or on its way there.
+    var showsAsk = false
+    var canShowAsk = false
+    var activeDrawerThreadID: UUID?
+    var pageWidth: CGFloat = 0
 
-    private var locked: Bool { model.selectedSpaceIsLocked }
-    private var stripDrawsGlass: Bool {
-        if #available(macOS 26, *) { true } else { false }
+    var isLocked: Bool { model.selectedSpaceIsLocked }
+    var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
+    var commandActions: BrowserCommandActions {
+        model.commandActions(
+            windows: windows,
+            layoutDirection: NSApp.userInterfaceLayoutDirection == .rightToLeft ? .rightToLeft : .leftToRight)
     }
-    private var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
+    var activityButton: OrbitAgentBeadsButton {
+        OrbitAgentBeadsButton(
+            ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
+            currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
+    }
 
-    // AppKit expands the principal item to its maximum before overflowing
-    // trailing actions. Reserve matching gutters so the field stays centered.
-    private var availableWidth: CGFloat {
-        let leading: CGFloat = model.browser.spaceModels.count > 1 && !sidebar ? 345 : 290
+    /// How narrow and how wide the address field may be. AppKit makes it as wide as it can before it moves
+    /// trailing buttons to the overflow menu, so matching gutters keep room for both sides and the field in
+    /// the middle.
+    var locationWidths: ClosedRange<CGFloat> {
+        let leading: CGFloat = model.browser.spaceModels.count > 1 && !showsSidebar ? 345 : 290
         // Six buttons at most, then an icon for each extension.
         let trailing = 24 + 37 * CGFloat(6 + extensions.items.count(where: \.isPinned))
-        return max(160, detailWidth - 2 * max(leading, trailing))
+        let available = max(160, pageWidth - 2 * max(leading, trailing))
+        let tabs = OrbitTopbarView(model: model, compact: true)
+        guard layout.inline && tabs.supportsInlineEditing else { return 120...min(available, 620) }
+        // Where the strip draws its own glass, the item never changes size, so the toolbar lays nothing
+        // out while tabs move.
+        if #available(macOS 26, *) { return 160...available }
+        return 160...max(160, min(available, tabs.compactWidth))
     }
 
-    var body: some CustomizableToolbarContent {
-        ToolbarItem(id: "sidebar", placement: leading) {
-            Group {
-                Button("Toggle Sidebar", systemImage: "sidebar.left", action: onToggleSidebar)
-                    .contextMenu {
-                        BrowserLayoutPicker(layout: $layout)
-                        Divider()
-                        BrowserCustomizeToolbarButton()
-                    }
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("sidebar"))
-        ToolbarItem(id: "spaces", placement: leading) {
-            Group {
-                if model.browser.spaceModels.count > 1 && !sidebar {
-                    OrbitSpacePickerView(model: model)
-                }
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("spaces"))
-        navigationSpacer
-        ToolbarItem(id: "history", placement: leading) {
-            Group {
-                ControlGroup {
-                    BrowserHistoryMenu(model: model, direction: .back)
-                    BrowserHistoryMenu(model: model, direction: .forward)
-                }
-                .controlGroupStyle(.navigation)
-                .menuIndicator(.hidden)
-                // The group keeps the enabled states it was made with, so it is made again for new ones.
-                .id([model.pages.canGoBack, model.pages.canGoForward, locked])
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("history"))
-        navigationSpacer
-        ToolbarItem(id: "blocking", placement: leading) {
-            Group {
-                BrowserBlockingButton(model: model)
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("blocking"))
-        flexibleSpacer
-        ToolbarItem(id: "location", placement: center) {
-            Group {
-                let tabs = OrbitTopbarView(model: model, compact: true, editor: editor)
-                if layout.inline && tabs.supportsInlineEditing {
-                    // Where the strip draws its own glass, the item never changes size, so the toolbar
-                    // lays nothing out while tabs move.
-                    let maximum = stripDrawsGlass ? availableWidth : min(availableWidth, tabs.compactWidth)
-                    tabs.frame(minWidth: 160, idealWidth: maximum, maxWidth: maximum)
-                } else {
-                    ZStack {
-                        if let editor { editor } else { BrowserLocationButton(model: model) }
-                    }
-                    .frame(minWidth: 120, idealWidth: min(availableWidth, 620), maxWidth: min(availableWidth, 620))
-                    .frame(height: 32)
-                    .animation(nil, value: editor != nil)
-                    .modifier(OrbitTabStripSurface(isShown: layout.inline))
-                }
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .customizationBehavior(.disabled)
-        .withoutSharedGlass(layout.inline)
-        flexibleSpacer
-        ForEach(extensions.items) { item in
-            ToolbarItem(id: item.id) {
-                Group {
-                    extensions.button(for: item)
-                }
-                .environment(\.colorScheme, scheme)
-            }
-            .startsHidden(!item.isPinned)
-        }
-        ToolbarItem(id: "downloads") {
-            Group {
-                OrbitDownloadsButton(model: model)
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("downloads"))
-        ToolbarItem(id: "share") {
-            Group {
-                let actions = model.commandActions(windows: windows, layoutDirection: layoutDirection)
-                Button("Share", systemImage: "square.and.arrow.up") {
-                    actions.perform(.sharePage)
-                }
-                .disabled(locked || !actions.canPerform(.sharePage) || actions.commandPage?.linkToCopy == nil)
-                .help("Share")
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("share"))
-        ToolbarItem(id: "activity") {
-            Group {
-                if canShowAsk {
-                    OrbitAgentBeadsButton(
-                        ohm: ohm, controller: agentBeads, activeDrawerThreadID: activeDrawerThreadID,
-                        currentSpaceID: model.browser.shownSpace?.id, isOnAskTab: false)
-                }
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("activity"))
-        ToolbarItem(id: "askTab") {
-            Group {
-                if canShowAsk {
-                    Button("Open Ask in Tab", systemImage: "sparkles", action: onAskTab)
-                        .help("Open Ask in Tab")
-                }
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("askTab"))
-        ToolbarItem(id: "ask") {
-            Group {
-                if canShowAsk {
-                    Button("Ask", systemImage: "sidebar.right", action: onAsk)
-                        .help("Toggle Ask Sidebar (⌥⌘A)")
-                }
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("ask"))
-        ToolbarItem(id: "newTab") {
-            Group {
-                Button("New Tab", systemImage: "plus", action: model.openNewTab).disabled(locked)
-            }
-            .environment(\.colorScheme, scheme)
-        }
-        .startsHidden(BrowserToolbarArrangement.hides("newTab"))
+    // MARK: - Initializers
+
+    init(model: BrowserRootModel, agentBeads: OrbitAgentBeadsController, askHeader: OrbitAskHeader) {
+        self.model = model
+        self.agentBeads = agentBeads
+        self.askHeader = askHeader
     }
 
-    /// Each group sits in its own glass, as Safari's do, so pressing one leaves the others still.
-    /// Where the buttons before the address field start out. The system keeps navigation items at the
-    /// leading edge for good, so where spacers can hold them there instead, any button can go anywhere.
-    private var leading: ToolbarItemPlacement {
-        if #available(macOS 26, *) { .automatic } else { .navigation }
+    // MARK: - Actions - Hosting
+
+    func host(_ view: some View) -> NSView {
+        Host(rootView: view.modifier(BrowserToolbarContext(state: self)))
     }
 
-    /// The window's arrangement centers the address field where it is an ordinary item.
-    private var center: ToolbarItemPlacement {
-        if #available(macOS 26, *) { .automatic } else { .principal }
+    func menu(_ view: some View) -> NSMenu {
+        NSHostingMenu(rootView: view.modifier(BrowserToolbarContext(state: self)))
     }
 
-    @ToolbarContentBuilder private var navigationSpacer: some CustomizableToolbarContent {
-        if #available(macOS 26, *) { ToolbarSpacer(.fixed) }
+    func popover(@ViewBuilder _ content: @escaping () -> some View) -> NSViewController {
+        let controller = NSHostingController(
+            rootView: BrowserToolbarPopover.Content(content: content).modifier(BrowserToolbarContext(state: self)))
+        controller.sizingOptions = .preferredContentSize
+        return controller
     }
 
-    @ToolbarContentBuilder private var flexibleSpacer: some CustomizableToolbarContent {
-        if #available(macOS 26, *) { ToolbarSpacer(.flexible) }
+    // MARK: - Mutators
+
+    /// Sets `value` where it is a new one, so what shows it is left alone otherwise.
+    func set<Value: Equatable>(_ path: ReferenceWritableKeyPath<BrowserToolbarState, Value>, _ value: Value) {
+        if self[keyPath: path] != value { self[keyPath: path] = value }
     }
 }
 
-extension CustomizableToolbarContent {
-    /// Leaves an item's glass to the item, where it draws its own.
-    @ToolbarContentBuilder
-    fileprivate func withoutSharedGlass(_ isHidden: Bool) -> some CustomizableToolbarContent {
-        if #available(macOS 26, *) {
-            sharedBackgroundVisibility(isHidden ? .hidden : .automatic)
-        } else {
-            self
+/// Gives the window the toolbar and keeps its state current, from the shell's background.
+struct BrowserToolbarBridge: NSViewRepresentable {
+    // MARK: - Types
+
+    final class Anchor: NSView {
+        let actions = BrowserToolbarState.Actions()
+        var toolbar: BrowserWindowToolbar?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { toolbar?.attach(to: window) }
         }
     }
 
-    /// Leaves an item the person removed to the customization palette.
-    fileprivate func startsHidden(_ hidden: Bool) -> some CustomizableToolbarContent {
-        defaultCustomization(hidden ? .hidden : .automatic)
-    }
-}
-
-/// Keeps a window's extension icons and the extensions' records in step, whichever the person changed.
-struct BrowserToolbarExtensions: ViewModifier {
     // MARK: - Variables
 
     let model: BrowserRootModel
-    private var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
+    let agentBeads: OrbitAgentBeadsController
+    let askHeader: OrbitAskHeader
+    let update: @MainActor (BrowserToolbarState, BrowserToolbarState.Actions) -> Void
 
-    // MARK: - Actions - Layout
+    // MARK: - Actions - View
+
+    func makeCoordinator() -> BrowserWindowToolbar {
+        BrowserWindowToolbar(state: BrowserToolbarState(model: model, agentBeads: agentBeads, askHeader: askHeader))
+    }
+
+    func makeNSView(context: Context) -> Anchor {
+        let anchor = Anchor()
+        anchor.toolbar = context.coordinator
+        context.coordinator.state.actions = anchor.actions
+        return anchor
+    }
+
+    func updateNSView(_ anchor: Anchor, context: Context) { update(context.coordinator.state, anchor.actions) }
+}
+
+/// What the shell's environment gives its views, for those the toolbar hosts outside it.
+struct BrowserToolbarContext: ViewModifier {
+    let state: BrowserToolbarState
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: extensions.items) { _, items in
-                guard let window = model.pages.presentationWindow else { return }
-                // The toolbar learns of a new item in the same update.
-                Task { BrowserToolbarArrangement.show(items, in: window) }
+            .environment(state.model)
+            .environment(state.ohm)
+            .environment(\.browserMacWindows, state.windows)
+    }
+}
+
+// MARK: - Items
+
+struct BrowserToolbarSidebarButton: View {
+    let state: BrowserToolbarState
+
+    var body: some View {
+        Button("Toggle Sidebar", systemImage: "sidebar.left") { state.actions?.toggleSidebar() }
+            .labelStyle(.iconOnly)
+            .contextMenu {
+                BrowserLayoutPicker(layout: Binding(get: { state.layout }, set: { state.actions?.setLayout($0) }))
+                Divider()
+                BrowserCustomizeToolbarButton()
             }
-            .onReceive(NotificationCenter.default.publisher(for: BrowserToolbarArrangement.extensionsChanged)) {
-                guard let window = $0.object as? NSWindow, window === model.pages.presentationWindow else { return }
-                let shown = BrowserToolbarArrangement.shownExtensions(in: window)
-                let changed = extensions.items.filter { $0.isPinned != shown.contains($0.extensionID) }
-                extensions.setPinned(true, changed.filter { !$0.isPinned }.map(\.extensionID))
-                extensions.setPinned(false, changed.filter(\.isPinned).map(\.extensionID))
+    }
+}
+
+struct BrowserToolbarHistory: View {
+    let model: BrowserRootModel
+
+    var body: some View {
+        ControlGroup {
+            BrowserHistoryMenu(model: model, direction: .back)
+            BrowserHistoryMenu(model: model, direction: .forward)
+        }
+        .controlGroupStyle(.navigation)
+        .menuIndicator(.hidden)
+        // The group keeps the enabled states it was made with, so it is made again for new ones.
+        .id([model.pages.canGoBack, model.pages.canGoForward, model.selectedSpaceIsLocked])
+    }
+}
+
+/// Back and forward where the toolbar has room for a menu only.
+struct BrowserHistoryCommands: View {
+    let model: BrowserRootModel
+
+    var body: some View {
+        ForEach([BrowserHistoryDirection.back, .forward], id: \.symbol) { direction in
+            Button(direction.title, systemImage: direction.symbol) {
+                model.chrome.dismissCommandPalette()
+                direction.navigate(model.pages)
             }
+            .disabled(model.selectedSpaceIsLocked || !direction.canNavigate(model.pages))
+        }
+        .ohmMenuActionLabelStyle()
+    }
+}
+
+struct BrowserToolbarActivity: View {
+    let state: BrowserToolbarState
+
+    var body: some View { state.activityButton }
+}
+
+/// The address field, or in Compact the tabs around it, as wide as the toolbar makes it.
+struct BrowserToolbarLocation: View {
+    let state: BrowserToolbarState
+
+    var body: some View {
+        let editor = state.isEditing ? state.actions?.editor() : nil
+        let tabs = OrbitTopbarView(model: state.model, compact: true, editor: editor)
+        if state.layout.inline && tabs.supportsInlineEditing {
+            tabs
+        } else {
+            ZStack {
+                if let editor { editor } else { BrowserLocationButton(model: state.model) }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 32)
+            .animation(nil, value: editor != nil)
+            .modifier(OrbitTabStripSurface(isShown: state.layout.inline))
+        }
+    }
+}
+
+/// Holds the address field to the widths the state gives it. Measuring what it shows instead would measure
+/// every tab, and lay the toolbar out, each time one of them changed.
+final class BrowserToolbarLocationHost: NSHostingView<ModifiedContent<BrowserToolbarLocation, BrowserToolbarContext>> {
+    // MARK: - Variables
+
+    private lazy var narrowest = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
+    private lazy var widest = widthAnchor.constraint(lessThanOrEqualToConstant: 0)
+
+    // MARK: - Initializers
+
+    convenience init(state: BrowserToolbarState) {
+        self.init(
+            rootView: ModifiedContent(
+                content: BrowserToolbarLocation(state: state), modifier: BrowserToolbarContext(state: state)))
+        sizingOptions = []
+        fit(state.locationWidths)
+        NSLayoutConstraint.activate([narrowest, widest, heightAnchor.constraint(equalToConstant: 36)])
+    }
+
+    // MARK: - Actions - Accessibility
+
+    override func isAccessibilityElement() -> Bool { false }
+
+    // MARK: - Mutators
+
+    func fit(_ widths: ClosedRange<CGFloat>) {
+        if narrowest.constant != widths.lowerBound { narrowest.constant = widths.lowerBound }
+        if widest.constant != widths.upperBound { widest.constant = widths.upperBound }
     }
 }
 

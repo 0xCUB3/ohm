@@ -113,14 +113,15 @@ struct OrbitAgentBeadsButton: View {
         return thread
     }
 
-    private var isVisible: Bool {
+    /// Whether a chat calls for it.
+    var isShown: Bool {
         !isOnAskTab && (!statusThreads.isEmpty || controller.isCardPresented)
     }
 
     private var isPopoverPresented: Binding<Bool> {
         Binding(
             get: {
-                isVisible && (controller.isCardPresented || urgentThread != nil)
+                isShown && (controller.isCardPresented || urgentThread != nil)
             },
             set: { presented in
                 guard !presented else { return }
@@ -141,12 +142,9 @@ struct OrbitAgentBeadsButton: View {
 
     var body: some View {
         Group {
-            if isVisible {
+            if isShown {
                 let current = summary
-                Button {
-                    OrbitHaptics.alignment()
-                    controller.handlePillTap(threads: statusThreads)
-                } label: {
+                Button(action: press) {
                     Label {
                         Text(verbatim: current.label)
                     } icon: {
@@ -159,12 +157,13 @@ struct OrbitAgentBeadsButton: View {
                 }
                 .buttonStyle(.borderless)
                 .help(current.label)
-                .popover(isPresented: isPopoverPresented, arrowEdge: .bottom) { popoverContent }
+                .popover(isPresented: isPopoverPresented, arrowEdge: .bottom) { popover }
                 .accessibilityIdentifier("orbit-agent-beads")
                 .accessibilityLabel(current.label)
             }
         }
-        .onChange(of: blockedThreads.first?.pendingApproval?.id) { _, approvalID in
+        // The toolbar has the button only while it shows, which an approval can be the reason for.
+        .onChange(of: blockedThreads.first?.pendingApproval?.id, initial: true) { _, approvalID in
             if !isOnAskTab, let approvalID, approvalID != controller.lastAutoPoppedApprovalID,
                 let blocked = blockedThreads.first,
                 activeDrawerThreadID != blocked.id
@@ -183,8 +182,14 @@ struct OrbitAgentBeadsButton: View {
         }
     }
 
-    @ViewBuilder
-    private var popoverContent: some View {
+    // MARK: - Actions - Popover
+
+    func press() {
+        OrbitHaptics.alignment()
+        controller.handlePillTap(threads: statusThreads)
+    }
+
+    @ViewBuilder var popover: some View {
         if controller.isCardPresented {
             OrbitAgentBeadsPopover(
                 threads: statusThreads,

@@ -18,8 +18,6 @@ struct OrbitSpacePickerView: View {
     var style: Style = .topbarPill
     var displayedSpace: SpaceModel?
 
-    @Environment(\.layoutDirection) private var layoutDirection
-    @Environment(\.browserMacWindows) private var windows
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
@@ -36,56 +34,11 @@ struct OrbitSpacePickerView: View {
         return model.spaceAccess.isLocked(space)
     }
 
-    private var selectionBinding: Binding<UUID> {
-        Binding(
-            get: { activeSpace?.id ?? UUID() },
-            set: { model.commandActions(windows: windows, layoutDirection: layoutDirection).selectSpace($0) }
-        )
-    }
-
     // MARK: - Body
 
     var body: some View {
         Menu {
-            Group {
-                Picker("Spaces", selection: selectionBinding) {
-                    ForEach(spaces) { space in
-                        let isLocked = model.spaceAccess.isLocked(space)
-                        let title =
-                            isLocked
-                            ? "\(space.settings.name) (\(String(localized: "Locked")))"
-                            : space.settings.name
-                        Label(title, systemImage: spaceSymbol(for: space, isLocked: isLocked))
-                            .tag(space.id)
-                    }
-                }
-                .pickerStyle(.inline)
-                .labelsHidden()
-
-                Divider()
-
-                Button {
-                    do {
-                        try model.browser.addSpace()
-                    } catch {
-                        model.chrome.showNotice(.failure(error.localizedDescription))
-                    }
-                } label: {
-                    Label("New Space", systemImage: "plus")
-                }
-
-                Button {
-                    guard let space = activeSpace else { return }
-                    windows?.openSettings(
-                        .spaces,
-                        for: BrowserSpaceRuntimeAssignment(space: space),
-                        in: model.windowID
-                    )
-                } label: {
-                    Label("Manage Spaces…", systemImage: "gearshape")
-                }
-            }
-            .labelStyle(.titleAndIcon)
+            OrbitSpacePickerMenu(model: model, displayedSpace: displayedSpace)
         } label: {
             triggerLabel.accessibilityElement(children: .combine)
         }
@@ -139,7 +92,7 @@ struct OrbitSpacePickerView: View {
         case .sidebarHeader:
             HStack(spacing: OrbitSidebarMetrics.iconSpacing) {
                 if let space = activeSpace {
-                    Image(systemName: spaceSymbol(for: space, isLocked: activeSpaceLocked))
+                    Image(systemName: OrbitSpacePickerMenu.symbol(for: space, isLocked: activeSpaceLocked))
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(.secondary)
                         .frame(width: OrbitSidebarMetrics.iconSize, height: OrbitSidebarMetrics.iconSize)
@@ -162,8 +115,78 @@ struct OrbitSpacePickerView: View {
             .contentShape(OrbitSidebarMetrics.rowShape)
         }
     }
+}
 
-    private func spaceSymbol(for space: SpaceModel, isLocked: Bool) -> String {
+/// The Spaces to switch to, and what makes and manages them.
+struct OrbitSpacePickerMenu: View {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    var displayedSpace: SpaceModel?
+
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.browserMacWindows) private var windows
+
+    private var spaces: [SpaceModel] {
+        model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
+    }
+
+    private var activeSpace: SpaceModel? {
+        displayedSpace ?? model.browser.shownSpace ?? spaces.first
+    }
+
+    private var selectionBinding: Binding<UUID> {
+        Binding(
+            get: { activeSpace?.id ?? UUID() },
+            set: { model.commandActions(windows: windows, layoutDirection: layoutDirection).selectSpace($0) }
+        )
+    }
+
+    var body: some View {
+        Group {
+            Picker("Spaces", selection: selectionBinding) {
+                ForEach(spaces) { space in
+                    let isLocked = model.spaceAccess.isLocked(space)
+                    let title =
+                        isLocked
+                        ? "\(space.settings.name) (\(String(localized: "Locked")))"
+                        : space.settings.name
+                    Label(title, systemImage: Self.symbol(for: space, isLocked: isLocked))
+                        .tag(space.id)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+
+            Divider()
+
+            Button {
+                do {
+                    try model.browser.addSpace()
+                } catch {
+                    model.chrome.showNotice(.failure(error.localizedDescription))
+                }
+            } label: {
+                Label("New Space", systemImage: "plus")
+            }
+
+            Button {
+                guard let space = activeSpace else { return }
+                windows?.openSettings(
+                    .spaces,
+                    for: BrowserSpaceRuntimeAssignment(space: space),
+                    in: model.windowID
+                )
+            } label: {
+                Label("Manage Spaces…", systemImage: "gearshape")
+            }
+        }
+        .labelStyle(.titleAndIcon)
+    }
+
+    // MARK: - Actions - Presentation
+
+    static func symbol(for space: SpaceModel, isLocked: Bool) -> String {
         if isLocked { return "lock.fill" }
         return space.settings.symbol.isEmpty ? "circle.grid.2x2" : space.settings.symbol
     }

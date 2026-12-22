@@ -40,6 +40,8 @@ final class BrowserChromeState {
     private(set) var paletteRevision = 0
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
     var isDownloadsPresented = false
+    /// The download shown in Quick Look, which goes when its Space locks or another shows.
+    var downloadPreviewURL: URL?
     var isAskDrawerPresented = false
     private(set) var askDrawerToggleRequest = 0
 

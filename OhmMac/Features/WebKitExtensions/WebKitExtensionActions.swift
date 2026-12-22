@@ -56,6 +56,13 @@ struct WebKitExtensionActions: View {
         if let installed = enabled.first(where: { $0.id == item.extensionID }) { button(installed) }
     }
 
+    func title(of item: Item) -> String { enabled.first { $0.id == item.extensionID }?.name ?? "" }
+
+    func perform(_ item: Item) {
+        guard let space, let installed = enabled.first(where: { $0.id == item.extensionID }) else { return }
+        model.browser.core.engines.macExtensions?.perform(installed, in: model.pages, space: space)
+    }
+
     /// Keeps which icons the person added to the toolbar or took out of it.
     func setPinned(_ pinned: Bool, _ extensionIDs: [String]) {
         guard let space, let extensions = model.browser.core.engines.macExtensions else { return }

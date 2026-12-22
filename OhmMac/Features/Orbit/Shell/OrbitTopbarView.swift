@@ -362,8 +362,6 @@ struct OrbitDownloadsButton: View {
     var arrowEdge: Edge = .bottom
     var presentsPopover: Bool = true
 
-    @State private var previewURL: URL?
-
     private var activeSpace: SpaceModel? {
         model.browser.shownSpace
     }
@@ -382,12 +380,12 @@ struct OrbitDownloadsButton: View {
         downloads.contains { $0.phase.isLive }
     }
 
-    private var showsDownloadsButton: Bool {
+    /// Whether there is anything to show it for.
+    var isShown: Bool {
         guard !isActiveSpaceLocked else { return false }
         return hasLiveDownload
             || !model.newUtilityDownloads.isEmpty
             || model.chrome.isDownloadsPresented
-            || previewURL != nil
     }
 
     private var popoverPresentationBinding: Binding<Bool> {
@@ -407,11 +405,21 @@ struct OrbitDownloadsButton: View {
         return !model.spaceAccess.isLocked(shownSpace)
     }
 
+    @ViewBuilder var popover: some View {
+        if let spaceID = activeSpace?.id, let profileID = activeSpace?.profileID, !isActiveSpaceLocked {
+            OrbitDownloadsPopoverView(
+                downloads: downloads,
+                downloadCenter: model.pages.downloadCenter,
+                profileID: profileID,
+                previewURL: Bindable(model.chrome).downloadPreviewURL,
+                canAccessFiles: { canAccessDownloads(spaceID: spaceID, profileID: profileID) }
+            )
+        }
+    }
+
     var body: some View {
         Group {
-            if showsDownloadsButton {
-                let spaceID = activeSpace?.id
-                let profileID = activeSpace?.profileID
+            if isShown {
                 let button = Button(
                     "Downloads", systemImage: hasLiveDownload ? "arrow.down.circle.fill" : "arrow.down.circle"
                 ) {
@@ -420,31 +428,11 @@ struct OrbitDownloadsButton: View {
                 .labelStyle(.iconOnly)
                 .help("Downloads")
                 if presentsPopover {
-                    button.popover(isPresented: popoverPresentationBinding, arrowEdge: arrowEdge) {
-                        if let profileID, !isActiveSpaceLocked {
-                            OrbitDownloadsPopoverView(
-                                downloads: downloads,
-                                downloadCenter: model.pages.downloadCenter,
-                                profileID: profileID,
-                                previewURL: $previewURL,
-                                canAccessFiles: { canAccessDownloads(spaceID: spaceID, profileID: profileID) }
-                            )
-                        }
-                    }
+                    button.popover(isPresented: popoverPresentationBinding, arrowEdge: arrowEdge) { popover }
                 } else {
                     button
                 }
             }
-        }
-        .quickLookPreview($previewURL)
-        .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
-            if isLocked { previewURL = nil }
-        }
-        .onChange(of: model.browser.shownSpace?.id) { _, _ in
-            previewURL = nil
-        }
-        .onChange(of: model.browser.shownSpace?.profileID) { _, _ in
-            previewURL = nil
         }
     }
 }
