@@ -108,6 +108,34 @@ final class OhmHiddenCopyTests: XCTestCase {
         }
     }
 
+    func testAPressWithoutKeysClicksNothingAndNoStepReachesAPageAfterItsTurn() async throws {
+        let fixture = try Fixture()
+        let bridge = OhmOhmBrowserBridge(application: fixture.application)
+        let server = try await Server(
+            html: "<title>Unpaid</title><button onclick=\"document.title='Paid'\">Place order</button>")
+        defer { server.listener.cancel() }
+        let tab = try await bridge.openTab(url: server.url, background: true)
+        let outline = try await bridge.snapshot(tabID: tab.id, interactiveOnly: true, showHidden: false, selector: nil)
+        let button = try XCTUnwrap(outline.refs.first { $0.name == "Place order" })
+        for keys in [nil, "", "  "] as [String?] {
+            _ = try? await bridge.act(tabID: tab.id, ref: button.raw, action: "press", text: keys)
+        }
+        let title = try await bridge.evaluateReadOnly(tabID: tab.id, expression: "title")
+        XCTAssertEqual(title, "Unpaid")
+
+        bridge.release()
+        for action in ["click", "hover"] {
+            do {
+                _ = try await bridge.act(tabID: tab.id, ref: button.raw, action: action, text: nil)
+                XCTFail("A step that outlives its turn reached the page")
+            } catch {}
+        }
+        bridge.begin()
+        let after = try await bridge.evaluateReadOnly(tabID: tab.id, expression: "title")
+        XCTAssertEqual(after, "Unpaid")
+        _ = await bridge.closeTab(id: tab.id)
+    }
+
     func testNothingOpensForAConnectionThatIsOver() async throws {
         let fixture = try Fixture()
         let bridge = OhmOhmBrowserBridge(application: fixture.application)
