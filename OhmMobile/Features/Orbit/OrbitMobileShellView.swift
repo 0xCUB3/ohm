@@ -77,8 +77,7 @@ struct OrbitMobileShellView: View {
             .modifier(
                 MobileDownloadRiskConfirmationModifier(
                     confirmation: pages.downloadRiskConfirmation,
-                    profileIDs: Set(browser.spaceModels.map(\.profileID)),
-                    asks: true
+                    profileIDs: Set(browser.spaceModels.map(\.profileID))
                 )
             )
             .modifier(

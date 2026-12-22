@@ -196,7 +196,6 @@ struct MobileBrowserWindowScene: View {
             pendingPairInviteURL = url
             return
         }
-        BrowserPlatformDefaultBrowserSystem.noteOpenedLink(url)
         let link = BrowserSharedLink(handOffURL: url)?.url ?? url
         Task {
             guard await model.routeExternalURL(link) else { return }

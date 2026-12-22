@@ -1,4 +1,4 @@
-import UIKit
+import Foundation
 
 @MainActor
 struct MobileSelectedPageActionPort {
@@ -59,14 +59,6 @@ struct MobileSelectedPageActionPort {
         activePage?.live.canGoForward == true
     }
 
-    var backHistory: [BrowserNavigationHistoryItem] {
-        activePage?.backHistory ?? []
-    }
-
-    var forwardHistory: [BrowserNavigationHistoryItem] {
-        activePage?.forwardHistory ?? []
-    }
-
     var readerModeActionTitle: LocalizedStringResource {
         readerModeState.actionTitle
     }
@@ -75,28 +67,12 @@ struct MobileSelectedPageActionPort {
         activePage?.readerModeState ?? .unavailable
     }
 
-    var blockedPopupNotice: BrowserBlockedPopupNotice? {
-        activePage?.blockedPopupNotice
-    }
-
-    var canAddToHomeScreen: Bool {
-        !browser.isPrivateBrowsing && activePage?.canAddToHomeScreen == true
-    }
-
     func goBack() {
         activePage?.goBack()
     }
 
     func goForward() {
         activePage?.goForward()
-    }
-
-    func goBack(to item: BrowserNavigationHistoryItem) {
-        activePage?.goToHistory(item)
-    }
-
-    func goForward(to item: BrowserNavigationHistoryItem) {
-        activePage?.goToHistory(item)
     }
 
     func reloadOrStop() {
@@ -120,10 +96,6 @@ struct MobileSelectedPageActionPort {
             let cleared = await page.clearSiteData([category], ephemeral: pages.usesEphemeralWebsiteDataStores)
         else { return }
         pages.notices.show(.siteData(category, cleared: cleared))
-    }
-
-    func togglePreferredContentMode() {
-        activePage?.togglePreferredContentMode()
     }
 
     func toggleReaderMode() {
@@ -153,10 +125,6 @@ struct MobileSelectedPageActionPort {
         pages.resetZoom()
     }
 
-    func allowAutomaticPopupsForBlockedSite() {
-        activePage?.allowAutomaticPopupsForBlockedSite()
-    }
-
     @discardableResult
     func copyPageLink() -> Bool {
         guard isAvailable else { return false }
@@ -175,30 +143,8 @@ struct MobileSelectedPageActionPort {
         return pages.copyPageTitle()
     }
 
-    /// Shares the active page's link from the share sheet, which points at
-    /// `source`, a frame in the window, where it shows as a popover.
-    func sharePage(from source: CGRect?) {
-        guard let url = activePage?.linkToCopy?.url else { return }
-        MobileBrowserDialogPresenter.present(
-            UIActivityViewController(activityItems: [url], applicationActivities: nil), from: source,
-            fallback: {})
-    }
-
     func printPage() {
         activePage?.printPage()
-    }
-
-    func addToHomeScreen(from source: CGRect?) {
-        guard canAddToHomeScreen else { return }
-        activePage?.addToHomeScreen(from: source)
-    }
-
-    func exportPDF(to destination: MobileBrowserFileExportDestination) {
-        activePage?.exportPDF(to: destination)
-    }
-
-    func exportWebArchive(to destination: MobileBrowserFileExportDestination) {
-        activePage?.exportWebArchive(to: destination)
     }
 
     func reconcileContentBlocking() async {

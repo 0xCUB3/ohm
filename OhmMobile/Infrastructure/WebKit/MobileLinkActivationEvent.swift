@@ -1,8 +1,4 @@
-import Dispatch
-import Observation
 import UIKit
-import UniformTypeIdentifiers
-import WebKit
 
 // MARK: - Types
 
@@ -22,13 +18,10 @@ struct MobileLinkActivationEvent {
         let phase: MobileLinkPressPhase
         let pressID: String
         let href: String?
-        let label: String?
         let minX: Double?
         let minY: Double?
         let width: Double?
         let height: Double?
-        let touchX: Double?
-        let touchY: Double?
     }
 
     // MARK: - Variables
@@ -36,9 +29,7 @@ struct MobileLinkActivationEvent {
     let phase: MobileLinkPressPhase
     let pressID: String
     let destinationURL: URL?
-    let label: String
     let normalizedSourceRect: CGRect?
-    let normalizedTouchPoint: CGPoint?
 
     // MARK: - Initializers
 
@@ -51,8 +42,6 @@ struct MobileLinkActivationEvent {
         phase = payload.phase
         pressID = payload.pressID
         destinationURL = payload.href.flatMap(URL.init(string:))
-        label = payload.label ?? ""
-
         if let minX = payload.minX,
             let minY = payload.minY,
             let width = payload.width,
@@ -62,30 +51,20 @@ struct MobileLinkActivationEvent {
         } else {
             normalizedSourceRect = nil
         }
-
-        if let touchX = payload.touchX, let touchY = payload.touchY {
-            normalizedTouchPoint = CGPoint(x: touchX, y: touchY)
-        } else {
-            normalizedTouchPoint = nil
-        }
     }
 
     // MARK: - Actions - Peek
 
     /// The Peek holding this press on a link opens, from the page described
     /// by `context`.
-    func peekRequest(
-        context: BrowserPageNavigationContext?,
-        sourcePresentation: BrowserPeekSourcePresentation?
-    ) -> BrowserPeekRequest? {
+    func peekRequest(context: BrowserPageNavigationContext?) -> BrowserPeekRequest? {
         guard let destinationURL, ExternalWebLink.accepts(destinationURL), let context else { return nil }
         return BrowserPeekRequest(
             url: destinationURL,
             sourceTabID: context.tabID,
             sourceTitle: context.title,
             spaceAssignment: context.assignment,
-            trigger: .longPress,
-            sourcePresentation: sourcePresentation
+            trigger: .longPress
         )
     }
 }

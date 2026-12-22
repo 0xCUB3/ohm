@@ -66,11 +66,11 @@ final class MobileBrowserWindowSceneModel {
         )
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let pages = MobileBrowserPageStore(
-            window: browser, usesEphemeralWebsiteDataStores: usesEphemeralWebsiteDataStores,
-            permissionCenter: permissionCenter,
-            mediaSessionStore: mediaSessionStore, downloads: downloads, tabStateArchive: tabStateArchive,
-            spaceAccess: spaceAccess, transientBrowsing: transientBrowsing)
-        browser.tabLinkProvider = pages
+            browser: browser, usesEphemeralWebsiteDataStores: usesEphemeralWebsiteDataStores,
+            permissionCenter: permissionCenter, mediaSessionStore: mediaSessionStore, downloads: downloads,
+            tabStateArchive: tabStateArchive,
+            linkDestinationHost: BrowserLinkDestinationHost(browser: browser, spaceAccess: spaceAccess),
+            transientBrowsing: transientBrowsing)
         browser.tabCopying = pages
         self.browser = browser
         self.navigation = navigation
@@ -202,24 +202,8 @@ final class MobileBrowserWindowSceneModel {
             permissionCenter: downloads?.center.permissionCenter ?? BrowserSitePermissionCenter(),
             downloads: downloads,
             linkDestinationHost: BrowserLinkDestinationHost(browser: privateBrowser, spaceAccess: spaceAccess),
-            openModifiedLink: { url, spaceID, selecting in
-                privateBrowser.openModifiedLink(url, in: spaceID, selecting: selecting)
-            },
-            openPeek: { request in
-                privateTransientBrowsing.presentPeek(request)
-            },
-            stagePeek: { request in
-                privateTransientBrowsing.stagePeek(request)
-            },
-            commitPeek: { request in
-                privateTransientBrowsing.commitPeek(request)
-            },
-            cancelStagedPeek: { id in
-                privateTransientBrowsing.cancelStagedPeek(id: id)
-            }
-        )
+            transientBrowsing: privateTransientBrowsing)
 
-        privateBrowser.tabLinkProvider = privatePages
         privateBrowser.tabCopying = privatePages
         return PrivateBrowsingRuntime(
             browser: privateBrowser, pages: privatePages, navigation: privateNavigation,

@@ -103,7 +103,6 @@ private final class BrowserMobileApplication {
         BrowserSearchCatalog.restore(into: core)
         BrowserAppPreferenceStore.shared.bind(
             to: browser, legacy: LegacyAppPreferences.read(for: launchEnvironment))
-        let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let cloudSync =
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)
@@ -130,10 +129,10 @@ private final class BrowserMobileApplication {
             permissionCenter: permissionCenter
         )
         let pages = MobileBrowserPageStore(
-            window: browser, usesEphemeralWebsiteDataStores: usesIsolatedLaunch,
-            permissionCenter: permissionCenter,
+            browser: browser, usesEphemeralWebsiteDataStores: usesIsolatedLaunch, permissionCenter: permissionCenter,
             mediaSessionStore: mediaSessions, downloads: downloads, tabStateArchive: tabStateArchive,
-            spaceAccess: spaceAccess, transientBrowsing: transientBrowsing)
+            linkDestinationHost: BrowserLinkDestinationHost(browser: browser, spaceAccess: spaceAccess),
+            transientBrowsing: BrowserTransientBrowsingCoordinator())
 
         self.browser = browser
         self.cloudSync = cloudSync

@@ -104,6 +104,6 @@ extension MobilePageAutofill {
         }
         alert.addAction(UIAlertAction(title: String(localized: "Not Now"), style: .cancel) { _ in answer(.notNow) })
         alert.preferredAction = save
-        MobileBrowserDialogPresenter.present(alert, fallback: {})
+        MobileBrowserDialogPresenter.present(alert)
     }
 }
