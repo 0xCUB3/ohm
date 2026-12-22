@@ -340,7 +340,6 @@ private struct OrbitAskTabContent: View {
     }
 
     private func composerBar(
-        dropdownMaxHeight: CGFloat = 240,
         presentsCommandListBelow: Bool = false
     ) -> some View {
         let targetThread = thread
@@ -352,7 +351,6 @@ private struct OrbitAskTabContent: View {
             isFullTab: !isDrawer,
             isVisible: !isDrawer || isDrawerPresented,
             readingWidth: isDrawer ? .infinity : Self.readingWidth,
-            dropdownMaxHeight: dropdownMaxHeight,
             presentsCommandListBelow: presentsCommandListBelow,
             focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused,

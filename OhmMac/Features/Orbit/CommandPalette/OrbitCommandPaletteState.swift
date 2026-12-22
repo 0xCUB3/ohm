@@ -189,131 +189,88 @@ final class OrbitCommandPaletteController {
     }
 }
 
-/// Window-scoped local monitor detecting a clean double-tap of Option (`⌥⌥`).
-@MainActor
-final class OrbitOptionDoubleTapMonitor {
-    // MARK: - Static Variables
-
-    private static let maximumHoldDuration: TimeInterval = 0.35
-    private static let maximumDoubleTapInterval: TimeInterval = 0.40
-    private static let relevantModifiers: NSEvent.ModifierFlags = [.option, .command, .control, .shift]
-
-    // MARK: - Variables
-
-    private weak var window: NSWindow?
-    private var monitor: Any?
-    private var onDoubleTap: (@MainActor () -> Void)?
-    private var optionDownTimestamp: TimeInterval?
-    private var lastCleanReleaseTimestamp: TimeInterval?
-    private var interruptedByKey = false
-
-    // MARK: - Initializers
-
-    isolated deinit {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-    }
-
-    // MARK: - Actions
-
-    func start(window: NSWindow?, onDoubleTap: @escaping @MainActor () -> Void) {
-        guard let window else {
-            stop()
-            return
-        }
-        if self.window === window, monitor != nil {
-            self.onDoubleTap = onDoubleTap
-            return
-        }
-        stop()
-        self.window = window
-        self.onDoubleTap = onDoubleTap
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
-            MainActor.assumeIsolated { self?.handle(event) }
-            return event
-        }
-    }
-
-    func updateCallback(_ onDoubleTap: @escaping @MainActor () -> Void) {
-        self.onDoubleTap = onDoubleTap
-    }
-
-    func stop() {
-        if let monitor { NSEvent.removeMonitor(monitor) }
-        monitor = nil
-        window = nil
-        onDoubleTap = nil
-        reset()
-    }
-
-    private func handle(_ event: NSEvent) {
-        guard let window, window.isKeyWindow, event.window === window else {
-            reset()
-            return
-        }
-        guard event.type == .flagsChanged else {
-            interruptedByKey = true
-            optionDownTimestamp = nil
-            lastCleanReleaseTimestamp = nil
-            return
-        }
-
-        let flags = event.modifierFlags.intersection(Self.relevantModifiers)
-        if flags == [.option] {
-            if optionDownTimestamp == nil {
-                optionDownTimestamp = event.timestamp
-                interruptedByKey = false
-            }
-        } else if flags.isEmpty {
-            guard let downTime = optionDownTimestamp else { return }
-            optionDownTimestamp = nil
-            guard !interruptedByKey, event.timestamp - downTime <= Self.maximumHoldDuration else {
-                lastCleanReleaseTimestamp = nil
-                interruptedByKey = false
-                return
-            }
-            if let prev = lastCleanReleaseTimestamp, event.timestamp - prev <= Self.maximumDoubleTapInterval {
-                reset()
-                onDoubleTap?()
-            } else {
-                lastCleanReleaseTimestamp = event.timestamp
-            }
-        } else {
-            reset()
-        }
-    }
-
-    private func reset() {
-        optionDownTimestamp = nil
-        lastCleanReleaseTimestamp = nil
-        interruptedByKey = false
-    }
-}
-
-/// Invisible NSView anchor scoping `OrbitOptionDoubleTapMonitor` to the enclosing window.
-struct OrbitOptionDoubleTapHost: NSViewRepresentable {
+/// Hears a clean double-tap of Option (`⌥⌥`) in the window it is in.
+private struct OrbitOptionDoubleTapHost: NSViewRepresentable {
     // MARK: - Types
 
     final class AnchorView: NSView {
-        var onDoubleTap: (@MainActor () -> Void)? {
-            didSet { if let onDoubleTap { monitor.updateCallback(onDoubleTap) } }
-        }
-        private let monitor = OrbitOptionDoubleTapMonitor()
-        private weak var boundWindow: NSWindow?
+        // MARK: - Static Variables
+
+        private static let maximumHoldDuration: TimeInterval = 0.35
+        private static let maximumDoubleTapInterval: TimeInterval = 0.40
+        private static let relevantModifiers: NSEvent.ModifierFlags = [.option, .command, .control, .shift]
+
+        // MARK: - Variables
+
+        var onDoubleTap: @MainActor () -> Void = {}
+        private var monitor: Any?
+        private var optionDownTimestamp: TimeInterval?
+        private var lastCleanReleaseTimestamp: TimeInterval?
+        private var interruptedByKey = false
+
+        // MARK: - Initializers
+
+        isolated deinit { stop() }
+
+        // MARK: - Actions
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window !== boundWindow else { return }
-            boundWindow = window
-            guard let window, let onDoubleTap else {
-                monitor.stop()
-                return
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+                MainActor.assumeIsolated { self?.handle(event) }
+                return event
             }
-            monitor.start(window: window, onDoubleTap: onDoubleTap)
         }
 
-        func stopMonitoring() {
-            boundWindow = nil
-            monitor.stop()
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            reset()
+        }
+
+        private func handle(_ event: NSEvent) {
+            guard let window, window.isKeyWindow, event.window === window else {
+                reset()
+                return
+            }
+            guard event.type == .flagsChanged else {
+                interruptedByKey = true
+                optionDownTimestamp = nil
+                lastCleanReleaseTimestamp = nil
+                return
+            }
+
+            let flags = event.modifierFlags.intersection(Self.relevantModifiers)
+            if flags == [.option] {
+                if optionDownTimestamp == nil {
+                    optionDownTimestamp = event.timestamp
+                    interruptedByKey = false
+                }
+            } else if flags.isEmpty {
+                guard let downTime = optionDownTimestamp else { return }
+                optionDownTimestamp = nil
+                guard !interruptedByKey, event.timestamp - downTime <= Self.maximumHoldDuration else {
+                    lastCleanReleaseTimestamp = nil
+                    interruptedByKey = false
+                    return
+                }
+                if let prev = lastCleanReleaseTimestamp, event.timestamp - prev <= Self.maximumDoubleTapInterval {
+                    reset()
+                    onDoubleTap()
+                } else {
+                    lastCleanReleaseTimestamp = event.timestamp
+                }
+            } else {
+                reset()
+            }
+        }
+
+        private func reset() {
+            optionDownTimestamp = nil
+            lastCleanReleaseTimestamp = nil
+            interruptedByKey = false
         }
     }
 
@@ -323,19 +280,11 @@ struct OrbitOptionDoubleTapHost: NSViewRepresentable {
 
     // MARK: - Actions
 
-    func makeNSView(context: Context) -> AnchorView {
-        let view = AnchorView()
-        view.onDoubleTap = onDoubleTap
-        return view
-    }
+    func makeNSView(context: Context) -> AnchorView { AnchorView() }
 
-    func updateNSView(_ nsView: AnchorView, context: Context) {
-        nsView.onDoubleTap = onDoubleTap
-    }
+    func updateNSView(_ view: AnchorView, context: Context) { view.onDoubleTap = onDoubleTap }
 
-    static func dismantleNSView(_ nsView: AnchorView, coordinator: ()) {
-        nsView.stopMonitoring()
-    }
+    static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.stop() }
 }
 
 extension View {

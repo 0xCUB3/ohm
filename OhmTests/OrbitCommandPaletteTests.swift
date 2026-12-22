@@ -122,11 +122,6 @@ final class OrbitCommandPaletteTests: XCTestCase {
         // Single characters and multi-word queries do not inline-complete.
         XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "r", historyURLs: history, tabURLs: []))
         XCTAssertNil(OrbitPaletteCompletionHelper.inlineCompletion(for: "red swift", historyURLs: history, tabURLs: []))
-
-        XCTAssertEqual(
-            OrbitPaletteCompletionHelper.dedupKey(for: "https://www.Reddit.com/"),
-            OrbitPaletteCompletionHelper.dedupKey(for: "https://reddit.com")
-        )
     }
 
     func testHistoryDedupKeyNormalizesRepeatsWhilePreservingDistinctTargets() {
@@ -178,15 +173,9 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(meta["reddit.com"]?.lastVisitedAt, newer)
         XCTAssertEqual(meta["reddit.com"]?.title, "Reddit")
 
-        let firstCommit = CommitPalettePick(
-            origin: PaletteOrigin(
-                windowID: UUID(), spaceID: UUID(), tabID: nil, pageID: nil, surface: .location),
-            text: "red",
-            target: .paletteAddressTarget(
-                PaletteAddressTarget(address: "https://www.reddit.com/r/swift", httpFallback: nil)),
-            opening: .here,
-            remember: nil
-        )
+        let firstCommit = pick(
+            PaletteOrigin(windowID: UUID(), spaceID: UUID(), tabID: nil, pageID: nil, surface: .location),
+            .paletteAddressTarget(PaletteAddressTarget(address: "https://www.reddit.com/r/swift", httpFallback: nil)))
         let items = [
             OrbitPaletteNavigationItem(
                 id: "hist-excluded", title: "Top Hit", subtitle: "top.example", symbol: "clock",
@@ -228,7 +217,6 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(grouped[0].title, "Reddit: Dive into anything")
         XCTAssertEqual(grouped[0].faviconData, redditIcon)
         XCTAssertEqual(grouped[0].lastVisitedAt, newer)
-        XCTAssertEqual(grouped[0].repeatCount, 2)
         XCTAssertEqual(OrbitPaletteCompletionHelper.targetURL(of: grouped[0].action), "https://www.reddit.com/")
 
         // The winning commitPick action for /r/swift is preserved instead of overwritten by its duplicate.
@@ -236,26 +224,17 @@ final class OrbitCommandPaletteTests: XCTestCase {
             return XCTFail("Expected winning commitPick target to be preserved")
         }
         XCTAssertEqual(chosen.origin.spaceID, firstCommit.origin.spaceID)
-        XCTAssertEqual(grouped[1].repeatCount, 2)
         XCTAssertEqual(grouped[1].faviconData, redditIcon)
 
-        // Selection by grouped ID remains intact when duplicates reorder on a later ranking pass.
-        let initialRows = grouped.map {
-            OrbitOmniboxRow(id: $0.id, title: $0.title, symbol: "clock", action: .navigation($0.action))
-        }
-        let selectedID = OrbitOmniboxRow.moveSelection(nil, by: 1, in: initialRows)
-        XCTAssertEqual(selectedID, "hist-url-reddit.com/r/swift")
-
+        // A row keeps its ID, and so its selection, when its repeats rank in another order.
         let reordered = OrbitPaletteCompletionHelper.groupedHistoryItems(
             from: [items[4], items[3], items[2], items[1], items[5], items[6]],
             excludedKeys: ["top.example"],
             metadataByKey: meta,
             faviconByHost: ["reddit.com": redditIcon],
             limit: 4
-        ).map {
-            OrbitOmniboxRow(id: $0.id, title: $0.title, symbol: "clock", action: .navigation($0.action))
-        }
-        XCTAssertEqual(OrbitOmniboxRow.resolvedSelectedID(selectedID, in: reordered), "hist-url-reddit.com/r/swift")
+        )
+        XCTAssertEqual(Set(reordered.map(\.id)), Set(grouped.map(\.id)))
     }
 
     func testReturnCannotUseResultsFromAPrefixWhileTheAddressIsStillRanking() async throws {
@@ -303,16 +282,8 @@ final class OrbitCommandPaletteTests: XCTestCase {
         let space = SpaceState.Seed(
             name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [startPage, extra]
         )
-        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
-        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
-        let model = BrowserRootModel(
-            browser: browser,
-            pages: BrowserPagePool(browser: browser),
-            chrome: BrowserChromeState(),
-            spaceAccess: spaceAccess,
-            windowState: nil,
-            startupBehavior: .lastActiveTab
-        )
+        let model = makeModel([space])
+        let browser = model.browser
 
         guard let spaceID = browser.shownSpace?.id else {
             return XCTFail("Expected an active space")
@@ -344,17 +315,9 @@ final class OrbitCommandPaletteTests: XCTestCase {
         let space = SpaceState.Seed(
             name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [startPage, activeTab]
         )
-        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
-        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
-        let chrome = BrowserChromeState()
-        let model = BrowserRootModel(
-            browser: browser,
-            pages: BrowserPagePool(browser: browser),
-            chrome: chrome,
-            spaceAccess: spaceAccess,
-            windowState: nil,
-            startupBehavior: .lastActiveTab
-        )
+        let model = makeModel([space])
+        let browser = model.browser
+        let chrome = model.chrome
 
         browser.selectTab(activeTab.id)
         let commands = OrbitPaletteBrowserCommands.matched(
@@ -393,67 +356,20 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertNotEqual(browser.shownTab?.id, activeTab.id)
     }
 
-    func testInlineCompletionAndSelectedIDStayStableAcrossNavigationAndUpdates() {
-        let history = ["https://www.reddit.com/r/swift", "https://github.com/0xCUB3/ohm"]
-        let completion = OrbitPaletteCompletionHelper.activeCompletion(
-            query: "red",
-            isSpaceLocked: false,
-            mode: .search,
-            allowsInlineCompletion: true,
-            isCommandQuery: false,
-            coreCompletion: nil,
-            historyURLs: history,
-            tabURLs: []
-        )
-        XCTAssertEqual(completion?.accepted, "https://www.reddit.com")
-        XCTAssertEqual(completion?.suffix, "dit.com")
+    func testComposerSuggestionsKeepTheirSelectionAcrossUpdates() {
+        let rows = ["tab-a", "tab-b", "tab-c"].map {
+            OrbitAskSuggestion(id: $0, title: $0, symbol: "globe", action: .attachTab(UUID()))
+        }
+        let selectedID = OrbitAskSuggestion.moveSelection(nil, by: 1, in: rows)
+        XCTAssertEqual(selectedID, "tab-b")
 
-        let initialRows = [
-            OrbitOmniboxRow(
-                id: "inline-complete-https://www.reddit.com",
-                title: "reddit.com",
-                symbol: "globe",
-                action: .navigation(.openAddress("https://www.reddit.com"))
-            ),
-            OrbitOmniboxRow(
-                id: "tab-reddit",
-                title: "Reddit",
-                symbol: "globe",
-                action: .navigation(.openAddress("https://www.reddit.com/r/swift"))
-            ),
-            OrbitOmniboxRow(
-                id: "history-github",
-                title: "GitHub",
-                symbol: "clock",
-                action: .navigation(.openAddress("https://github.com/0xCUB3/ohm"))
-            ),
-        ]
+        // A row that arrives above the chosen one doesn't take its place.
+        let late = OrbitAskSuggestion(id: "late", title: "Late", symbol: "globe", action: .attachTab(UUID()))
+        XCTAssertEqual(OrbitAskSuggestion.resolvedSelectedID(selectedID, in: [late] + rows), "tab-b")
 
-        // Moving down keeps row 0 intact and advances selection by stable ID.
-        var selectedID = OrbitOmniboxRow.moveSelection(nil, by: 1, in: initialRows)
-        XCTAssertEqual(selectedID, "tab-reddit")
-
-        // Async suggestion inserted above the chosen row does not hijack the selection.
-        let updatedRows =
-            [initialRows[0]]
-            + [
-                OrbitOmniboxRow(
-                    id: "suggestion-async",
-                    title: "reddit swift",
-                    symbol: "magnifyingglass",
-                    action: .navigation(.openAddress("reddit swift"))
-                )
-            ]
-            + Array(initialRows.dropFirst())
-        XCTAssertEqual(OrbitOmniboxRow.resolvedSelectedID(selectedID, in: updatedRows), "tab-reddit")
-
-        // Navigating up from the top wraps cleanly, and removing the selected row falls back to row 0.
-        selectedID = OrbitOmniboxRow.moveSelection(initialRows[0].id, by: -1, in: initialRows)
-        XCTAssertEqual(selectedID, "history-github")
-        XCTAssertEqual(
-            OrbitOmniboxRow.resolvedSelectedID("removed-row", in: updatedRows),
-            updatedRows.first?.id
-        )
+        // Up from the first wraps to the last, and a row that is gone gives way to the first.
+        XCTAssertEqual(OrbitAskSuggestion.moveSelection("tab-a", by: -1, in: rows), "tab-c")
+        XCTAssertEqual(OrbitAskSuggestion.resolvedSelectedID("gone", in: rows), "tab-a")
     }
 
     func testAskDraftPreservedAcrossDismissAndClearedOnReset() {
@@ -547,300 +463,130 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertNil(BrowserAskHost.next(from: nil, by: 1, in: []))
     }
 
-    func testNavigationItemFilterBlocksLockedSpaceTabsArchivesAndHistory() {
-        let openTab = TabState.Seed(
-            title: "Open", url: URL(string: "https://shared.example"), placement: .current)
-        let lockedTab = TabState.Seed(
-            title: "Secret", url: URL(string: "https://vault.example"), placement: .current)
+    func testNavigationItemFilterBlocksLockedSpaceTabsArchivesAndHistory() throws {
+        let openTab = TabState.Seed(title: "Open", url: URL(string: "https://shared.example"), placement: .current)
+        let lockedTab = TabState.Seed(title: "Secret", url: URL(string: "https://vault.example"), placement: .current)
         let archivedTab = TabState.Seed(
             title: "Archived Secret", url: URL(string: "https://archived.example"), placement: .current)
-
         let openSpace = SpaceState.Seed(
-            name: "Work",
-            symbol: "briefcase",
-            accent: .indigo,
-            folders: [],
-            tabs: [openTab],
-            history: [
-                HistoryEntryState(
-                    id: UUID(),
-                    url: "https://shared.example",
-                    title: "Shared",
-                    firstVisitedAt: Date(),
-                    lastVisitedAt: Date(),
-                    visitCount: 1
-                )
-            ]
-        )
+            name: "Work", symbol: "briefcase", accent: .indigo, folders: [], tabs: [openTab],
+            history: [visit("https://shared.example")])
         let lockedSpace = SpaceState.Seed(
-            name: "Vault",
-            symbol: "lock",
-            accent: .teal,
-            folders: [],
-            tabs: [lockedTab],
-            archivedTabs: [
-                ArchivedTabState.Seed(tab: archivedTab, archivedAt: Date(), reason: .closed)
-            ],
-            history: [
-                HistoryEntryState(
-                    id: UUID(),
-                    url: "https://vault-only.example",
-                    title: "Vault Only",
-                    firstVisitedAt: Date(),
-                    lastVisitedAt: Date(),
-                    visitCount: 1
-                ),
-                HistoryEntryState(
-                    id: UUID(),
-                    url: "https://shared.example",
-                    title: "Shared",
-                    firstVisitedAt: Date(),
-                    lastVisitedAt: Date(),
-                    visitCount: 2
-                ),
-            ],
-            accessPolicy: .deviceOwnerAuthentication
-        )
+            name: "Vault", symbol: "lock", accent: .teal, folders: [], tabs: [lockedTab],
+            archivedTabs: [ArchivedTabState.Seed(tab: archivedTab, archivedAt: Date(), reason: .closed)],
+            history: [visit("https://vault-only.example"), visit("https://shared.example")],
+            accessPolicy: .deviceOwnerAuthentication)
+        let model = makeModel([openSpace, lockedSpace])
+        model.browser.selectSpace(openSpace.id)
+        XCTAssertTrue(model.spaceAccess.isLocked(try XCTUnwrap(model.browser.spaceModel(lockedSpace.id))))
 
-        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [openSpace, lockedSpace]))
-        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
-        let model = BrowserRootModel(
-            browser: browser,
-            pages: BrowserPagePool(browser: browser),
-            chrome: BrowserChromeState(),
-            spaceAccess: spaceAccess,
-            windowState: nil,
-            startupBehavior: .lastActiveTab
-        )
-
-        guard let openSpaceID = browser.spaceModels.first(where: { $0.settings.name == "Work" })?.id,
-            let lockedSpaceID = browser.spaceModels.first(where: { $0.settings.name == "Vault" })?.id
-        else {
-            return XCTFail("Expected both spaces")
+        func origin(_ space: SpaceState.Seed, _ tab: TabState.Seed) -> PaletteOrigin {
+            PaletteOrigin(
+                windowID: model.browser.windowID, spaceID: space.id, tabID: tab.id, pageID: nil, surface: .location)
         }
-        browser.selectSpace(openSpaceID)
-        XCTAssertTrue(spaceAccess.isLocked(browser.spaceModels.first { $0.id == lockedSpaceID }!))
-
-        let openOrigin = PaletteOrigin(
-            windowID: browser.windowID, spaceID: openSpaceID, tabID: openTab.id, pageID: nil, surface: .location)
-        let lockedOrigin = PaletteOrigin(
-            windowID: browser.windowID, spaceID: lockedSpaceID, tabID: lockedTab.id, pageID: nil, surface: .location)
-
-        let lockedTabItem = OrbitPaletteNavigationItem(
-            id: "tab-locked", title: "Secret", subtitle: "vault.example", symbol: "globe",
-            faviconData: nil, kind: .tab, action: .switchToTab(lockedTab.id))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedTabItem, in: model))
-
-        let archivedCommit = CommitPalettePick(
-            origin: openOrigin,
-            text: "archived",
-            target: .paletteArchiveTarget(PaletteArchiveTarget(tabID: archivedTab.id)),
-            opening: .here,
-            remember: nil)
-        let lockedArchiveItem = OrbitPaletteNavigationItem(
-            id: "archive-locked", title: "Archived Secret", subtitle: "archived.example", symbol: "archivebox",
-            faviconData: nil, kind: .archivedTab, action: .commitDirect(archivedCommit))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedArchiveItem, in: model))
-
-        let lockedHistoryCommit = CommitPalettePick(
-            origin: openOrigin,
-            text: "vault",
-            target: .paletteAddressTarget(
-                PaletteAddressTarget(address: "https://vault-only.example", httpFallback: nil)),
-            opening: .here,
-            remember: nil)
-        let lockedHistoryItem = OrbitPaletteNavigationItem(
-            id: "history-locked", title: "Vault Only", subtitle: "vault-only.example", symbol: "clock",
-            faviconData: nil, kind: .history,
-            action: .commitPick(lockedHistoryCommit, fallbackInput: "https://vault-only.example"))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedHistoryItem, in: model))
-
-        let sharedHistoryCommit = CommitPalettePick(
-            origin: openOrigin,
-            text: "shared",
-            target: .paletteAddressTarget(PaletteAddressTarget(address: "https://shared.example", httpFallback: nil)),
-            opening: .here,
-            remember: nil)
-        let sharedHistoryItem = OrbitPaletteNavigationItem(
-            id: "history-shared", title: "Shared", subtitle: "shared.example", symbol: "clock",
-            faviconData: nil, kind: .history,
-            action: .commitPick(sharedHistoryCommit, fallbackInput: "https://shared.example"))
-        XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(sharedHistoryItem, in: model))
-
-        let staleOriginItem = OrbitPaletteNavigationItem(
-            id: "stale-origin", title: "Shared", subtitle: "shared.example", symbol: "clock",
-            faviconData: nil, kind: .history,
-            action: .commitPick(
-                CommitPalettePick(
-                    origin: lockedOrigin,
-                    text: "shared",
-                    target: .paletteAddressTarget(
-                        PaletteAddressTarget(address: "https://shared.example", httpFallback: nil)),
-                    opening: .here,
-                    remember: nil),
-                fallbackInput: "https://shared.example"))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(staleOriginItem, in: model))
-
-        let lockedSpaceSwitch = OrbitPaletteNavigationItem(
-            id: "space-locked", title: "Vault", subtitle: "Space", symbol: "square.stack",
-            faviconData: nil, kind: .space,
-            action: .switchToSpace(
-                lockedSpaceID,
-                CommitPalettePick(
-                    origin: openOrigin,
-                    text: "vault",
-                    target: .paletteSpaceTarget(PaletteSpaceTarget(spaceID: lockedSpaceID)),
-                    opening: .here,
-                    remember: nil)))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedSpaceSwitch, in: model))
+        let here = origin(openSpace, openTab)
+        XCTAssertTrue(
+            OrbitCommandPaletteOverlay.isNavigationItemAllowed(visited("https://shared.example", from: here), in: model)
+        )
+        let blocked = [
+            item(.tab, .switchToTab(lockedTab.id)),
+            item(
+                .archivedTab,
+                .commitDirect(pick(here, .paletteArchiveTarget(PaletteArchiveTarget(tabID: archivedTab.id))))),
+            visited("https://vault-only.example", from: here),
+            // What was ranked for a Space that locked since goes nowhere, though this one has been there too.
+            visited("https://shared.example", from: origin(lockedSpace, lockedTab)),
+            item(
+                .space,
+                .switchToSpace(
+                    lockedSpace.id, pick(here, .paletteSpaceTarget(PaletteSpaceTarget(spaceID: lockedSpace.id))))),
+        ]
+        for item in blocked {
+            XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model), "\(item.kind)")
+        }
     }
 
     func testSubSpaceAllowsGroupHistoryAndSharedPinsWhileBlockingLockedSpace() throws {
-        let joinedAt = Date(timeIntervalSince1970: 1_000)
-        let sharedPin = TabState.Seed(
-            title: "Shared Pin", url: URL(string: "https://pin.example"), placement: .pinned)
-        let primaryNormalTab = TabState.Seed(
+        let sharedPin = TabState.Seed(title: "Pin", url: URL(string: "https://pin.example"), placement: .pinned)
+        let primaryTab = TabState.Seed(
             title: "Primary Only", url: URL(string: "https://primary.example"), placement: .current)
         let subSpaceTab = TabState.Seed(
             title: "Sub-Space Tab", url: URL(string: "https://subspace.example"), placement: .current)
-        let lockedTab = TabState.Seed(
-            title: "Secret", url: URL(string: "https://vault.example"), placement: .current)
+        let lockedTab = TabState.Seed(title: "Secret", url: URL(string: "https://vault.example"), placement: .current)
+        let primary = SpaceState.Seed(
+            name: "Work", symbol: "briefcase", accent: .indigo, folders: [], tabs: [sharedPin, primaryTab],
+            history: [visit("https://group-visit.example")])
+        var subSpace = SpaceState.Seed(
+            name: "Client", symbol: "folder", accent: .indigo, folders: [], tabs: [subSpaceTab])
+        subSpace.membership = SpaceMembership(
+            primaryID: primary.id, sharedProfileID: primary.ownProfileID,
+            modifiedAt: Date(timeIntervalSince1970: 1_000))
+        let locked = SpaceState.Seed(
+            name: "Vault", symbol: "lock", accent: .teal, folders: [], tabs: [lockedTab],
+            history: [visit("https://vault-only.example")], accessPolicy: .deviceOwnerAuthentication)
 
-        let primarySeed = SpaceState.Seed(
-            name: "Work",
-            symbol: "briefcase",
-            accent: .indigo,
-            folders: [],
-            tabs: [sharedPin, primaryNormalTab],
-            history: [
-                HistoryEntryState(
-                    id: UUID(),
-                    url: "https://group-visit.example",
-                    title: "Group Visit",
-                    firstVisitedAt: joinedAt,
-                    lastVisitedAt: joinedAt,
-                    visitCount: 1
-                )
-            ]
-        )
-        var subSpaceSeed = SpaceState.Seed(
-            name: "Client",
-            symbol: "folder",
-            accent: .indigo,
-            folders: [],
-            tabs: [subSpaceTab]
-        )
-        subSpaceSeed.membership = SpaceMembership(
-            primaryID: primarySeed.id, sharedProfileID: primarySeed.ownProfileID, modifiedAt: joinedAt)
-        let lockedSeed = SpaceState.Seed(
-            name: "Vault",
-            symbol: "lock",
-            accent: .teal,
-            folders: [],
-            tabs: [lockedTab],
-            history: [
-                HistoryEntryState(
-                    id: UUID(),
-                    url: "https://vault-only.example",
-                    title: "Vault Only",
-                    firstVisitedAt: joinedAt,
-                    lastVisitedAt: joinedAt,
-                    visitCount: 1
-                )
-            ],
-            accessPolicy: .deviceOwnerAuthentication
-        )
+        let model = makeModel([primary, subSpace, locked])
+        let browser = model.browser
+        browser.selectSpace(subSpace.id)
+        XCTAssertTrue(model.spaceAccess.isLocked(try XCTUnwrap(browser.spaceModel(locked.id))))
+        let here = PaletteOrigin(
+            windowID: browser.windowID, spaceID: subSpace.id, tabID: subSpaceTab.id, pageID: nil, surface: .location)
 
-        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [primarySeed, subSpaceSeed, lockedSeed]))
-        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
-        let model = BrowserRootModel(
-            browser: browser,
-            pages: BrowserPagePool(browser: browser),
-            chrome: BrowserChromeState(),
-            spaceAccess: spaceAccess,
-            windowState: nil,
-            startupBehavior: .lastActiveTab
-        )
-
-        let primaryModel = try XCTUnwrap(browser.spaceModel(primarySeed.id))
-        let subSpaceModel = try XCTUnwrap(browser.spaceModel(subSpaceSeed.id))
-        let lockedModel = try XCTUnwrap(browser.spaceModel(lockedSeed.id))
-        browser.selectSpace(subSpaceModel.id)
-        XCTAssertTrue(spaceAccess.isLocked(lockedModel))
-
-        let origin = PaletteOrigin(
-            windowID: browser.windowID, spaceID: subSpaceModel.id, tabID: subSpaceTab.id, pageID: nil,
-            surface: .location)
-        let groupHistoryItem = OrbitPaletteNavigationItem(
-            id: "history-group", title: "Group Visit", subtitle: "group-visit.example", symbol: "clock",
-            faviconData: nil, kind: .history,
-            action: .commitPick(
-                CommitPalettePick(
-                    origin: origin,
-                    text: "group",
-                    target: .paletteAddressTarget(
-                        PaletteAddressTarget(address: "https://group-visit.example", httpFallback: nil)),
-                    opening: .here,
-                    remember: nil),
-                fallbackInput: "https://group-visit.example"))
-        let sharedPinSwitch = OrbitPaletteNavigationItem(
-            id: "pin-switch", title: "Shared Pin", subtitle: "pin.example", symbol: "pin",
-            faviconData: nil, kind: .tab, action: .switchToTab(sharedPin.id))
-        let sharedPinTarget = OrbitPaletteNavigationItem(
-            id: "pin-target", title: "Shared Pin", subtitle: "pin.example", symbol: "pin",
-            faviconData: nil, kind: .tab,
-            action: .commitDirect(
-                CommitPalettePick(
-                    origin: origin,
-                    text: "pin",
-                    target: .paletteTabTarget(PaletteTabTarget(tabID: sharedPin.id)),
-                    opening: .here,
-                    remember: nil)))
-        let primaryNormalTabSwitch = OrbitPaletteNavigationItem(
-            id: "primary-tab", title: "Primary Only", subtitle: "primary.example", symbol: "globe",
-            faviconData: nil, kind: .tab, action: .switchToTab(primaryNormalTab.id))
-        let lockedTabItem = OrbitPaletteNavigationItem(
-            id: "tab-locked", title: "Secret", subtitle: "vault.example", symbol: "globe",
-            faviconData: nil, kind: .tab, action: .switchToTab(lockedTab.id))
-        let lockedHistoryItem = OrbitPaletteNavigationItem(
-            id: "history-locked", title: "Vault Only", subtitle: "vault-only.example", symbol: "clock",
-            faviconData: nil, kind: .history,
-            action: .commitPick(
-                CommitPalettePick(
-                    origin: origin,
-                    text: "vault",
-                    target: .paletteAddressTarget(
-                        PaletteAddressTarget(address: "https://vault-only.example", httpFallback: nil)),
-                    opening: .here,
-                    remember: nil),
-                fallbackInput: "https://vault-only.example"))
-
-        XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(groupHistoryItem, in: model))
-        XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(sharedPinSwitch, in: model))
-        XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(sharedPinTarget, in: model))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedTabItem, in: model))
-        XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(lockedHistoryItem, in: model))
-
-        let perSpaceLocked: (SpaceModel) -> Bool = { $0.id == primaryModel.id || $0.id == lockedModel.id }
-        XCTAssertTrue(
-            groupHistoryItem.isAllowed(
-                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
-        XCTAssertTrue(
-            sharedPinSwitch.isAllowed(
-                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
-        XCTAssertTrue(
-            sharedPinTarget.isAllowed(
-                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
-        XCTAssertFalse(
-            primaryNormalTabSwitch.isAllowed(
-                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
-        XCTAssertFalse(
-            lockedTabItem.isAllowed(
-                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
-        XCTAssertFalse(
-            lockedHistoryItem.isAllowed(
-                spaces: browser.spaceModels, shownSpace: subSpaceModel, isSpaceLocked: perSpaceLocked))
+        // The group's history and pins stay in reach even while the Space they come from is locked itself.
+        let shown = try XCTUnwrap(browser.spaceModel(subSpace.id))
+        func isAllowed(_ item: OrbitPaletteNavigationItem) -> Bool {
+            item.isAllowed(spaces: browser.spaceModels, shownSpace: shown) { [primary.id, locked.id].contains($0.id) }
+        }
+        for item in [
+            visited("https://group-visit.example", from: here),
+            item(.tab, .switchToTab(sharedPin.id)),
+            item(.tab, .commitDirect(pick(here, .paletteTabTarget(PaletteTabTarget(tabID: sharedPin.id))))),
+        ] {
+            XCTAssertTrue(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model))
+            XCTAssertTrue(isAllowed(item))
+        }
+        for item in [
+            item(.tab, .switchToTab(lockedTab.id)), visited("https://vault-only.example", from: here),
+        ] {
+            XCTAssertFalse(OrbitCommandPaletteOverlay.isNavigationItemAllowed(item, in: model))
+            XCTAssertFalse(isAllowed(item))
+        }
+        XCTAssertFalse(isAllowed(item(.tab, .switchToTab(primaryTab.id))))
     }
+}
+
+private func visit(_ url: String) -> HistoryEntryState {
+    HistoryEntryState(id: UUID(), url: url, title: "Visit", firstVisitedAt: .now, lastVisitedAt: .now, visitCount: 1)
+}
+
+private func pick(_ origin: PaletteOrigin, _ target: PalettePickTarget) -> CommitPalettePick {
+    CommitPalettePick(origin: origin, text: "query", target: target, opening: .here, remember: nil)
+}
+
+private func item(_ kind: PaletteRowKind, _ action: OrbitPaletteNavigationAction) -> OrbitPaletteNavigationItem {
+    OrbitPaletteNavigationItem(
+        id: UUID().uuidString, title: "Item", subtitle: nil, symbol: "globe", faviconData: nil, kind: kind,
+        action: action)
+}
+
+/// A row of the history for `address`.
+private func visited(_ address: String, from origin: PaletteOrigin) -> OrbitPaletteNavigationItem {
+    let target = PalettePickTarget.paletteAddressTarget(PaletteAddressTarget(address: address, httpFallback: nil))
+    return item(.history, .commitPick(pick(origin, target), fallbackInput: address))
+}
+
+@MainActor
+private func makeModel(_ spaces: [SpaceState.Seed]) -> BrowserRootModel {
+    let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: spaces))
+    let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
+    return BrowserRootModel(
+        browser: browser,
+        pages: BrowserPagePool(browser: browser),
+        chrome: BrowserChromeState(),
+        spaceAccess: spaceAccess,
+        windowState: nil,
+        startupBehavior: .lastActiveTab
+    )
 }
 
 @MainActor

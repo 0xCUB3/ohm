@@ -8,7 +8,6 @@ import UniformTypeIdentifiers
 struct OrbitAskComposerView: View {
     // MARK: - Static Variables
 
-    private static let suggestionRowHeight: CGFloat = 32
     private static let composerFontSize: CGFloat = 14
     private static let minimumComposerTextHeight: CGFloat = 38
     /// Pasted text longer than this, in characters or lines, becomes a file.
@@ -47,7 +46,6 @@ struct OrbitAskComposerView: View {
     let isFullTab: Bool
     var isVisible: Bool = true
     let readingWidth: CGFloat
-    var dropdownMaxHeight: CGFloat = 240
     var presentsCommandListBelow: Bool = false
     let focusRequest: Int
     @Binding var isComposerFocused: Bool
@@ -134,7 +132,7 @@ struct OrbitAskComposerView: View {
     private var shownWebTab: TabStateModel? {
         isFullTab ? nil : model?.browser.shownTab.flatMap { model?.askTab($0.id) }
     }
-    private var suggestionRows: [OrbitOmniboxRow] {
+    private var suggestionRows: [OrbitAskSuggestion] {
         isCommandQuery ? commandRows : mention.map { tabRows(matching: $0.query) } ?? []
     }
     /// The shown Space's tabs beside the page the prompt goes with already.
@@ -146,15 +144,17 @@ struct OrbitAskComposerView: View {
             $0.id != page && $0.placement.isPersons && model.askTab($0.id) != nil
         }
     }
-    private func tabRows(matching query: String) -> [OrbitOmniboxRow] {
+    private func tabRows(matching query: String) -> [OrbitAskSuggestion] {
         let tabs = Set(attachableTabs.map(\.id)).subtracting(ask.attachedTabs(for: thread?.id))
         guard let model, !tabs.isEmpty else { return [] }
         return model.askTabs(matching: query).compactMap { item in
             guard case .switchToTab(let id) = item.action, tabs.contains(id) else { return nil }
-            return OrbitOmniboxRow(navigation: item)
+            return OrbitAskSuggestion(
+                id: item.id, title: item.title, subtitle: item.subtitle, symbol: item.symbol,
+                faviconData: item.faviconData, action: .attachTab(id))
         }
     }
-    private var commandRows: [OrbitOmniboxRow] {
+    private var commandRows: [OrbitAskSuggestion] {
         guard isCommandQuery, let model else { return [] }
         let filter = String(trimmedPrompt.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
         return OrbitPaletteBrowserCommands.matched(
@@ -164,7 +164,11 @@ struct OrbitAskComposerView: View {
             activeWebPage: nil,
             onOpenSettings: onOpenSettings
         )
-        .map { OrbitOmniboxRow(command: $0, showsCommandSubtitle: true) }
+        .map {
+            OrbitAskSuggestion(
+                id: $0.id, title: $0.title, subtitle: String(localized: "Command"), symbol: $0.symbol,
+                shortcut: $0.shortcut, isChecked: $0.isOn, action: .command($0))
+        }
     }
 
     // MARK: - Body
@@ -269,25 +273,13 @@ struct OrbitAskComposerView: View {
             }
             .overlay(alignment: presentsCommandListBelow ? .top : .bottom) {
                 if showsSuggestions, !rows.isEmpty, composerCardHeight > 0 {
-                    let meta = resolvedModelSelection
                     let dropdownShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    OrbitOmniboxSuggestionList(
-                        rows: rows,
-                        selectedID: $selectedRowID,
-                        rowHeight: Self.suggestionRowHeight,
-                        horizontalPadding: 8,
-                        cornerRadius: 10,
-                        maxHeight: dropdownMaxHeight,
-                        showsReturnGlyph: true,
-                        onSelect: { executeRow($0) }
-                    ) {
-                        OrbitProviderIcon(providerID: meta.providerID, fallbackSymbol: meta.symbol, size: 14)
-                    }
-                    .frame(maxWidth: readingWidth)
-                    .clipShape(dropdownShape)
-                    .background { Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: nil) }
-                    .offset(y: presentsCommandListBelow ? (composerCardHeight + 6) : -(composerCardHeight + 6))
-                    .transition(.opacity)
+                    OrbitAskSuggestionList(rows: rows, selectedID: $selectedRowID, onSelect: executeRow)
+                        .frame(maxWidth: readingWidth)
+                        .clipShape(dropdownShape)
+                        .background { Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: nil) }
+                        .offset(y: presentsCommandListBelow ? (composerCardHeight + 6) : -(composerCardHeight + 6))
+                        .transition(.opacity)
                 }
             }
             .zIndex(1)
@@ -772,8 +764,8 @@ struct OrbitAskComposerView: View {
 
     // MARK: - Actions - Commands & Keyboard
 
-    private func highlightedRow(in rows: [OrbitOmniboxRow]) -> OrbitOmniboxRow? {
-        guard let activeID = OrbitOmniboxRow.resolvedSelectedID(selectedRowID, in: rows) else { return nil }
+    private func highlightedRow(in rows: [OrbitAskSuggestion]) -> OrbitAskSuggestion? {
+        guard let activeID = OrbitAskSuggestion.resolvedSelectedID(selectedRowID, in: rows) else { return nil }
         return rows.first { $0.id == activeID }
     }
 
@@ -798,7 +790,7 @@ struct OrbitAskComposerView: View {
         guard showsSuggestions else { return false }
         let rows = suggestionRows
         guard !rows.isEmpty else { return false }
-        selectedRowID = OrbitOmniboxRow.moveSelection(selectedRowID, by: delta, in: rows)
+        selectedRowID = OrbitAskSuggestion.moveSelection(selectedRowID, by: delta, in: rows)
         return true
     }
 
@@ -864,21 +856,19 @@ struct OrbitAskComposerView: View {
         return true
     }
 
-    private func executeRow(_ row: OrbitOmniboxRow) {
+    private func executeRow(_ row: OrbitAskSuggestion) {
         selectedRowID = nil
         switch row.action {
         case .command(let command):
             ask.setDraft("", for: thread?.id)
             command.action()
-        case .navigation(.switchToTab(let id)):
+        case .attachTab(let id):
             guard let mention else { return }
             var text = draftText
             caret = text.utf16.distance(from: text.startIndex, to: mention.range.lowerBound)
             text.removeSubrange(mention.range)
             ask.setDraft(text, for: thread?.id)
             if !ask.attachedTabs(for: thread?.id).contains(id) { toggleTab(id) }
-        case .ask, .navigation:
-            break
         }
     }
 
@@ -969,7 +959,7 @@ struct OrbitAskComposerView: View {
     }
 
     @ViewBuilder
-    private func submitButton(activeRow: OrbitOmniboxRow?, sendEnabled: Bool) -> some View {
+    private func submitButton(activeRow: OrbitAskSuggestion?, sendEnabled: Bool) -> some View {
         let isRunning = thread?.isRunning == true
         let hasContent = !trimmedPrompt.isEmpty || !attachments.isEmpty
         let isStop = isRunning && !hasContent && showsStop
@@ -1000,13 +990,13 @@ struct OrbitAskComposerView: View {
         .controlSize(.large)
     }
 
-    private func sendButton(activeRow: OrbitOmniboxRow?, queues: Bool) -> some View {
+    private func sendButton(activeRow: OrbitAskSuggestion?, queues: Bool) -> some View {
         Button {
             submitOrStop(activeRow: activeRow, steer: false)
         } label: {
-            Image(systemName: queues ? "text.append" : activeRow?.submitSymbol ?? "arrow.up")
+            Image(systemName: queues ? "text.append" : activeRow == nil ? "arrow.up" : "return")
         }
-        .accessibilityLabel(queues ? "Queue follow-up" : (activeRow?.submitAccessibilityLabel ?? "Send"))
+        .accessibilityLabel(queues ? "Queue follow-up" : activeRow == nil ? "Send" : "Run")
         .help(queues ? "Queue follow-up (Return) · Steer now (⌘Return)" : "Send (Return)")
     }
 
@@ -1015,7 +1005,7 @@ struct OrbitAskComposerView: View {
             && ask.sendBlocker(in: thread) == nil
     }
 
-    private func submitOrStop(activeRow: OrbitOmniboxRow?, steer: Bool) {
+    private func submitOrStop(activeRow: OrbitAskSuggestion?, steer: Bool) {
         if thread?.isRunning == true, trimmedPrompt.isEmpty, attachments.isEmpty {
             if let thread, let turn = thread.runningTurn { ask.stop(thread.id, turn: turn.id) }
             return

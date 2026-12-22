@@ -99,6 +99,13 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             isApplyingProgrammatic = false
         }
 
+        private func replaceText(in editor: NSTextView, with value: String) {
+            guard let field else { return }
+            applyProgrammatic(
+                field: field, editor: editor, value: value,
+                selection: NSRange(location: value.utf16.count, length: 0))
+        }
+
         func controlTextDidBeginEditing(_ notification: Notification) {
             configureEditor()
             reportModifiers(NSEvent.modifierFlags)
@@ -121,39 +128,22 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             let modifiers = NSApp.currentEvent?.modifierFlags ?? []
             switch selector {
             case #selector(NSResponder.deleteBackward(_:)) where hasHighlightedInlineSuffix(in: textView):
-                if let field {
-                    applyProgrammatic(
-                        field: field,
-                        editor: textView,
-                        value: parent.text,
-                        selection: NSRange(location: parent.text.utf16.count, length: 0)
-                    )
-                }
-                parent.onDeleteInlineCompletion?()
+                replaceText(in: textView, with: parent.text)
+                parent.onDeleteInlineCompletion()
                 return true
             case #selector(NSResponder.moveRight(_:)) where hasHighlightedInlineSuffix(in: textView):
-                let accepted = parent.text + parent.inlineSuffix
-                if let field {
-                    applyProgrammatic(
-                        field: field,
-                        editor: textView,
-                        value: accepted,
-                        selection: NSRange(location: accepted.utf16.count, length: 0)
-                    )
-                }
-                parent.onAcceptInlineCompletion?()
+                replaceText(in: textView, with: parent.text + parent.inlineSuffix)
+                parent.onAcceptInlineCompletion()
                 return true
             case #selector(NSResponder.insertBacktab(_:)):
                 return false
             case #selector(NSResponder.moveUp(_:)):
-                guard let up = parent.onMoveUp else { return false }
-                up()
+                parent.onMoveUp()
                 return true
-            case #selector(NSResponder.insertTab(_:)) where parent.onTab?() == true:
+            case #selector(NSResponder.insertTab(_:)) where parent.onTab():
                 return true
             case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
-                guard let down = parent.onMoveDown else { return false }
-                down()
+                parent.onMoveDown()
                 return true
             case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
                 syncLiveText()
@@ -202,7 +192,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
             let relevant = raw.intersection([.command, .option])
             guard relevant != lastReportedModifiers else { return }
             lastReportedModifiers = relevant
-            parent.onModifiersChange?(relevant)
+            parent.onModifiersChange(relevant)
         }
 
         private func startMonitor() {
@@ -232,7 +222,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
                         if mods == .option, let step = Self.arrowSteps[keyCode],
                             (editor as? NSTextInputClient)?.hasMarkedText() != true
                         {
-                            return self.parent.onOptionMove?(step) == true
+                            return self.parent.onOptionMove(step)
                         }
                         return false
                     }
@@ -264,22 +254,22 @@ struct OrbitPaletteTextField: NSViewRepresentable {
 
     @Binding var text: String
     let placeholder: String
-    var inlineSuffix: String = ""
+    let inlineSuffix: String
     let focusRevision: Int
     let selectAllOnFocus: Bool
-    var onMoveUp: (() -> Void)?
-    var onMoveDown: (() -> Void)?
+    let onMoveUp: () -> Void
+    let onMoveDown: () -> Void
     /// Option with Up (-1) or Down (1); returning false leaves the key to the text field.
-    var onOptionMove: ((Int) -> Bool)?
+    let onOptionMove: (Int) -> Bool
     let onReturn: (NSEvent.ModifierFlags) -> Void
     let onEscape: () -> Void
     /// Tab's own action; returning false lets Tab move the selection down as before.
-    var onTab: (() -> Bool)? = nil
-    var onAcceptInlineCompletion: (() -> Void)? = nil
-    var onDeleteInlineCompletion: (() -> Void)? = nil
-    var onFieldChange: ((NSTextField?) -> Void)? = nil
-    var onModifiersChange: ((NSEvent.ModifierFlags) -> Void)? = nil
-    var fontSize: CGFloat = 15
+    let onTab: () -> Bool
+    let onAcceptInlineCompletion: () -> Void
+    let onDeleteInlineCompletion: () -> Void
+    let onFieldChange: (NSTextField?) -> Void
+    let onModifiersChange: (NSEvent.ModifierFlags) -> Void
+    let fontSize: CGFloat
 
     // MARK: - Actions
 
@@ -299,7 +289,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
         field.onDidFocus = { [weak coordinator] in coordinator?.handleFocusGained() }
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         coordinator.field = field
-        onFieldChange?(field)
+        onFieldChange(field)
         return field
     }
 
@@ -344,7 +334,7 @@ struct OrbitPaletteTextField: NSViewRepresentable {
     static func dismantleNSView(_ field: FocusablePaletteTextField, coordinator: Coordinator) {
         coordinator.stopMonitor()
         field.onDidFocus = nil
-        coordinator.parent.onFieldChange?(nil)
+        coordinator.parent.onFieldChange(nil)
         if field.delegate === coordinator { field.delegate = nil }
     }
 

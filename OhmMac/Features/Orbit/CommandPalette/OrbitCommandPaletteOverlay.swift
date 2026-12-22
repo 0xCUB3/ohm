@@ -44,7 +44,6 @@ private struct DropdownRow: Identifiable {
     var trailingText: String? = nil
     let symbol: String
     var faviconData: Data? = nil
-    var trailingSymbol: String? = nil
     var shortcut: String? = nil
     var isChecked: Bool = false
     let action: Action
@@ -122,15 +121,19 @@ struct OrbitCommandPaletteOverlay: View {
         activeMode == .ask && (currentPageContext != nil || askHosts.count > 1)
     }
     private var activeInlineCompletion: AddressCompletion? {
-        guard !showingHistory else { return nil }
+        let query = controller.query
+        guard activeMode == .search, controller.allowsInlineCompletion, !showingHistory, !isCommandQuery,
+            !query.isEmpty, !model.selectedSpaceIsLocked
+        else { return nil }
+        if let completion = controller.searchEngine.inlineCompletion, !completion.suffix.isEmpty,
+            completion.typed.lowercased() == query.lowercased()
+        {
+            return completion
+        }
         let space = model.browser.shownSpace.flatMap { model.spaceAccess.isLocked($0) ? nil : $0 }
-        return OrbitPaletteCompletionHelper.activeCompletion(
-            query: controller.query, isSpaceLocked: model.selectedSpaceIsLocked,
-            mode: activeMode, allowsInlineCompletion: controller.allowsInlineCompletion,
-            isCommandQuery: isCommandQuery, coreCompletion: controller.searchEngine.inlineCompletion,
-            historyURLs: space?.groupHistory.map(\.url) ?? [],
-            tabURLs: space?.tabs.models.compactMap(\.url) ?? []
-        )
+        return OrbitPaletteCompletionHelper.inlineCompletion(
+            for: query, historyURLs: space?.groupHistory.map(\.url) ?? [],
+            tabURLs: space?.tabs.models.compactMap(\.url) ?? [])
     }
 
     // MARK: - Body
@@ -278,7 +281,7 @@ struct OrbitCommandPaletteOverlay: View {
                             Button {
                                 selectDisplayedRow(row.id)
                             } label: {
-                                rowLabel(row, highlighted: false, showReturn: selected == row.id)
+                                floatingRowLabel(row, showsReturn: selected == row.id)
                                     .frame(height: rowHeight)
                                     .padding(.horizontal, 10)
                                     .contentShape(Rectangle())
@@ -482,34 +485,28 @@ struct OrbitCommandPaletteOverlay: View {
         .background(dropdownChrome)
     }
 
-    private func rowLabel(_ row: DropdownRow, highlighted isSelected: Bool, showReturn: Bool = false) -> some View {
-        HStack(spacing: floating ? 16 : 8) {
-            OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData, isSelected: isSelected)
+    private func floatingRowLabel(_ row: DropdownRow, showsReturn: Bool) -> some View {
+        HStack(spacing: 16) {
+            OrbitPaletteItemIcon(symbol: row.symbol, faviconData: row.faviconData)
                 .frame(width: 16, height: 16)
-            Text(verbatim: row.title).font(.system(size: floating ? 14 : 13))
-                .foregroundStyle(isSelected ? Color.white : .primary)
+            Text(verbatim: row.title).font(.system(size: 14))
                 .lineLimit(1).truncationMode(.tail)
                 .layoutPriority(1)
             if let subtitle = row.subtitle, !subtitle.isEmpty {
-                Text(verbatim: subtitle).font(.system(size: floating ? 12 : 11.5))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.82) : .secondary)
+                Text(verbatim: subtitle).font(.system(size: 12))
+                    .foregroundStyle(.secondary)
                     .lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 6)
-            if row.isChecked {
-                Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(isSelected ? Color.white : .secondary)
+            Group {
+                if row.isChecked { Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)) }
+                if let shortcut = row.shortcut, !shortcut.isEmpty {
+                    Text(verbatim: shortcut).font(.system(size: 11))
+                } else if showsReturn {
+                    Image(systemName: "return").font(.system(size: 12)).accessibilityHidden(true)
+                }
             }
-            if let shortcut = row.shortcut, !shortcut.isEmpty {
-                Text(verbatim: shortcut).font(.system(size: 11))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.8) : .secondary)
-            } else if showReturn {
-                Image(systemName: "return").font(.system(size: 12)).foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            } else if let trailing = row.trailingSymbol {
-                Image(systemName: trailing).font(.system(size: 10.5))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
-            }
+            .foregroundStyle(.secondary)
         }
     }
 
@@ -568,10 +565,6 @@ struct OrbitCommandPaletteOverlay: View {
                     .font(.system(size: 11))
                     .monospacedDigit()
                     .foregroundStyle(isSelected ? Color.white.opacity(0.8) : .secondary)
-            } else if let trailing = row.trailingSymbol {
-                Image(systemName: trailing)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.white.opacity(0.85) : .secondary)
             }
         }
     }
@@ -832,8 +825,9 @@ struct OrbitCommandPaletteOverlay: View {
             return
         }
         controller.searchEngine.queryLocation(
-            text: text, model: model, spaceID: space.id,
-            pageID: activeWebPage?.corePage.id, allowsCompletion: controller.allowsInlineCompletion,
+            text: text, windowID: model.browser.windowID, spaceID: space.id, tabID: model.browser.shownTab?.id,
+            pageID: activeWebPage?.corePage.id, core: model.browser.core,
+            allowsCompletion: controller.allowsInlineCompletion,
             allowsRemoteSuggestions: OrbitCommandPaletteController.allowsSuggestions(
                 text, isPrivate: model.browser.isPrivateBrowsing)
         )
@@ -851,15 +845,10 @@ struct OrbitCommandPaletteOverlay: View {
         var map: [String: Data] = [:]
         let favicons = model.browser.core.state.favicons
         for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
-            for tab in space.tabs.models {
-                guard let host = tab.url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:)),
-                    map[host] == nil, let data = favicons.icon(of: tab.id)?.data
-                else { continue }
-                map[host] = data
-            }
-            for entry in space.archive.entries {
-                guard let host = entry.tab.url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:)),
-                    map[host] == nil, let data = favicons.icon(of: entry.tab.id)?.data
+            let tabs = space.tabs.models.map { ($0.id, $0.url) } + space.archive.entries.map { ($0.tab.id, $0.tab.url) }
+            for (id, url) in tabs {
+                guard let host = url.flatMap(OrbitPaletteCompletionHelper.normalizedHost(for:)),
+                    map[host] == nil, let data = favicons.icon(of: id)?.data
                 else { continue }
                 map[host] = data
             }
@@ -918,11 +907,10 @@ struct OrbitCommandPaletteOverlay: View {
             let key = OrbitPaletteCompletionHelper.historyDedupKey(for: c.accepted)
             if !key.isEmpty { excludedHistoryKeys.insert(key) }
             let host = OrbitPaletteCompletionHelper.normalizedHost(for: c.accepted) ?? display
-            let meta = historyMeta[key]
             top.append(
                 DropdownRow(
                     id: "top-\(c.accepted)",
-                    title: (meta?.title.isEmpty == false ? meta?.title : nil) ?? display,
+                    title: historyMeta[key]?.title ?? display,
                     subtitle: host,
                     symbol: "globe",
                     faviconData: favByHost[host],
@@ -1000,7 +988,7 @@ struct OrbitCommandPaletteOverlay: View {
                 guard !key.isEmpty, seenHistory.insert(key).inserted else { continue }
                 let host = OrbitPaletteCompletionHelper.normalizedHost(for: entry.url)
                 let meta = historyMeta[key]
-                let title = (meta?.title.isEmpty == false ? meta?.title : nil) ?? (host ?? entry.url)
+                let title = meta?.title ?? host ?? entry.url
                 history.append(
                     DropdownRow(
                         id: "hist-url-\(key)",
@@ -1133,8 +1121,7 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func navRow(
-        _ item: OrbitPaletteNavigationItem, favicons: [String: Data],
-        subtitle: String? = nil, trailingText: String? = nil, symbol: String? = nil, trailing: String? = nil
+        _ item: OrbitPaletteNavigationItem, favicons: [String: Data], symbol: String? = nil
     ) -> DropdownRow {
         let host: String? =
             if item.kind == .search || item.kind == .searchSuggestion {
@@ -1151,11 +1138,9 @@ struct OrbitCommandPaletteOverlay: View {
         return DropdownRow(
             id: item.id,
             title: item.title,
-            subtitle: subtitle ?? item.subtitle ?? (floating ? nil : host),
-            trailingText: trailingText,
+            subtitle: item.subtitle ?? (floating ? nil : host),
             symbol: symbol ?? item.symbol,
             faviconData: item.faviconData ?? host.flatMap { favicons[$0] },
-            trailingSymbol: trailing,
             action: .navigation(item.action)
         )
     }
