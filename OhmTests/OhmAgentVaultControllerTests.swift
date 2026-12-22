@@ -1273,6 +1273,20 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         let payment = ProposedBrowserAction(kind: .pay, origin: "https://bank.example", targetSummary: "Pay")
         XCTAssertEqual(trust.decision(for: payment, taint: tainted, sourceOrigin: "https://bank.example"), .ask)
     }
+
+    func testReadOnlyStopsAnAgentThatRunsWithToolsOfItsOwn() {
+        XCTAssertTrue(AskSessionStore.stopsAgents(for: .look, grantsFullAccess: true))
+        XCTAssertFalse(AskSessionStore.stopsAgents(for: .look, grantsFullAccess: false))
+        XCTAssertFalse(AskSessionStore.stopsAgents(for: .ask, grantsFullAccess: true))
+    }
+
+    func testThePaymentsSwitchIsNotForCommandLineAgents() {
+        XCTAssertTrue(OhmAskTrust.saved.isAsks)
+        let commandLine = OhmAskTrust.commandLine
+        XCTAssertFalse(commandLine.isAsks)
+        XCTAssertFalse(commandLine.permissions(switchIsOn: true).paysWithoutAsking)
+        XCTAssertTrue(OhmAskTrust.saved.permissions(switchIsOn: true).paysWithoutAsking)
+    }
 }
 
 @MainActor

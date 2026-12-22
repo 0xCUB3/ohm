@@ -99,8 +99,16 @@ final class AskSessionStore {
     var trust = OhmAskTrust.saved {
         didSet {
             trust.save()
-            if trust.dial != oldValue.dial { trustDialChanged?() }
+            guard trust.dial != oldValue.dial else { return }
+            trustDialChanged?()
+            guard Self.stopsAgents(for: trust.dial, grantsFullAccess: grantsFullAccess) else { return }
+            for thread in threads where thread.isRunning && thread.hostDeviceID == nil { stop(thread.id) }
         }
+    }
+
+    /// An agent already running with tools of its own for files and commands can't be held to Read only, so it stops.
+    static func stopsAgents(for dial: TrustDialMode, grantsFullAccess: Bool) -> Bool {
+        dial == .look && grantsFullAccess
     }
 
     /// How far this Mac's agents go, as a linked device sees and changes it.

@@ -676,6 +676,18 @@ struct OhmWorkspaceServiceTests {
         #expect(HarnessRequest(prompt: "Go", permissionMode: .fullAccess).spawnDirectory == neutral)
         #expect(HarnessRequest(prompt: "Go", workingDirectory: repo).spawnDirectory == neutral)
 
+        // Read only keeps an agent from its own tools, with a folder and the commands switch too.
+        let readOnly = HarnessRequest(
+            prompt: "Go", workingDirectory: repo, policyContext: AgentPolicyContext(trustDialMode: .look),
+            permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
+        #expect(readOnly.effectivePermissionMode == .guardMode && readOnly.spawnDirectory == neutral)
+        #expect(
+            !ClaudeCodeHarness.buildArguments(executablePath: "claude", request: readOnly, mcpConfigPath: "/tmp/m.json")
+                .contains("bypassPermissions"))
+        #expect(
+            !CodexHarness.buildArguments(executablePath: "codex", mode: .execJSON, request: readOnly).contains(
+                "--dangerously-bypass-approvals-and-sandbox"))
+
         // Full Access without a bound folder is Guard even with no MCP attached: no unscoped bypass flags.
         let unboundNoMCP = HarnessRequest(prompt: "Go", permissionMode: .fullAccess)
         #expect(unboundNoMCP.effectivePermissionMode == .guardMode)

@@ -20,6 +20,29 @@ public enum SubprocessLifecycle {
         trackedPIDs.withLock { _ = $0.remove(pid) }
     }
 
+    /// Whether process `pid` came from an agent this app started, however many shells down. A process its parent left
+    /// behind still shares the agent's group, or this app stays the one macOS holds responsible for it.
+    static func belongsToAgent(_ pid: pid_t) -> Bool {
+        let agents = trackedPIDs.withLock { $0 }
+        var current = pid
+        for _ in 0..<64 where current > 1 && current != getpid() {
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            guard proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, size) == size else { break }
+            if agents.contains(current) || agents.contains(pid_t(info.pbi_pgid)) { return true }
+            current = pid_t(info.pbi_ppid)
+        }
+        return pid != getpid() && responsibleProcess(for: pid) == getpid()
+    }
+
+    private static func responsibleProcess(for pid: pid_t) -> pid_t? {
+        typealias Lookup = @convention(c) (pid_t) -> pid_t
+        let anyImage = UnsafeMutableRawPointer(bitPattern: -2)
+        return dlsym(anyImage, "responsibility_get_pid_responsible_for_pid").map {
+            unsafeBitCast($0, to: Lookup.self)(pid)
+        }
+    }
+
     private static func markExited(_ pid: pid_t) {
         guard pid > 0 else { return }
         reapedPIDs.withLock { set in
@@ -1068,11 +1091,12 @@ public struct HarnessRequest: Sendable {
     /// Whether one of the turn's tool calls waits for the person, which never counts as an agent that stopped.
     public let isWaitingForPerson: (@Sendable () -> Bool)?
 
-    /// Private Space is always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
+    /// Private Space and Read only are always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
     /// Full Access means a CLI's own unscoped `bypassPermissions` / `danger-full-access` tools, so it needs a folder
     /// the user bound; otherwise the harness reaches files only through Ohm's host-confined `workspace_*` tools.
     public var effectivePermissionMode: HarnessPermissionMode {
-        policyContext.isPrivateSpace || workingDirectory == nil ? .guardMode : permissionMode
+        policyContext.isPrivateSpace || policyContext.trustDialMode == .look || workingDirectory == nil
+            ? .guardMode : permissionMode
     }
 
     /// Guard-mode browser turn (Ohm MCP attached, no workspace access): CLI harnesses swap their
@@ -1109,7 +1133,7 @@ public struct HarnessRequest: Sendable {
     var spawnDirectory: URL {
         Self.resolvedSpawnDirectory(
             workingDirectory: workingDirectory,
-            permissionMode: permissionMode,
+            permissionMode: effectivePermissionMode,
             isPrivateSpace: policyContext.isPrivateSpace,
             hasMCPSocket: !(mcpSocketPath ?? "").isEmpty
         )

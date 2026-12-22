@@ -169,6 +169,7 @@ final class OhmMacExternalAgentHost {
                 dispatcherFactory: { [weak self] identity in
                     await self?.dispatcher(for: identity.connectionID, artifacts: artifacts) ?? AgentToolDispatcher()
                 },
+                clientAuthorizationHandler: { OhmUnixMCPServer.admission(of: $0) },
                 onClientConnectionsChanged: { [weak self] _ in
                     Task { @MainActor in self?.releaseDisconnectedClients() }
                 },
@@ -311,12 +312,12 @@ final class OhmMacExternalAgentHost {
             trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
             computerUseEnabled: OhmMacComputer.isEnabledForCommandLine,
             approvalHandler: { [weak self] request in await self?.approves(request) ?? false },
-            permissions: { await OhmAskTrust.saved.permissions })
+            permissions: { await OhmAskTrust.commandLine.permissions })
     }
 
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
         guard !Task.isCancelled else { return false }
-        switch OhmAskTrust.saved.decision(on: request) {
+        switch OhmAskTrust.commandLine.decision(on: request) {
         case .allow: return true
         case .block: return false
         case .ask: break

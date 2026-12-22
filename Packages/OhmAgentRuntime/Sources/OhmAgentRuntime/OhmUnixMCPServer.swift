@@ -562,6 +562,14 @@ public actor OhmUnixMCPServer {
         }
     }
 
+    /// Keeps an agent Ohm started from reaching the person's tabs around its chat's rules, through a shell of its own
+    /// that runs `ohm`. Its chat has tools of its own for that.
+    public static func admission(of client: MCPClientIdentity) -> MCPClientAuthDecision {
+        guard SubprocessLifecycle.belongsToAgent(client.peerPID) else { return .allow }
+        return .deny(
+            reason: "This shell belongs to an Ask chat in Ohm. Use the chat's own `ohm` tools instead of the command.")
+    }
+
     /// Verifies same-UID peer via `getpeereid`, `LOCAL_PEERPID`, and `LOCAL_PEERTOKEN`.
     public static func verifyPeerCredentials(clientFD: Int32) -> Bool {
         var uid: uid_t = 0

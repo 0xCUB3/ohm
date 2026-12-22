@@ -1100,3 +1100,35 @@ struct ExternalAgentSetupTests {
         #expect(try String(contentsOfFile: custom, encoding: .utf8) == "mine")
     }
 }
+
+@Suite("The command line connection and Ask's own agents")
+struct AgentShellAdmissionTests {
+    /// A shell that starts another one, which prints its process ID and waits.
+    private func shell(_ script: String) throws -> (process: Process, inner: pid_t) {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script]
+        process.standardOutput = output
+        try process.run()
+        let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        return (process, try #require(pid_t(line.trimmingCharacters(in: .whitespacesAndNewlines))))
+    }
+
+    @Test("A process that descends from an agent Ohm started is refused, and any other is let in")
+    func descendants() throws {
+        let nested = "/bin/sh -c 'echo $$; exec sleep 30' & wait"
+        let (agent, agentsShell) = try shell(nested)
+        let (terminal, personsShell) = try shell(nested)
+        defer { [agentsShell, personsShell].forEach { kill($0, SIGKILL) } }
+        SubprocessLifecycle.registerTrackedPID(agent.processIdentifier)
+        defer { SubprocessLifecycle.unregisterTrackedPID(agent.processIdentifier) }
+
+        let client = { OhmUnixMCPServer.admission(of: MCPClientIdentity(connectionID: UUID(), peerPID: $0)) }
+        #expect(client(agent.processIdentifier) != .allow)
+        #expect(client(agentsShell) != .allow)
+        #expect(client(terminal.processIdentifier) == .allow)
+        #expect(client(personsShell) == .allow)
+        #expect(client(getpid()) == .allow)
+    }
+}

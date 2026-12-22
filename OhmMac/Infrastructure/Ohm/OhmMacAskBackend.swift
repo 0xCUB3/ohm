@@ -399,7 +399,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard let refreshedOrigin = recheckOrigin() else { return }
         let spawnDirectoryPath = HarnessRequest.resolvedSpawnDirectory(
             workingDirectory: validatedWorkspace,
-            permissionMode: fullAccess ? .fullAccess : .guardMode,
+            permissionMode: Self.unrestricted(fullAccess) ? .fullAccess : .guardMode,
             isPrivateSpace: refreshedOrigin.access.isPrivateSpace,
             hasMCPSocket: !mcpSocketPath.isEmpty
         ).path
@@ -552,7 +552,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         let spawnDirectoryPath = HarnessRequest.resolvedSpawnDirectory(
             workingDirectory: validatedWorkspace,
-            permissionMode: request.fullAccess ? .fullAccess : .guardMode,
+            permissionMode: Self.unrestricted(request.fullAccess) ? .fullAccess : .guardMode,
             isPrivateSpace: origin.access.isPrivateSpace,
             hasMCPSocket: !mcpSocketPath.isEmpty
         ).path
@@ -799,7 +799,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
             workingDirectory: workingDirectory,
             policyContext: policy,
-            permissionMode: fullAccess ? .fullAccess : .guardMode,
+            permissionMode: Self.unrestricted(fullAccess) ? .fullAccess : .guardMode,
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: resumeSessionID,
@@ -807,6 +807,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
             pack: pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
+    }
+
+    /// Whether an agent runs with its own tools for files and commands, which Read only never lets it.
+    private static func unrestricted(_ grantsFullAccess: Bool) -> Bool {
+        grantsFullAccess && OhmAskTrust.saved.dial != .look
     }
 
     /// The turn's prompt, followed by the files attached to it: each one's
