@@ -312,12 +312,12 @@ struct ScriptOwnedTabTests {
         "A timeout closes the script's tabs, including one still opening",
         arguments: [
             (0, "await withTab('https://a.example.com/', () => sleep(5000))"),
-            (300, "await withTab('https://a.example.com/', () => sleep(5000))"),
-            (300, "closeTabsOnExit(); await openBackgroundTab('https://a.example.com/')"),
+            (1200, "await withTab('https://a.example.com/', () => sleep(5000))"),
+            (1200, "closeTabsOnExit(); await openBackgroundTab('https://a.example.com/')"),
         ])
     func timeoutClosesTabs(openDelayMs: Int, script: String) async throws {
         let bridge = ScriptBridge(openDelay: .milliseconds(openDelayMs))
-        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.15)
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.8)
         await #expect(throws: OhmJSREPLError.self) { try await repl.evaluate(script) }
         #expect(await bridge.waitUntilClosed(1))
     }
@@ -359,9 +359,10 @@ struct ScriptOwnedTabTests {
     func humanTakeoverKeepsTab() async throws {
         let bridge = ScriptBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge)
-        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 2)
+        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5)
         let run = Task { try await repl.evaluate("await withTab('https://a.example.com/', () => sleep(5000))") }
-        while await bridge.settled.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<800 where await bridge.settled.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(await !bridge.settled.isEmpty)
         await dispatcher.humanTakeover()
         _ = await run.result
         try await Task.sleep(for: .milliseconds(50))

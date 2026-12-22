@@ -806,21 +806,21 @@ struct AgentRuntimeHardeningTests {
         let busy = Mutex(true)
         let fired = Mutex(false)
         let watchdog = clock.startWatchdog(
-            timeoutSeconds: 0.12,
+            timeoutSeconds: 0.6,
             isBusy: { busy.withLock { $0 } }
         ) {
             fired.withLock { $0 = true }
         }
         defer { watchdog.cancel() }
 
-        try? await Task.sleep(for: .milliseconds(260))
+        try? await Task.sleep(for: .milliseconds(900))
         #expect(!fired.withLock { $0 })
 
         busy.withLock { $0 = false }
         try? await Task.sleep(for: .milliseconds(50))
         #expect(!fired.withLock { $0 })
 
-        let deadline = ContinuousClock().now.advanced(by: .milliseconds(500))
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
         while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }

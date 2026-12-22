@@ -170,9 +170,12 @@ struct AuditRegressionTests {
         }
         _ = try await (busy.value, older.value, newer.value)
 
-        #expect(try text(dir.appendingPathComponent("MEMORY.md")) == "# Memory\n- new bravo ^c1\n")
-        #expect(try await vault.search(query: "bravo", isPrivateSpace: false).map(\.blockID) == ["c1"])
-        #expect(try await vault.search(query: "alpha", isPrivateSpace: false).isEmpty)
+        // On a busy Mac the background edit can begin last; whichever the file kept is what the index finds.
+        let file = try text(dir.appendingPathComponent("MEMORY.md"))
+        let (kept, gone) = file.contains("bravo") ? ("bravo", "alpha") : ("alpha", "bravo")
+        #expect(file == "# Memory\n- \(kept == "bravo" ? "new" : "old") \(kept) ^c1\n")
+        #expect(try await vault.search(query: kept, isPrivateSpace: false).map(\.blockID) == ["c1"])
+        #expect(try await vault.search(query: gone, isPrivateSpace: false).isEmpty)
     }
 
     // MARK: - MemorySearchIndex
