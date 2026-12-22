@@ -144,9 +144,11 @@ struct OrbitAskTurnView: View {
                         }
                     #endif
 
-                    if !turn.state.isRunning {
-                        replyActionRow
-                    }
+                    // Laid out from the start, so the reply doesn't move when it finishes.
+                    replyActionRow
+                        .opacity(turn.state.isRunning ? 0 : 1)
+                        .allowsHitTesting(!turn.state.isRunning)
+                        .accessibilityHidden(turn.state.isRunning)
                 }
                 .contentShape(Rectangle())
                 #if os(macOS)
