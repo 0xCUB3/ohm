@@ -138,6 +138,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         await backend.waitForRun()
         let request = try XCTUnwrap(backend.requests.last)
         XCTAssertEqual(request.priorTurns.map(\.id), [turn.id])
+        XCTAssertEqual(
+            request.personRequest, "Compare the fares\n" + String(localized: "Continue"),
+            "What the person asked still says what the agent may do, and Ohm's own words never do.")
         XCTAssertEqual(request.page, page)
         XCTAssertEqual(reopened.thread(thread.id)?.turns.last?.displayPrompt, String(localized: "Continue"))
         XCTAssertGreaterThan(request.prompt.count, String(localized: "Continue").count)

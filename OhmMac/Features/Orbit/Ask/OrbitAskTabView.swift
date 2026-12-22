@@ -6,7 +6,7 @@ extension BrowserRootModel {
     /// Tab `id` when Ask may name its page: a web page, and never a private or locked Space's.
     func askTab(_ id: UUID) -> TabStateModel? {
         guard !browser.isPrivateBrowsing, let space = askSpace(ofTab: id), let tab = space.shownTab(id),
-            tab.nativeView == nil, !tab.isStartPage, tab.placement.isPersons, tab.address?.webScheme != nil
+            tab.nativeView == nil, !tab.isStartPage, tab.address?.webScheme != nil
         else { return nil }
         return tab
     }

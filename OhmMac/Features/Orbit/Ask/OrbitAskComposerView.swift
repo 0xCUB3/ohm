@@ -143,7 +143,10 @@ struct OrbitAskComposerView: View {
     private var attachableTabs: [TabStateModel] {
         guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return [] }
         let page = pageTabID
-        return (model.browser.shownSpace?.tabs.models ?? []).filter { $0.id != page && model.askTab($0.id) != nil }
+        // An agent's own tabs are its work, not something to hand it, though one on screen still shows as the page.
+        return (model.browser.shownSpace?.tabs.models ?? []).filter {
+            $0.id != page && $0.placement.isPersons && model.askTab($0.id) != nil
+        }
     }
     private func tabRows(matching query: String) -> [OrbitOmniboxRow] {
         let tabs = Set(attachableTabs.map(\.id)).subtracting(ask.attachedTabs(for: thread?.id))

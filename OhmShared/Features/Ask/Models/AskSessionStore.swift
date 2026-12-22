@@ -1219,9 +1219,9 @@ final class AskSessionStore {
                 remoteSessionID: thread.remoteSessionID, page: page,
                 boundTabID: thread.omitsPage ? nil : thread.boundTabID,
                 spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
-                personWords: (priorTurns.map(\.displayPrompt) + [prompt]).joined(separator: "\n"),
+                personWords: (priorTurns.map(\.displayPrompt) + [turn.displayPrompt]).joined(separator: "\n"),
                 // Going on with a task is still about what the person asked before.
-                personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [prompt])
+                personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [turn.displayPrompt])
                     .joined(separator: "\n")))
     }
 
@@ -1325,8 +1325,7 @@ final class AskSessionStore {
         else { return }
         send(
             BrowserAskTurn.continuePrompt, in: id, page: resentPage(of: turn, in: thread),
-            attachments: turn.attachments,
-            clearsPendingAttachments: false)
+            attachments: turn.attachments, clearsPendingAttachments: false, continues: true)
     }
 
     /// Returns queued follow-ups waiting for thread `threadID`'s active turn to finish.
