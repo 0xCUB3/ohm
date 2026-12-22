@@ -1,6 +1,5 @@
 import AppKit
 import Observation
-import QuartzCore
 import SwiftUI
 
 /// Identifies which shell chrome container hosts an `OrbitAgentBeadsButton` so only
@@ -22,7 +21,6 @@ extension EnvironmentValues {
 @MainActor
 final class OrbitAgentBeadsController {
     var isCardPresented = false
-    var focusedThreadID: UUID?
     var urgentApprovalThreadID: UUID?
     var activeHost: OrbitAgentBeadsHost = .topbar
     /// 1-click handler: opens a live thread in Ask Side (or switches the Ask Tab).
@@ -50,16 +48,10 @@ final class OrbitAgentBeadsController {
         urgentApprovalThreadID = nil
         if threads.count == 1, let only = threads.first, let onSelectThread {
             isCardPresented = false
-            focusedThreadID = nil
             onSelectThread(only.id)
             return
         }
         isCardPresented.toggle()
-        if !isCardPresented {
-            focusedThreadID = nil
-        } else {
-            focusedThreadID = threads.first?.id
-        }
     }
 
     func dismissUrgentPopover() {
@@ -68,7 +60,6 @@ final class OrbitAgentBeadsController {
 
     func closeCard() {
         isCardPresented = false
-        focusedThreadID = nil
     }
 
     /// Consistent thread title used uniformly across status popovers and approvals.
@@ -102,11 +93,9 @@ final class OrbitAgentBeadsController {
     }
 }
 
-/// Borderless-safe single adaptive status pill living in Orbit's Topbar or Sidebar footer.
-/// - Zero pixels when idle OR when already viewing the Ask full tab.
-/// - Surfaces only live threads from `AskSessionStore.shellStatusThreads` in priority order:
-///   `Needs input` (warning) -> `Working` (spinner) -> `Failed` (danger) -> `Done` (positive).
-/// - Clicking with 1 live thread opens it straight in Ask Side; 2+ opens the compact popover.
+/// Toolbar and sidebar button for Ask's live chats, present only while one works, waits, failed or
+/// finished unseen, as Safari's Downloads button is. Its symbol says which, most urgent first.
+/// One live chat opens straight in Ask Side; several open the popover.
 struct OrbitAgentBeadsButton: View {
     let ohm: OhmIntelligenceHost?
     let controller: OrbitAgentBeadsController
@@ -114,8 +103,6 @@ struct OrbitAgentBeadsButton: View {
     var currentSpaceID: UUID? = nil
     var isOnAskTab: Bool = false
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAgentBeadsHost) private var host
 
     private var ask: AskSessionStore? {
@@ -178,48 +165,26 @@ struct OrbitAgentBeadsButton: View {
         Group {
             if isVisible {
                 let current = summary
-                let tone = current.state.tone.color
                 Button {
                     OrbitHaptics.alignment()
                     controller.activeHost = host
-                    withAnimation(reduceMotion ? nil : OrbitTokens.floatAppearSpring) {
-                        controller.handlePillTap(threads: statusThreads)
-                    }
+                    controller.handlePillTap(threads: statusThreads)
                 } label: {
-                    OrbitAskStatusMark(
-                        state: current.state,
-                        showsLabel: true,
-                        labelOverride: current.label,
-                        labelStyle: current.state == .needsInput || current.state == .failed
-                            ? tone : OrbitTokens.primaryInk(for: colorScheme)
-                    )
-                    .padding(.horizontal, 9)
-                    .frame(height: 24)
-                    .background {
-                        Capsule(style: .continuous)
-                            .fill(pillFill(for: current.state, tone: tone))
+                    Label {
+                        Text(verbatim: current.label)
+                    } icon: {
+                        OrbitAskStatusMark(state: current.state).accessibilityHidden(true)
                     }
-                    .overlay {
-                        Capsule(style: .continuous)
-                            .strokeBorder(
-                                current.state == .needsInput
-                                    ? tone.opacity(0.28)
-                                    : OrbitTokens.windowSpecularRim(for: colorScheme),
-                                lineWidth: 0.5
-                            )
-                    }
-                    .contentShape(Capsule(style: .continuous))
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 15))
+                    .frame(width: 30, height: 30)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, cornerRadius: 999))
-                .frame(height: OrbitTokens.controlHeight)
-                .fixedSize()
-                .popover(isPresented: isPopoverPresented, arrowEdge: arrowEdge) {
-                    popoverContent
-                        .orbitPopoverSurface(colorScheme: colorScheme)
-                }
+                .buttonStyle(.borderless)
+                .help(current.label)
+                .popover(isPresented: isPopoverPresented, arrowEdge: arrowEdge) { popoverContent }
                 .accessibilityIdentifier("orbit-agent-beads")
                 .accessibilityLabel(current.label)
-                .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.94)))
             }
         }
         .onChange(of: blockedThreads.first?.pendingApproval?.id) { _, approvalID in
@@ -229,13 +194,7 @@ struct OrbitAgentBeadsButton: View {
                 activeDrawerThreadID != blocked.id
             {
                 controller.lastAutoPoppedApprovalID = approvalID
-                if !controller.isCardPresented {
-                    withAnimation(
-                        reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.2)
-                    ) {
-                        controller.urgentApprovalThreadID = blocked.id
-                    }
-                }
+                if !controller.isCardPresented { controller.urgentApprovalThreadID = blocked.id }
             } else if approvalID == nil || isOnAskTab {
                 controller.urgentApprovalThreadID = nil
             }
@@ -246,10 +205,6 @@ struct OrbitAgentBeadsButton: View {
                 controller.dismissUrgentPopover()
             }
         }
-        .animation(
-            reduceMotion ? nil : .timingCurve(0.23, 1, 0.32, 1, duration: 0.18),
-            value: statusThreads.map(\.id)
-        )
     }
 
     @ViewBuilder
@@ -257,84 +212,70 @@ struct OrbitAgentBeadsButton: View {
         if controller.isCardPresented {
             OrbitAgentBeadsPopover(
                 threads: statusThreads,
-                focusedThreadID: controller.focusedThreadID,
-                resolvingApprovalIDs: ask?.resolvingApprovalIDs ?? [],
-                approvalErrorsByID: ask?.approvalErrorsByID ?? [:],
-                onFocusThread: { id in controller.focusedThreadID = id },
-                onAnswerApproval: { thread, approval, allowed in
-                    if allowed {
-                        approveOrPick(approval, in: thread)
-                    } else {
-                        ask?.answer(approval.id, allowed: false)
-                    }
-                },
-                onAlwaysAllowApproval: { approval in ask?.allowAlways(approval.id) },
-                onTakeOverThread: { id in ask?.takeOver(id) },
-                onStopThread: { id in ask?.stop(id) },
-                onSettleThread: { id in
-                    ask?.settleThread(id)
-                    if controller.statusThreads(in: ask, currentSpaceID: currentSpaceID).isEmpty {
-                        controller.closeCard()
-                    }
-                },
-                onOpenInDrawer: { id in
-                    closeCardWithoutAnimation()
-                    controller.onOpenInDrawer?(id)
-                },
-                onOpenInTab: { id in
-                    closeCardWithoutAnimation()
-                    controller.onOpenInTab?(id)
-                },
                 onSettleAllDone: {
                     ask?.settleAllDone(in: currentSpaceID)
-                    if controller.statusThreads(in: ask, currentSpaceID: currentSpaceID).isEmpty {
-                        controller.closeCard()
-                    }
+                    closeCardIfEmpty()
                 },
-                onClose: {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                        controller.closeCard()
-                    }
+                onStop: { ask?.stop($0) },
+                onSettle: {
+                    ask?.settleThread($0)
+                    closeCardIfEmpty()
+                },
+                onOpenInDrawer: {
+                    controller.closeCard()
+                    controller.onOpenInDrawer?($0)
+                },
+                onOpenInTab: {
+                    controller.closeCard()
+                    controller.onOpenInTab?($0)
+                },
+                approvalCard: { thread, approval in
+                    approvalCard(approval, in: thread, accessibilityPrefix: "orbit-agent-approval")
                 }
             )
             .accessibilityIdentifier("orbit-agent-beads-card")
         } else if let thread = urgentThread, let approval = thread.pendingApproval {
-            OrbitNeedsYouPopover(
-                thread: thread,
-                approval: approval,
-                maxWidth: 304,
-                isResolving: ask?.resolvingApprovalIDs.contains(approval.id) ?? false,
-                errorMessage: ask?.approvalErrorsByID[approval.id],
-                onAllow: {
-                    OrbitHaptics.tick()
-                    approveOrPick(approval, in: thread)
-                },
-                onAlwaysAllow: {
-                    OrbitHaptics.tick()
-                    ask?.allowAlways(approval.id)
-                },
-                onTakeOver: {
-                    OrbitHaptics.tick()
-                    ask?.takeOver(thread.id)
-                },
-                onSkip: {
-                    OrbitHaptics.tick()
-                    ask?.answer(approval.id, allowed: false)
-                },
-                onDismiss: {
-                    withAnimation(reduceMotion ? nil : OrbitTokens.floatDismissSpring) {
-                        controller.dismissUrgentPopover()
-                    }
-                }
+            approvalCard(
+                approval, in: thread, title: OrbitAgentBeadsController.taskTag(for: thread),
+                accessibilityPrefix: "orbit-needs-you"
             )
+            .padding(16)
+            .frame(width: 320)
             .accessibilityIdentifier("orbit-needs-you-popover")
         }
+    }
+
+    /// Click-first controls with no key equivalents, so typing can never grant access.
+    private func approvalCard(
+        _ approval: BrowserAskApproval, in thread: BrowserAskThread, title: String? = nil, accessibilityPrefix: String
+    ) -> some View {
+        let presentation = OrbitApprovalPresentation(
+            approval: approval, thread: thread, isRemoteHost: thread.hostDeviceID != nil)
+        return OrbitApprovalCard(
+            approval: approval,
+            threadTag: title,
+            prompt: presentation.prompt,
+            subtitle: presentation.subtitle,
+            primaryTitle: presentation.primaryTitle,
+            isResolving: ask?.resolvingApprovalIDs.contains(approval.id) ?? false,
+            errorMessage: ask?.approvalErrorsByID[approval.id],
+            usesBuiltInSurface: false,
+            accessibilityPrefix: accessibilityPrefix,
+            allowAlways: presentation.canAlwaysAllow ? { ask?.allowAlways(approval.id) } : nil,
+            takeOver: presentation.canTakeOver ? { ask?.takeOver(thread.id) } : nil,
+            onPrimary: { approveOrPick(approval, in: thread) },
+            onSkip: { ask?.answer(approval.id, allowed: false) }
+        )
+    }
+
+    private func closeCardIfEmpty() {
+        if controller.statusThreads(in: ask, currentSpaceID: currentSpaceID).isEmpty { controller.closeCard() }
     }
 
     private func approveOrPick(_ approval: BrowserAskApproval, in thread: BrowserAskThread) {
         if approval.kind == .workspaceMissing, thread.hostDeviceID == nil {
             let startPath = approval.candidatePath ?? thread.workspacePath
-            closeCardWithoutAnimation()
+            controller.closeCard()
             controller.dismissUrgentPopover()
             OrbitAskComposerView.pickLocalFolder(startingAt: startPath) { path in
                 ask?.answer(approval.id, allowed: true, chosenWorkspacePath: path)
@@ -347,279 +288,133 @@ struct OrbitAgentBeadsButton: View {
             chosenWorkspacePath: approval.candidatePath ?? thread.workspacePath
         )
     }
-
-    private func closeCardWithoutAnimation() {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            controller.closeCard()
-        }
-    }
-
-    private func pillFill(for state: BrowserAskLifecycleState, tone: Color) -> Color {
-        if controller.isCardPresented && isActiveHost {
-            return OrbitTokens.activeTabFill(for: colorScheme)
-        }
-        if state == .needsInput {
-            return tone.opacity(colorScheme == .dark ? 0.16 : 0.12)
-        }
-        return OrbitTokens.hoverFill(for: colorScheme)
-    }
 }
 
-/// Compact, dedicated auto-budding popover when an agent needs your input.
-/// Uses click-first native controls with zero window-wide key hijack so typing or tab shortcuts
-/// (`⌘1`–`⌘9`) can never accidentally grant access.
-private struct OrbitNeedsYouPopover: View {
-    let thread: BrowserAskThread
-    let approval: BrowserAskApproval
-    let maxWidth: CGFloat
-    var isResolving: Bool = false
-    var errorMessage: String? = nil
-    let onAllow: () -> Void
-    let onAlwaysAllow: () -> Void
-    let onTakeOver: () -> Void
-    let onSkip: () -> Void
-    let onDismiss: () -> Void
-
-    var body: some View {
-        let presentation = OrbitApprovalPresentation(
-            approval: approval,
-            thread: thread,
-            isRemoteHost: thread.hostDeviceID != nil
-        )
-        OrbitApprovalCard(
-            approval: approval,
-            threadTag: OrbitAgentBeadsController.taskTag(for: thread),
-            prompt: presentation.prompt,
-            subtitle: presentation.subtitle,
-            primaryTitle: presentation.primaryTitle,
-            isResolving: isResolving,
-            errorMessage: errorMessage,
-            isElevated: true,
-            usesBuiltInSurface: false,
-            accessibilityPrefix: "orbit-needs-you",
-            allowAlways: presentation.canAlwaysAllow ? onAlwaysAllow : nil,
-            takeOver: presentation.canTakeOver ? onTakeOver : nil,
-            onPrimary: onAllow,
-            onSkip: onSkip,
-            onDismiss: onDismiss
-        )
-        .frame(width: maxWidth)
-    }
-}
-
-/// Frosted card for managing multiple live background agents with consistent SF typography.
-private struct OrbitAgentBeadsPopover: View {
+/// Live chats in the shape of Safari's Downloads popover: a centered title with the bulk action in
+/// the corner, 13 and 11 pt rows, and one filled symbol on the trailing side.
+private struct OrbitAgentBeadsPopover<ApprovalCard: View>: View {
     let threads: [BrowserAskThread]
-    let focusedThreadID: UUID?
-    var resolvingApprovalIDs: Set<UUID> = []
-    var approvalErrorsByID: [UUID: String] = [:]
-    let onFocusThread: (UUID) -> Void
-    let onAnswerApproval: (BrowserAskThread, BrowserAskApproval, Bool) -> Void
-    let onAlwaysAllowApproval: (BrowserAskApproval) -> Void
-    let onTakeOverThread: (UUID) -> Void
-    let onStopThread: (UUID) -> Void
-    let onSettleThread: (UUID) -> Void
+    let onSettleAllDone: () -> Void
+    let onStop: (UUID) -> Void
+    let onSettle: (UUID) -> Void
     let onOpenInDrawer: (UUID) -> Void
     let onOpenInTab: (UUID) -> Void
-    let onSettleAllDone: () -> Void
-    let onClose: () -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var primaryInk: Color { OrbitTokens.primaryInk(for: colorScheme) }
-    private var secondaryInk: Color { OrbitTokens.secondaryInk(for: colorScheme) }
-    private var hairline: Color { OrbitTokens.hairlineDivider(for: colorScheme) }
-
-    private var hasDone: Bool {
-        threads.contains { $0.pendingApproval == nil && !$0.isRunning }
-    }
+    @ViewBuilder let approvalCard: (BrowserAskThread, BrowserAskApproval) -> ApprovalCard
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Text("Agents")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(primaryInk)
-
-                if threads.count > 1 {
-                    Text("\(threads.count)")
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(secondaryInk)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background { Capsule().fill(primaryInk.opacity(0.08)) }
-                }
-
-                Spacer()
-                if hasDone {
-                    Button("Settle Done", action: onSettleAllDone)
-                        .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.96, showsHoverFill: true))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(secondaryInk)
-                }
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(secondaryInk)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
-                .accessibilityLabel("Close")
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-
-            Rectangle().fill(hairline).frame(height: 0.5)
-
-            if threads.isEmpty {
-                Text("No active agents.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(secondaryInk)
-                    .padding(14)
-            } else {
-                let rows = VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(threads.enumerated()), id: \.element.id) { idx, thread in
-                        threadRow(thread)
-                        if idx < threads.count - 1 {
-                            Rectangle().fill(hairline).frame(height: 0.5).padding(.horizontal, 14)
-                        }
+        VStack(spacing: 0) {
+            Text("Agents")
+                .frame(maxWidth: .infinity)
+                .frame(height: 24)
+                .overlay(alignment: .trailing) {
+                    if threads.contains(where: \.canSettle) {
+                        Button("Settle Done", action: onSettleAllDone)
                     }
                 }
-                if threads.count <= 4 {
-                    rows
-                } else {
-                    ScrollView(.vertical, showsIndicators: false) { rows }
-                        .frame(maxHeight: 380)
+                .padding(8)
+
+            if threads.isEmpty {
+                ContentUnavailableView("No Active Agents", systemImage: "sparkles")
+                    .controlSize(.small)
+                    .padding(.vertical, 12)
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(threads) { thread in
+                            row(thread)
+                        }
+                    }
+                    .padding(.bottom, 10)
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: 420)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .frame(width: 356)
+        .font(.system(size: 13))
+        .frame(width: 320)
     }
 
-    private func threadRow(_ thread: BrowserAskThread) -> some View {
-        let state = thread.lifecycleState
-        let isFocused = focusedThreadID == thread.id
-        let latestReply = OrbitAgentBeadsController.plainPreview(thread.turns.last?.reply ?? "")
-        let contextChip = thread.workspaceName ?? (thread.turns.last?.attachedPage != nil ? "Page" : nil)
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 7) {
+    private func row(_ thread: BrowserAskThread) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
                 Button {
-                    onFocusThread(thread.id)
+                    onOpenInDrawer(thread.id)
                 } label: {
-                    HStack(alignment: .top, spacing: 7) {
-                        OrbitAskStatusMark(state: state, showsLabel: false).padding(.top, 2)
-                        Text(verbatim: thread.title.isEmpty ? (thread.turns.last?.prompt ?? "Agent") : thread.title)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(primaryInk)
-                            .lineLimit(2)
-                            .multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
-                        if let chip = contextChip {
-                            Text(verbatim: chip)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(secondaryInk)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background { Capsule().fill(primaryInk.opacity(0.07)) }
-                                .fixedSize()
+                    HStack(spacing: 8) {
+                        OrbitProviderIcon(
+                            providerID: thread.providerID ?? thread.turns.last?.providerID, size: 24)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(verbatim: OrbitAgentBeadsController.taskTag(for: thread))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            HStack(spacing: 4) {
+                                if thread.lifecycleState != .unreadDone {
+                                    OrbitAskStatusMark(state: thread.lifecycleState)
+                                }
+                                Text(verbatim: detail(for: thread))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
+                .help("Open in Side")
+
                 if thread.canSettle {
-                    Button {
-                        onSettleThread(thread.id)
-                    } label: {
-                        Image(systemName: "checkmark.circle")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(secondaryInk.opacity(0.8))
-                            .frame(width: 18, height: 18)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.92, showsHoverFill: true))
-                    .help("Settle thread")
-                    .accessibilityLabel("Settle \(thread.title)")
+                    trailingButton("Settle", symbol: "checkmark.circle.fill") { onSettle(thread.id) }
+                } else if thread.isRunning, thread.pendingApproval == nil {
+                    trailingButton("Stop", symbol: "stop.circle.fill") { onStop(thread.id) }
                 }
             }
+            .buttonStyle(.plain)
+            .frame(minHeight: 44)
 
             if let approval = thread.pendingApproval {
-                let presentation = OrbitApprovalPresentation(
-                    approval: approval,
-                    thread: thread,
-                    isRemoteHost: thread.hostDeviceID != nil
-                )
-                OrbitApprovalCard(
-                    approval: approval,
-                    prompt: presentation.prompt,
-                    subtitle: presentation.subtitle,
-                    primaryTitle: presentation.primaryTitle,
-                    isResolving: resolvingApprovalIDs.contains(approval.id),
-                    errorMessage: approvalErrorsByID[approval.id],
-                    usesBuiltInSurface: false,
-                    accessibilityPrefix: "orbit-agent-approval",
-                    allowAlways: presentation.canAlwaysAllow ? { onAlwaysAllowApproval(approval) } : nil,
-                    takeOver: presentation.canTakeOver ? { onTakeOverThread(thread.id) } : nil,
-                    onPrimary: { onAnswerApproval(thread, approval, true) },
-                    onSkip: { onAnswerApproval(thread, approval, false) }
-                )
-                .orbitFloatCard(
-                    cornerRadius: OrbitApprovalCard<EmptyView>.cornerRadius,
-                    colorScheme: colorScheme,
-                    elevated: false
-                )
-                .padding(.top, 1)
-            } else if thread.isRunning {
-                HStack(spacing: 10) {
-                    Text(verbatim: thread.shortLiveSummary)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(secondaryInk)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button("Stop") { onStopThread(thread.id) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    openInSideButton(thread.id)
-                }
-            } else if !latestReply.isEmpty {
-                Button {
-                    onFocusThread(thread.id)
-                } label: {
-                    Text(verbatim: latestReply)
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(primaryInk.opacity(0.82))
-                        .lineSpacing(2)
-                        .lineLimit(isFocused ? 4 : 2)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(OrbitPressButtonStyle(pressedScale: 0.985))
-
-                HStack(spacing: 8) {
-                    openInSideButton(thread.id)
-                    Button("Open in Tab") { onOpenInTab(thread.id) }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 1)
+                approvalCard(thread, approval)
+                    .padding(.leading, 32)
+                    .padding(.bottom, 10)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background { isFocused ? primaryInk.opacity(0.055) : Color.clear }
+        .padding(.horizontal, 16)
+        .contextMenu {
+            Group {
+                Button("Open in Side", systemImage: "sidebar.right") { onOpenInDrawer(thread.id) }
+                Button("Open in Tab", systemImage: "arrow.up.left.and.arrow.down.right") { onOpenInTab(thread.id) }
+                Divider()
+                if thread.canSettle {
+                    Button("Settle", systemImage: "checkmark.circle") { onSettle(thread.id) }
+                } else if thread.isRunning {
+                    Button("Stop", systemImage: "stop.circle") { onStop(thread.id) }
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        }
     }
 
-    private func openInSideButton(_ id: UUID) -> some View {
-        Button("Open in Side") { onOpenInDrawer(id) }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
+    /// What the chat is doing, or what it last said.
+    private func detail(for thread: BrowserAskThread) -> String {
+        guard thread.lifecycleState == .unreadDone else {
+            return thread.pendingApproval == nil ? thread.shortLiveSummary : thread.lifecycleState.title
+        }
+        let reply = OrbitAgentBeadsController.plainPreview(thread.turns.last?.reply ?? "")
+        return reply.isEmpty ? thread.lifecycleState.title : reply
+    }
+
+    private func trailingButton(
+        _ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 14))
+                .foregroundStyle(.secondary)
+                .contentShape(Circle())
+        }
+        .accessibilityLabel(title)
+        .help(title)
     }
 }

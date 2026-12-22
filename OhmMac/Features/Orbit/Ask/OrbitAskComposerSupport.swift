@@ -355,21 +355,13 @@ final class OrbitAskComposerNSTextView: NSTextView {
     }
 }
 
-/// Quiet host switcher rendered when paired Macs are available via Device Link.
+/// Host switcher shown when paired Macs are available via Device Link.
 struct OrbitAskHostMenu: View {
-    // MARK: - Types
-
-    enum Style {
-        case inline
-        case pill
-    }
-
     // MARK: - Variables
 
     let ask: AskSessionStore
     let selectedHostID: UUID?
     var isDisabled: Bool = false
-    var style: Style = .inline
     let onSelect: (UUID?) -> Void
 
     private var selectedHost: BrowserAskHost? {
@@ -396,30 +388,14 @@ struct OrbitAskHostMenu: View {
             }
             .labelStyle(.titleAndIcon)
         } label: {
-            switch style {
-            case .inline:
-                HStack(spacing: 4) {
-                    Image(systemName: selectedHost?.symbol ?? "desktopcomputer").font(.system(size: 10.5))
-                    Text(verbatim: selectedHost?.name ?? "This Mac").font(.system(size: 11.5)).lineLimit(1)
-                }
-                .foregroundStyle(.secondary)
-            case .pill:
-                HStack(spacing: 6) {
-                    Image(systemName: selectedHost?.symbol ?? "desktopcomputer")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(verbatim: selectedHost?.name ?? "This Mac")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.primary.opacity(0.84))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
+            Label(
+                selectedHost?.name ?? String(localized: "This Mac"),
+                systemImage: selectedHost?.symbol ?? "desktopcomputer"
+            )
+            .labelStyle(.titleAndIcon)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
         .fixedSize()
         .disabled(isDisabled)
         .help("Switch Mac")

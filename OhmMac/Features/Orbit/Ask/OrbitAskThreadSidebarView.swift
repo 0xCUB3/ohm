@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Searchable conversation history shared by Ask tabs and the inspector.
@@ -17,7 +18,6 @@ struct OrbitAskThreadSidebar: View {
     let onNewThread: (() -> Void)?
     let onExitSearch: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var searchFieldFocused: Bool
     @FocusState private var renamingFieldFocused: Bool
     @State private var searchText = ""
     @State private var hoveredThreadID: UUID?
@@ -41,93 +41,49 @@ struct OrbitAskThreadSidebar: View {
             spaceIDForTab: spaceIDForTab
         )
         VStack(spacing: 0) {
-            searchField
-
-            ZStack(alignment: .bottom) {
-                if currentBuckets.isEmpty {
-                    Text(searchText.isEmpty ? "No threads yet" : "No matching threads")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 10) {
-                            if !currentBuckets.pinned.isEmpty {
-                                threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
-                            }
-                            if !currentBuckets.active.isEmpty {
-                                threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
-                            }
-                            if !currentBuckets.working.isEmpty {
-                                threadSection(
-                                    "Working",
-                                    count: currentBuckets.working.count,
-                                    isExpanded: $workingExpanded,
-                                    items: currentBuckets.working
-                                )
-                            }
-                            if !currentBuckets.settled.isEmpty {
-                                threadSection(
-                                    "Settled",
-                                    count: currentBuckets.settled.count,
-                                    isExpanded: searchText.isEmpty ? $settledExpanded : .constant(true),
-                                    items: currentBuckets.settled
-                                )
-                            }
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 6)
-                    }
-                }
-
-                if recentlySettledID != nil {
-                    undoPill
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 8)
-                        .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
+            HStack(spacing: 8) {
+                OrbitAskSearchField(text: $searchText, onExit: onExitSearch)
+                if let onNewThread {
+                    Button("New Thread", systemImage: "square.and.pencil", action: onNewThread)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("New Thread")
+                        .accessibilityIdentifier("orbit-ask-new-thread")
                 }
             }
-        }
-        .background(.clear)
-    }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
 
-    // MARK: - Actions - Search
+            if currentBuckets.isEmpty {
+                Text(searchText.isEmpty ? "No Threads" : "No Results")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(selection: Binding(get: { selectedThreadID }, set: { if let id = $0 { onSelect(id) } })) {
+                    threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
+                    threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
+                    threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
+                    threadSection(
+                        "Settled", isExpanded: searchText.isEmpty ? $settledExpanded : .constant(true),
+                        items: currentBuckets.settled)
+                }
+                .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+            }
 
-    private var searchField: some View {
-        HStack(spacing: 4) {
-            TextField("Filter threads…", text: $searchText)
-                .textFieldStyle(.roundedBorder)
+            if recentlySettledID != nil {
+                Divider()
+                HStack {
+                    Text("Settled").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Undo", action: onUndoSettle)
+                }
                 .controlSize(.small)
-                .focused($searchFieldFocused)
-                .onExitCommand {
-                    if searchText.isEmpty {
-                        onExitSearch()
-                    } else {
-                        searchText = ""
-                    }
-                }
-            if let onNewThread {
-                Button("New Thread", systemImage: "square.and.pencil", action: onNewThread)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help("New Thread")
-                    .accessibilityIdentifier("orbit-ask-new-thread")
-            }
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                    searchFieldFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear filter")
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .animation(reduceMotion ? nil : .default, value: recentlySettledID)
     }
 
     // MARK: - Actions - Rows
@@ -143,40 +99,11 @@ struct OrbitAskThreadSidebar: View {
 
     @ViewBuilder
     private func threadSection(
-        _ title: String,
-        count: Int? = nil,
-        isExpanded: Binding<Bool>,
-        items: [BrowserAskThread]
+        _ title: LocalizedStringKey, isExpanded: Binding<Bool>, items: [BrowserAskThread]
     ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Button {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
-                    isExpanded.wrappedValue.toggle()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(verbatim: title)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    if let count {
-                        Text(verbatim: "\(count)")
-                            .font(.system(size: 11))
-                            .monospacedDigit()
-                            .foregroundStyle(.tertiary)
-                    }
-                    Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                    Spacer(minLength: 0)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded.wrappedValue {
-                ForEach(items) { threadRow($0) }
+        if !items.isEmpty {
+            Section(title, isExpanded: isExpanded) {
+                ForEach(items) { threadRow($0).tag($0.id) }
             }
         }
     }
@@ -184,70 +111,33 @@ struct OrbitAskThreadSidebar: View {
     @ViewBuilder
     private func threadRow(_ item: BrowserAskThread) -> some View {
         if renamingThreadID == item.id {
-            HStack(spacing: 6) {
-                TextField("Thread title", text: $renameDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                    .focused($renamingFieldFocused)
-                    .onAppear { renamingFieldFocused = true }
-                    .onSubmit { commitRename(for: item) }
-                    .onExitCommand { cancelRename() }
-                Button("Save") { commitRename(for: item) }
-                    .buttonStyle(.borderless)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            TextField("Thread title", text: $renameDraft)
+                .focused($renamingFieldFocused)
+                .onAppear { renamingFieldFocused = true }
+                .onSubmit { commitRename(for: item) }
+                .onExitCommand { cancelRename() }
+                .onChange(of: renamingFieldFocused) { was, focused in
+                    if was, !focused, renamingThreadID == item.id { commitRename(for: item) }
+                }
         } else {
-            let isSelected = item.id == selectedThreadID
-            let isHovered = item.id == hoveredThreadID
-            let showsHoverSettle = isHovered && (item.canSettle || item.isSettled)
-            let rowShape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-            HStack(spacing: 4) {
-                Button {
-                    onSelect(item.id)
-                } label: {
-                    OrbitAskSidebarRowContent(
-                        snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
-                        showHost: showHost,
-                        isSelected: isSelected,
-                        isHovered: isHovered,
-                        hidesRelativeTime: showsHoverSettle
-                    )
-                    .padding(.leading, 10)
-                    .padding(.trailing, showsHoverSettle ? 2 : 10)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if showsHoverSettle {
-                    Button {
+            let showsSettle = item.id == hoveredThreadID && (item.canSettle || item.isSettled)
+            HStack(spacing: 6) {
+                OrbitAskSidebarRowContent(
+                    snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
+                    showHost: showHost,
+                    isSelected: item.id == selectedThreadID,
+                    hidesRelativeTime: showsSettle
+                )
+                if showsSettle {
+                    Button(item.isSettled ? "Reopen" : "Settle", systemImage: settleSymbol(for: item)) {
                         toggleSettle(for: item)
-                    } label: {
-                        Image(systemName: item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 22, height: 22)
-                            .contentShape(Circle())
                     }
-                    .buttonStyle(.plain)
-                    .padding(.trailing, 6)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
                     .help(item.isSettled ? "Reopen" : "Settle")
-                    .accessibilityLabel(item.isSettled ? "Reopen \(item.title)" : "Settle \(item.title)")
                 }
             }
-            .background(
-                isSelected
-                    ? AnyShapeStyle(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
-                    : isHovered
-                        ? AnyShapeStyle(.quaternary)
-                        : AnyShapeStyle(.clear),
-                in: rowShape
-            )
-            .contentShape(rowShape)
+            .frame(minHeight: 32)
             .onHover { hovering in
                 if hovering {
                     hoveredThreadID = item.id
@@ -258,43 +148,30 @@ struct OrbitAskThreadSidebar: View {
             .contextMenu {
                 Group {
                     if item.canSettle || item.isSettled {
-                        Button {
+                        Button(item.isSettled ? "Reopen" : "Settle", systemImage: settleSymbol(for: item)) {
                             toggleSettle(for: item)
-                        } label: {
-                            Label(
-                                item.isSettled ? "Reopen" : "Settle",
-                                systemImage: item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                            )
                         }
                     }
-                    Button {
+                    Button(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin") {
                         ask.togglePin(item.id)
-                    } label: {
-                        Label(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin")
                     }
                     if item.hasCompletedRun {
-                        Button {
-                            ask.markUnread(item.id)
-                        } label: {
-                            Label("Mark Unread", systemImage: "circle.badge")
-                        }
+                        Button("Mark Unread", systemImage: "circle.badge") { ask.markUnread(item.id) }
                     }
                     Divider()
-                    Button {
+                    Button("Rename", systemImage: "pencil") {
                         renameDraft = item.title
                         renamingThreadID = item.id
-                    } label: {
-                        Label("Rename", systemImage: "pencil")
                     }
-                    Button(role: .destructive) {
-                        onRequestDelete(item)
-                    } label: {
-                        Label("Delete…", systemImage: "trash")
-                    }
+                    Button("Delete…", systemImage: "trash", role: .destructive) { onRequestDelete(item) }
                 }
                 .labelStyle(.titleAndIcon)
             }
         }
+    }
+
+    private func settleSymbol(for item: BrowserAskThread) -> String {
+        item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
     }
 
     private func commitRename(for item: BrowserAskThread) {
@@ -308,23 +185,54 @@ struct OrbitAskThreadSidebar: View {
         renamingThreadID = nil
         renamingFieldFocused = false
     }
+}
 
-    private var undoPill: some View {
-        HStack(spacing: 8) {
-            Text("Settled").font(.system(size: 11.5)).foregroundStyle(.primary)
-            Spacer(minLength: 4)
-            Button("Undo", action: onUndoSettle)
-                .buttonStyle(.borderless)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
+/// The system search field, whose Escape first clears the text and then leaves.
+private struct OrbitAskSearchField: NSViewRepresentable {
+    // MARK: - Types
+
+    @MainActor
+    final class Coordinator: NSObject, NSSearchFieldDelegate {
+        var parent: OrbitAskSearchField
+
+        init(parent: OrbitAskSearchField) {
+            self.parent = parent
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
-                .allowsHitTesting(false)
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSSearchField else { return }
+            parent.text = field.stringValue
         }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.cancelOperation(_:)), parent.text.isEmpty else { return false }
+            parent.onExit()
+            return true
+        }
+    }
+
+    // MARK: - Variables
+
+    @Binding var text: String
+    let onExit: () -> Void
+
+    // MARK: - Actions
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeNSView(context: Context) -> NSSearchField {
+        let field = NSSearchField()
+        field.placeholderString = String(localized: "Search")
+        field.setAccessibilityLabel(String(localized: "Search Threads"))
+        field.delegate = context.coordinator
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return field
+    }
+
+    func updateNSView(_ field: NSSearchField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
     }
 }

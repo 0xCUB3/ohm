@@ -543,9 +543,8 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         id: "needsInput",
         title: String(localized: "Needs input"),
         pluralSuffix: String(localized: "need input"),
-        symbol: nil,
+        symbol: "exclamationmark.circle.fill",
         showsSpinner: false,
-        showsDot: true,
         tone: .warning,
         shellRank: 0,
         canSettle: false,
@@ -557,7 +556,6 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         pluralSuffix: String(localized: "working"),
         symbol: nil,
         showsSpinner: true,
-        showsDot: false,
         tone: .working,
         shellRank: 1,
         canSettle: false,
@@ -569,7 +567,6 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         pluralSuffix: String(localized: "failed"),
         symbol: "exclamationmark.triangle.fill",
         showsSpinner: false,
-        showsDot: false,
         tone: .danger,
         shellRank: 2,
         canSettle: true,
@@ -581,7 +578,6 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         pluralSuffix: String(localized: "done"),
         symbol: "checkmark.circle.fill",
         showsSpinner: false,
-        showsDot: false,
         tone: .positive,
         shellRank: 3,
         canSettle: true,
@@ -593,7 +589,6 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         pluralSuffix: "",
         symbol: nil,
         showsSpinner: false,
-        showsDot: false,
         tone: .neutral,
         shellRank: nil,
         canSettle: true,
@@ -605,7 +600,6 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         pluralSuffix: "",
         symbol: nil,
         showsSpinner: false,
-        showsDot: false,
         tone: .neutral,
         shellRank: nil,
         canSettle: false,
@@ -617,7 +611,6 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
         pluralSuffix: "",
         symbol: nil,
         showsSpinner: false,
-        showsDot: false,
         tone: .neutral,
         shellRank: nil,
         canSettle: false,
@@ -631,7 +624,6 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
     let pluralSuffix: String
     let symbol: String?
     let showsSpinner: Bool
-    let showsDot: Bool
     let tone: Tone
     let shellRank: Int?
     let canSettle: Bool

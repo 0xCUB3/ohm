@@ -1,7 +1,7 @@
 import SwiftUI
 
 extension BrowserAskLifecycleState.Tone {
-    /// Single unified status ink across sidebar rows, topbar status pill, Agents popover, and iOS.
+    /// Single status ink across chat lists, the toolbar, the Agents popover, and iOS.
     var color: Color {
         switch self {
         case .neutral: .secondary
@@ -13,49 +13,23 @@ extension BrowserAskLifecycleState.Tone {
     }
 }
 
-/// Single shared status glyph + optional label driven solely by `BrowserAskLifecycleState`.
+/// One glyph for a chat's state, sized by the font around it. Only a chat that waits or failed takes a color.
 struct OrbitAskStatusMark: View {
     // MARK: - Variables
 
     let state: BrowserAskLifecycleState
-    var showsLabel: Bool = true
-    var labelOverride: String? = nil
-    var labelStyle: Color? = nil
-
-    private var toneColor: Color { state.tone.color }
-    private var displayLabel: String { labelOverride ?? state.title }
 
     // MARK: - Body
 
     var body: some View {
-        HStack(spacing: 4) {
-            glyph
-            if showsLabel, !displayLabel.isEmpty {
-                Text(verbatim: displayLabel)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(labelStyle ?? toneColor)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var glyph: some View {
         if state.showsSpinner {
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.55)
-                .frame(width: 10, height: 10)
+            ProgressView().controlSize(.mini)
         } else if let symbol = state.symbol {
-            Image(systemName: symbol)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(toneColor)
-                .frame(width: 10, height: 10)
-        } else if state.showsDot {
-            Circle()
-                .fill(toneColor)
-                .frame(width: 6, height: 6)
-                .frame(width: 10, height: 10)
+            if state.tone == .warning || state.tone == .danger {
+                Image(systemName: symbol).foregroundStyle(state.tone.color)
+            } else {
+                Image(systemName: symbol)
+            }
         }
     }
 }
@@ -89,7 +63,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         return OrbitAskSidebarRowSnapshot(
             id: thread.id.uuidString,
             title: title.isEmpty ? String(localized: "New Thread") : title,
-            hostName: host?.name,
+            hostName: host.flatMap { $0.isLocal ? nil : $0.name },
             providerID: providerID,
             providerSymbol: providerSymbol,
             contextLabel: thread.contextLabel,
@@ -100,92 +74,71 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Native two-line sidebar thread row.
+/// A chat in a source list: its agent, title and time, then what it works on. A state sits by the
+/// time, so every title starts at the same place.
 struct OrbitAskSidebarRowContent: View {
     // MARK: - Variables
 
     let snapshot: OrbitAskSidebarRowSnapshot
     let showHost: Bool
     let isSelected: Bool
-    var isHovered: Bool = false
     var hidesRelativeTime: Bool = false
 
     private var subtitleText: String? {
-        var parts: [String] = []
-        if snapshot.status.surfacesInShellStatus, !snapshot.status.title.isEmpty {
-            parts.append(snapshot.status.title)
-        }
-        if let contextLabel = snapshot.contextLabel, !contextLabel.isEmpty {
-            parts.append(contextLabel)
-        }
-        if showHost, let hostName = snapshot.hostName, !hostName.isEmpty {
-            parts.append(hostName)
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-
-    private var isMutedSettled: Bool {
-        snapshot.isSettled && !isSelected && !isHovered
+        let status = snapshot.status
+        let parts = [
+            status.surfacesInShellStatus ? status.title : nil,
+            snapshot.contextLabel,
+            showHost ? snapshot.hostName : nil,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
     }
 
     // MARK: - Body
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                statusIndicator
-                if let providerID = snapshot.providerID, !providerID.isEmpty {
-                    OrbitProviderIcon(
-                        providerID: providerID,
-                        fallbackSymbol: snapshot.providerSymbol,
-                        size: 12,
-                        muted: isMutedSettled
-                    )
+        HStack(spacing: 8) {
+            OrbitProviderIcon(
+                providerID: snapshot.providerID, fallbackSymbol: snapshot.providerSymbol, size: 16,
+                muted: snapshot.isSettled
+            )
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(verbatim: snapshot.title)
+                        .font(.body)
+                        .foregroundStyle(snapshot.isSettled ? .secondary : .primary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 4)
+                    if !hidesRelativeTime {
+                        statusIndicator
+                        Text(verbatim: snapshot.relativeTime)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
                 }
-                Text(verbatim: snapshot.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.92))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 6)
-                if !hidesRelativeTime {
-                    Text(verbatim: snapshot.relativeTime)
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            if let subtitleText {
-                HStack(spacing: 4) {
+                if let subtitleText {
                     Text(verbatim: subtitleText)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
             }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(isMutedSettled ? 0.58 : 1)
     }
 
     // MARK: - Subviews
 
     @ViewBuilder
     private var statusIndicator: some View {
-        if snapshot.status.showsSpinner {
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.55)
-                .frame(width: 10, height: 10)
-        } else if snapshot.status.showsDot || (snapshot.status == .unreadDone && !isSelected) {
-            Circle()
-                .fill(snapshot.status.tone.color)
-                .frame(width: 6, height: 6)
-                .frame(width: 10, height: 10)
-        } else if snapshot.status == .failed {
-            OrbitAskStatusMark(state: .failed, showsLabel: false)
+        if snapshot.status == .unreadDone {
+            if !isSelected {
+                Circle().fill(Color.accentColor).frame(width: 8, height: 8)
+            }
+        } else {
+            OrbitAskStatusMark(state: snapshot.status)
         }
     }
 }

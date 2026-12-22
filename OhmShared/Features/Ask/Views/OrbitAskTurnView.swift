@@ -526,14 +526,11 @@ struct OrbitAskApprovalView: View {
     private var approvalAccessory: some View {
         if needsPathInput {
             TextField("/Users/you/Projects/app", text: $folderPath)
-                .font(.system(size: 12, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
                 #if os(iOS)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 #endif
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .onSubmit {
                     if trimmedPath.hasPrefix("/") {
                         answer(true, trimmedPath)

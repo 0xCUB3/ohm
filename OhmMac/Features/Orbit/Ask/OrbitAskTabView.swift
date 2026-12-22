@@ -43,11 +43,13 @@ private struct OrbitAskTabPreviews: View {
             if sources.count > 3 {
                 Menu {
                     ForEach(sources) { source in
-                        Button(source.title) { select(source) }
+                        Button(source.title, systemImage: "globe") { select(source) }
                     }
+                    .labelStyle(.titleAndIcon)
                 } label: {
                     Text("+\(sources.count - 3)")
                 }
+                .menuStyle(.button)
                 .menuIndicator(.hidden)
                 .fixedSize()
             }
@@ -141,13 +143,9 @@ struct OrbitAskTabView: View {
                     onCloseDrawer: onCloseDrawer
                 )
             } else {
-                VStack(spacing: 6) {
-                    Text("Ask unavailable").font(.system(size: 14, weight: .medium)).foregroundStyle(.primary)
-                    Text("Ask isn’t available in a private window.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView(
+                    "Ask Unavailable", systemImage: "sparkles",
+                    description: Text("Ask isn’t available in a private window."))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -186,7 +184,6 @@ private struct OrbitAskTabContent: View {
     let onDockToSidebar: ((UUID) -> Void)?
     let onCloseDrawer: (() -> Void)?
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
@@ -247,6 +244,7 @@ private struct OrbitAskTabContent: View {
             HStack(spacing: 0) {
                 if inlineHistory {
                     threadList(inline: true)
+                        .background(Color(nsColor: .windowBackgroundColor))
                         .frame(width: min(300, max(240, proxy.size.width * 0.22)))
                     Divider()
                 }
@@ -471,10 +469,8 @@ private struct OrbitAskTabContent: View {
         }
         .help("Conversation History")
         .accessibilityIdentifier("orbit-ask-drawer-threads")
-        .ohmPopover(isPresented: $showsThreadList, arrowEdge: .bottom) {
-            threadList(inline: false)
-                .frame(width: 320, height: 360)
-
+        .popover(isPresented: $showsThreadList, arrowEdge: .bottom) {
+            threadList(inline: false).frame(width: 320, height: 360)
         }
     }
 
@@ -776,17 +772,13 @@ private struct OrbitAskTabContent: View {
                 .frame(maxWidth: .infinity, alignment: .center)
             }
         } else {
-            VStack(spacing: 8) {
+            // The composer's own placeholder already says what to do.
+            Group {
                 if let contextLabel = thread?.workspaceName {
-                    Label(contextLabel, systemImage: "folder")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                    Label(contextLabel, systemImage: "folder").foregroundStyle(.secondary)
+                } else {
+                    Color.clear
                 }
-                Text("Ask anything about this page or a task.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.tertiary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -8,11 +8,10 @@ import UniformTypeIdentifiers
 struct OrbitAskComposerView: View {
     // MARK: - Static Variables
 
-    private static let commandDropdownRowHeight: CGFloat = 31
+    private static let commandDropdownRowHeight: CGFloat = 32
     private static let composerFontSize: CGFloat = 14
     private static let minimumComposerTextHeight: CGFloat = 38
     private static let composerCornerRadius: CGFloat = 16
-    private static let submitButtonSize: CGFloat = 32
 
     // MARK: - Types
 
@@ -38,10 +37,8 @@ struct OrbitAskComposerView: View {
     let currentThreadID: () -> UUID?
     let ensureActiveThread: () -> BrowserAskThread
 
-    @Environment(\.colorScheme) private var colorScheme
     @State private var pendingImportCount = 0
     @State private var showsStop = false
-    @State private var showsModelPicker = false
     @State private var isDropTargeted = false
     @State private var selectedCommandRowID: String?
     @State private var commandDropdownDismissed = false
@@ -125,17 +122,15 @@ struct OrbitAskComposerView: View {
             if let blocker = ask.blocker(in: thread), blocker != .checking {
                 HStack(spacing: 8) {
                     Text(verbatim: blocker.guidance ?? blocker.title)
-                        .font(.system(size: 11.5))
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Spacer(minLength: 0)
                     if let onOpenSettings {
-                        Button("Settings") {
+                        Button("Settings…") {
                             OrbitSettingsWindowController.shared.focusProvider(resolvedModelSelection.providerID)
                             onOpenSettings(.ask)
                         }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.primary)
+                        .controlSize(.small)
                     }
                 }
                 .frame(maxWidth: readingWidth)
@@ -188,17 +183,11 @@ struct OrbitAskComposerView: View {
             .padding(.bottom, 8)
             .frame(minWidth: 0, maxWidth: readingWidth)
             .background(Color(nsColor: .textBackgroundColor), in: cardShape)
-            .shadow(
-                color: Color.black.opacity(colorScheme == .dark ? 0.22 : 0.06),
-                radius: 10,
-                x: 0,
-                y: 2
-            )
             .overlay {
                 cardShape
                     .strokeBorder(
                         isDropTargeted ? Color.accentColor : Color(nsColor: .separatorColor),
-                        lineWidth: isDropTargeted ? 1.5 : 0.5
+                        lineWidth: isDropTargeted ? 2 : 0.5
                     )
                     .allowsHitTesting(false)
             }
@@ -211,13 +200,13 @@ struct OrbitAskComposerView: View {
             .overlay(alignment: presentsCommandListBelow ? .top : .bottom) {
                 if showsCommandDropdown, !rows.isEmpty, composerCardHeight > 0 {
                     let meta = resolvedModelSelection
-                    let dropdownShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    let dropdownShape = RoundedRectangle(cornerRadius: 16, style: .continuous)
                     OrbitOmniboxSuggestionList(
                         rows: rows,
                         selectedID: $selectedCommandRowID,
                         rowHeight: Self.commandDropdownRowHeight,
                         horizontalPadding: 8,
-                        cornerRadius: 7,
+                        cornerRadius: 10,
                         maxHeight: dropdownMaxHeight,
                         showsReturnGlyph: true,
                         onSelect: { executeCommandRow($0) }
@@ -225,12 +214,8 @@ struct OrbitAskComposerView: View {
                         OrbitProviderIcon(providerID: meta.providerID, fallbackSymbol: meta.symbol, size: 14)
                     }
                     .frame(maxWidth: readingWidth)
-                    .background(Color(nsColor: .controlBackgroundColor), in: dropdownShape)
-                    .overlay {
-                        dropdownShape
-                            .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5)
-                            .allowsHitTesting(false)
-                    }
+                    .clipShape(dropdownShape)
+                    .background { Color.clear.orbitFloatingSurface(in: dropdownShape, prominence: nil) }
                     .offset(y: presentsCommandListBelow ? (composerCardHeight + 6) : -(composerCardHeight + 6))
                     .transition(.opacity)
                 }
@@ -242,14 +227,12 @@ struct OrbitAskComposerView: View {
                     OrbitAskHostMenu(
                         ask: ask,
                         selectedHostID: thread?.hostDeviceID,
-                        isDisabled: thread?.isRunning == true,
-                        style: .pill
+                        isDisabled: thread?.isRunning == true
                     ) { hostID in
                         ask.setHost(hostID, for: ensureActiveThread().id)
                     }
                     Spacer(minLength: 0)
                 }
-                .padding(.top, 2)
                 .frame(maxWidth: readingWidth)
             }
         }
@@ -273,29 +256,18 @@ struct OrbitAskComposerView: View {
         }
         .onChange(of: model?.selectedSpaceIsLocked) { _, isLocked in
             if isLocked == true {
-                showsModelPicker = false
                 ask.cancelScheduledPrewarm(clearDraftReservation: true)
             }
         }
         .onChange(of: model?.browser.isPrivateBrowsing) { _, isPrivate in
             if isPrivate == true {
-                showsModelPicker = false
                 ask.cancelScheduledPrewarm(clearDraftReservation: true)
             }
         }
         .onChange(of: thread?.id) { _, _ in
             selectedCommandRowID = nil
-            showsModelPicker = false
             if isVisible, thread?.hostDeviceID == nil {
                 scheduleComposerPrewarm()
-            }
-        }
-        .onChange(of: targetHostID) { _, _ in
-            showsModelPicker = false
-        }
-        .onChange(of: thread?.isRunning) { _, running in
-            if running == true {
-                showsModelPicker = false
             }
         }
         .onDisappear {
@@ -499,14 +471,12 @@ struct OrbitAskComposerView: View {
             }
             .labelStyle(.titleAndIcon)
         } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 24, height: 24)
-                .contentShape(Circle())
+            Label("Add Context", systemImage: "plus").labelStyle(.iconOnly)
         }
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
         .menuIndicator(.hidden)
+        .fixedSize()
         .accessibilityLabel("Add Context")
         .help("Attach files, folder, or current page")
     }
@@ -521,9 +491,8 @@ struct OrbitAskComposerView: View {
                     if let workspaceName {
                         contextChip(
                             title: workspaceName,
-                            weight: .medium,
+                            symbol: "folder",
                             maxWidth: 150,
-                            leading: { Image(systemName: "folder.fill").font(.system(size: 10)) },
                             onRemove: thread?.isRunning != true
                                 ? { if let id = thread?.id { ask.setWorkspace(nil, for: id) } } : nil
                         )
@@ -533,22 +502,17 @@ struct OrbitAskComposerView: View {
                             title: attachedPage.selection.map {
                                 $0.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                             } ?? attachedPage.displayTitle,
-                            weight: .regular,
+                            symbol: attachedPage.selection == nil ? "doc.text" : "text.quote",
                             maxWidth: 180,
                             truncation: attachedPage.selection == nil ? .middle : .tail,
-                            leading: {
-                                Image(systemName: attachedPage.selection == nil ? "doc.text" : "text.quote")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(Color.accentColor)
-                            },
                             onRemove: { ask.setAttachedPage(nil, for: thread?.id) }
                         )
                     }
                     ForEach(attachments) { file in
                         contextChip(
                             title: file.filename,
+                            symbol: file.symbolName,
                             maxWidth: 160,
-                            leading: { Image(systemName: file.symbolName).font(.system(size: 10.5)) },
                             onRemove: {
                                 ask.setAttachments(attachments.filter { $0.id != file.id }, for: thread?.id)
                             }
@@ -559,29 +523,25 @@ struct OrbitAskComposerView: View {
         }
     }
 
-    private func contextChip<Leading: View>(
-        title: String,
-        weight: Font.Weight = .regular,
-        maxWidth: CGFloat,
-        truncation: Text.TruncationMode = .middle,
-        @ViewBuilder leading: () -> Leading,
+    private func contextChip(
+        title: String, symbol: String, maxWidth: CGFloat, truncation: Text.TruncationMode = .middle,
         onRemove: (() -> Void)?
     ) -> some View {
         HStack(spacing: 4) {
-            leading()
+            Image(systemName: symbol)
             Text(verbatim: title)
-                .font(.system(size: 11.5, weight: weight))
                 .lineLimit(1)
                 .truncationMode(truncation)
                 .frame(maxWidth: maxWidth)
             if let onRemove {
                 Button(action: onRemove) {
-                    Image(systemName: "xmark").font(.system(size: 8.5, weight: .semibold)).foregroundStyle(.tertiary)
+                    Image(systemName: "xmark.circle.fill")
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Remove \(title)")
             }
         }
+        .font(.subheadline)
         .foregroundStyle(.secondary)
         .padding(.horizontal, 8)
         .frame(height: 22)
@@ -778,99 +738,63 @@ struct OrbitAskComposerView: View {
         if let remoteHostID = targetHostID, providers.isEmpty {
             if ask.refreshingRemoteHosts.contains(remoteHostID) {
                 HStack(spacing: 5) {
-                    ProgressView().controlSize(.mini).scaleEffect(0.65)
+                    ProgressView().controlSize(.small)
                     Text("Loading models…")
                 }
-                .font(.system(size: 11.5))
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
             } else {
-                Button {
+                Button("Refresh Models", systemImage: "arrow.clockwise") {
                     Task { await ask.refreshRemoteProviders(for: remoteHostID, forceRefresh: true) }
-                } label: {
-                    Label("Refresh models", systemImage: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(.secondary)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderless)
             }
         } else {
-            Button {
-                showsModelPicker.toggle()
-            } label: {
-                HStack(spacing: 5) {
-                    OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol, size: 14)
-                    Text(verbatim: label)
-                        .foregroundStyle(.primary.opacity(0.86))
-                    if let activeEffort {
-                        Text(verbatim: "·")
-                            .foregroundStyle(.tertiary)
-                        Text(verbatim: activeEffort.title)
-                            .foregroundStyle(.secondary)
+            OrbitAskModelMenu(
+                providers: providers,
+                selectedProvider: provider,
+                selectedModel: model,
+                selectedEffort: activeEffort,
+                isRefreshing: targetHostID.map(ask.refreshingRemoteHosts.contains) ?? ask.isRefreshingProviders,
+                onSelect: { provider, model, effort in
+                    guard canChangeModel else { return }
+                    ask.setModel(
+                        providerID: provider.id, modelID: model.id, effortID: effort, for: ensureActiveThread().id)
+                },
+                onRefresh: {
+                    Task {
+                        if let targetHostID {
+                            await ask.refreshRemoteProviders(for: targetHostID, forceRefresh: true)
+                        } else {
+                            await ask.refreshProviders()
+                        }
                     }
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                },
+                onOpenSettings: onOpenSettings.map { open in
+                    { providerID in
+                        if let providerID { OrbitSettingsWindowController.shared.focusProvider(providerID) }
+                        open(.ask)
+                    }
+                },
+                canSignIn: targetHostID == nil
+            ) {
+                Label {
+                    Text(verbatim: [label, activeEffort?.title].compactMap { $0 }.joined(separator: " · "))
+                } icon: {
+                    OrbitProviderIcon.menuImage(providerID: providerID, fallbackSymbol: selection.symbol)
                 }
-                .font(.system(size: 12, weight: .medium))
-                .lineLimit(1)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 4)
-                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .labelStyle(.titleAndIcon)
             }
-            .buttonStyle(.plain)
-            .fixedSize()
             .disabled(isModelLocked)
-            .help(
-                isModelLocked
-                    ? LocalizedStringKey("Model locked while running")
-                    : LocalizedStringKey("Change model or effort")
-            )
+            .help(isModelLocked ? "Model locked while running" : "Change model or effort")
             .accessibilityLabel(accessibilitySummary)
             .accessibilityIdentifier("orbit-ask-model-picker")
-            .ohmPopover(
-                isPresented: $showsModelPicker,
-                arrowEdge: presentsCommandListBelow ? .bottom : .top
-            ) {
-                OrbitAskModelPickerPopover(
-                    ask: ask,
-                    providers: providers,
-                    targetHostID: targetHostID,
-                    activeProviderID: thread?.providerID ?? defaults.providerID,
-                    selectedProvider: provider,
-                    selectedModel: model,
-                    selectedEffortID: effortID,
-                    isRunning: isModelLocked,
-                    onSelectModel: { chosenProvider, chosenModel in
-                        guard thread?.isRunning != true, self.model?.selectedSpaceIsLocked != true,
-                            self.model?.browser.isPrivateBrowsing != true
-                        else { return }
-                        let active = ensureActiveThread()
-                        let effort = active.effortID.flatMap { id in chosenModel.efforts.first { $0.id == id } }
-                        ask.setModel(
-                            providerID: chosenProvider.id,
-                            modelID: chosenModel.id,
-                            effortID: effort?.id ?? chosenModel.defaultEffortID,
-                            for: active.id
-                        )
-                        showsModelPicker = false
-                    },
-                    onSelectEffort: { chosenProvider, chosenModel, level in
-                        guard thread?.isRunning != true, self.model?.selectedSpaceIsLocked != true,
-                            self.model?.browser.isPrivateBrowsing != true
-                        else { return }
-                        ask.setModel(
-                            providerID: chosenProvider.id,
-                            modelID: chosenModel.id,
-                            effortID: level.id,
-                            for: ensureActiveThread().id
-                        )
-                    },
-                    onOpenSettings: onOpenSettings,
-                    onDismiss: { showsModelPicker = false }
-                )
-
-            }
         }
+    }
+
+    private var canChangeModel: Bool {
+        thread?.isRunning != true && model?.selectedSpaceIsLocked != true
+            && model?.browser.isPrivateBrowsing != true
     }
 
     @ViewBuilder
@@ -882,69 +806,37 @@ struct OrbitAskComposerView: View {
 
         HStack(spacing: 6) {
             if showQueueAndSteer {
-                Button {
-                    submitOrStop(activeRow: nil, steer: true)
-                } label: {
-                    Image(systemName: "arrow.turn.up.right")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(sendEnabled ? Color.primary : .secondary)
-                        .frame(width: Self.submitButtonSize, height: Self.submitButtonSize)
-                        .background(
-                            Color.primary.opacity(sendEnabled ? 0.09 : 0.05),
-                            in: Circle()
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(!sendEnabled)
-                .accessibilityLabel("Steer now")
-                .help(LocalizedStringKey("Steer current turn (⌘Return)"))
+                Button("Steer now", systemImage: "arrow.turn.up.right") { submitOrStop(activeRow: nil, steer: true) }
+                    .buttonStyle(.bordered)
+                    .disabled(!sendEnabled)
+                    .help("Steer current turn (⌘Return)")
             }
 
-            Button {
-                submitOrStop(activeRow: activeRow, steer: false)
-            } label: {
-                let symbol =
-                    if isStop {
-                        "stop.fill"
-                    } else if showQueueAndSteer {
-                        "text.append"
-                    } else {
-                        activeRow?.submitSymbol ?? "arrow.up"
-                    }
-                let backgroundColor: Color =
-                    if isStop {
-                        .red
-                    } else if sendEnabled {
-                        .accentColor
-                    } else {
-                        Color.primary.opacity(0.07)
-                    }
-                let foregroundColor: Color =
-                    isStop || sendEnabled ? .white : .secondary
-
-                Image(systemName: symbol)
-                    .font(.system(size: isStop ? 11 : 13.5, weight: .semibold))
-                    .foregroundStyle(foregroundColor)
-                    .frame(width: Self.submitButtonSize, height: Self.submitButtonSize)
-                    .background(backgroundColor, in: Circle())
+            if isStop {
+                Button("Stop", systemImage: "stop.fill") { submitOrStop(activeRow: nil, steer: false) }
+                    .buttonStyle(.bordered)
+                    .help("Stop (Esc)")
+            } else if sendEnabled {
+                sendButton(activeRow: activeRow, queues: showQueueAndSteer).buttonStyle(.borderedProminent)
+            } else {
+                // A disabled prominent button keeps its accent, which reads as ready.
+                sendButton(activeRow: activeRow, queues: showQueueAndSteer).buttonStyle(.bordered).disabled(true)
             }
-            .buttonStyle(.plain)
-            .disabled(!(sendEnabled || isStop))
-            .accessibilityLabel(
-                isStop
-                    ? "Stop"
-                    : (showQueueAndSteer
-                        ? "Queue follow-up"
-                        : (activeRow?.submitAccessibilityLabel ?? "Send"))
-            )
-            .help(
-                isStop
-                    ? LocalizedStringKey("Stop (Esc)")
-                    : (showQueueAndSteer
-                        ? LocalizedStringKey("Queue follow-up (Return) · Steer now (⌘Return)")
-                        : LocalizedStringKey("Send (Return)"))
-            )
         }
+        .labelStyle(.iconOnly)
+        .fontWeight(.semibold)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+    }
+
+    private func sendButton(activeRow: OrbitOmniboxRow?, queues: Bool) -> some View {
+        Button {
+            submitOrStop(activeRow: activeRow, steer: false)
+        } label: {
+            Image(systemName: queues ? "text.append" : activeRow?.submitSymbol ?? "arrow.up")
+        }
+        .accessibilityLabel(queues ? "Queue follow-up" : (activeRow?.submitAccessibilityLabel ?? "Send"))
+        .help(queues ? "Queue follow-up (Return) · Steer now (⌘Return)" : "Send (Return)")
     }
 
     private var canSubmitAsk: Bool {
@@ -1001,429 +893,132 @@ struct OrbitAskComposerView: View {
     }
 }
 
-// MARK: - Model & Effort Picker Popover
+// MARK: - Model & Effort Menu
 
-private struct OrbitAskModelPickerPopover: View {
+/// A native menu with a section per provider, as Safari's own pickers are menus. Typing selects a
+/// model, and a provider with a long list groups it by vendor.
+private struct OrbitAskModelMenu<Title: View>: View {
     // MARK: - Types
 
-    private struct ModelEntry: Identifiable {
-        let provider: BrowserAskProvider
-        let model: BrowserAskModel
-        let groupPrefix: String?
-        let isSelected: Bool
-        var id: String { "\(provider.id)::\(model.id)" }
+    private struct Choice: Hashable {
+        let providerID: String
+        let modelID: String
     }
 
-    private struct ProviderSection: Identifiable {
-        let provider: BrowserAskProvider
-        let entries: [ModelEntry]
-        var id: String { provider.id }
-    }
+    // MARK: - Static Variables
+
+    private static var longListCount: Int { 8 }
 
     // MARK: - Variables
 
-    let ask: AskSessionStore
     let providers: [BrowserAskProvider]
-    let targetHostID: UUID?
-    let activeProviderID: String?
     let selectedProvider: BrowserAskProvider?
     let selectedModel: BrowserAskModel?
-    let selectedEffortID: String?
-    let isRunning: Bool
-    let onSelectModel: (BrowserAskProvider, BrowserAskModel) -> Void
-    let onSelectEffort: (BrowserAskProvider, BrowserAskModel, BrowserAskEffort) -> Void
-    let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
-    let onDismiss: () -> Void
+    let selectedEffort: BrowserAskEffort?
+    let isRefreshing: Bool
+    let onSelect: (BrowserAskProvider, BrowserAskModel, String?) -> Void
+    let onRefresh: () -> Void
+    let onOpenSettings: ((String?) -> Void)?
+    /// Only this Mac's providers can sign in from here.
+    let canSignIn: Bool
+    @ViewBuilder let title: () -> Title
 
-    @FocusState private var isSearchFocused: Bool
-    @State private var searchText = ""
-    @State private var highlightedEntryID: String?
-    @State private var hoveredEntryID: String?
-
-    private var trimmedQuery: String {
-        searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    }
-
-    private var sections: [ProviderSection] {
-        let query = trimmedQuery
-        return providers.compactMap { provider in
-            if !provider.isReady {
-                let matches =
-                    query.isEmpty
-                    || provider.title.lowercased().contains(query)
-                    || provider.readiness.title.lowercased().contains(query)
-                return matches ? ProviderSection(provider: provider, entries: []) : nil
+    private var choice: Binding<Choice?> {
+        Binding(
+            get: {
+                guard let selectedProvider, let selectedModel else { return nil }
+                return Choice(providerID: selectedProvider.id, modelID: selectedModel.id)
+            },
+            set: { next in
+                guard let provider = providers.first(where: { $0.id == next?.providerID }),
+                    let model = provider.models.first(where: { $0.id == next?.modelID })
+                else { return }
+                let keepsEffort = model.efforts.contains { $0.id == selectedEffort?.id }
+                onSelect(provider, model, keepsEffort ? selectedEffort?.id : model.defaultEffortID)
             }
-            let orderedModels: [(model: BrowserAskModel, groupPrefix: String?)]
-            if provider.id == "pi", provider.models.count > 8 {
-                let defaults = provider.models.filter(\.isDefault).map { ($0, nil as String?) }
-                let grouped = provider.models.filter { !$0.isDefault }
-                    .map { candidate -> (model: BrowserAskModel, groupPrefix: String?) in
-                        let prefix = String(candidate.id.prefix { $0 != "/" })
-                        return (candidate, prefix.isEmpty ? nil : prefix)
-                    }
-                    .sorted { lhs, rhs in
-                        let leftGroup = lhs.groupPrefix ?? ""
-                        let rightGroup = rhs.groupPrefix ?? ""
-                        if leftGroup != rightGroup { return leftGroup < rightGroup }
-                        return lhs.model.title.localizedCaseInsensitiveCompare(rhs.model.title) == .orderedAscending
-                    }
-                orderedModels = defaults + grouped
-            } else {
-                orderedModels = provider.models.map { ($0, nil) }
-            }
-            let entries = orderedModels.compactMap { item -> ModelEntry? in
-                if !query.isEmpty {
-                    let matches =
-                        item.model.title.lowercased().contains(query)
-                        || item.model.id.lowercased().contains(query)
-                        || provider.title.lowercased().contains(query)
-                        || (item.groupPrefix?.lowercased().contains(query) == true)
-                    guard matches else { return nil }
-                }
-                let isSelected = provider.id == activeProviderID && item.model.id == selectedModel?.id
-                return ModelEntry(
-                    provider: provider,
-                    model: item.model,
-                    groupPrefix: item.groupPrefix,
-                    isSelected: isSelected
-                )
-            }
-            guard !entries.isEmpty else { return nil }
-            return ProviderSection(provider: provider, entries: entries)
-        }
-    }
-
-    private var allSelectableEntries: [ModelEntry] {
-        sections.flatMap(\.entries)
-    }
-
-    private var activeEffort: BrowserAskEffort? {
-        guard let selectedProvider, selectedProvider.isReady,
-            let selectedModel, selectedModel.efforts.count > 1
-        else { return nil }
-        return selectedModel.efforts.first(where: { $0.id == selectedEffortID }) ?? selectedModel.efforts.first
-    }
-
-    private var isRefreshingRemote: Bool {
-        guard let targetHostID else { return false }
-        return ask.refreshingRemoteHosts.contains(targetHostID)
+        )
     }
 
     // MARK: - Body
 
     var body: some View {
-        let currentSections = sections
-        let flatEntries = currentSections.flatMap(\.entries)
-        let activeHighlightID = resolvedHighlightedID(in: flatEntries)
-
-        VStack(alignment: .leading, spacing: 0) {
-            searchBar(entries: flatEntries, highlightedID: activeHighlightID)
-            Divider()
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
-                        if currentSections.isEmpty {
-                            Text("No matching models")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.tertiary)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.vertical, 20)
-                        } else {
-                            ForEach(currentSections) { section in
-                                providerSection(section, highlightedID: activeHighlightID)
-                            }
-                        }
-                    }
-                    .padding(8)
-                }
-                .onChange(of: activeHighlightID) { _, id in
-                    if let id {
-                        proxy.scrollTo(id, anchor: .center)
-                    }
-                }
-            }
-            .frame(maxHeight: 280)
-
-            if let selectedProvider, selectedProvider.isReady,
-                let selectedModel, selectedModel.efforts.count > 1,
-                let activeEffort
-            {
-                Divider()
-                effortBar(provider: selectedProvider, model: selectedModel, current: activeEffort)
-            }
-
-            Divider()
-            footer
-        }
-        .frame(width: 300)
-        .onAppear {
-            isSearchFocused = true
-            highlightedEntryID = flatEntries.first(where: \.isSelected)?.id ?? flatEntries.first?.id
-        }
-        .onChange(of: searchText) { _, _ in
-            let nextEntries = allSelectableEntries
-            if trimmedQuery.isEmpty {
-                highlightedEntryID = nextEntries.first(where: \.isSelected)?.id ?? nextEntries.first?.id
-            } else {
-                highlightedEntryID = nextEntries.first?.id
-            }
-        }
-        .onKeyPress(.downArrow) {
-            moveHighlight(by: 1, in: allSelectableEntries)
-            return .handled
-        }
-        .onKeyPress(.upArrow) {
-            moveHighlight(by: -1, in: allSelectableEntries)
-            return .handled
-        }
-        .onExitCommand {
-            handleEscape()
-        }
-    }
-
-    // MARK: - Actions - Subviews
-
-    private func searchBar(entries: [ModelEntry], highlightedID: String?) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.tertiary)
-            TextField("Search models…", text: $searchText)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .focused($isSearchFocused)
-                .accessibilityLabel("Search models")
-                .onSubmit {
-                    guard !isRunning,
-                        let id = highlightedID,
-                        let entry = entries.first(where: { $0.id == id })
-                    else { return }
-                    onSelectModel(entry.provider, entry.model)
-                }
-                .onExitCommand {
-                    handleEscape()
-                }
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                    isSearchFocused = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-    }
-
-    private func providerSection(_ section: ProviderSection, highlightedID: String?) -> some View {
-        let provider = section.provider
-        return VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: provider.title)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8)
-                .padding(.top, 2)
-                .padding(.bottom, 1)
-
-            if !provider.isReady {
-                if let onOpenSettings, targetHostID == nil {
-                    Button {
-                        OrbitSettingsWindowController.shared.focusProvider(provider.id)
-                        onDismiss()
-                        onOpenSettings(.ask)
-                    } label: {
-                        Label("\(provider.readiness.title) — Sign In…", systemImage: "exclamationmark.circle")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Label(provider.readiness.title, systemImage: "exclamationmark.circle")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                }
-            } else {
-                ForEach(section.entries) { entry in
-                    modelRow(entry, isHighlighted: entry.id == highlightedID)
-                        .id(entry.id)
-                }
-            }
-        }
-    }
-
-    private func modelRow(_ entry: ModelEntry, isHighlighted: Bool) -> some View {
-        let isHovered = hoveredEntryID == entry.id
-        return Button {
-            guard !isRunning else { return }
-            onSelectModel(entry.provider, entry.model)
-        } label: {
-            HStack(spacing: 7) {
-                OrbitProviderIcon(providerID: entry.provider.id, fallbackSymbol: entry.provider.symbol, size: 14)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: entry.model.title)
-                        .font(.system(size: 12.5, weight: entry.isSelected ? .medium : .regular))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    if let groupPrefix = entry.groupPrefix {
-                        Text(verbatim: groupPrefix)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 6)
-                if entry.isSelected {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                (isHighlighted || isHovered) ? Color.primary.opacity(0.07) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(isRunning)
-        .accessibilityLabel(
-            entry.groupPrefix.map { "\(entry.provider.title), \($0), \(entry.model.title)" }
-                ?? "\(entry.provider.title), \(entry.model.title)"
-        )
-        .accessibilityAddTraits(entry.isSelected ? .isSelected : [])
-        .onHover { hovering in
-            if hovering {
-                hoveredEntryID = entry.id
-                highlightedEntryID = entry.id
-            } else if hoveredEntryID == entry.id {
-                hoveredEntryID = nil
-            }
-        }
-    }
-
-    private func effortBar(
-        provider: BrowserAskProvider,
-        model: BrowserAskModel,
-        current: BrowserAskEffort
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Effort")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
-                    ForEach(model.efforts) { level in
-                        let isChosen = level.id == current.id
-                        Button {
-                            guard !isRunning else { return }
-                            onSelectEffort(provider, model, level)
-                        } label: {
-                            Text(verbatim: level.title)
-                                .font(.system(size: 11.5, weight: isChosen ? .semibold : .regular))
-                                .foregroundStyle(isChosen ? Color.accentColor : .secondary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(
-                                    isChosen ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05),
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isRunning)
-                        .accessibilityLabel("\(level.title) effort")
-                        .accessibilityAddTraits(isChosen ? .isSelected : [])
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 8) {
-            Button {
-                Task {
-                    if let remoteHostID = targetHostID {
-                        await ask.refreshRemoteProviders(for: remoteHostID, forceRefresh: true)
+        Menu {
+            Group {
+                ForEach(providers) { provider in
+                    if provider.isReady {
+                        models(of: provider)
                     } else {
-                        await ask.refreshProviders()
+                        Section(provider.title) {
+                            Button(
+                                canSignIn ? "Sign In…" : provider.readiness.title, systemImage: "person.crop.circle"
+                            ) {
+                                onOpenSettings?(provider.id)
+                            }
+                            .disabled(!canSignIn || onOpenSettings == nil)
+                        }
                     }
                 }
-            } label: {
-                Label("Refresh Agents", systemImage: "arrow.clockwise")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-            .disabled(isRefreshingRemote)
-
-            Spacer(minLength: 4)
-
-            if let onOpenSettings {
-                Button {
-                    onDismiss()
-                    onOpenSettings(.ask)
-                } label: {
-                    Label("Providers Settings…", systemImage: "gearshape")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                if let selectedProvider, let selectedModel, let selectedEffort {
+                    Divider()
+                    Picker(
+                        "Effort", systemImage: "gauge.with.dots.needle.50percent",
+                        selection: Binding(
+                            get: { selectedEffort.id }, set: { onSelect(selectedProvider, selectedModel, $0) })
+                    ) {
+                        ForEach(selectedModel.efforts) { Text(verbatim: $0.title).tag($0.id) }
+                    }
+                    .pickerStyle(.menu)
                 }
-                .buttonStyle(.plain)
+                Divider()
+                Button("Refresh Agents", systemImage: "arrow.clockwise", action: onRefresh).disabled(isRefreshing)
+                if let onOpenSettings {
+                    Button("Providers Settings…", systemImage: "gearshape") { onOpenSettings(nil) }
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        } label: {
+            title()
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .fixedSize()
+    }
+
+    @ViewBuilder
+    private func models(of provider: BrowserAskProvider) -> some View {
+        if provider.models.count > Self.longListCount {
+            let vendors = Dictionary(grouping: provider.models.filter { !$0.isDefault }) { model in
+                model.id.split(separator: "/", maxSplits: 1).first.map(String.init) ?? provider.title
+            }
+            picker(provider, models: provider.models.filter(\.isDefault))
+            ForEach(vendors.keys.sorted(), id: \.self) { vendor in
+                Menu(vendor, systemImage: "folder") {
+                    picker(
+                        provider,
+                        models: (vendors[vendor] ?? []).sorted {
+                            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                        }
+                    )
+                    .labelStyle(.titleAndIcon)
+                }
+            }
+        } else {
+            picker(provider, models: provider.models)
+        }
+    }
+
+    /// An inline picker heads its own section with its title and marks the choice.
+    private func picker(_ provider: BrowserAskProvider, models: [BrowserAskModel]) -> some View {
+        Picker(provider.title, selection: choice) {
+            ForEach(models) { model in
+                Label {
+                    Text(verbatim: model.title)
+                } icon: {
+                    OrbitProviderIcon.menuImage(providerID: provider.id, fallbackSymbol: provider.symbol)
+                }
+                .tag(Choice?.some(Choice(providerID: provider.id, modelID: model.id)))
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-    }
-
-    // MARK: - Actions - Keyboard
-
-    private func resolvedHighlightedID(in entries: [ModelEntry]) -> String? {
-        guard !entries.isEmpty else { return nil }
-        if let highlightedEntryID, entries.contains(where: { $0.id == highlightedEntryID }) {
-            return highlightedEntryID
-        }
-        return entries.first(where: \.isSelected)?.id ?? entries.first?.id
-    }
-
-    private func moveHighlight(by delta: Int, in entries: [ModelEntry]) {
-        guard !entries.isEmpty else {
-            highlightedEntryID = nil
-            return
-        }
-        if let currentID = resolvedHighlightedID(in: entries),
-            let index = entries.firstIndex(where: { $0.id == currentID })
-        {
-            let nextIndex = max(0, min(entries.count - 1, index + delta))
-            highlightedEntryID = entries[nextIndex].id
-        } else {
-            highlightedEntryID = entries.first?.id
-        }
-    }
-
-    private func handleEscape() {
-        if !searchText.isEmpty {
-            searchText = ""
-            isSearchFocused = true
-        } else {
-            onDismiss()
-        }
+        .pickerStyle(.inline)
     }
 }

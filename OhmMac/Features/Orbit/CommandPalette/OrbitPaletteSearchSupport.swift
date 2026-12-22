@@ -329,8 +329,7 @@ private struct OrbitOmniboxRowView<AskIcon: View>: View {
                 .frame(width: 16, height: 16)
 
                 Text(verbatim: row.title)
-                    .font(.system(size: 13, weight: isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.primary.opacity(0.86)))
+                    .font(.system(size: 13))
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -338,8 +337,8 @@ private struct OrbitOmniboxRowView<AskIcon: View>: View {
 
                 if let subtitle = row.subtitle, !subtitle.isEmpty {
                     Text(verbatim: subtitle)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: 160, alignment: .trailing)

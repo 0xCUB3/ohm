@@ -1295,6 +1295,8 @@ private struct QueuedFollowUpRow: View {
                             .frame(minWidth: 24, minHeight: 24)
                             .contentShape(Rectangle())
                     }
+                    .menuStyle(.button)
+                    .buttonStyle(.borderless)
                     .menuIndicator(.hidden)
                     .fixedSize()
                 }
@@ -1304,14 +1306,6 @@ private struct QueuedFollowUpRow: View {
                 .fill.quaternary,
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(
-                        Color.secondary.opacity(0.22),
-                        style: StrokeStyle(lineWidth: 0.75, dash: [3, 3])
-                    )
-                    .allowsHitTesting(false)
-            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }

@@ -44,6 +44,13 @@ final class OrbitCommandPaletteTests: XCTestCase {
         XCTAssertEqual(controller.mode, .search)
         XCTAssertTrue(controller.selectAllOnFocus)
 
+        // The page's own address never becomes a question, and Search gets it back selected.
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.query, "")
+        XCTAssertTrue(controller.toggleMode(canUseAsk: true))
+        XCTAssertEqual(controller.query, "https://example.com")
+        XCTAssertTrue(controller.selectAllOnFocus)
+
         controller.query = "compare flight prices"
         XCTAssertTrue(controller.toggleMode(canUseAsk: true))
         XCTAssertEqual(controller.mode, .ask)

@@ -23,6 +23,8 @@ final class OrbitCommandPaletteController {
     var query: String = ""
     /// Preserved Ask draft kept across Esc and outside-click dismissal until submitted or cleared.
     private(set) var askDraft: String = ""
+    /// The page's own address the field opened with, which is never a question for Ask.
+    private var openedAddress = ""
     /// Whether an Ask dispatch attaches the active web page as context.
     var attachesActivePage: Bool = true
     /// Preferred host device for Ask when a linked Mac is online; `nil` targets this Mac.
@@ -97,6 +99,7 @@ final class OrbitCommandPaletteController {
             query = initialQuery
             selectAllOnFocus = !initialQuery.isEmpty
         }
+        openedAddress = resolved == .search ? initialQuery : ""
         attachesActivePage = attachPage
         isPresented = true
         focusRevision &+= 1
@@ -125,19 +128,24 @@ final class OrbitCommandPaletteController {
     func resetForSpaceChange() {
         askDraft = ""
         query = ""
+        openedAddress = ""
         selectAllOnFocus = false
     }
 
     func setMode(_ next: OrbitCommandBarMode, canUseAsk: Bool) {
         let resolved: OrbitCommandBarMode = (next == .ask && canUseAsk) ? .ask : .search
         guard resolved != mode else { return }
+        selectAllOnFocus = false
         if mode == .ask {
             askDraft = query
-        } else if resolved == .ask && query.isEmpty && !askDraft.isEmpty {
+            if query.isEmpty, !openedAddress.isEmpty {
+                query = openedAddress
+                selectAllOnFocus = true
+            }
+        } else if query.isEmpty || query == openedAddress {
             query = askDraft
         }
         mode = resolved
-        selectAllOnFocus = false
         focusRevision &+= 1
     }
 

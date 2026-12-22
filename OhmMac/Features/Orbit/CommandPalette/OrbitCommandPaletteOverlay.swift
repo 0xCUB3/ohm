@@ -333,7 +333,7 @@ struct OrbitCommandPaletteOverlay: View {
             } else {
                 Image(systemName: isAsk ? "sparkles" : (isCommandQuery ? "chevron.right" : "magnifyingglass"))
                     .font(.system(size: floating ? 16 : 12, weight: .medium))
-                    .foregroundStyle(isAsk ? Color.accentColor : (floating ? .primary : .secondary))
+                    .foregroundStyle(floating ? .primary : .secondary)
                     .frame(width: 16)
             }
             OrbitPaletteTextField(
@@ -411,7 +411,7 @@ struct OrbitCommandPaletteOverlay: View {
                             Text(isAsk ? "Search" : "Ask").font(.system(size: 11, weight: .medium))
                             Text("⇥").font(.system(size: 10)).foregroundStyle(.tertiary)
                         }
-                        .foregroundStyle(isAsk ? Color.accentColor : .secondary)
+                        .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .frame(height: 20)
                     }
@@ -487,6 +487,7 @@ struct OrbitCommandPaletteOverlay: View {
             Text(verbatim: row.title).font(.system(size: floating ? 14 : 13))
                 .foregroundStyle(isSelected ? Color.white : .primary)
                 .lineLimit(1).truncationMode(.tail)
+                .layoutPriority(1)
             if let subtitle = row.subtitle, !subtitle.isEmpty {
                 Text(verbatim: subtitle).font(.system(size: floating ? 12 : 11.5))
                     .foregroundStyle(isSelected ? Color.white.opacity(0.82) : .secondary)
@@ -496,9 +497,6 @@ struct OrbitCommandPaletteOverlay: View {
             if row.isChecked {
                 Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(isSelected ? Color.white : .secondary)
-            }
-            if activeMode == .ask, let trailingText = row.trailingText {
-                Text(verbatim: trailingText).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize()
             }
             if let shortcut = row.shortcut, !shortcut.isEmpty {
                 Text(verbatim: shortcut).font(.system(size: 11))
@@ -550,7 +548,7 @@ struct OrbitCommandPaletteOverlay: View {
                 }
             }
             Spacer(minLength: 8)
-            if showingHistory || activeMode == .ask, let trailingText = row.trailingText, !trailingText.isEmpty {
+            if showingHistory, let trailingText = row.trailingText, !trailingText.isEmpty {
                 Text(verbatim: trailingText)
                     .font(.system(size: 11.5))
                     .monospacedDigit()
@@ -610,85 +608,55 @@ struct OrbitCommandPaletteOverlay: View {
     private var askFooter: some View {
         HStack(spacing: 8) {
             if let page = currentPageContext {
-                let on = controller.attachesActivePage
-                Button {
-                    controller.attachesActivePage.toggle()
-                } label: {
-                    Label(page.displayTitle, systemImage: on ? "checkmark.circle.fill" : "circle")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(on ? Color.accentColor : .secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                }
-                .buttonStyle(OrbitPressButtonStyle(showsHoverFill: true))
+                Toggle(
+                    page.displayTitle,
+                    isOn: Binding(
+                        get: { controller.attachesActivePage }, set: { controller.attachesActivePage = $0 })
+                )
+                .toggleStyle(.checkbox)
+                .lineLimit(1)
                 .frame(minWidth: 120, maxWidth: 260, alignment: .leading)
-                .help(on ? "Detach current page context" : "Attach current page context")
-                .accessibilityAddTraits(on ? .isSelected : [])
+                .help("Include this page")
             }
             Spacer(minLength: 0)
             if let ask = ohm?.intelligence?.ask, askHosts.count > 1 {
                 askHostPicker(ask).layoutPriority(1)
             }
         }
-        .padding(.horizontal, Self.panelPadding)
+        .controlSize(.small)
+        .padding(.horizontal, Self.panelPadding + Self.rowHorizontalPadding)
         .frame(height: Self.askFooterHeight)
         .overlay(alignment: .top) { Divider().padding(.horizontal, Self.panelPadding) }
     }
 
+    /// The Macs as Finder shows a search's places, or one menu where they don't fit.
     private func askHostPicker(_ ask: AskSessionStore) -> some View {
         let hosts = askHosts
         let selected = askHost(in: hosts)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 2) {
                 ForEach(hosts) { host in
-                    askHostChip(host, isSelected: host.id == selected?.id)
+                    askHostToggle(host, isSelected: host.id == selected?.id)
                 }
-                askHostKeys
             }
             .fixedSize()
-            HStack(spacing: 2) {
-                OrbitAskHostMenu(ask: ask, selectedHostID: selected?.id) { controller.selectedAskHostID = $0 }
-                askHostKeys
-            }
+            OrbitAskHostMenu(ask: ask, selectedHostID: selected?.id) { controller.selectedAskHostID = $0 }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Run on")
     }
 
-    private var askHostKeys: some View {
-        Text(verbatim: "⌥↑↓")
-            .font(.system(size: 11))
-            .foregroundStyle(.tertiary)
-            .padding(.leading, 6)
-            .help("Switch Mac")
-            .accessibilityHidden(true)
-    }
-
-    private func askHostChip(_ host: BrowserAskHost, isSelected: Bool) -> some View {
-        Button {
-            controller.selectedAskHostID = host.id
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: host.isReachable ? host.symbol : "wifi.slash").font(.system(size: 11))
-                Text(verbatim: host.name).font(.system(size: 11.5)).lineLimit(1)
-            }
-            .foregroundStyle(isSelected ? .primary : .secondary)
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: OrbitTokens.controlCornerRadius, style: .continuous)
-                        .fill(.quaternary)
-                }
-            }
-        }
-        .buttonStyle(OrbitPressButtonStyle(showsHoverFill: !isSelected))
+    private func askHostToggle(_ host: BrowserAskHost, isSelected: Bool) -> some View {
+        Toggle(
+            host.name, systemImage: host.isReachable ? host.symbol : "wifi.slash",
+            isOn: Binding(get: { isSelected }, set: { _ in controller.selectedAskHostID = host.id })
+        )
+        .toggleStyle(.button)
+        .buttonStyle(.accessoryBar)
+        .labelStyle(.titleAndIcon)
         .disabled(!host.isReachable)
-        .opacity(host.isReachable ? 1 : 0.5)
-        .help(host.isReachable ? Text("Run on \(host.name)") : Text("\(host.name) is offline."))
+        .help(host.isReachable ? Text("Run on \(host.name) (⌥↑ or ⌥↓)") : Text("\(host.name) is offline."))
         .accessibilityLabel(host.isReachable ? Text(verbatim: host.name) : Text("\(host.name) is offline."))
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     // MARK: - Actions - State & Keyboard
@@ -1100,22 +1068,18 @@ struct OrbitCommandPaletteOverlay: View {
         let prompt = trimmedQuery
         var sections: [DropdownSection] = []
         if !prompt.isEmpty {
-            let hosts = askHosts
-            let host = askHost(in: hosts)
-            let offline = host.flatMap { $0.isReachable ? nil : String(localized: "\($0.name) is offline.") }
+            let offline = askHost(in: askHosts).flatMap {
+                $0.isReachable ? nil : String(localized: "\($0.name) is offline.")
+            }
             let destination = OrbitAskDispatchDestination.resolve(
                 modifiers: controller.heldModifiers, hasAttachedPage: hasAttachedWebPage)
-            let started =
-                hosts.count > 1
-                ? host.map { String(localized: "New chat on \($0.name)") } : String(localized: "New chat")
             sections.append(
                 DropdownSection(
                     id: "top", title: nil,
                     rows: [
                         DropdownRow(
                             id: Self.askRowID, title: String(localized: "Ask “\(prompt)”"),
-                            subtitle: offline ?? started,
-                            trailingText: offline == nil ? destination.title : nil,
+                            subtitle: offline ?? destination.title,
                             symbol: offline == nil ? "sparkles" : "wifi.slash", action: .ask)
                     ]))
         }
@@ -1151,18 +1115,16 @@ struct OrbitCommandPaletteOverlay: View {
     }
 
     private func chatRow(_ thread: BrowserAskThread) -> DropdownRow {
-        let isAsk = activeMode == .ask
         let status = thread.lifecycleState
         let details = [
-            isAsk && status.surfacesInShellStatus ? status.title : nil,
+            activeMode == .ask && status.surfacesInShellStatus ? status.title : nil,
             thread.contextLabel,
-            isAsk ? nil : thread.shortRelativeTime(),
+            historyDateLabel(thread.updatedAt),
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return DropdownRow(
             id: "chat-\(thread.id.uuidString)",
             title: thread.title.isEmpty ? String(localized: "Chat") : thread.title,
-            subtitle: details.isEmpty ? nil : details.joined(separator: " · "),
-            trailingText: isAsk ? thread.shortRelativeTime() : nil,
+            subtitle: details.joined(separator: " • "),
             symbol: "bubble.left.and.text.bubble.right",
             action: .openChat(thread.id)
         )

@@ -2,6 +2,15 @@ import SwiftUI
 
 /// Each instance is scoped to one unlocked, nonprivate Space by its host.
 struct BrowserStartPage<Favorites: View>: View {
+    // MARK: - Static Variables
+
+    #if os(macOS)
+        /// 22 pt, as Safari's Start Page headings measure.
+        private static var headingFont: Font { .title.bold() }
+    #else
+        private static var headingFont: Font { .title2.bold() }
+    #endif
+
     // MARK: - Variables
 
     @Environment(\.colorScheme) private var colorScheme
@@ -56,7 +65,7 @@ struct BrowserStartPage<Favorites: View>: View {
                     if !tabs.isEmpty {
                         VStack(spacing: 12) {
                             HStack {
-                                Text("Recently Closed Tabs").font(.title2.bold())
+                                Text("Recently Closed Tabs").font(Self.headingFont)
                                 Spacer()
                                 if tabs.count > columns * 3 {
                                     Button(expanded ? "Show Less" : "Show All") { expanded.toggle() }
@@ -75,7 +84,7 @@ struct BrowserStartPage<Favorites: View>: View {
                     }
                     if !threads.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Recent Chats").font(.title2.bold())
+                            Text("Recent Chats").font(Self.headingFont)
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns)) {
                                 ForEach(threads.prefix(columns * 3)) { thread in
                                     row(thread.title) {

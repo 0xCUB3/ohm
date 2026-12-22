@@ -75,23 +75,6 @@ extension View {
     func orbitPopoverSurface(colorScheme _: ColorScheme = .light) -> some View {
         presentationBackground(Color(nsColor: .windowBackgroundColor))
     }
-
-    /// Unified floating glass card surface (retained for callers outside Shell/):
-    /// keeps text legible over bright web pages and delegates to `orbitFloatingSurface`
-    /// so macOS 26 avoids duplicate stroke rims.
-    func orbitFloatCard(
-        cornerRadius: CGFloat = OrbitTokens.floatCornerRadius,
-        colorScheme: ColorScheme,
-        elevated: Bool = true
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let backingOpacity: Double = colorScheme == .dark ? 0.36 : 0.62
-        return
-            self
-            .background(Color(nsColor: .windowBackgroundColor).opacity(backingOpacity), in: shape)
-            .clipShape(shape)
-            .orbitFloatingSurface(in: shape, prominence: elevated ? .popover : nil)
-    }
 }
 
 private struct OrbitFloatingSurfaceModifier<S: InsettableShape>: ViewModifier {
