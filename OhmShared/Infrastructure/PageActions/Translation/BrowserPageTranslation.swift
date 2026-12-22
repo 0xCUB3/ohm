@@ -21,14 +21,11 @@ final class BrowserPageTranslation {
     @ObservationIgnored private var supportedLanguages = BrowserTranslationPreference.Languages.unloaded
     private(set) var installedLanguageIDs: Set<String> = []
     private(set) var downloadRevision = 0
-    @ObservationIgnored private var languageCheckID: String?
     @ObservationIgnored private var languageLoadTask: Task<BrowserTranslationPreference.Languages, Never>?
 
     var downloadedLanguages: [Locale.Language] {
         languages.filter { installedLanguageIDs.contains($0.minimalIdentifier) }
     }
-    var otherLanguages: [Locale.Language] { languages.filter { !installedLanguageIDs.contains($0.minimalIdentifier) } }
-    var languageStatusID: String { "\(sourceID)|\(targetID)|\(downloadRevision)" }
     private(set) var configuration: TranslationSession.Configuration?
     private(set) var documentRevision = 0
     private(set) var isOffered = false
@@ -47,10 +44,6 @@ final class BrowserPageTranslation {
     @ObservationIgnored private var restorationTask: Task<Void, Error>?
     private var translatedSourceID = ""
     private var translatedTargetID = ""
-
-    var hasSelectedTranslation: Bool {
-        isTranslated && sourceID == translatedSourceID && targetID == translatedTargetID
-    }
 
     /// Whether Translate can run.
     var canTranslate: Bool {
@@ -103,48 +96,6 @@ final class BrowserPageTranslation {
         let preferred = Locale.Language(
             identifier: Locale.preferredLanguages.first ?? TranslationChoice.fallbackPreferredLanguage)
         targetID = BrowserTranslationPreference.preferredTarget(in: languages, preferred: preferred).minimalIdentifier
-    }
-
-    func refreshInstalledLanguages(force: Bool = false) async {
-        await loadLanguages()
-        let check = languageStatusID
-        guard force || languageCheckID != check else { return }
-        languageCheckID = check
-        let identifiers = languages.map(\.minimalIdentifier)
-        // Apple reports installed pairs. A positive result confirms both
-        // languages; unsupported/supported pairs do not prove either is absent.
-        var pairs = identifiers.map { [$0, targetID] }
-        if !sourceID.isEmpty { pairs += identifiers.map { [sourceID, $0] } }
-        let installed = await Self.installedLanguages(in: pairs, supported: supportedLanguages)
-        guard !Task.isCancelled, check == languageStatusID else {
-            if languageCheckID == check { languageCheckID = nil }
-            return
-        }
-        installedLanguageIDs = installed
-    }
-
-    private nonisolated static func installedLanguages(
-        in pairs: [[String]], supported: BrowserTranslationPreference.Languages
-    ) async -> Set<String> {
-        await withTaskGroup(of: [String].self, returning: Set<String>.self) { group in
-            var iterator = pairs.makeIterator()
-            func enqueue(_ pair: [String]) {
-                group.addTask {
-                    guard !Task.isCancelled, !pair[0].isEmpty, !pair[1].isEmpty else { return [] }
-                    let lowLatency = supported.usesLowLatency(from: pair[0], to: pair[1])
-                    let status = await BrowserTranslationPreference.status(
-                        from: .init(identifier: pair[0]), to: .init(identifier: pair[1]), lowLatency: lowLatency)
-                    return status == .installed ? pair : []
-                }
-            }
-            for _ in 0..<4 { if let pair = iterator.next() { enqueue(pair) } }
-            var installed: Set<String> = []
-            for await pair in group {
-                installed.formUnion(pair)
-                if !Task.isCancelled, let next = iterator.next() { enqueue(next) }
-            }
-            return installed
-        }
     }
 
     func present() {
@@ -288,10 +239,6 @@ final class BrowserPageTranslation {
         activeHostID = nil
         isActive = false
         cancel()
-    }
-
-    func showOriginal() {
-        cancel(restoringCompleted: true)
     }
 
     func cancel(restoringCompleted: Bool = false) {

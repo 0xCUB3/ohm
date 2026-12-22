@@ -43,7 +43,6 @@ final class BrowserMacWindows {
 
     private unowned let application: BrowserMacApplication
     unowned let engineHost: any BrowserMacEngineHost
-    var engineCredits: String? { engineHost.aboutCredits }
 
     private var controllers: [BrowserMacWindowController] = []
     private var quickWindows: [UUID: QuickWindowEntry] = [:]
@@ -52,10 +51,6 @@ final class BrowserMacWindows {
         let browsing = controllers.filter(\.kind.hasWindowModel).map(\.window)
         if let key = NSApp.keyWindow, browsing.contains(where: { $0 === key }) { return key }
         return browsing.first { $0.isMainWindow } ?? browsing.first
-    }
-
-    var activeWindowModel: BrowserMacWindowModel? {
-        windowModel(showing: NSApp.keyWindow)
     }
 
     var activeContext: BrowserMacWindowContext? {

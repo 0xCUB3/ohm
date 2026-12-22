@@ -100,14 +100,6 @@ final class BrowserShortcutSettingsModel {
         return groups
     }
 
-    func updateSearchProvider(
-        _ searchProvider: any BrowserShortcutSearchProviding
-    ) {
-        self.searchProvider = searchProvider
-        cachedGroupsRevision &+= 1
-        cachedGroups = nil
-    }
-
     func record(
         _ shortcut: BrowserShortcut?,
         for command: ShortcutCommand

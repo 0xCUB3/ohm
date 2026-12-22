@@ -27,13 +27,11 @@ final class BrowserTabMultiSelection {
         set { publish(newValue, into: \.anchorItemStorage, as: \.anchorItem) }
     }
     @ObservationIgnored private var anchorItemStorage: BrowserSelectionItemID?
-    var anchorID: UUID? { anchorItem?.tabID }
     private(set) var focusedItem: BrowserSelectionItemID? {
         get { observed(\.focusedItemStorage, as: \.focusedItem) }
         set { publish(newValue, into: \.focusedItemStorage, as: \.focusedItem) }
     }
     @ObservationIgnored private var focusedItemStorage: BrowserSelectionItemID?
-    var focusedID: UUID? { focusedItem?.tabID }
     private(set) var isEngaged: Bool {
         get { observed(\.isEngagedStorage, as: \.isEngaged) }
         set { publish(newValue, into: \.isEngagedStorage, as: \.isEngaged) }

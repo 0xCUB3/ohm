@@ -257,23 +257,6 @@ final class BrowserCredentialPageState<FillTarget> {
         saveCandidate = nil
     }
 
-    /// Puts the candidate on show away for now, keeping it for the address
-    /// field's key.
-    func holdSaveCandidate() {
-        let candidate = saveCandidate
-        dismissSaveCandidate()
-        heldSaveCandidate = candidate
-    }
-
-    /// Shows the held candidate again, as one the person just asked to save.
-    func reofferHeldSaveCandidate() {
-        guard let held = heldSaveCandidate else { return }
-        heldSaveCandidate = nil
-        dismissFillRequest()
-        dismissSaveCandidate()
-        saveCandidate = held.reoffered(at: .now)
-    }
-
     func didChangeTopLevelURL(to url: URL?) {
         let currentOrigin = url.flatMap(CredentialOrigin.init(url:))
         if let held = heldSaveCandidate, currentOrigin != held.topLevelOrigin {

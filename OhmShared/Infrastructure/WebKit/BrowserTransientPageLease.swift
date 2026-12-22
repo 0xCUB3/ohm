@@ -20,7 +20,6 @@ final class BrowserTransientPageLease {
     /// pressure takes the page back.
     private(set) var pageID: UUID
     private(set) var wasReleasedForMemoryPressure = false
-    var recoverableURL: URL { page?.live.documentURL ?? reloadURL }
     var canBeReused: Bool { page != nil || wasReleasedForMemoryPressure }
 
     @ObservationIgnored private(set) var isActive = true

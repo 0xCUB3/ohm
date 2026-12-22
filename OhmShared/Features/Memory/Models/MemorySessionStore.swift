@@ -133,10 +133,7 @@ struct BrowserAsideImportPreview: Hashable, Sendable {
     var itemSummaries: [BrowserAsideImportItemSummary] = []
 
     var newCount: Int { items.count { $0.change == .new } }
-    var updateCount: Int { items.count { $0.change == .update } }
-    var reviewCount: Int { items.count(where: \.requiresReview) }
     var refusalsStripped: Int { items.map(\.refusalsStripped).reduce(0, +) }
-    var secretsScrubbed: Int { redactionsByCategory.values.reduce(0, +) }
     /// Project pages, which import as conventions scoped to their project.
     var projects: Int { items.count(where: \.isProject) }
     var playbooks: Int { count(of: "playbook") }

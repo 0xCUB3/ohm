@@ -164,8 +164,6 @@ extension BrowserPageOwner {
 // MARK: - Content blocking
 
 extension BrowserPageOwner {
-    var contentBlockingErrorDescription: String? { contentBlocking.errorDescription }
-
     func prepareContentBlocking() async {
         await contentBlocking.prepare()
     }

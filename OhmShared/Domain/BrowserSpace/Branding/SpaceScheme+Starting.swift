@@ -34,12 +34,4 @@ extension SpaceScheme {
         updated.hasCustomAppearance = false
         return updated.normalized()
     }
-
-    /// Whether `branding` still wears the scheme's sidebar unchanged.
-    func isWorn(by branding: SpaceBranding) -> Bool {
-        branding.hasCustomAppearance != true && branding.colors == look.colors
-            && branding.themeMode == look.themeMode && branding.gradientAngle == look.gradientAngle
-            && branding.textureStrength == look.textureStrength && branding.iconStyle == look.iconStyle
-            && branding.symbolColor == look.symbolColor
-    }
 }

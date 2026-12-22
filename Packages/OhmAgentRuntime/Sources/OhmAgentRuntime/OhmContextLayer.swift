@@ -399,9 +399,6 @@ public struct OhmContextLayer: Sendable {
         return SkillsCatalog.matching(host: host)
     }
 
-    /// Fits Foundation Models' 4k-token window next to page passages.
-    public static let onDeviceHandoffTokens = 300
-
     /// Builds a bounded, secret-scrubbed in-memory handoff packet.
     /// Prioritizes newest request, newest reply, and original goal, then newest-to-oldest,
     /// keeping every selected message intact without slicing mid-message.

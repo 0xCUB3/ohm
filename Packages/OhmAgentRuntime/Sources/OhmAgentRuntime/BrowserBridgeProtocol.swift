@@ -570,7 +570,6 @@ public protocol OhmBrowserBridge: Sendable {
     func activeTabID() async -> UUID?
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary
     func openBackgroundTab(url: URL) async throws -> AgentTabSummary
-    func bringBackgroundTabToFront(id: UUID) async -> Bool
     func closeTab(id: UUID) async -> Bool
     func focusTab(id: UUID) async -> Bool
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool
@@ -730,10 +729,6 @@ extension OhmBrowserBridge {
 
     public func openBackgroundTab(url: URL) async throws -> AgentTabSummary {
         try await openTab(url: url, background: true).asBackgroundAgentTab()
-    }
-
-    public func bringBackgroundTabToFront(id: UUID) async -> Bool {
-        await focusTab(id: id)
     }
 
     public func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {

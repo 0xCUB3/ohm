@@ -18,11 +18,6 @@ struct BrowserDeveloperViewport: Hashable, Identifiable, Sendable {
     static let ultrawide = BrowserDeveloperViewport(
         name: "ultrawide", title: "Ultrawide", symbol: "display", width: 2560, height: 1080)
 
-    /// Every preset, smallest first.
-    static let presets: [BrowserDeveloperViewport] = [
-        compactPhone, phone, largePhone, desktop, wideDesktop, ultrawide,
-    ]
-
     // MARK: - Variables
 
     let name: String

@@ -1220,11 +1220,6 @@ enum ProviderSettingsScope: Hashable, Sendable {
     case thisMac
     case linkedMac(UUID)
     case allMacs
-
-    /// The machine scope bar appears only when at least one remote Mac is linked.
-    static func showsScopeBar(linkedMacCount: Int) -> Bool {
-        linkedMacCount >= 1
-    }
 }
 
 /// Result of applying a provider settings patch across one or all Macs.

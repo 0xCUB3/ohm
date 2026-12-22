@@ -53,11 +53,6 @@ final class Engines {
         var icons: [TabFaviconAssigned] = []
 
         var isEmpty: Bool { navigations.isEmpty && icons.isEmpty }
-
-        /// Whether the core recorded a navigation of `pageID`.
-        func recordedNavigation(of pageID: UUID) -> Bool {
-            navigations.contains { $0.pageID == pageID }
-        }
     }
 
     /// One registration to hear page records, which lasts as long as its owner.

@@ -391,10 +391,6 @@ final class OhmKernel {
         }
     }
 
-    func followDeviceAppearance(_ owner: AnyObject, _ refresh: @escaping @MainActor (DeviceAppearance) -> Void) {
-        appearanceFollowers.follow(owner, refresh)
-    }
-
     /// Applies the changes the core started itself since the last drain, then
     /// answers the callers waiting for them. Answers the changes it applied.
     @discardableResult

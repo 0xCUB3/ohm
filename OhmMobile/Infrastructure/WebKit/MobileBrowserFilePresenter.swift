@@ -20,9 +20,6 @@ struct MobileBrowserFilePresenter: BrowserFileDestinationOpener {
     /// A device without a Finder previews instead of opening.
     func openFile(_ fileURL: URL) {}
 
-    /// A device without a Finder previews instead of revealing.
-    func revealFile(_ fileURL: URL) {}
-
     /// Shows the file in Quick Look, or offers it in the share sheet, where
     /// another app can open it, when Quick Look cannot show it.
     func previewFile(_ fileURL: URL) {

@@ -1,10 +1,6 @@
 import CoreGraphics
 
 extension CGFloat {
-    // MARK: - Static Variables
-
-    static let pageZoomLevels = DescribePageZoomStep.levels.map { CGFloat($0) }
-
     // MARK: - Variables
 
     /// This page zoom as the person reads it, such as "125%".

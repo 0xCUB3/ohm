@@ -22,7 +22,6 @@ final class OrbitAskVisualPool {
     private var expiry: Task<Void, Never>?
 
     var liveCount: Int { live.count }
-    var hasIdlePage: Bool { idle != nil }
 
     // MARK: - Actions
 

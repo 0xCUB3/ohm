@@ -68,11 +68,6 @@ extension SpaceBranding {
 
     // MARK: - Functions
 
-    /// The well of `role`: the Space's Background, Accent or Pattern.
-    func wellFill(_ role: BrowserSpaceBrandColorRole) -> OhmColorFill {
-        role == .background ? backgroundFill : (role == .accent ? accentFill : patternFill)
-    }
-
     /// The palette's color at `slot`, with the gradient it runs into.
     func slotFill(_ slot: Int) -> OhmColorFill {
         let base =
@@ -81,37 +76,7 @@ extension SpaceBranding {
         return Self.fill(base, into: gradients.indices.contains(slot) ? gradients[slot] : nil)
     }
 
-    /// The fill a ohm layer drawn from palette entry `index` wears, with
-    /// the gradient that entry runs into: the ohm's own palette's when it
-    /// keeps one, or else the Space's.
-    func ohmLayerFill(_ index: Int) -> OhmColorFill {
-        guard let palette = ohm.palette?.colors, !palette.isEmpty else { return slotFill(index) }
-        let base = palette.indices.contains(index) ? palette[index] : palette[0]
-        let gradients = ohm.paletteGradients?.slots ?? []
-        return Self.fill(base, into: gradients.indices.contains(index) ? gradients[index] : nil)
-    }
-
     // MARK: - Mutators
-
-    /// Sets the well of `role`, as its well does.
-    mutating func setWellFill(_ fill: OhmColorFill, of role: BrowserSpaceBrandColorRole) {
-        if role == .background {
-            backgroundFill = fill
-        } else if role == .accent {
-            accentFill = fill
-        } else {
-            patternFill = fill
-        }
-    }
-
-    /// Draws `pattern` on the sidebar, in the Space's wells. The solid
-    /// sidebar takes its Pattern back as a shade of its Background.
-    mutating func wearPattern(_ pattern: SpaceBannerPattern) {
-        if themeMode == .gradient { backgroundFill = backgroundFill }
-        bannerPattern = pattern
-        if pattern == .solid { patternFill = backgroundFill.shaded }
-        hasCustomAppearance = true
-    }
 
     /// Gives the palette's color at `slot` the fill, giving the palette every
     /// color up to that one.

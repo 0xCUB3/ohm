@@ -108,16 +108,6 @@ final class BrowserSearchCatalog {
         _ = try? core.send(SetSearchProviderEnabled(provider: provider, isEnabled: enabled))
     }
 
-    /// Gives `provider` its own `shortcuts`, or its own built-in ones for nil.
-    func setShortcuts(_ provider: BuiltInSearchProvider, _ shortcuts: [String]?) throws {
-        try core.send(SetSearchShortcuts(provider: provider, shortcuts: shortcuts))
-    }
-
-    /// Sets `option` of `provider` to `value`, or back to its default for nil or blank.
-    func setOption(_ option: SearchProviderOption, of provider: BuiltInSearchProvider, to value: String?) {
-        _ = try? core.send(SetSearchOption(provider: provider, option: option, value: value))
-    }
-
     /// Saves `provider` in place of the one of its identity, or after the others.
     func save(_ provider: CustomSearchProvider) throws {
         try core.send(SaveSearchProvider(provider: provider))

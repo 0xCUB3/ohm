@@ -243,22 +243,6 @@ extension BrowserStore {
         return setTabCustomTitle(title, for: id, in: assignment.spaceID)
     }
 
-    /// Gives the tab `emoji` as its icon, which the core refuses when its
-    /// first character does not present as an emoji.
-    func setTabEmojiIcon(_ emoji: String, for id: UUID, in spaceID: UUID) {
-        _ = setSessionTabIcon(.emoji, emoji: emoji, tabID: id, in: spaceID)
-    }
-
-    @discardableResult
-    func setTabEmojiIcon(
-        _ emoji: String,
-        for id: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment)?.shownTab(id) != nil else { return false }
-        return setSessionTabIcon(.emoji, emoji: emoji, tabID: id, in: assignment.spaceID)
-    }
-
     func setTabFavicon(
         _ faviconData: Data,
         iconAccent: BrowserTabIconAccent?,
@@ -282,19 +266,6 @@ extension BrowserStore {
         guard spaceModel(matching: assignment)?.shownTab(id) != nil else { return false }
         return setSessionTabIcon(
             .pulled, faviconData: faviconData, iconAccent: iconAccent, tabID: id, in: assignment.spaceID)
-    }
-
-    func clearTabIcon(for id: UUID, in spaceID: UUID) {
-        guard setSessionTabIcon(.automatic, tabID: id, in: spaceID) else { return }
-    }
-
-    @discardableResult
-    func clearTabIcon(
-        for id: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment)?.shownTab(id) != nil else { return false }
-        return setSessionTabIcon(.automatic, tabID: id, in: assignment.spaceID)
     }
 
     /// Archives the tab this window shows, where the core allows it.
@@ -323,38 +294,4 @@ extension BrowserStore {
             from: self)
     }
 
-}
-
-// MARK: - Residency
-
-extension BrowserStore {
-    @discardableResult
-    func setTabKeepsPageLoaded(
-        _ keepsPageLoaded: Bool,
-        for id: UUID,
-        in spaceID: UUID
-    ) -> Bool {
-        guard
-            setSessionTabResidency(
-                keepsPageLoaded,
-                tabID: id,
-                in: spaceID
-            )
-        else { return false }
-        return true
-    }
-
-    @discardableResult
-    func setTabKeepsPageLoaded(
-        _ keepsPageLoaded: Bool,
-        for id: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment)?.shownTab(id) != nil else { return false }
-        return setTabKeepsPageLoaded(
-            keepsPageLoaded,
-            for: id,
-            in: assignment.spaceID
-        )
-    }
 }

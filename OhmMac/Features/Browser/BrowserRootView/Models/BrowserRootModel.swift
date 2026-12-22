@@ -41,7 +41,6 @@ final class BrowserRootModel {
     }
 
     var sidebarWidthTransaction: BrowserSidebarWidthTransaction
-    var splitWidthTransaction = BrowserSplitWidthTransaction(persistedFractions: [1])
     let extensionSidePanel = BrowserExtensionSidePanelHost()
 
     init(
@@ -155,20 +154,6 @@ extension BrowserRootModel {
 
     func openNewTab() {
         chrome.openNewTab(in: browser, pages: pages, spaceAccess: spaceAccess)
-    }
-
-    func submitAddress() {
-        let input = address
-        if browser.shownTab?.surface.showsPage == false {
-            guard browser.navigateSelectedTab(to: input) else { return }
-            pages.select()
-        } else {
-            pages.select()
-            guard pages.navigate(to: input) else { return }
-        }
-        address = (selectedPage?.live.displayURL ?? browser.shownTab?.address)?.absoluteString ?? input
-        isAddressEditing = false
-        AddressFocusAction.resign()
     }
 
     func synchronizeAfterSelectionChange() {

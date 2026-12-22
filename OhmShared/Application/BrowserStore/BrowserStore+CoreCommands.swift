@@ -162,13 +162,6 @@ extension BrowserStore {
             from: self)
     }
 
-    func setSessionTabResidency(_ keep: Bool, tabID: UUID, in spaceID: UUID) -> Bool {
-        family.send(
-            KeepPageLoaded(
-                workspaceID: family.workspaceID, spaceID: spaceID, tabID: tabID, keeps: keep),
-            from: self)
-    }
-
     func renameSessionFolder(_ id: UUID, in spaceID: UUID, title: String) -> Bool {
         family.send(
             RenameFolder(

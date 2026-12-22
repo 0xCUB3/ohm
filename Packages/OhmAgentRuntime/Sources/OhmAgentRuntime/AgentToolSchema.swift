@@ -743,7 +743,6 @@ public actor AgentToolDispatcher {
 
     public static let maxConcurrentBackgroundTabs = 8
     static let maxEvaluateExpressionChars = 8_192
-    static let snapshotTruncationFooter = "... [truncated; narrow with rootRef or use browser_read]"
     private static let scriptEvaluationGate = "browser_evaluate_script"
     private static let computerControlGate = "computer_control"
     private static let maxUploadBytes = 20_000_000
@@ -859,11 +858,6 @@ public actor AgentToolDispatcher {
 
     public func hardwareKill() {
         drivingSession.hardwareKill()
-        dispatchGrantGate.revokeByStop()
-    }
-
-    public func stopDriving() {
-        drivingSession.stop()
         dispatchGrantGate.revokeByStop()
     }
 

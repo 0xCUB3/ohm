@@ -31,10 +31,6 @@ final class MobileBrowserRootModel {
     /// the person asks something.
     @ObservationIgnored weak var ohm: OhmIntelligenceHost?
     var sidebarWidthTransaction: BrowserSidebarWidthTransaction
-    /// Live widths stay local until the divider drag commits.
-    var splitWidthTransaction = BrowserSplitWidthTransaction(
-        persistedFractions: []
-    )
     /// Whether the window's scene is active, where notices Ohm posts for
     /// the window the person looks at show.
     @ObservationIgnored private var isSceneActive = false

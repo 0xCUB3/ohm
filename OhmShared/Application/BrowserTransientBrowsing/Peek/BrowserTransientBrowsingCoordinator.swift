@@ -23,10 +23,6 @@ final class BrowserTransientBrowsingCoordinator {
         peeks.first { $0.request == request }?.phase
     }
 
-    func motionState(for request: BrowserPeekRequest) -> BrowserPeekMotionState? {
-        peeks.first { $0.request == request }?.motion
-    }
-
     func handleLinkDrag(_ event: any BrowserPeekInteractionEvent) {
         event.apply(to: self)
     }

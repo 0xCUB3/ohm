@@ -7,13 +7,6 @@ import PDFKit
 import UniformTypeIdentifiers
 import os
 
-// MARK: - Types
-
-enum BrowserDeveloperCaptureError: Error {
-    case pageUnavailable
-    case encodingFailed
-}
-
 @Observable
 @MainActor
 final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
@@ -190,8 +183,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var canCapture: Bool {
         showsFailure || (live.url != nil && pageEngine.registration.supports(.viewportCapture))
     }
-    private(set) var developerCaptureFeedback: String?
-    private(set) var developerCaptureFeedbackRevision = 0
     /// The pool that owns this page. Weak because the pool owns the page.
     @ObservationIgnored weak var host: BrowserPagePool?
     @ObservationIgnored var windowRouting: BrowserPageWindowRouting?
@@ -741,19 +732,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         return true
     }
 
-    /// Closes the inspector showing `panel`, or opens one on it. An engine
-    /// that cannot start on `panel` opens wherever it last was, and the page
-    /// claims no panel it did not choose.
-    func toggleDeveloperPanel(_ panel: InspectorPanel) {
-        if developerPanel == panel, enginePage.isInspected {
-            if enginePage.closeInspector() { developerPanel = nil } else { NSSound.beep() }
-        } else if enginePage.openInspector(on: panel) {
-            developerPanel = enginePage.inspectorStarts(on: panel) ? panel : nil
-        } else {
-            NSSound.beep()
-        }
-    }
-
     /// Lets the person drag out the part of the page to capture. A page that
     /// shows its failure is captured as Ohm shows it the moment the drag
     /// begins, before the selection covers it.
@@ -770,37 +748,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func toggleRegionCapture() {
         if isRegionCapturePresented { cancelRegionCapture() } else { beginRegionCapture() }
-    }
-
-    func captureRegion(_ rect: CGRect) {
-        guard isRegionCapturePresented else { return }
-        isRegionCapturePresented = false
-        let failureCapture = failureCapture
-        self.failureCapture = nil
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let png: Data?
-                if let failureCapture {
-                    png = Self.pngData(from: failureCapture, cropping: rect)
-                } else if showsFailure {
-                    png = nil
-                } else {
-                    png = await withCheckedContinuation { continuation in
-                        enginePage.capture(area: rect) { continuation.resume(returning: $0) }
-                    }
-                }
-                guard let image = png.flatMap(NSImage.init(data:)) else {
-                    throw BrowserDeveloperCaptureError.pageUnavailable
-                }
-                guard Self.copyImageToPasteboard(image) else {
-                    throw BrowserDeveloperCaptureError.encodingFailed
-                }
-                presentDeveloperCaptureFeedback("Capture Copied")
-            } catch {
-                presentDeveloperCaptureFeedback("Couldn’t Capture Page")
-            }
-        }
     }
 
     private var findExecutor: any BrowserFindExecuting {
@@ -974,13 +921,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         return NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:])
     }
 
-    private static func copyImageToPasteboard(_ image: NSImage) -> Bool {
-        guard let data = pngData(from: image) else { return false }
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        return pasteboard.setData(data, forType: .png)
-    }
-
     private static func pngData(from image: NSImage) -> Data? {
         var proposedRect = CGRect(origin: .zero, size: image.size)
         guard
@@ -992,11 +932,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         else { return nil }
         let representation = NSBitmapImageRep(cgImage: cgImage)
         return representation.representation(using: .png, properties: [:])
-    }
-
-    private func presentDeveloperCaptureFeedback(_ message: String) {
-        developerCaptureFeedback = message
-        developerCaptureFeedbackRevision &+= 1
     }
 
     func sharePage() {

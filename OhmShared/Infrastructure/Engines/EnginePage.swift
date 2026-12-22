@@ -222,12 +222,6 @@ final class EnginePage: BrowserFindExecuting {
         return pages.request(PageInspected(pageID: id))
     }
 
-    /// Whether an inspector opened on `panel` starts there, rather than
-    /// wherever it last was.
-    func inspectorStarts(on panel: InspectorPanel) -> Bool {
-        inspectorPanels.contains(panel)
-    }
-
     // MARK: - Actions - Sites
 
     /// Carries Ohm's decision for `permission` on the page's site to the
@@ -248,12 +242,6 @@ final class EnginePage: BrowserFindExecuting {
     /// none.
     func showBlockedPopups() -> Bool {
         pages.request(ShowBlockedPopups(pageID: id))
-    }
-
-    /// The person's answer to a bar the engine raised; false when there is no
-    /// such bar.
-    func answerInfoBar(_ barID: Int, with answer: InfoBarAnswer) -> Bool {
-        pages.request(AnswerInfoBar(pageID: id, infoBarID: barID, answer: answer))
     }
 
     /// Asks an engine that fetches the page's icon to fetch it again.

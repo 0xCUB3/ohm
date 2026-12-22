@@ -23,11 +23,6 @@ extension BrowserStore {
         }
     }
 
-    /// Whether `space` is a Sub-Space: it joined another Space's session.
-    func isSubSpace(_ space: SpaceModel) -> Bool {
-        space.membership?.primaryID != nil
-    }
-
     /// `spaces`, in their order, split where one group ends and the next
     /// begins, as menus that list Spaces separate them.
     func grouped(_ spaces: [SpaceModel]) -> [[SpaceModel]] {

@@ -23,7 +23,6 @@ struct BrowserCredentialFormFields: Sendable {
     let containsValues: Bool
     let containsSubmission: Bool
 
-    var hasInvalidFields: Bool { containsFields && fields == nil }
     var hasInvalidValues: Bool { containsValues && values == nil }
 
     /// Whether every value belongs to one of the message's fields.

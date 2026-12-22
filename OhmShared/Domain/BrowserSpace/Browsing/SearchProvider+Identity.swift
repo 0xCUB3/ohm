@@ -12,12 +12,6 @@ extension SearchProvider: Identifiable {
         customID != nil
     }
 
-    /// The website whose icon stands for a provider without a logo.
-    var iconPageURL: URL? {
-        guard logo == nil, !site.isEmpty else { return nil }
-        return URL(string: "https://\(site)/")
-    }
-
     /// What the palette's row for the provider says, as "Search Google" or "Ask Claude".
     var actionTitle: String {
         kind == .assistant

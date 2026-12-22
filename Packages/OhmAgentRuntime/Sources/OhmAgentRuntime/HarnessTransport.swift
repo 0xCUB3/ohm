@@ -437,8 +437,6 @@ struct LineBuffer: Sendable {
         self.maxLineBytes = max(1, maxLineBytes)
     }
 
-    var bufferedByteCount: Int { bytes.count - lineStart }
-
     @discardableResult
     mutating func append(_ chunk: some Collection<UInt8>) -> Bool {
         guard !didExceedLimit else { return false }

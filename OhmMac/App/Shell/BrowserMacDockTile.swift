@@ -78,14 +78,6 @@ final class BrowserMacDockTile {
         announce()
     }
 
-    /// Keeps `icon`'s colors and picks the custom icon, which the Dock and
-    /// the Dock tile plug-in draw from them. False when it can't be drawn.
-    @discardableResult
-    func wear(_ icon: BrowserMacCustomAppIcon) -> Bool {
-        icon.store(in: defaults)
-        return select(BrowserMacCustomAppIcon.name)
-    }
-
     /// Redraws the icon from the choice just kept, and tells the Dock tile
     /// plug-in, which reads it from the same defaults.
     private func announce() {

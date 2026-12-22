@@ -165,17 +165,6 @@ extension BrowserStore {
                 currentTabCleanup: preferences.currentTabCleanup,
                 contentBlocking: preferences.contentBlocking, dataRetention: preferences.dataRetention))
     }
-
-    /// Makes a Space search with `provider`, or the device's default search for
-    /// nil, and suggest searches as `suggestions` says, or as the default does
-    /// for nil.
-    func setSearch(_ provider: SearchProvider?, suggestions: Bool?, in spaceID: UUID) {
-        let owner = profileSettingsBrowser
-        sendSpaceSettings(
-            SetSpaceSearch(
-                workspaceID: owner.family.workspaceID, spaceID: spaceID, provider: provider?.seed,
-                suggestionsEnabled: suggestions))
-    }
 }
 
 // MARK: - Folders

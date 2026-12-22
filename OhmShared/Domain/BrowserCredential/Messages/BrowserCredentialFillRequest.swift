@@ -13,15 +13,6 @@ struct BrowserCredentialFillFields: Equatable, Sendable {
     let newPasswords: [Int]
 }
 
-/// One value a fill writes: the field, by the index the page script reads
-/// it with, and what goes in it, a select's option value for a select.
-struct BrowserAutofillValue: Equatable, Sendable, CustomStringConvertible {
-    let field: Int
-    let value: String
-
-    var description: String { "BrowserAutofillValue(field: \(field), value: <redacted>)" }
-}
-
 /// What an address or card fill needs from the page: the section the core
 /// read around the focused field, and the form's fields the core plans the
 /// fill over.

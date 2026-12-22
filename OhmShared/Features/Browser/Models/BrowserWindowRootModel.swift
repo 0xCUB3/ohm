@@ -16,7 +16,6 @@ protocol BrowserWindowRootModel: AnyObject {
     var isBrowserPrepared: Bool { get }
     var address: String { get set }
     var sidebarWidthTransaction: BrowserSidebarWidthTransaction { get set }
-    var splitWidthTransaction: BrowserSplitWidthTransaction { get set }
 }
 
 // MARK: - Actions - Reconciliation

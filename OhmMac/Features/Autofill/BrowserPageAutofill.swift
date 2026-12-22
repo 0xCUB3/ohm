@@ -146,8 +146,6 @@ final class BrowserPageAutofill {
     private var monitor: Any?
     private var resignation: (any NSObjectProtocol)?
 
-    var isMenuShown: Bool { menu.isShown }
-
     // MARK: - Initializers
 
     init(page: BrowserPage) {

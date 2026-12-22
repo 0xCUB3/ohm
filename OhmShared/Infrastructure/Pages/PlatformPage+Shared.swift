@@ -85,7 +85,6 @@ extension BrowserPlatformPage {
     var isCredentialAccessEnabled: Bool { credentialSession.isEnabled }
     var credentialFillRequest: BrowserCredentialFillRequest? { credentialState.fillRequest }
     var credentialSaveCandidate: BrowserCredentialSaveCandidate? { credentialState.saveCandidate }
-    var credentialHeldSaveCandidate: BrowserCredentialSaveCandidate? { credentialState.heldSaveCandidate }
     var credentialKeyPress: BrowserCredentialKeyPress? { credentialState.keyPress }
 
     func dismissCredentialFillRequest() {
@@ -94,15 +93,6 @@ extension BrowserPlatformPage {
 
     func dismissCredentialSaveCandidate() {
         credentialState.dismissSaveCandidate()
-    }
-
-    /// Not Now: the offer goes, and the key in the address field keeps it.
-    func declineCredentialSaveCandidate() {
-        credentialState.holdSaveCandidate()
-    }
-
-    func reofferCredentialSaveCandidate() {
-        credentialState.reofferHeldSaveCandidate()
     }
 
     func setCredentialAccessEnabled(_ isEnabled: Bool) {

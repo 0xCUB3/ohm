@@ -24,14 +24,4 @@ extension SpaceHouse {
     func wearingOhm(on branding: SpaceBranding) -> SpaceBranding {
         (try? OhmKernel.answer(WearHouseOhm(branding: branding, house: self)))?.branding ?? branding
     }
-
-    /// Whether `branding` still wears the house's look unchanged.
-    func isWorn(by branding: SpaceBranding) -> Bool {
-        var ohm = branding.ohm
-        ohm.startingPresetID = nil
-        return branding.hasCustomAppearance != true && branding.iconStyle == .layeredOhm
-            && branding.colors == look.colors && branding.colorGradients == look.colorGradients
-            && branding.themeMode == look.themeMode
-            && (look.themeMode == .gradient || branding.bannerPattern == look.bannerPattern) && ohm == look.ohm
-    }
 }

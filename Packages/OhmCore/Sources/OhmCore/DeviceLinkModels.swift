@@ -19,16 +19,6 @@ public enum DeviceKind: String, Codable, Sendable, Hashable, CaseIterable {
         }
     }
 
-    public var displayLabel: String {
-        switch self {
-        case .macBook: return "MacBook"
-        case .macDesktop: return "Mac"
-        case .macStudio: return "Mac Studio"
-        case .iPhone: return "iPhone"
-        case .iPad: return "iPad"
-        }
-    }
-
     public var isMac: Bool {
         self == .macBook || self == .macDesktop || self == .macStudio
     }

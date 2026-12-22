@@ -11,7 +11,6 @@ enum OrbitResizePhysics {
     static let hoverDwellSeconds: TimeInterval = 0.12
     static let hairlineFadeDuration: TimeInterval = 0.15
     static let snapRadius: CGFloat = 8
-    static let collapseArmDistance: CGFloat = 48
     static let rubberBandLimit: CGFloat = 56
     private static let rubberBandCoefficient: CGFloat = 0.55
 

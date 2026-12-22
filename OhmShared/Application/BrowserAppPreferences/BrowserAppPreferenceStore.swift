@@ -66,23 +66,10 @@ final class BrowserAppPreferenceStore {
         set { set { $0.redocksVideoOnFocus = newValue } }
     }
 
-    /// Where a pinned tab returns when closing puts its page away.
-    var pinnedTabClosePolicy: SavedTabClosePolicy {
-        get { preferences.pinnedTabClose }
-        set { set { $0.pinnedTabClose = newValue } }
-    }
-
     /// Where a saved tab returns when closing puts its page away.
     var savedTabClosePolicy: SavedTabClosePolicy {
         get { preferences.savedTabClose }
         set { set { $0.savedTabClose = newValue } }
-    }
-
-    var returnsToSavedURLOnFaviconClick: Bool {
-        get { preferences.savedTabFaviconReturnsToSavedURL }
-        set {
-            set { $0.savedTabFaviconReturnsToSavedURL = newValue }
-        }
     }
 
     /// Whether a saved tab stays as it is once its page is unloaded. Off,

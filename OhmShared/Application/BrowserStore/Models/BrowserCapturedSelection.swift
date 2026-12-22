@@ -28,7 +28,5 @@ struct BrowserCapturedSelection: Equatable, Sendable {
     /// The picked folders and every folder inside them.
     var folderIDs: Set<UUID> { Set(selected.folderIDs) }
 
-    var hasFolders: Bool { !selected.folderIDs.isEmpty }
-
     var spaceID: UUID { assignment.spaceID }
 }

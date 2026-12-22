@@ -39,23 +39,6 @@ enum BrowserPlatformDefaultBrowserSystem {
         lastAnswer = true
     }
 
-    /// What the person reads when the system declined to answer, or nil to
-    /// show the error's own description.
-    static func userFacingDescription(for error: any Error) -> String? {
-        guard isRateLimited(error) else { return nil }
-
-        if let retryDate = (error as NSError).userInfo[
-            UIApplication.CategoryDefaultError.retryAvailableDateErrorKey
-        ] as? Date {
-            return String(
-                localized:
-                    "Apple limits default-browser checks. Try again after \(retryDate.formatted(date: .abbreviated, time: .shortened))."
-            )
-        }
-        return String(
-            localized: "Apple limits how often Ohm can check this status. Review it in Default Apps Settings.")
-    }
-
     /// Whether the system declined to answer because Ohm asked too recently.
     private static func isRateLimited(_ error: any Error) -> Bool {
         let error = error as NSError
