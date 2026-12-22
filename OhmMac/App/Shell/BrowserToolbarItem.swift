@@ -18,31 +18,32 @@ struct BrowserToolbarItem {
     // MARK: - Static Variables
 
     static let sidebar = BrowserToolbarItem(
-        "sidebar", String(localized: "Sidebar"), symbol: "sidebar.left",
+        name: "sidebar", title: String(localized: "Sidebar"), symbol: "sidebar.left",
         view: { $0.host(BrowserToolbarSidebarButton(state: $0)) }, perform: { $0.actions?.toggleSidebar() })
     static let spaces = BrowserToolbarItem(
-        "spaces", String(localized: "Spaces"), symbol: "circle.grid.2x2", showsViewInPalette: true,
+        name: "spaces", title: String(localized: "Spaces"), symbol: "circle.grid.2x2", showsViewInPalette: true,
         isShown: { $0.model.browser.spaceModels.count > 1 && !($0.showsSidebar && $0.hasSidebar) },
         view: { $0.host(OrbitSpacePickerView(model: $0.model)) },
         menu: { $0.menu(OrbitSpacePickerMenu(model: $0.model)) })
     static let history = BrowserToolbarItem(
-        "history", String(localized: "Back/Forward"), symbol: "chevron.left",
+        name: "history", title: String(localized: "Back/Forward"), symbol: "chevron.left",
         showsViewInPalette: true,
         view: { $0.host(BrowserToolbarHistory(model: $0.model)) },
         menu: { $0.menu(BrowserHistoryCommands(model: $0.model)) })
     static let blocking = BrowserToolbarItem(
-        "blocking", String(localized: "Ad Blocker"), symbol: "shield.lefthalf.filled",
+        name: "blocking", title: String(localized: "Ad Blocker"), symbol: "shield.lefthalf.filled",
         isEnabled: { BrowserBlockingButton(model: $0.model).canAct },
         view: { $0.host(BrowserBlockingButton(model: $0.model)) },
         popover: Popover { state, close in
             state.popover { BrowserBlockingButton(model: state.model).popover(close: close) }
         })
     static let location = BrowserToolbarItem(
-        BrowserToolbarArrangement.location, String(localized: "Smart Search Field"), symbol: "magnifyingglass",
+        name: BrowserToolbarArrangement.location, title: String(localized: "Smart Search Field"),
+        symbol: "magnifyingglass",
         showsViewInPalette: true, view: { BrowserToolbarLocationHost(state: $0) },
         perform: { $0.model.chrome.openLocation() })
     static let downloads = BrowserToolbarItem(
-        "downloads", String(localized: "Downloads"), symbol: "arrow.down.circle",
+        name: "downloads", title: String(localized: "Downloads"), symbol: "arrow.down.circle",
         isShown: { OrbitDownloadsButton(model: $0.model).isShown },
         view: { $0.host(OrbitDownloadsButton(model: $0.model)) },
         popover: Popover(
@@ -53,14 +54,15 @@ struct BrowserToolbarItem {
             content: { state, _ in state.popover { OrbitDownloadsButton(model: state.model).popover } },
             closed: { $0.model.chrome.isDownloadsPresented = false }))
     static let share = BrowserToolbarItem(
-        "share", String(localized: "Share"), symbol: "square.and.arrow.up", help: String(localized: "Share"),
+        name: "share", title: String(localized: "Share"), symbol: "square.and.arrow.up",
+        help: String(localized: "Share"),
         isEnabled: { state in
             let actions = state.commandActions
             return !state.isLocked && actions.canPerform(.sharePage) && actions.commandPage?.linkToCopy != nil
         },
         perform: { $0.commandActions.perform(.sharePage) })
     static let activity = BrowserToolbarItem(
-        "activity", String(localized: "Ask Activity"), symbol: "circle.dotted",
+        name: "activity", title: String(localized: "Ask Activity"), symbol: "circle.dotted",
         isShown: { $0.canShowAsk && $0.activityButton.isShown },
         view: { $0.host(BrowserToolbarActivity(state: $0)) },
         popover: Popover(
@@ -72,25 +74,26 @@ struct BrowserToolbarItem {
             closed: { $0.agentBeads.closeCard() })
     )
     static let askTab = BrowserToolbarItem(
-        "askTab", String(localized: "Open Ask in Tab"), symbol: "sparkles", help: String(localized: "Open Ask in Tab"),
+        name: "askTab", title: String(localized: "Open Ask in Tab"), symbol: "sparkles",
+        help: String(localized: "Open Ask in Tab"),
         isShown: { $0.hasAsk }, isEnabled: { $0.canShowAsk }, perform: { $0.actions?.askTab() })
     static let ask = BrowserToolbarItem(
-        BrowserToolbarArrangement.askToggle, String(localized: "Ask"), symbol: "sidebar.right",
+        name: BrowserToolbarArrangement.askToggle, title: String(localized: "Ask"), symbol: "sidebar.right",
         help: String(localized: "Toggle Ask Sidebar (⌥⌘A)"), isShown: { $0.hasAsk }, isEnabled: { $0.canShowAsk },
         perform: { $0.actions?.ask() })
     static let newTab = BrowserToolbarItem(
-        "newTab", String(localized: "New Tab"), symbol: "plus", isEnabled: { !$0.isLocked },
+        name: "newTab", title: String(localized: "New Tab"), symbol: "plus", isEnabled: { !$0.isLocked },
         perform: { $0.model.openNewTab() })
     static let askHistory = BrowserToolbarItem(
-        BrowserToolbarArrangement.askItems[0], String(localized: "Recent Chats"),
+        name: BrowserToolbarArrangement.askItems[0], title: String(localized: "Recent Chats"),
         symbol: "clock.arrow.circlepath", isShown: { $0.canShowAsk },
         view: { $0.askHeader.content?.history() ?? NSView() },
         popover: Popover { state, _ in state.askHeader.content?.threads() ?? NSViewController() })
     static let askNew = BrowserToolbarItem(
-        BrowserToolbarArrangement.askItems[1], String(localized: "New Chat"), symbol: "square.and.pencil",
+        name: BrowserToolbarArrangement.askItems[1], title: String(localized: "New Chat"), symbol: "square.and.pencil",
         help: String(localized: "New Chat"), perform: { $0.askHeader.content?.newThread() })
     static let askMore = BrowserToolbarItem(
-        BrowserToolbarArrangement.askItems[2], String(localized: "More actions"), symbol: "ellipsis",
+        name: BrowserToolbarArrangement.askItems[2], title: String(localized: "More actions"), symbol: "ellipsis",
         help: String(localized: "More actions"), isEnabled: { $0.askHeader.threadID != nil },
         menu: { $0.askHeader.content?.actions() ?? NSMenu() })
 
@@ -104,38 +107,17 @@ struct BrowserToolbarItem {
     let name: String
     let title: String
     let symbol: String
-    let help: String?
+    var help: String?
     /// Whether the customization palette draws the item as the toolbar does, rather than its symbol.
-    let showsViewInPalette: Bool
-    let isShown: @MainActor (BrowserToolbarState) -> Bool
-    let isEnabled: @MainActor (BrowserToolbarState) -> Bool
-    private let view: (@MainActor (BrowserToolbarState) -> NSView)?
-    private let menu: (@MainActor (BrowserToolbarState) -> NSMenu)?
-    let popover: Popover?
-    let perform: (@MainActor (BrowserToolbarState) -> Void)?
+    var showsViewInPalette = false
+    var isShown: @MainActor (BrowserToolbarState) -> Bool = { _ in true }
+    var isEnabled: @MainActor (BrowserToolbarState) -> Bool = { _ in true }
+    var view: (@MainActor (BrowserToolbarState) -> NSView)?
+    var menu: (@MainActor (BrowserToolbarState) -> NSMenu)?
+    var popover: Popover?
+    var perform: (@MainActor (BrowserToolbarState) -> Void)?
 
     // MARK: - Initializers
-
-    private init(
-        _ name: String, _ title: String, symbol: String, help: String? = nil,
-        showsViewInPalette: Bool = false, isShown: @escaping @MainActor (BrowserToolbarState) -> Bool = { _ in true },
-        isEnabled: @escaping @MainActor (BrowserToolbarState) -> Bool = { _ in true },
-        view: (@MainActor (BrowserToolbarState) -> NSView)? = nil,
-        menu: (@MainActor (BrowserToolbarState) -> NSMenu)? = nil, popover: Popover? = nil,
-        perform: (@MainActor (BrowserToolbarState) -> Void)? = nil
-    ) {
-        self.name = name
-        self.title = title
-        self.symbol = symbol
-        self.help = help
-        self.showsViewInPalette = showsViewInPalette
-        self.isShown = isShown
-        self.isEnabled = isEnabled
-        self.view = view
-        self.menu = menu
-        self.popover = popover
-        self.perform = perform
-    }
 
     /// The item called `name`: one of Ohm's own, or the icon of an extension the shown Space has on.
     static func named(_ name: String, in state: BrowserToolbarState) -> BrowserToolbarItem? {
@@ -143,7 +125,7 @@ struct BrowserToolbarItem {
         let extensions = state.extensions
         guard let item = extensions.items.first(where: { $0.id == name }) else { return nil }
         return BrowserToolbarItem(
-            name, extensions.title(of: item), symbol: "puzzlepiece.extension", showsViewInPalette: true,
+            name: name, title: extensions.title(of: item), symbol: "puzzlepiece.extension", showsViewInPalette: true,
             view: { $0.host($0.extensions.button(for: item)) }, perform: { $0.extensions.perform(item) })
     }
 

@@ -98,12 +98,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 hasUnseenUpdates = false
                 scrollToBottom(proxy: proxy, animated: false)
             }
-            .onChange(of: scrollToBottomTrigger) { _, _ in
-                isFollowing = true
-                hasUnseenUpdates = false
-                scrollToBottom(proxy: proxy, animated: !reduceMotion)
-            }
-            .onChange(of: jumpToBottomRequest) { _, _ in
+            .onChange(of: [scrollToBottomTrigger, jumpToBottomRequest]) { _, _ in
                 isFollowing = true
                 hasUnseenUpdates = false
                 scrollToBottom(proxy: proxy, animated: !reduceMotion)
@@ -141,35 +136,25 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
             }
         }
 
-        #if os(iOS)
-            Button {
-                jumpToBottomRequest += 1
-            } label: {
+        let button = Button {
+            jumpToBottomRequest += 1
+        } label: {
+            #if os(iOS)
                 icon.frame(width: 34, height: 34)
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("Scroll to latest")
+            #else
+                icon
+                    .frame(width: 30, height: 30)
+                    .orbitGlassSurface(in: Circle(), interactive: true)
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            #endif
+        }
+        .accessibilityLabel("Scroll to latest")
+        #if os(iOS)
+            button.buttonStyle(.glass).buttonBorderShape(.circle)
         #else
-            Button {
-                jumpToBottomRequest += 1
-            } label: {
-                macJumpButtonSurface(icon: icon)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Scroll to latest")
-            .help("Scroll to latest")
+            button.buttonStyle(.plain).help("Scroll to latest")
         #endif
     }
-
-    #if os(macOS)
-        private func macJumpButtonSurface(icon: some View) -> some View {
-            icon
-                .frame(width: 30, height: 30)
-                .orbitGlassSurface(in: Circle(), interactive: true)
-                .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
-        }
-    #endif
 
     // MARK: - Actions
 
