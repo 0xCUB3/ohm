@@ -255,7 +255,10 @@ def signing_order(output):
     depth = lambda path: len(path.parts)
     code = [path for path in output.rglob("*") if not path.is_symlink()]
     loose = [path for path in code if path.is_file() and is_macho(path) and not is_bundle_executable(path)]
-    bundles = [path for path in code if path.is_dir() and path.suffix in BUNDLE_SUFFIXES]
+    # A bundle of resources alone, such as a package's fonts, holds nothing to
+    # sign; what seals it is the bundle around it.
+    bundles = [path for path in code if path.is_dir() and path.suffix in BUNDLE_SUFFIXES
+               and any(is_macho(file) for file in path.rglob("*") if file.is_file())]
     return sorted(loose, key=depth, reverse=True) + sorted(bundles, key=depth, reverse=True)
 
 
