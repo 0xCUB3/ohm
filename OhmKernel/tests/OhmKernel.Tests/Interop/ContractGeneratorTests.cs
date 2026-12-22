@@ -250,6 +250,39 @@ public sealed class ContractGeneratorTests {
     }
 
     [Fact]
+    public void SwiftGetsOnlyWhatItsSourcesUseAndEverythingAUnionTheyReadCanHold() {
+        var schema = ContractSchema.Load([
+            typeof(SampleAction), typeof(RunAlpha), typeof(RunBeta), typeof(SampleFixedSlot), typeof(SampleStandaloneQuery)
+        ]);
+
+        // A comment uses nothing, and a union Swift reads brings every member.
+        var use = SwiftUse.Of(schema, [("App/Reader.swift", "let action = try SampleAction(from: &reader) // SampleFixedSlot")]);
+        string contracts = SwiftEmitter.EmitContracts(schema, use);
+        string codec = SwiftEmitter.EmitCodec(schema, use);
+        Assert.Contains("struct RunAlpha:", contracts, StringComparison.Ordinal);
+        Assert.Contains("self = .runBeta(try RunBeta(from: &reader))", codec, StringComparison.Ordinal);
+        Assert.Contains("default: throw WireError.malformed(\"Unknown SampleAction tag \\(tag)\")", codec, StringComparison.Ordinal);
+        Assert.DoesNotContain("SampleActionPerformer", contracts, StringComparison.Ordinal);
+        Assert.DoesNotContain("SampleStandaloneQuery", codec, StringComparison.Ordinal);
+        foreach (string unused in (string[])[nameof(SampleFixedSlot), nameof(SampleStandaloneQuery)])
+            Assert.Contains($"@available(*, unavailable, message: \"Run Scripts/control-plane/generate-contracts.sh.\") enum {unused} {{}}",
+                contracts, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SwiftReadsEveryIntentAnAnswerItUsesCanHold() {
+        var schema = ContractSchema.Load(typeof(Intent).Assembly);
+
+        // The answer holds an intent Swift sends back without naming it.
+        var use = SwiftUse.Of(schema, [("App/Settings.swift", "core.ask(WebsiteDataRemoval(")]);
+        string codec = SwiftEmitter.EmitCodec(schema, use);
+
+        foreach (var member in schema.Members(ContractRoot.Intent))
+            Assert.Contains($"case {member.Tag}: return try {member.Name}(from: &reader)", codec, StringComparison.Ordinal);
+        Assert.DoesNotContain("static func decodeQuery", codec, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ResponderEmitsOptionalCaseMethodsInTypeScript() {
         var schema = ContractSchema.Load([typeof(SampleAction), typeof(RunAlpha), typeof(RunBeta)]);
 

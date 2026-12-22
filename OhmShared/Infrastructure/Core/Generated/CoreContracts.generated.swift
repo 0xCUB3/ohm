@@ -44,12 +44,6 @@ extension Query {
     func isRefreshed(by change: Change) -> Bool { true }
 }
 
-extension AddressFill {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension ApplyHouse {
     func isRefreshed(by change: Change) -> Bool {
         false
@@ -57,18 +51,6 @@ extension ApplyHouse {
 }
 
 extension AuthenticationSource {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension AutofillCapture {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension AutofillSectionAt {
     func isRefreshed(by change: Change) -> Bool {
         false
     }
@@ -95,46 +77,13 @@ extension BrowsingDataClearing {
     }
 }
 
-extension CanPreviewSpace {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .spaceLockChanged, .spaceSettingsChanged, .spacesChanged, .workspaceChanged, .workspaceClosed: true
-        default: false
-        }
-    }
-}
-
-extension CardDetails {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension CardFill {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension ChallengeHandling {
     func isRefreshed(by change: Change) -> Bool {
         false
     }
 }
 
-extension ChooseUpdateCandidate {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension ContentBridgeSource {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension DefaultBrowserPresentation {
     func isRefreshed(by change: Change) -> Bool {
         false
     }
@@ -158,30 +107,6 @@ extension DetachedSession {
     }
 }
 
-extension DimmedSpaces {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .deviceAppearanceChanged, .spaceSettingsChanged, .spacesChanged, .workspaceClosed, .workspaceOpened: true
-        default: false
-        }
-    }
-}
-
-extension DownloadBadge {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .downloadUpdated, .downloadsRemoved: true
-        default: false
-        }
-    }
-}
-
-extension EditedLook {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension EnforcedLimits {
     func isRefreshed(by change: Change) -> Bool {
         false
@@ -189,12 +114,6 @@ extension EnforcedLimits {
 }
 
 extension EscapedAddress {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension ExtensionSidePanelStep {
     func isRefreshed(by change: Change) -> Bool {
         false
     }
@@ -212,31 +131,7 @@ extension ExternalWebLink {
     }
 }
 
-extension FaviconColors {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension FindChromiumBrowsers {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension FindImportData {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension FirstInstallSession {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension HarmonizedFill {
     func isRefreshed(by change: Change) -> Bool {
         false
     }
@@ -273,24 +168,6 @@ extension LaunchIsolation {
 }
 
 extension LocalDevelopmentAddress {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension LookChoices {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension LookPaint {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension LookTiles {
     func isRefreshed(by change: Change) -> Bool {
         false
     }
@@ -341,30 +218,6 @@ extension ParseOpenSearchSuggestions {
     }
 }
 
-extension PopupPresentation {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension PracticeLessons {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .archiveChanged, .foldersChanged, .spacesChanged, .tabsChanged, .workspaceClosed, .workspaceOpened: true
-        default: false
-        }
-    }
-}
-
-extension PrepareSidebarLift {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .foldersChanged, .sidebarChanged, .spaceLockChanged, .spaceSettingsChanged, .spacesChanged, .tabsChanged, .windowChanged, .windowClosed, .workspaceChanged, .workspaceClosed: true
-        default: false
-        }
-    }
-}
-
 extension PreparedCopiedLink {
     func isRefreshed(by change: Change) -> Bool {
         switch change {
@@ -380,24 +233,6 @@ extension PresentPage {
     }
 }
 
-extension PresentPageLoading {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension ReaderModeBridge {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension ReleaseNotesPage {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension SamePage {
     func isRefreshed(by change: Change) -> Bool {
         false
@@ -405,12 +240,6 @@ extension SamePage {
 }
 
 extension SchemeHandling {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension SearchProviderPreview {
     func isRefreshed(by change: Change) -> Bool {
         false
     }
@@ -431,15 +260,6 @@ extension SettingsCatalog {
     }
 }
 
-extension SettingsPageContent {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .appPreferencesChanged, .deviceAppearanceChanged, .enginesChanged, .filterListsChanged, .linkPreferencesChanged, .pagePreferencesChanged, .searchCatalogChanged, .shortcutsChanged, .siteContentBlockingChanged, .spaceSettingsChanged, .spacesChanged, .workspaceChanged, .workspaceClosed, .workspaceOpened: true
-        default: false
-        }
-    }
-}
-
 extension SettingsSpaceTabContent {
     func isRefreshed(by change: Change) -> Bool {
         switch change {
@@ -449,55 +269,7 @@ extension SettingsSpaceTabContent {
     }
 }
 
-extension SetupRoom {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension SharesExtensionSidePanel {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension SidebarWidgets {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension SiteControls {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .downloadUpdated, .downloadsRemoved, .enginesChanged, .filterListsChanged, .pageChanged, .pageRemoved, .shortcutsChanged, .siteContentBlockingChanged, .siteControlTopActionsChanged, .sitePermissionsChanged, .spaceLockChanged, .spaceSettingsChanged, .windowChanged, .windowClosed, .workspaceChanged: true
-        default: false
-        }
-    }
-}
-
-extension StoreListingExtension {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension TaskbarDownloads {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .downloadUpdated, .downloadsRemoved: true
-        default: false
-        }
-    }
-}
-
 extension TranslationChoice {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
-extension UnavailableFeatureNotice {
     func isRefreshed(by change: Change) -> Bool {
         false
     }
@@ -515,43 +287,10 @@ extension UpdateIsNewer {
     }
 }
 
-extension UtilityList {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .archiveChanged, .downloadUpdated, .downloadsRemoved, .historyChanged, .spaceLockChanged, .spaceSettingsChanged, .spacesChanged, .workspaceChanged, .workspaceClosed, .workspaceOpened: true
-        default: false
-        }
-    }
-}
-
-extension WearHouseOhm {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension WebsiteDataRemoval {
     func isRefreshed(by change: Change) -> Bool {
         switch change {
         case .spaceSettingsChanged, .spacesChanged, .workspaceChanged: true
-        default: false
-        }
-    }
-}
-
-extension WindowPromptQueue {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .authenticationAsked, .closePageAsked, .closeReady, .downloadApprovalAsked, .downloadDestinationAsked, .downloadPreferencesChanged, .extensionInstallChanged, .installedExtensionsChanged, .pageChanged, .permissionAsked, .promptSettled, .scriptDialogAsked, .spaceLockChanged, .spaceSettingsChanged, .spacesChanged, .windowChanged, .windowClosed, .workspaceChanged: true
-        default: false
-        }
-    }
-}
-
-extension WorkspaceAllowsProtectedExport {
-    func isRefreshed(by change: Change) -> Bool {
-        switch change {
-        case .spaceSettingsChanged, .spacesChanged, .workspaceClosed, .workspaceOpened: true
         default: false
         }
     }
@@ -2535,29 +2274,6 @@ enum DrawnFill: Equatable, Sendable {
     case solidDrawnFill(SolidDrawnFill)
 }
 
-/// Visits each case of `DrawnFill` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol DrawnFillVisitor<Result> {
-    associatedtype Result
-    func angularDrawnFill(_ value: AngularDrawnFill) -> Result
-    func linearDrawnFill(_ value: LinearDrawnFill) -> Result
-    func radialDrawnFill(_ value: RadialDrawnFill) -> Result
-    func solidDrawnFill(_ value: SolidDrawnFill) -> Result
-}
-
-extension DrawnFill {
-    /// Forwards this value to the matching method on `visitor`.
-    @MainActor func visit<V: DrawnFillVisitor>(with visitor: V) -> V.Result {
-        switch self {
-        case .angularDrawnFill(let value): visitor.angularDrawnFill(value)
-        case .linearDrawnFill(let value): visitor.linearDrawnFill(value)
-        case .radialDrawnFill(let value): visitor.radialDrawnFill(value)
-        case .solidDrawnFill(let value): visitor.solidDrawnFill(value)
-        }
-    }
-}
-
 /// A `MenuChoice` value carried by the core.
 enum MenuChoice: Equatable, Sendable {
     case alwaysUseEngineChoice(AlwaysUseEngineChoice)
@@ -2610,27 +2326,6 @@ enum MenuIcon: Equatable, Sendable {
     case tintedSymbolMenuIcon(TintedSymbolMenuIcon)
 }
 
-/// Visits each case of `MenuIcon` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol MenuIconVisitor<Result> {
-    associatedtype Result
-    func spaceOhmMenuIcon(_ value: SpaceOhmMenuIcon) -> Result
-    func symbolMenuIcon(_ value: SymbolMenuIcon) -> Result
-    func tintedSymbolMenuIcon(_ value: TintedSymbolMenuIcon) -> Result
-}
-
-extension MenuIcon {
-    /// Forwards this value to the matching method on `visitor`.
-    @MainActor func visit<V: MenuIconVisitor>(with visitor: V) -> V.Result {
-        switch self {
-        case .spaceOhmMenuIcon(let value): visitor.spaceOhmMenuIcon(value)
-        case .symbolMenuIcon(let value): visitor.symbolMenuIcon(value)
-        case .tintedSymbolMenuIcon(let value): visitor.tintedSymbolMenuIcon(value)
-        }
-    }
-}
-
 /// A `MenuRow` value carried by the core.
 enum MenuRow: Equatable, Sendable {
     case menuActionRow(MenuActionRow)
@@ -2639,33 +2334,6 @@ enum MenuRow: Equatable, Sendable {
     case menuSeparatorRow(MenuSeparatorRow)
     case menuSubmenuRow(MenuSubmenuRow)
     case menuToggleRow(MenuToggleRow)
-}
-
-/// Visits each case of `MenuRow` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol MenuRowVisitor<Result> {
-    associatedtype Result
-    func menuActionRow(_ value: MenuActionRow) -> Result
-    func menuNoteRow(_ value: MenuNoteRow) -> Result
-    func menuSectionHeaderRow(_ value: MenuSectionHeaderRow) -> Result
-    func menuSeparatorRow(_ value: MenuSeparatorRow) -> Result
-    func menuSubmenuRow(_ value: MenuSubmenuRow) -> Result
-    func menuToggleRow(_ value: MenuToggleRow) -> Result
-}
-
-extension MenuRow {
-    /// Forwards this value to the matching method on `visitor`.
-    @MainActor func visit<V: MenuRowVisitor>(with visitor: V) -> V.Result {
-        switch self {
-        case .menuActionRow(let value): visitor.menuActionRow(value)
-        case .menuNoteRow(let value): visitor.menuNoteRow(value)
-        case .menuSectionHeaderRow(let value): visitor.menuSectionHeaderRow(value)
-        case .menuSeparatorRow(let value): visitor.menuSeparatorRow(value)
-        case .menuSubmenuRow(let value): visitor.menuSubmenuRow(value)
-        case .menuToggleRow(let value): visitor.menuToggleRow(value)
-        }
-    }
 }
 
 /// A `PaletteMove` value carried by the core.
@@ -2680,40 +2348,6 @@ enum PaletteMove: Equatable, Sendable {
     case paletteScopeMove(PaletteScopeMove)
     case paletteSettingsMove(PaletteSettingsMove)
     case paletteSpaceMove(PaletteSpaceMove)
-}
-
-/// Performs each case of `PaletteMove`, one method per member so a member added in
-/// the core fails to compile until every platform handles it.
-@MainActor
-protocol PaletteMovePerformer {
-    func paletteAcceptMove(_ value: PaletteAcceptMove)
-    func paletteCommandMove(_ value: PaletteCommandMove)
-    func paletteCommitMove(_ value: PaletteCommitMove)
-    func paletteCopyMove(_ value: PaletteCopyMove)
-    func paletteNativeOpenMove(_ value: PaletteNativeOpenMove)
-    func paletteNextMove(_ value: PaletteNextMove)
-    func paletteProviderMove(_ value: PaletteProviderMove)
-    func paletteScopeMove(_ value: PaletteScopeMove)
-    func paletteSettingsMove(_ value: PaletteSettingsMove)
-    func paletteSpaceMove(_ value: PaletteSpaceMove)
-}
-
-extension PaletteMove {
-    /// Forwards this value to the matching method on `performer`.
-    @MainActor func perform(on performer: any PaletteMovePerformer) {
-        switch self {
-        case .paletteAcceptMove(let value): performer.paletteAcceptMove(value)
-        case .paletteCommandMove(let value): performer.paletteCommandMove(value)
-        case .paletteCommitMove(let value): performer.paletteCommitMove(value)
-        case .paletteCopyMove(let value): performer.paletteCopyMove(value)
-        case .paletteNativeOpenMove(let value): performer.paletteNativeOpenMove(value)
-        case .paletteNextMove(let value): performer.paletteNextMove(value)
-        case .paletteProviderMove(let value): performer.paletteProviderMove(value)
-        case .paletteScopeMove(let value): performer.paletteScopeMove(value)
-        case .paletteSettingsMove(let value): performer.paletteSettingsMove(value)
-        case .paletteSpaceMove(let value): performer.paletteSpaceMove(value)
-        }
-    }
 }
 
 /// A `PaletteNarrowing` value carried by the core.
@@ -2830,210 +2464,6 @@ enum PlatformAction: Sendable {
     case verifySpaceProtection(VerifySpaceProtection)
 }
 
-/// Performs each case of `PlatformAction`, one method per member so a member added in
-/// the core fails to compile until every platform handles it.
-@MainActor
-protocol PlatformActionPerformer {
-    func addFolderToSidebarSelection(_ value: AddFolderToSidebarSelection)
-    func addPageToHomeScreen(_ value: AddPageToHomeScreen)
-    func addTabToSidebarSelection(_ value: AddTabToSidebarSelection)
-    func applyPageZoom(_ value: ApplyPageZoom)
-    func askAboutPage(_ value: AskAboutPage)
-    func beginDownloadSaveToFiles(_ value: BeginDownloadSaveToFiles)
-    func beginDownloadShare(_ value: BeginDownloadShare)
-    func beginFolderRename(_ value: BeginFolderRename)
-    func beginSpaceLockRemoval(_ value: BeginSpaceLockRemoval)
-    func beginSpaceRename(_ value: BeginSpaceRename)
-    func beginSplitGroupRename(_ value: BeginSplitGroupRename)
-    func beginTabRename(_ value: BeginTabRename)
-    func checkForUpdates(_ value: CheckForUpdates)
-    func chooseUtilityFilter(_ value: ChooseUtilityFilter)
-    func chooseUtilitySurface(_ value: ChooseUtilitySurface)
-    func clearSidebarSelection(_ value: ClearSidebarSelection)
-    func closeHostWindow(_ value: CloseHostWindow)
-    func closePrivateBrowsing(_ value: ClosePrivateBrowsing)
-    func confirmClearHistory(_ value: ConfirmClearHistory)
-    func confirmDeleteFolder(_ value: ConfirmDeleteFolder)
-    func confirmDeleteSpace(_ value: ConfirmDeleteSpace)
-    func confirmDeleteSpaceWithSubSpaces(_ value: ConfirmDeleteSpaceWithSubSpaces)
-    func confirmJoinSpaceGroup(_ value: ConfirmJoinSpaceGroup)
-    func confirmRemoveExtension(_ value: ConfirmRemoveExtension)
-    func confirmSeparateSpace(_ value: ConfirmSeparateSpace)
-    func copyFullPageCapture(_ value: CopyFullPageCapture)
-    func copyLinkMarkdown(_ value: CopyLinkMarkdown)
-    func copyLinkURLs(_ value: CopyLinkUrls)
-    func copyPlainText(_ value: CopyPlainText)
-    func editSpaceOhm(_ value: EditSpaceOhm)
-    func exportPageAsPdf(_ value: ExportPageAsPdf)
-    func findNextInPage(_ value: FindNextInPage)
-    func findPreviousInPage(_ value: FindPreviousInPage)
-    func hideCompactToolbar(_ value: HideCompactToolbar)
-    func offerClearUndo(_ value: OfferClearUndo)
-    func openAsk(_ value: OpenAsk)
-    func openBlankWindow(_ value: OpenBlankWindow)
-    func openDownloadFile(_ value: OpenDownloadFile)
-    func openExtensionSidePanel(_ value: OpenExtensionSidePanel)
-    func openGettingStarted(_ value: OpenGettingStarted)
-    func openLinkInPeek(_ value: OpenLinkInPeek)
-    func openLocalFile(_ value: OpenLocalFile)
-    func openLocationPalette(_ value: OpenLocationPalette)
-    func openNewTabPalette(_ value: OpenNewTabPalette)
-    func openNextExtension(_ value: OpenNextExtension)
-    func openNormalWindow(_ value: OpenNormalWindow)
-    func openPrivateWindow(_ value: OpenPrivateWindow)
-    func openQuickWindow(_ value: OpenQuickWindow)
-    func openSettings(_ value: OpenSettings)
-    func openSpaceAppearance(_ value: OpenSpaceAppearance)
-    func openWebLink(_ value: OpenWebLink)
-    func performStandardMenuAction(_ value: PerformStandardMenuAction)
-    func pickFolderColor(_ value: PickFolderColor)
-    func pickFolderIcon(_ value: PickFolderIcon)
-    func pickSplitGroupColor(_ value: PickSplitGroupColor)
-    func pickSplitGroupIcon(_ value: PickSplitGroupIcon)
-    func pickTabIcon(_ value: PickTabIcon)
-    func presentFindInPage(_ value: PresentFindInPage)
-    func presentSamplePeek(_ value: PresentSamplePeek)
-    func presentSetup(_ value: PresentSetup)
-    func printHostPage(_ value: PrintHostPage)
-    func promotePeekToSpace(_ value: PromotePeekToSpace)
-    func refreshExtensionActions(_ value: RefreshExtensionActions)
-    func refreshHostPageIcon(_ value: RefreshHostPageIcon)
-    func reloadHostPage(_ value: ReloadHostPage)
-    func reloadHostPageFromOrigin(_ value: ReloadHostPageFromOrigin)
-    func reselectSidebarItems(_ value: ReselectSidebarItems)
-    func revealDownloadInFolder(_ value: RevealDownloadInFolder)
-    func savePageAsWebArchive(_ value: SavePageAsWebArchive)
-    func savePortraitCapture(_ value: SavePortraitCapture)
-    func selectAllSidebarItems(_ value: SelectAllSidebarItems)
-    func selectDeveloperViewport(_ value: SelectDeveloperViewport)
-    func shareHostPage(_ value: ShareHostPage)
-    func showAbout(_ value: ShowAbout)
-    func showArtworkCredits(_ value: ShowArtworkCredits)
-    func showDownloadPreview(_ value: ShowDownloadPreview)
-    func showPageQrCode(_ value: ShowPageQrCode)
-    func showPasswords(_ value: ShowPasswords)
-    func showRejectionNotice(_ value: ShowRejectionNotice)
-    func showWebInspector(_ value: ShowWebInspector)
-    func showWebInspectorPanel(_ value: ShowWebInspectorPanel)
-    func startElementBlocking(_ value: StartElementBlocking)
-    func stopHostPage(_ value: StopHostPage)
-    func stopHostTabSharing(_ value: StopHostTabSharing)
-    func tidyOpenTabs(_ value: TidyOpenTabs)
-    func toggleAskPanel(_ value: ToggleAskPanel)
-    func toggleDeveloperToolbar(_ value: ToggleDeveloperToolbar)
-    func togglePageCapture(_ value: TogglePageCapture)
-    func toggleReaderMode(_ value: ToggleReaderMode)
-    func toggleSidebar(_ value: ToggleSidebar)
-    func toggleTranslationToolbar(_ value: ToggleTranslationToolbar)
-    func toggleUtility(_ value: ToggleUtility)
-    func translateHostPage(_ value: TranslateHostPage)
-    func unloadHostTabs(_ value: UnloadHostTabs)
-    func verifySpaceProtection(_ value: VerifySpaceProtection)
-}
-
-extension PlatformAction {
-    /// Forwards this value to the matching method on `performer`.
-    @MainActor func perform(on performer: any PlatformActionPerformer) {
-        switch self {
-        case .addFolderToSidebarSelection(let value): performer.addFolderToSidebarSelection(value)
-        case .addPageToHomeScreen(let value): performer.addPageToHomeScreen(value)
-        case .addTabToSidebarSelection(let value): performer.addTabToSidebarSelection(value)
-        case .applyPageZoom(let value): performer.applyPageZoom(value)
-        case .askAboutPage(let value): performer.askAboutPage(value)
-        case .beginDownloadSaveToFiles(let value): performer.beginDownloadSaveToFiles(value)
-        case .beginDownloadShare(let value): performer.beginDownloadShare(value)
-        case .beginFolderRename(let value): performer.beginFolderRename(value)
-        case .beginSpaceLockRemoval(let value): performer.beginSpaceLockRemoval(value)
-        case .beginSpaceRename(let value): performer.beginSpaceRename(value)
-        case .beginSplitGroupRename(let value): performer.beginSplitGroupRename(value)
-        case .beginTabRename(let value): performer.beginTabRename(value)
-        case .checkForUpdates(let value): performer.checkForUpdates(value)
-        case .chooseUtilityFilter(let value): performer.chooseUtilityFilter(value)
-        case .chooseUtilitySurface(let value): performer.chooseUtilitySurface(value)
-        case .clearSidebarSelection(let value): performer.clearSidebarSelection(value)
-        case .closeHostWindow(let value): performer.closeHostWindow(value)
-        case .closePrivateBrowsing(let value): performer.closePrivateBrowsing(value)
-        case .confirmClearHistory(let value): performer.confirmClearHistory(value)
-        case .confirmDeleteFolder(let value): performer.confirmDeleteFolder(value)
-        case .confirmDeleteSpace(let value): performer.confirmDeleteSpace(value)
-        case .confirmDeleteSpaceWithSubSpaces(let value): performer.confirmDeleteSpaceWithSubSpaces(value)
-        case .confirmJoinSpaceGroup(let value): performer.confirmJoinSpaceGroup(value)
-        case .confirmRemoveExtension(let value): performer.confirmRemoveExtension(value)
-        case .confirmSeparateSpace(let value): performer.confirmSeparateSpace(value)
-        case .copyFullPageCapture(let value): performer.copyFullPageCapture(value)
-        case .copyLinkMarkdown(let value): performer.copyLinkMarkdown(value)
-        case .copyLinkURLs(let value): performer.copyLinkURLs(value)
-        case .copyPlainText(let value): performer.copyPlainText(value)
-        case .editSpaceOhm(let value): performer.editSpaceOhm(value)
-        case .exportPageAsPdf(let value): performer.exportPageAsPdf(value)
-        case .findNextInPage(let value): performer.findNextInPage(value)
-        case .findPreviousInPage(let value): performer.findPreviousInPage(value)
-        case .hideCompactToolbar(let value): performer.hideCompactToolbar(value)
-        case .offerClearUndo(let value): performer.offerClearUndo(value)
-        case .openAsk(let value): performer.openAsk(value)
-        case .openBlankWindow(let value): performer.openBlankWindow(value)
-        case .openDownloadFile(let value): performer.openDownloadFile(value)
-        case .openExtensionSidePanel(let value): performer.openExtensionSidePanel(value)
-        case .openGettingStarted(let value): performer.openGettingStarted(value)
-        case .openLinkInPeek(let value): performer.openLinkInPeek(value)
-        case .openLocalFile(let value): performer.openLocalFile(value)
-        case .openLocationPalette(let value): performer.openLocationPalette(value)
-        case .openNewTabPalette(let value): performer.openNewTabPalette(value)
-        case .openNextExtension(let value): performer.openNextExtension(value)
-        case .openNormalWindow(let value): performer.openNormalWindow(value)
-        case .openPrivateWindow(let value): performer.openPrivateWindow(value)
-        case .openQuickWindow(let value): performer.openQuickWindow(value)
-        case .openSettings(let value): performer.openSettings(value)
-        case .openSpaceAppearance(let value): performer.openSpaceAppearance(value)
-        case .openWebLink(let value): performer.openWebLink(value)
-        case .performStandardMenuAction(let value): performer.performStandardMenuAction(value)
-        case .pickFolderColor(let value): performer.pickFolderColor(value)
-        case .pickFolderIcon(let value): performer.pickFolderIcon(value)
-        case .pickSplitGroupColor(let value): performer.pickSplitGroupColor(value)
-        case .pickSplitGroupIcon(let value): performer.pickSplitGroupIcon(value)
-        case .pickTabIcon(let value): performer.pickTabIcon(value)
-        case .presentFindInPage(let value): performer.presentFindInPage(value)
-        case .presentSamplePeek(let value): performer.presentSamplePeek(value)
-        case .presentSetup(let value): performer.presentSetup(value)
-        case .printHostPage(let value): performer.printHostPage(value)
-        case .promotePeekToSpace(let value): performer.promotePeekToSpace(value)
-        case .refreshExtensionActions(let value): performer.refreshExtensionActions(value)
-        case .refreshHostPageIcon(let value): performer.refreshHostPageIcon(value)
-        case .reloadHostPage(let value): performer.reloadHostPage(value)
-        case .reloadHostPageFromOrigin(let value): performer.reloadHostPageFromOrigin(value)
-        case .reselectSidebarItems(let value): performer.reselectSidebarItems(value)
-        case .revealDownloadInFolder(let value): performer.revealDownloadInFolder(value)
-        case .savePageAsWebArchive(let value): performer.savePageAsWebArchive(value)
-        case .savePortraitCapture(let value): performer.savePortraitCapture(value)
-        case .selectAllSidebarItems(let value): performer.selectAllSidebarItems(value)
-        case .selectDeveloperViewport(let value): performer.selectDeveloperViewport(value)
-        case .shareHostPage(let value): performer.shareHostPage(value)
-        case .showAbout(let value): performer.showAbout(value)
-        case .showArtworkCredits(let value): performer.showArtworkCredits(value)
-        case .showDownloadPreview(let value): performer.showDownloadPreview(value)
-        case .showPageQrCode(let value): performer.showPageQrCode(value)
-        case .showPasswords(let value): performer.showPasswords(value)
-        case .showRejectionNotice(let value): performer.showRejectionNotice(value)
-        case .showWebInspector(let value): performer.showWebInspector(value)
-        case .showWebInspectorPanel(let value): performer.showWebInspectorPanel(value)
-        case .startElementBlocking(let value): performer.startElementBlocking(value)
-        case .stopHostPage(let value): performer.stopHostPage(value)
-        case .stopHostTabSharing(let value): performer.stopHostTabSharing(value)
-        case .tidyOpenTabs(let value): performer.tidyOpenTabs(value)
-        case .toggleAskPanel(let value): performer.toggleAskPanel(value)
-        case .toggleDeveloperToolbar(let value): performer.toggleDeveloperToolbar(value)
-        case .togglePageCapture(let value): performer.togglePageCapture(value)
-        case .toggleReaderMode(let value): performer.toggleReaderMode(value)
-        case .toggleSidebar(let value): performer.toggleSidebar(value)
-        case .toggleTranslationToolbar(let value): performer.toggleTranslationToolbar(value)
-        case .toggleUtility(let value): performer.toggleUtility(value)
-        case .translateHostPage(let value): performer.translateHostPage(value)
-        case .unloadHostTabs(let value): performer.unloadHostTabs(value)
-        case .verifySpaceProtection(let value): performer.verifySpaceProtection(value)
-        }
-    }
-}
-
 /// A `PromptMove` value carried by the core.
 enum PromptMove: Sendable {
     case promptCommitMove(PromptCommitMove)
@@ -3044,32 +2474,6 @@ enum PromptMove: Sendable {
     case promptSubmitTextMove(PromptSubmitTextMove)
 }
 
-/// Performs each case of `PromptMove`, one method per member so a member added in
-/// the core fails to compile until every platform handles it.
-@MainActor
-protocol PromptMovePerformer {
-    func promptCommitMove(_ value: PromptCommitMove)
-    func promptDismissMove(_ value: PromptDismissMove)
-    func promptSubmitConsentMove(_ value: PromptSubmitConsentMove)
-    func promptSubmitPermissionMove(_ value: PromptSubmitPermissionMove)
-    func promptSubmitSignInMove(_ value: PromptSubmitSignInMove)
-    func promptSubmitTextMove(_ value: PromptSubmitTextMove)
-}
-
-extension PromptMove {
-    /// Forwards this value to the matching method on `performer`.
-    @MainActor func perform(on performer: any PromptMovePerformer) {
-        switch self {
-        case .promptCommitMove(let value): performer.promptCommitMove(value)
-        case .promptDismissMove(let value): performer.promptDismissMove(value)
-        case .promptSubmitConsentMove(let value): performer.promptSubmitConsentMove(value)
-        case .promptSubmitPermissionMove(let value): performer.promptSubmitPermissionMove(value)
-        case .promptSubmitSignInMove(let value): performer.promptSubmitSignInMove(value)
-        case .promptSubmitTextMove(let value): performer.promptSubmitTextMove(value)
-        }
-    }
-}
-
 /// A `PromptSurface` value carried by the core.
 enum PromptSurface: Sendable {
     case anchoredPermissionPrompt(AnchoredPermissionPrompt)
@@ -3078,32 +2482,6 @@ enum PromptSurface: Sendable {
     case fileDestinationPrompt(FileDestinationPrompt)
     case scriptTextPrompt(ScriptTextPrompt)
     case signInPrompt(SignInPrompt)
-}
-
-/// Performs each case of `PromptSurface`, one method per member so a member added in
-/// the core fails to compile until every platform handles it.
-@MainActor
-protocol PromptSurfacePerformer {
-    func anchoredPermissionPrompt(_ value: AnchoredPermissionPrompt)
-    func buttonPrompt(_ value: ButtonPrompt)
-    func extensionConsentPrompt(_ value: ExtensionConsentPrompt)
-    func fileDestinationPrompt(_ value: FileDestinationPrompt)
-    func scriptTextPrompt(_ value: ScriptTextPrompt)
-    func signInPrompt(_ value: SignInPrompt)
-}
-
-extension PromptSurface {
-    /// Forwards this value to the matching method on `performer`.
-    @MainActor func perform(on performer: any PromptSurfacePerformer) {
-        switch self {
-        case .anchoredPermissionPrompt(let value): performer.anchoredPermissionPrompt(value)
-        case .buttonPrompt(let value): performer.buttonPrompt(value)
-        case .extensionConsentPrompt(let value): performer.extensionConsentPrompt(value)
-        case .fileDestinationPrompt(let value): performer.fileDestinationPrompt(value)
-        case .scriptTextPrompt(let value): performer.scriptTextPrompt(value)
-        case .signInPrompt(let value): performer.signInPrompt(value)
-        }
-    }
 }
 
 /// A `SettingsCommit` value carried by the core.
@@ -3146,39 +2524,6 @@ enum SettingsControl: Sendable {
     case settingsSwitchControl(SettingsSwitchControl)
 }
 
-/// Visits each case of `SettingsControl` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SettingsControlVisitor<Result> {
-    associatedtype Result
-    func settingsActionControl(_ value: SettingsActionControl) -> Result
-    func settingsDestinationControl(_ value: SettingsDestinationControl) -> Result
-    func settingsLinkControl(_ value: SettingsLinkControl) -> Result
-    func settingsMenuControl(_ value: SettingsMenuControl) -> Result
-    func settingsNumberControl(_ value: SettingsNumberControl) -> Result
-    func settingsSegmentedControl(_ value: SettingsSegmentedControl) -> Result
-    func settingsSpaceLinksControl(_ value: SettingsSpaceLinksControl) -> Result
-    func settingsSurfaceControl(_ value: SettingsSurfaceControl) -> Result
-    func settingsSwitchControl(_ value: SettingsSwitchControl) -> Result
-}
-
-extension SettingsControl {
-    /// Forwards this value to the matching method on `visitor`.
-    @MainActor func visit<V: SettingsControlVisitor>(with visitor: V) -> V.Result {
-        switch self {
-        case .settingsActionControl(let value): visitor.settingsActionControl(value)
-        case .settingsDestinationControl(let value): visitor.settingsDestinationControl(value)
-        case .settingsLinkControl(let value): visitor.settingsLinkControl(value)
-        case .settingsMenuControl(let value): visitor.settingsMenuControl(value)
-        case .settingsNumberControl(let value): visitor.settingsNumberControl(value)
-        case .settingsSegmentedControl(let value): visitor.settingsSegmentedControl(value)
-        case .settingsSpaceLinksControl(let value): visitor.settingsSpaceLinksControl(value)
-        case .settingsSurfaceControl(let value): visitor.settingsSurfaceControl(value)
-        case .settingsSwitchControl(let value): visitor.settingsSwitchControl(value)
-        }
-    }
-}
-
 /// A `SettingsNumberTarget` value carried by the core.
 enum SettingsNumberTarget: Equatable, Sendable {
     case settingsAppearanceNumberTarget(SettingsAppearanceNumberTarget)
@@ -3192,80 +2537,12 @@ enum SetupMove: Equatable, Sendable {
     case setupLeaveMove(SetupLeaveMove)
 }
 
-/// Performs each case of `SetupMove`, one method per member so a member added in
-/// the core fails to compile until every platform handles it.
-@MainActor
-protocol SetupMovePerformer {
-    func setupFinishMove(_ value: SetupFinishMove)
-    func setupGoMove(_ value: SetupGoMove)
-    func setupLeaveMove(_ value: SetupLeaveMove)
-}
-
-extension SetupMove {
-    /// Forwards this value to the matching method on `performer`.
-    @MainActor func perform(on performer: any SetupMovePerformer) {
-        switch self {
-        case .setupFinishMove(let value): performer.setupFinishMove(value)
-        case .setupGoMove(let value): performer.setupGoMove(value)
-        case .setupLeaveMove(let value): performer.setupLeaveMove(value)
-        }
-    }
-}
-
 /// A `SetupPlace` value carried by the core.
 enum SetupPlace: Equatable, Sendable {
     case setupSourcePlace(SetupSourcePlace)
     case setupSpacePlace(SetupSpacePlace)
     case setupStepPlace(SetupStepPlace)
     case setupWelcomePlace(SetupWelcomePlace)
-}
-
-/// Visits each case of `SetupPlace` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SetupPlaceVisitor<Result> {
-    associatedtype Result
-    func setupSourcePlace(_ value: SetupSourcePlace) -> Result
-    func setupSpacePlace(_ value: SetupSpacePlace) -> Result
-    func setupStepPlace(_ value: SetupStepPlace) -> Result
-    func setupWelcomePlace(_ value: SetupWelcomePlace) -> Result
-}
-
-extension SetupPlace {
-    /// Forwards this value to the matching method on `visitor`.
-    @MainActor func visit<V: SetupPlaceVisitor>(with visitor: V) -> V.Result {
-        switch self {
-        case .setupSourcePlace(let value): visitor.setupSourcePlace(value)
-        case .setupSpacePlace(let value): visitor.setupSpacePlace(value)
-        case .setupStepPlace(let value): visitor.setupStepPlace(value)
-        case .setupWelcomePlace(let value): visitor.setupWelcomePlace(value)
-        }
-    }
-}
-
-/// A `ShortcutAssignment` value carried by the core.
-enum ShortcutAssignment: Sendable {
-    case shortcutAssignmentAccepted(ShortcutAssignmentAccepted)
-    case shortcutAssignmentRejected(ShortcutAssignmentRejected)
-}
-
-/// Visits each case of `ShortcutAssignment` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol ShortcutAssignmentVisitor<Result> {
-    associatedtype Result
-    func shortcutAssignmentAccepted(_ value: ShortcutAssignmentAccepted) -> Result
-    func shortcutAssignmentRejected(_ value: ShortcutAssignmentRejected) -> Result
-}
-
-extension ShortcutAssignment {
-    /// Forwards this value to the matching method on `visitor`.
-    @MainActor func visit<V: ShortcutAssignmentVisitor>(with visitor: V) -> V.Result {
-        switch self {
-        case .shortcutAssignmentAccepted(let value): visitor.shortcutAssignmentAccepted(value)
-        case .shortcutAssignmentRejected(let value): visitor.shortcutAssignmentRejected(value)
-        }
-    }
 }
 
 /// A `SidebarLandingPlace` value carried by the core.
@@ -3285,59 +2562,6 @@ enum SpaceLookEdit: Equatable, Sendable {
     case paletteEdit(PaletteEdit)
     case shuffleEdit(ShuffleEdit)
     case wellFillEdit(WellFillEdit)
-}
-
-/// A `UtilityListAnswer` value carried by the core.
-enum UtilityListAnswer: Equatable, Sendable {
-    case utilityListEmpty(UtilityListEmpty)
-    case utilityListSections(UtilityListSections)
-}
-
-/// Visits each case of `UtilityListAnswer` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol UtilityListAnswerVisitor<Result> {
-    associatedtype Result
-    func utilityListEmpty(_ value: UtilityListEmpty) -> Result
-    func utilityListSections(_ value: UtilityListSections) -> Result
-}
-
-extension UtilityListAnswer {
-    /// Forwards this value to the matching method on `visitor`.
-    @MainActor func visit<V: UtilityListAnswerVisitor>(with visitor: V) -> V.Result {
-        switch self {
-        case .utilityListEmpty(let value): visitor.utilityListEmpty(value)
-        case .utilityListSections(let value): visitor.utilityListSections(value)
-        }
-    }
-}
-
-/// A `UtilityListRow` value carried by the core.
-enum UtilityListRow: Equatable, Sendable {
-    case archiveUtilityRow(ArchiveUtilityRow)
-    case downloadUtilityRow(DownloadUtilityRow)
-    case historyUtilityRow(HistoryUtilityRow)
-}
-
-/// Visits each case of `UtilityListRow` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol UtilityListRowVisitor<Result> {
-    associatedtype Result
-    func archiveUtilityRow(_ value: ArchiveUtilityRow) -> Result
-    func downloadUtilityRow(_ value: DownloadUtilityRow) -> Result
-    func historyUtilityRow(_ value: HistoryUtilityRow) -> Result
-}
-
-extension UtilityListRow {
-    /// Forwards this value to the matching method on `visitor`.
-    @MainActor func visit<V: UtilityListRowVisitor>(with visitor: V) -> V.Result {
-        switch self {
-        case .archiveUtilityRow(let value): visitor.archiveUtilityRow(value)
-        case .downloadUtilityRow(let value): visitor.downloadUtilityRow(value)
-        case .historyUtilityRow(let value): visitor.historyUtilityRow(value)
-        }
-    }
 }
 
 extension Change {
@@ -3692,36 +2916,9 @@ struct AddressContinuation: Equatable, Sendable {
     let foldedThrough: Int
 }
 
-struct AddressFill: Query, Equatable, Sendable {
-    typealias Answer = AutofillPlan
-
-    let fields: [FormField]
-    let focused: Int
-    let address: AddressRecord
-}
-
 struct AddressLines: Equatable, Sendable {
     let domain: String
     let route: String?
-}
-
-struct AddressRecord: Equatable, Sendable, Identifiable {
-    static let maximumStreetLines: Int = 3
-    static let maximumTextLength: Int = 200
-
-    var id: UUID
-    var label: String
-    var givenName: String
-    var additionalName: String
-    var familyName: String
-    var organization: String
-    var streetLines: [String]
-    var city: String
-    var region: String
-    var postalCode: String
-    var country: String
-    var phone: String
-    var email: String
 }
 
 struct AdoptDeviceAppearance: Intent, DeviceAppearanceIntent, Equatable, Sendable {
@@ -3898,25 +3095,8 @@ struct AppConfiguration: Equatable, Sendable {
     let filterResourcesURL: String?
 }
 
-struct AppMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let windowID: UUID?
-    let pageID: UUID?
-    let pageFacts: CommandPageFacts?
-    let canCheckForUpdates: Bool
-    let isFullScreen: Bool
-    let isMaximized: Bool
-}
-
 struct AppMenuChoice: Equatable, Sendable {
     let action: AppMenuAction
-}
-
-struct AppPreferenceOwnerOf: Query, Equatable, Sendable {
-    typealias Answer = UUID
-
-    let workspaceID: UUID
 }
 
 struct AppPreferences: Equatable, Sendable {
@@ -4000,12 +3180,6 @@ struct AppPreferencesChanged: CoreChange, Equatable, Sendable {
     let preferences: AppPreferences?
 }
 
-struct AppPreferencesOf: Query, Equatable, Sendable {
-    typealias Answer = AppPreferences
-
-    let workspaceID: UUID
-}
-
 struct ApplyHouse: Query, Equatable, Sendable {
     typealias Answer = NormalizedBranding
 
@@ -4054,18 +3228,6 @@ struct ArchiveTransientPage: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let pageID: UUID
     let spaceID: UUID
-}
-
-struct ArchiveUtilityRow: Equatable, Sendable, Identifiable {
-    let id: UUID
-    let date: Date
-    let title: String
-    let subtitle: String
-    let subtitleSymbol: String
-    let subtitleTone: StatusTone?
-    let accessibilityLabel: String
-    let trailingSymbol: String
-    let archivedTab: ArchivedTabState
 }
 
 struct ArchivedPageHistory: Query, Equatable, Sendable {
@@ -4164,47 +3326,15 @@ struct AuthenticationSourceLabel: Equatable, Sendable {
     let label: String?
 }
 
-struct AutofillCapture: Query, Equatable, Sendable {
-    typealias Answer = AutofillProposal
-
-    let fields: [FormField]
-    let values: [AutofillValue]
-}
-
 struct AutofillFieldReading: Equatable, Sendable {
     let field: Int
     let role: AutofillFieldRole
     let isDeclared: Bool
 }
 
-struct AutofillPlan: Equatable, Sendable {
-    let values: [AutofillValue]
-}
-
-struct AutofillProposal: Equatable, Sendable {
-    let address: AddressRecord?
-    let card: CardRecord?
-}
-
 struct AutofillSection: Equatable, Sendable {
     let kind: AutofillSectionKind
     let fields: [AutofillFieldReading]
-}
-
-struct AutofillSectionAnswer: Equatable, Sendable {
-    let section: AutofillSection?
-}
-
-struct AutofillSectionAt: Query, Equatable, Sendable {
-    typealias Answer = AutofillSectionAnswer
-
-    let fields: [FormField]
-    let focused: Int
-}
-
-struct AutofillValue: Equatable, Sendable {
-    var field: Int
-    var value: String
 }
 
 struct AutomaticDownloadCheck: Query, Equatable, Sendable {
@@ -4341,16 +3471,6 @@ struct BlockedHost: Equatable, Sendable {
     var count: Int
 }
 
-struct BlockedPopupNotice: Equatable, Sendable {
-    let title: String
-    let guidance: String
-    let triggerTitle: String
-    let allowTitle: String?
-    let allowAccessibilityTitle: String?
-    let allowHint: String?
-    let symbol: String
-}
-
 struct BlockedPopupPageState: Equatable, Sendable {
     static let maximumDocumentIdentifierLength: Int = 128
     static let empty = BlockedPopupPageState(status: nil, origin: nil, documentIdentifier: nil, indicationRevision: 0)
@@ -4458,22 +3578,6 @@ struct ButtonPrompt: Sendable {
     let display: PromptDisplay
 }
 
-struct CanPreviewSpace: Query, Equatable, Sendable {
-    typealias Answer = Bool
-
-    let workspaceID: UUID
-    let spaceID: UUID
-}
-
-struct CanReturnToSavedAddress: Query, Equatable, Sendable {
-    typealias Answer = SavedAddressReturn
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let tabID: UUID
-}
-
 struct CanSend: Query, Sendable {
     typealias Answer = SendPermission
 
@@ -4569,51 +3673,6 @@ struct CapturePage: PageRequest, Equatable, Sendable {
     let width: Double
 }
 
-struct CardDetails: Query, Equatable, Sendable {
-    typealias Answer = CardSummary
-
-    let number: String
-}
-
-struct CardFill: Query, Equatable, Sendable {
-    typealias Answer = AutofillPlan
-
-    let fields: [FormField]
-    let focused: Int
-    let card: CardRecord
-}
-
-struct CardRecord: Equatable, Sendable, Identifiable {
-    static let minimumNumberDigits: Int = 12
-    static let maximumNumberDigits: Int = 19
-    static let maximumTextLength: Int = 200
-
-    var id: UUID
-    var nickname: String
-    var cardholder: String
-    var number: String
-    var expiryMonth: Int
-    var expiryYear: Int
-    var securityCode: String?
-    var billingAddressID: UUID?
-}
-
-struct CardSummary: Equatable, Sendable {
-    let network: CardNetwork
-    let lastFour: String
-    let isValid: Bool
-}
-
-struct CatchUp: Query, Equatable, Sendable {
-    typealias Answer = CaughtUp
-
-    let privateWorkspaceID: UUID?
-}
-
-struct CaughtUp: Sendable {
-    let changes: [Change]
-}
-
 struct CertificateChain: Equatable, Sendable {
     let certificates: [Data]
 }
@@ -4654,21 +3713,6 @@ struct CheckCustomFilterList: Query, Equatable, Sendable {
 }
 
 struct CheckForUpdates: Equatable, Sendable {
-}
-
-struct CheckShortcutAssignment: Query, Equatable, Sendable {
-    typealias Answer = ShortcutAssignment
-
-    let command: ShortcutCommand
-    let keys: KeyCombination
-    let keysTitle: String
-}
-
-struct CheckedCredential: Equatable, Sendable, Identifiable {
-    var id: UUID
-    var origin: CredentialOrigin
-    var username: String
-    var password: String
 }
 
 struct ChooseAddressBarPlacement: Intent, DeviceAppearanceIntent, Equatable, Sendable {
@@ -4818,17 +3862,6 @@ struct ChooseTabStatusStyle: Intent, DeviceAppearanceIntent, Equatable, Sendable
     let style: TabStatusStyle
 }
 
-struct ChooseUpdateCandidate: Query, Equatable, Sendable {
-    typealias Answer = UpdateCandidateChoice
-
-    let platform: DevicePlatform
-    let channel: UpdateChannel
-    let runningBuild: Int64
-    let runningVersion: String?
-    let candidates: [UpdateCandidate]
-    let skippedBuild: Int64?
-}
-
 struct ChooseUtilityFilter: Equatable, Sendable {
     let surface: UtilitySurface
     let filter: UtilityFilter
@@ -4837,10 +3870,6 @@ struct ChooseUtilityFilter: Equatable, Sendable {
 struct ChooseUtilitySurface: Equatable, Sendable {
     let spaceID: UUID
     let surface: UtilitySurface
-}
-
-struct ChosenNotice: Equatable, Sendable {
-    let notice: ToastNotice
 }
 
 struct CleanUpCurrentTabs: Intent, SessionIntent, Equatable, Sendable {
@@ -5125,10 +4154,6 @@ struct CloudTransportState: Equatable, Sendable {
 struct CloudTransportSynced: Intent, CloudSyncControlIntent, Equatable, Sendable {
     let attempt: Int64
     let localChangesUnsaved: Bool
-}
-
-struct CodeSetupLink: Equatable, Sendable {
-    let link: String
 }
 
 struct CollapseAllFolders: Intent, SessionIntent, Equatable, Sendable {
@@ -5432,19 +4457,6 @@ struct CredentialChoice: Equatable, Sendable {
     let credentialID: UUID?
 }
 
-struct CredentialExport: Query, Equatable, Sendable {
-    typealias Answer = CredentialExportFile
-
-    let credentials: [ExportedCredential]
-    let spaceName: String
-    let fallbackName: String
-}
-
-struct CredentialExportFile: Equatable, Sendable {
-    let fileName: String
-    let contents: Data
-}
-
 struct CredentialFill: Query, Equatable, Sendable {
     typealias Answer = CredentialFillDecision
 
@@ -5473,48 +4485,6 @@ struct CredentialFormFacts: Equatable, Sendable {
     var hasVisiblePasswordField: Bool?
     var hasFillTarget: Bool
     var fieldRectInTopViewport: Bool
-}
-
-struct CredentialHealth: Equatable, Sendable, Identifiable {
-    let id: UUID
-    let concerns: [PasswordConcern]
-    let sharedWith: [UUID]
-}
-
-struct CredentialImportCandidate: Equatable, Sendable {
-    let rowNumber: Int
-    let username: String
-    let displayName: String?
-    let password: String
-    let note: String?
-    let oneTimeCodeLink: String?
-    let effect: CredentialImportEffect
-}
-
-struct CredentialImportGroup: Equatable, Sendable {
-    let origin: CredentialOrigin
-    let username: String
-    let candidates: [CredentialImportCandidate]
-    let collapsedDuplicateRowCount: Int
-    let existingID: UUID?
-    let suggestedRow: Int?
-    let requiresChoice: Bool
-}
-
-struct CredentialImportPlan: Equatable, Sendable {
-    let format: CredentialFileFormat
-    let groups: [CredentialImportGroup]
-    let rejections: [CredentialRowRejection]
-    let warnings: [CredentialRowWarning]
-    let validRowCount: Int
-    let rejectionCounts: [CredentialRowFlawCount]
-}
-
-struct CredentialImportPreview: Query, Equatable, Sendable {
-    typealias Answer = CredentialImportPlan
-
-    let document: Data
-    let existing: [ExistingCredential]
 }
 
 struct CredentialOrigin: Equatable, Sendable {
@@ -5556,21 +4526,6 @@ struct CredentialRecordLimitReached: Equatable, Sendable {
 
 struct CredentialRespellings: Equatable, Sendable {
     let respelled: [SavedCredentialOrigin]
-}
-
-struct CredentialRowFlawCount: Equatable, Sendable {
-    let flaw: CredentialRowFlaw
-    let count: Int
-}
-
-struct CredentialRowRejection: Equatable, Sendable {
-    let rowNumber: Int
-    let flaw: CredentialRowFlaw
-}
-
-struct CredentialRowWarning: Equatable, Sendable {
-    let rowNumber: Int
-    let caution: CredentialRowCaution
 }
 
 struct CredentialSave: Query, Equatable, Sendable {
@@ -5635,17 +4590,6 @@ struct CurrentTabsOnly: Equatable, Sendable {
     var message: LocalizedStringResource {
         LocalizedStringResource("Archive applies to current tabs. Use Unload Pages to close saved or pinned pages, or Delete Tabs to remove their saved entries.")
     }
-}
-
-struct CustomDeveloperViewport: Query, Equatable, Sendable {
-    typealias Answer = CustomDeveloperViewportReading
-
-    let width: String
-    let height: String
-}
-
-struct CustomDeveloperViewportReading: Equatable, Sendable {
-    let size: DeveloperViewportSize?
 }
 
 struct CustomFilterList: Equatable, Sendable, Identifiable {
@@ -5722,18 +4666,6 @@ struct DecideSitePermission: Intent, SitePermissionIntent, Equatable, Sendable {
     let permission: SitePermission
     let detail: String?
     let decision: SitePermissionDecision
-}
-
-struct DefaultBrowserDisplay: Equatable, Sendable {
-    let reading: DefaultBrowserReading
-    let request: DefaultBrowserRequest?
-}
-
-struct DefaultBrowserPresentation: Query, Equatable, Sendable {
-    typealias Answer = DefaultBrowserDisplay
-
-    let platform: DevicePlatform
-    let reading: DefaultBrowserReading
 }
 
 struct DefaultEngineAlreadyRegistered: Equatable, Sendable {
@@ -5822,61 +4754,13 @@ struct DeveloperCaptureChoice: Equatable, Sendable {
     let action: DeveloperCaptureAction
 }
 
-struct DeveloperCaptureControl: Equatable, Sendable {
-    let title: String
-    let symbol: String
-}
-
-struct DeveloperCaptureMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let context: CommandContext
-    let offersImageClipboard: Bool
-}
-
 struct DeveloperInspectorChoice: Equatable, Sendable {
     let action: SiteControlAction
-}
-
-struct DeveloperInspectorControl: Equatable, Sendable {
-    let action: SiteControlAction
-    let panel: InspectorPanel
-}
-
-struct DeveloperToolbarReading: Equatable, Sendable {
-    let isAutomatic: Bool
-    let isVisible: Bool
-    let inspectorControls: [DeveloperInspectorControl]
-    let captureControl: DeveloperCaptureControl?
-}
-
-struct DeveloperToolbarVisibility: Query, Equatable, Sendable {
-    typealias Answer = DeveloperToolbarReading
-
-    let automaticallyShows: Bool
-    let override: Bool?
-    let hasViewport: Bool
-    let scheme: String?
-    let host: String?
-}
-
-struct DeveloperToolsMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let context: CommandContext
-    let offersImageClipboard: Bool
 }
 
 struct DeveloperViewportChoice: Equatable, Sendable {
     let pageID: UUID
     let preset: DeveloperViewportPreset
-}
-
-struct DeveloperViewportMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let pageID: UUID
-    let selected: DeveloperViewportPreset
 }
 
 struct DeveloperViewportSize: Equatable, Sendable {
@@ -6078,21 +4962,6 @@ struct DeviceAppearanceChanged: CoreChange, Equatable, Sendable {
     let appearance: DeviceAppearance
 }
 
-struct DimmedSpace: Equatable, Sendable {
-    let spaceID: UUID
-    let paint: SpacePaint
-}
-
-struct DimmedSpaces: Query, Equatable, Sendable {
-    typealias Answer = DimmedSpacesAnswer
-
-    let workspaceID: UUID
-}
-
-struct DimmedSpacesAnswer: Equatable, Sendable {
-    let spaces: [DimmedSpace]
-}
-
 struct DiscardStagedLink: Intent, PageIntent, Equatable, Sendable {
     let sourcePageID: UUID
     let stagedLinkID: UUID
@@ -6162,28 +5031,6 @@ struct DownloadApprovalAsked: CoreChange, Equatable, Sendable {
     let sourceHost: String?
 }
 
-struct DownloadBadge: Query, Equatable, Sendable {
-    typealias Answer = DownloadBadgeState
-
-    let profileID: UUID
-}
-
-struct DownloadBadgeState: Equatable, Sendable {
-    let totalCount: Int
-    let newCount: Int
-    let displayedCount: Int
-    let newestUnacknowledgedID: UUID?
-    let isTransferring: Bool
-    let hasLive: Bool
-    let needsAttention: Bool
-    let progress: Double?
-    let usesDangerTint: Bool
-    let fanSymbol: String
-    let downloadsCountLabel: String
-    let expandedAccessibilityValue: String
-    let collapsedAccessibilityValue: String
-}
-
 struct DownloadDestinationAsked: CoreChange, Equatable, Sendable {
     let promptID: UUID
     let downloadID: UUID
@@ -6204,15 +5051,6 @@ struct DownloadExtension: Equatable, Sendable {
     let profileID: UUID
     let extensionID: String
     let package: String?
-}
-
-struct DownloadFileMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let downloadID: UUID
 }
 
 struct DownloadFolder: Equatable, Sendable {
@@ -6263,37 +5101,6 @@ struct DownloadRiskVerdict: Equatable, Sendable {
     let requiresConfirmation: Bool
 }
 
-struct DownloadRowMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let downloadID: UUID
-}
-
-struct DownloadRowPresentation: Equatable, Sendable {
-    static let inlineMinimumWidth: Double = 360
-
-    let download: DownloadState
-    let fileKind: DownloadFileKind
-    let phaseSymbol: String?
-    let phaseTone: StatusTone?
-    let statusText: String
-    let primaryText: String
-    let secondaryText: String?
-    let primaryNeedsAttention: Bool
-    let secondaryNeedsAttention: Bool
-    let allowsInlineLayout: Bool
-    let accessibilityLabel: String
-    let accessibilitySummary: String
-    let secondaryAction: DownloadRowAction?
-    let primaryAction: DownloadRowAction
-    let finishedDestinations: [DownloadDestination]
-    let primaryDestination: DownloadDestination?
-    let directFinishedDestination: DownloadDestination?
-}
-
 struct DownloadStarted: CoreChange, Equatable, Sendable {
     let downloadID: UUID
     let pageID: UUID
@@ -6335,12 +5142,6 @@ struct DownloadTelemetry: Equatable, Sendable {
 struct DownloadUpdated: CoreChange, Equatable, Sendable {
     let download: DownloadState
     let position: Int
-}
-
-struct DownloadUtilityRow: Equatable, Sendable, Identifiable {
-    let id: UUID
-    let date: Date
-    let presentation: DownloadRowPresentation
 }
 
 struct DownloadsRemoved: CoreChange, Equatable, Sendable {
@@ -6401,23 +5202,6 @@ struct DropTabInWindow: Intent, Equatable, Sendable {
     let tabID: UUID
     let destinationWindowID: UUID
     let pageID: UUID?
-}
-
-struct DropTargetList: Equatable, Sendable {
-    let refusal: Rejection?
-    let lists: [ListDropTarget]
-    let spaceIDs: [UUID]
-    let split: SplitDropTarget?
-    let folderAroundTabIDs: [UUID]
-}
-
-struct DropTargets: Query, Equatable, Sendable {
-    typealias Answer = DropTargetList
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let selection: TabSelection
 }
 
 struct DueFilterDownloads: Query, Equatable, Sendable {
@@ -6492,13 +5276,6 @@ struct EditSpaceLook: Intent, SessionIntent, Equatable, Sendable {
 
 struct EditSpaceOhm: Equatable, Sendable {
     let spaceID: UUID
-}
-
-struct EditedLook: Query, Equatable, Sendable {
-    typealias Answer = SpaceBranding
-
-    let look: SpaceBranding
-    let lookEdit: SpaceLookEdit
 }
 
 struct ElementSelectorInvalid: Equatable, Sendable {
@@ -6729,13 +5506,6 @@ struct ExportPageAsPdf: Equatable, Sendable {
     let pageID: UUID
 }
 
-struct ExportWorkspace: Query, Equatable, Sendable {
-    typealias Answer = ExportedDocument
-
-    let workspaceID: UUID
-    let format: ExportFormat
-}
-
 struct ExportedCredential: Equatable, Sendable, Identifiable {
     var id: UUID
     var origin: CredentialOrigin
@@ -6744,11 +5514,6 @@ struct ExportedCredential: Equatable, Sendable, Identifiable {
     var password: String
     var note: String
     var oneTimeCodeLink: String?
-}
-
-struct ExportedDocument: Equatable, Sendable {
-    let contents: Data
-    let format: ExportFormat
 }
 
 struct ExtensionAction: Equatable, Sendable, Identifiable {
@@ -6763,15 +5528,6 @@ struct ExtensionAction: Equatable, Sendable, Identifiable {
 
 struct ExtensionActionList: Equatable, Sendable {
     let actions: [ExtensionAction]
-}
-
-struct ExtensionActionMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let windowID: UUID
-    let spaceID: UUID
-    let extensionID: String
-    let offersSidePanel: Bool
 }
 
 struct ExtensionConsentDestination: Equatable, Sendable {
@@ -6906,13 +5662,6 @@ struct ExtensionPopupStep: Equatable, Sendable {
     let closesPopup: Bool
 }
 
-struct ExtensionRemovalQuestion: Query, Equatable, Sendable {
-    typealias Answer = PromptSurface
-
-    let spaceID: UUID
-    let extensionID: String
-}
-
 struct ExtensionReviewNotInWindow: Equatable, Sendable {
     let installID: UUID
     let windowID: UUID
@@ -6920,18 +5669,6 @@ struct ExtensionReviewNotInWindow: Equatable, Sendable {
 
 struct ExtensionReviewPageMismatch: Equatable, Sendable {
     let pageID: UUID
-}
-
-struct ExtensionSidePanelOperation: Equatable, Sendable {
-    let opens: Bool
-    let closes: Bool
-}
-
-struct ExtensionSidePanelStep: Query, Equatable, Sendable {
-    typealias Answer = ExtensionSidePanelOperation
-
-    let request: SidePanelRequest
-    let isShowing: Bool
 }
 
 struct ExtensionSiteAccess: Equatable, Sendable {
@@ -6952,36 +5689,6 @@ struct ExtensionsListed: EngineEvent, ExtensionEvent, Equatable, Sendable {
 
 struct ExternalAddressVerdict: Equatable, Sendable {
     let accepted: Bool
-}
-
-struct ExternalApplicationButton: Equatable, Sendable {
-    let title: String
-    let choice: ExternalApplicationChoice
-    let isDefault: Bool
-    let answersEscape: Bool
-}
-
-struct ExternalApplicationHandoff: Query, Equatable, Sendable {
-    typealias Answer = ExternalApplicationPlan
-
-    let windowID: UUID
-    let pageID: UUID
-    let spaceID: UUID
-    let origin: SiteOrigin
-    let destination: String
-    let choice: ExternalApplicationChoice?
-}
-
-struct ExternalApplicationPlan: Equatable, Sendable {
-    let opens: Bool
-    let prompt: ExternalApplicationPrompt?
-    let remember: DecideSitePermission?
-}
-
-struct ExternalApplicationPrompt: Equatable, Sendable {
-    let title: String
-    let detail: String
-    let buttons: [ExternalApplicationButton]
 }
 
 struct ExternalLinkPlacement: Equatable, Sendable {
@@ -7015,30 +5722,6 @@ struct FailImport: Intent, SetupFlowIntent, Equatable, Sendable {
     let source: ImportSource
     let reason: SetupFailureReason
     let detail: String?
-}
-
-struct FallbackTab: Query, Equatable, Sendable {
-    typealias Answer = FallbackTabIndex
-
-    let placements: [TabPlacement]
-}
-
-struct FallbackTabIndex: Equatable, Sendable {
-    let index: Int?
-}
-
-struct FaviconColors: Query, Equatable, Sendable {
-    typealias Answer = FaviconPalette
-
-    let rgbaPixels: Data
-    let width: Int
-    let height: Int
-    let siteTheme: TabIconAccent?
-}
-
-struct FaviconPalette: Equatable, Sendable {
-    let ring: TabIconAccent?
-    let prominent: [TabIconAccent]
 }
 
 struct FileDestinationPrompt: Equatable, Sendable {
@@ -7124,24 +5807,10 @@ struct FindBarReading: Equatable, Sendable {
     let count: FindBarCount?
 }
 
-struct FindChromiumBrowsers: Query, Equatable, Sendable {
-    typealias Answer = [ImportFoundBrowser]
-
-    let home: String
-    let apps: [ImportBrowserApp]
-}
-
 struct FindFinished: Equatable, Sendable {
     let pageID: UUID
     let matches: Int?
     let activeMatch: Int
-}
-
-struct FindImportData: Query, Equatable, Sendable {
-    typealias Answer = ImportData
-
-    let source: ImportSource
-    let folder: String
 }
 
 struct FindInPage: PageRequest, Equatable, Sendable {
@@ -7216,15 +5885,6 @@ struct FolderAppearance: Equatable, Sendable {
     var showsBorders: Bool
     var iconOnly: Bool
     var tintsTitle: Bool
-}
-
-struct FolderContextMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let folderID: UUID
 }
 
 struct FolderCycle: Equatable, Sendable {
@@ -7462,13 +6122,6 @@ struct GuideSpaceLocked: Equatable, Sendable {
     }
 }
 
-struct HarmonizedFill: Query, Equatable, Sendable {
-    typealias Answer = ColorFill
-
-    let fill: ColorFill
-    let ohmPlacedSecond: Bool
-}
-
 struct HasSidePanel: PageRequest, Equatable, Sendable {
     typealias Answer = SidePanelScope
 
@@ -7517,16 +6170,6 @@ struct HistoryEntryState: Equatable, Sendable, Identifiable {
     var visitCount: Int
 }
 
-struct HistoryUtilityRow: Equatable, Sendable, Identifiable {
-    let id: UUID
-    let date: Date
-    let title: String
-    let subtitle: String
-    let accessibilityLabel: String
-    let trailingSymbol: String
-    let historyEntry: HistoryEntryState
-}
-
 struct HoldPageRendering: PageRequest, Equatable, Sendable {
     typealias Answer = Bool
 
@@ -7534,11 +6177,6 @@ struct HoldPageRendering: PageRequest, Equatable, Sendable {
     let held: Bool
     let width: Double
     let height: Double
-}
-
-struct HouseTilePaint: Equatable, Sendable {
-    let house: SpaceHouse
-    let paint: SpacePaint
 }
 
 struct HoverPage: PageRequest, Equatable, Sendable {
@@ -7584,16 +6222,6 @@ struct ImportAppPreferences: Intent, SessionIntent, Equatable, Sendable {
     let legacy: LegacyAppPreferences
 }
 
-struct ImportBrowserApp: Equatable, Sendable {
-    var bundleIdentifier: String
-    var name: String
-}
-
-struct ImportData: Equatable, Sendable {
-    let profiles: [ImportProfile]
-    let passwordStores: [ImportPasswordStore]
-}
-
 struct ImportExtension: Equatable, Sendable {
     var extensionID: String
     var name: String
@@ -7607,57 +6235,15 @@ struct ImportExtensionInstall: Equatable, Sendable {
     let spaceIDs: [UUID]
 }
 
-struct ImportFoundBrowser: Equatable, Sendable {
-    let bundleIdentifier: String
-    let name: String
-    let dataFolder: String
-    let data: ImportData
-}
-
 struct ImportLeftOut: Equatable, Sendable {
     var name: String
     var reason: Rejection
-}
-
-struct ImportPasswordDestinations: Query, Equatable, Sendable {
-    typealias Answer = ImportPasswordRoutes
-
-    let workspaceID: UUID
-    let passwords: [ImportPasswordSource]
-}
-
-struct ImportPasswordRoute: Equatable, Sendable {
-    let spaceIDs: [UUID]
-}
-
-struct ImportPasswordRoutes: Equatable, Sendable {
-    let routes: [ImportPasswordRoute]
 }
 
 struct ImportPasswordSource: Equatable, Sendable {
     var profileName: String
     var host: String
     var isSecure: Bool
-}
-
-struct ImportPasswordStore: Equatable, Sendable, Identifiable {
-    let id: String
-    let profileName: String
-    let path: String
-}
-
-struct ImportPreview: Query, Sendable {
-    typealias Answer = ImportedWorkspace
-
-    let `import`: any ImportWorkspace
-}
-
-struct ImportProfile: Equatable, Sendable, Identifiable {
-    var id: String
-    var name: String
-    var bookmarksPath: String?
-    var sessionPath: String?
-    var profilePath: String?
 }
 
 struct ImportReviewedSpaces: Intent, ImportWorkspace, SessionIntent, Equatable, Sendable {
@@ -7682,32 +6268,10 @@ struct ImportSpaces: Intent, ImportWorkspace, SessionIntent, Equatable, Sendable
     let spaces: [SpaceState.Seed]
 }
 
-struct ImportedCredential: Equatable, Sendable {
-    var rowNumber: Int
-    var displayName: String?
-    var origin: CredentialOrigin
-    var username: String
-    var password: String
-    var note: String?
-    var oneTimeCodeLink: String?
-}
-
-struct ImportedSpaces: Equatable, Sendable {
-    let spaces: [SpaceState]
-    let extensions: [ImportSpaceExtensions]
-    let leftOut: [ImportLeftOut]
-}
-
 struct ImportedTab: Equatable, Sendable {
     let tabID: UUID
     let source: Int
     let sourceTabID: UUID
-}
-
-struct ImportedWorkspace: Equatable, Sendable {
-    let session: SessionState
-    let imported: [ImportedTab]
-    let copied: [TabCopied]
 }
 
 struct IncludeImportExtension: Intent, SetupFlowIntent, Equatable, Sendable {
@@ -7801,32 +6365,8 @@ struct InstalledExtensionsChanged: CoreChange, Equatable, Sendable {
     let extensions: [InstalledExtension]
 }
 
-struct InstalledImportProfile: Equatable, Sendable, Identifiable {
-    let id: String
-    let name: String
-}
-
-struct InstalledImportProfiles: Query, Equatable, Sendable {
-    typealias Answer = [InstalledImportProfile]
-
-    let source: ImportSource
-}
-
-struct InstalledImportSources: Query, Equatable, Sendable {
-    typealias Answer = [ImportSource]
-
-}
-
 struct InteractionState: Equatable, Sendable {
     let state: Data?
-}
-
-struct InternalLinkFollowed: EngineEvent, Equatable, Sendable {
-    let pageID: UUID
-    let url: String
-    let foreground: Bool
-    let placement: InternalLinkRoute
-    let sourceIsCurrent: Bool
 }
 
 struct InternalLinkRoute: Equatable, Sendable {
@@ -8103,16 +6643,6 @@ struct LaunchPlan: Query, Equatable, Sendable {
     let environment: LaunchEnvironment
 }
 
-struct LaunchSetup: Query, Equatable, Sendable {
-    typealias Answer = LaunchSetupGate
-
-    let environment: LaunchEnvironment
-}
-
-struct LaunchSetupGate: Equatable, Sendable {
-    let setup: SetupEntry?
-}
-
 struct LaunchWindowPlan: Equatable, Sendable {
     let windowIDs: [UUID]
     let startupWindowID: UUID
@@ -8263,17 +6793,6 @@ struct LinkRoutesFull: Equatable, Sendable {
     let maximum: Int
 }
 
-struct LinkToCopy: Query, Equatable, Sendable {
-    typealias Answer = String
-
-    let url: String
-}
-
-struct ListDropTarget: Equatable, Sendable {
-    let section: TabPlacement
-    let folderID: UUID?
-}
-
 struct ListEngineExtensions: Equatable, Sendable {
     let profileID: UUID
 }
@@ -8319,62 +6838,6 @@ struct LockAllSpaces: Intent, SpaceAccessIntent, Equatable, Sendable {
 
 struct LockSpace: Intent, SpaceAccessIntent, Equatable, Sendable {
     let spaceID: UUID
-}
-
-struct LockedSpaceMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-}
-
-struct LookChoices: Query, Equatable, Sendable {
-    typealias Answer = LookChoicesAnswer
-
-    let look: SpaceBranding
-}
-
-struct LookChoicesAnswer: Equatable, Sendable {
-    let wornHouse: SpaceHouse?
-    let wornPalette: SpacePalette?
-    let wornFinish: OhmFinishChoice?
-    let startingLook: SpaceBranding?
-    let ohmFollowsSpace: Bool
-    let showsPattern: Bool
-    let ohmLayers: [OhmLayerPaint]
-    let wornPattern: SpaceBannerPattern
-    let shapes: [OhmBackplate]
-    let fields: [OhmFieldDivision]
-    let bands: [OhmOrdinary]
-    let borders: [OhmTrim]
-    let arrangements: [OhmChargeLayout]
-    let startingCharge: OhmCharge?
-}
-
-struct LookPaint: Query, Equatable, Sendable {
-    typealias Answer = SpacePaint
-
-    let look: SpaceBranding
-}
-
-struct LookTiles: Query, Equatable, Sendable {
-    typealias Answer = LookTilesAnswer
-
-}
-
-struct LookTilesAnswer: Equatable, Sendable {
-    let houses: [HouseTilePaint]
-    let palettes: [PaletteTilePaint]
-}
-
-struct MainMenuBar: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let windowID: UUID?
-    let pageID: UUID?
-    let pageFacts: CommandPageFacts?
-    let canCheckForUpdates: Bool
 }
 
 struct MediaSessionArbitration: Equatable, Sendable {
@@ -8684,14 +7147,6 @@ struct NavigationFinished: EngineEvent, PageEvent, Equatable, Sendable {
     let title: String
 }
 
-struct NavigationHistoryMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let windowID: UUID
-    let pageID: UUID
-    let direction: HistoryMenuDirection
-}
-
 struct NavigationRecorded: CoreChange, Equatable, Sendable {
     let pageID: UUID
     let workspaceID: UUID
@@ -8810,18 +7265,6 @@ struct NotificationRequestAnswer: Equatable, Sendable {
 struct NotifyCloudLocalChanges: Intent, CloudSyncControlIntent, Equatable, Sendable {
 }
 
-struct NowPlayingWidgetCard: Equatable, Sendable {
-    let pageID: UUID
-    let document: String
-    let ownerTitle: String
-    let title: String
-    let detail: String
-    let ownerLabel: String
-    let mediaLabel: String
-    let mute: SidebarWidgetAction?
-    let transport: [SidebarWidgetAction]
-}
-
 struct NumberedSelection: Equatable, Sendable {
     let command: ShortcutCommand
     let target: NumberedSelectionTarget
@@ -8909,15 +7352,6 @@ struct OhmFinishStop: Equatable, Sendable {
 struct OhmLayerFillEdit: Equatable, Sendable {
     let layer: OhmLayer
     let fill: ColorFill
-}
-
-struct OhmLayerPaint: Equatable, Sendable {
-    let layer: OhmLayer
-    let fill: DrawnFill
-    let isDrawn: Bool
-    let enablingStep: OhmStudioStep
-    let title: String
-    let enablingHint: String
 }
 
 struct OhmPoint: Equatable, Sendable {
@@ -9185,13 +7619,6 @@ struct PageBlockingChanged: CoreChange, Equatable, Sendable {
     let blocking: PageBlocking
 }
 
-struct PageBlocksContent: EngineQuestion, Equatable, Sendable {
-    typealias Answer = Bool
-
-    let pageID: UUID
-    let url: String
-}
-
 struct PageBlocksElements: Query, Equatable, Sendable {
     typealias Answer = Bool
 
@@ -9235,23 +7662,6 @@ struct PageConsoleMessage: Equatable, Sendable {
     let source: String?
     let line: Int
     let at: Date
-}
-
-struct PageContentMenu: Query, Equatable, Sendable {
-    typealias Answer = PageContentMenuAnswer
-
-    let windowID: UUID?
-    let pageID: UUID
-    let linkURL: String?
-    let selectionText: String?
-    let isMainFrame: Bool
-    let canCheckSpelling: Bool
-}
-
-struct PageContentMenuAnswer: Equatable, Sendable {
-    let leading: [MenuRow]
-    let trailing: [MenuRow]
-    let leadsWithNewTab: Bool
 }
 
 struct PageContentMenuChoice: Equatable, Sendable {
@@ -9306,15 +7716,6 @@ struct PageFailure: Equatable, Sendable {
     var code: Int64
 }
 
-struct PageGroupChanged: EngineEvent, Equatable, Sendable {
-    let groupID: UUID
-    let windowID: UUID
-    let title: String
-    let color: TabGroupColor
-    let isCollapsed: Bool
-    let pageIDs: [UUID]
-}
-
 struct PageHeader: Equatable, Sendable {
     let name: String
     let value: String
@@ -9361,14 +7762,6 @@ struct PageIconChanged: EngineEvent, PageEvent, Equatable, Sendable {
 
 struct PageIconImage: Equatable, Sendable {
     let image: Data?
-}
-
-struct PageInjectedScript: EngineQuestion, Equatable, Sendable {
-    typealias Answer = DocumentScriptlets
-
-    let pageID: UUID
-    let siteURL: String
-    let documentURL: String
 }
 
 struct PageInputDelivered: Equatable, Sendable {
@@ -9437,11 +7830,6 @@ struct PageLoadProgressed: Equatable, Sendable {
 struct PageLoadingChanged: Equatable, Sendable {
     let pageID: UUID
     let isLoading: Bool
-}
-
-struct PageLoadingPresented: Equatable, Sendable {
-    let waitsForPaint: Bool
-    let revealsDocument: Bool
 }
 
 struct PageMatch: Equatable, Sendable {
@@ -9630,11 +8018,6 @@ struct PageSnapshot: Equatable, Sendable {
     var isLoading: Bool
     var security: PageSecurityFacts
     var media: PageMediaActivity
-}
-
-struct PageSpellingAtLaunch: Query, Equatable, Sendable {
-    typealias Answer = Bool
-
 }
 
 struct PageState: Equatable, Sendable, Identifiable {
@@ -9928,20 +8311,7 @@ struct PaletteTabTarget: Equatable, Sendable {
     let tabID: UUID
 }
 
-struct PaletteTilePaint: Equatable, Sendable {
-    let palette: SpacePalette
-    let background: DrawnFill
-    let accent: DrawnFill
-}
-
 struct PaletteUnfiltered: Equatable, Sendable {
-}
-
-struct PanelPermissionReading: Equatable, Sendable {
-    let permission: SitePermission
-    let selection: String
-    let accessibilityTitle: String
-    let menu: SiteControlsPermissionMenu
 }
 
 struct ParseCodeSetup: Query, Equatable, Sendable {
@@ -9973,23 +8343,6 @@ struct PasskeyAccessVerdict: Equatable, Sendable {
     let status: PasskeyAccessStatus
 }
 
-struct PasswordHealth: Query, Equatable, Sendable {
-    typealias Answer = PasswordHealthReport
-
-    let credentials: [CheckedCredential]
-}
-
-struct PasswordHealthReport: Equatable, Sendable {
-    let credentials: [CredentialHealth]
-}
-
-struct PasswordImportPreview: Query, Equatable, Sendable {
-    typealias Answer = CredentialImportPlan
-
-    let credentials: [ImportedCredential]
-    let existing: [ExistingCredential]
-}
-
 struct PasswordRequirements: Equatable, Sendable {
     static let none = PasswordRequirements(minLength: nil, maxLength: nil, rules: nil)
 
@@ -10010,12 +8363,6 @@ struct PauseEngineDownload: Equatable, Sendable {
 struct PeekDestinationChoice: Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
-}
-
-struct PeekDestinationMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
 }
 
 struct PeekRequested: Equatable, Sendable {
@@ -10123,18 +8470,6 @@ struct PickTabIcon: Equatable, Sendable {
     let tabID: UUID
 }
 
-struct PictureInPictureCandidates: Equatable, Sendable {
-    let pageIDs: [UUID]
-    let includesMuted: Bool
-}
-
-struct PictureInPictureOnTabDeparture: Query, Equatable, Sendable {
-    typealias Answer = PictureInPictureCandidates
-
-    let windowID: UUID
-    let pageIDs: [UUID]
-}
-
 struct PictureInPictureReturned: EngineEvent, PageEvent, Equatable, Sendable {
     let pageID: UUID
 }
@@ -10200,34 +8535,6 @@ struct PopupBlocked: Equatable, Sendable {
     let pageURL: String
 }
 
-struct PopupPresentation: Query, Equatable, Sendable {
-    typealias Answer = BlockedPopupNotice
-
-    let status: BlockedPopupStatus
-    let origin: SiteOrigin
-}
-
-struct PracticeLessonProgress: Equatable, Sendable {
-    let completed: [GuideLesson]
-}
-
-struct PracticeLessons: Query, Equatable, Sendable {
-    typealias Answer = PracticeLessonProgress
-
-    let workspaceID: UUID
-}
-
-struct PrepareSidebarLift: Query, Equatable, Sendable {
-    typealias Answer = PreparedSidebarLift
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let pressedRowID: UUID
-    let tabIDs: [UUID]
-    let folderIDs: [UUID]
-}
-
 struct PrepareToClosePages: Intent, CloseIntent, Equatable, Sendable {
     let requestID: UUID
     let pageIDs: [UUID]
@@ -10256,12 +8563,6 @@ struct PreparedPagePrompt: Query, Equatable, Sendable {
     let promptID: UUID
 }
 
-struct PreparedSidebarLift: Equatable, Sendable {
-    let picks: SelectedTabs
-    let releasedPinIDs: [UUID]
-    let targets: DropTargetList
-}
-
 struct PresentFindInPage: Equatable, Sendable {
     let pageID: UUID?
 }
@@ -10274,17 +8575,6 @@ struct PresentPage: Query, Equatable, Sendable {
     let hasNavigationFailure: Bool
     let hasProcessFailure: Bool
     let restoresUnloaded: Bool
-}
-
-struct PresentPageLoading: Query, Equatable, Sendable {
-    typealias Answer = PageLoadingPresented
-
-    let isPresented: Bool
-    let hasFailure: Bool
-    let hasCommittedDocument: Bool
-    let hasPainted: Bool
-    let isLoading: Bool
-    let hasPendingNavigation: Bool
 }
 
 struct PresentSamplePeek: Equatable, Sendable {
@@ -10469,11 +8759,6 @@ struct PromptWithdrawn: EngineEvent, PromptEvent, Equatable, Sendable {
     let promptID: UUID
 }
 
-struct ProtectedMediaUnavailable: EngineEvent, PageEvent, Equatable, Sendable {
-    let pageID: UUID
-    let keySystem: KeySystem
-}
-
 struct ProtectedMediaUnplayable: CoreChange, Equatable, Sendable {
     let pageID: UUID
     let keySystem: KeySystem
@@ -10505,26 +8790,6 @@ struct RadialDrawnFill: Equatable, Sendable {
     let label: FillLabel
     let stops: [DrawnStop]
     let straight: ColorFill
-}
-
-struct ReadArchive: Query, Equatable, Sendable {
-    typealias Answer = ImportedSpaces
-
-    let path: String
-}
-
-struct ReadImport: Query, Equatable, Sendable {
-    typealias Answer = ImportedSpaces
-
-    let source: ImportSource
-    let profiles: [ImportProfile]
-}
-
-struct ReadInstalledImport: Query, Equatable, Sendable {
-    typealias Answer = ImportedSpaces
-
-    let source: ImportSource
-    let profileID: String
 }
 
 struct ReadPageConsole: PageRequest, Equatable, Sendable {
@@ -10559,24 +8824,6 @@ struct ReadWebsiteData: Intent, Equatable, Sendable {
     let profileID: UUID
     let ephemeral: Bool
     let host: String?
-}
-
-struct ReaderModeBridge: Query, Equatable, Sendable {
-    typealias Answer = ReaderModeSteps
-
-}
-
-struct ReaderModeStep: Equatable, Sendable {
-    let pending: ReaderModeState
-    let success: ReaderModeState
-    let failure: ReaderModeState
-    let failureMessage: String?
-}
-
-struct ReaderModeSteps: Equatable, Sendable {
-    let probe: ReaderModeStep
-    let show: ReaderModeStep
-    let hide: ReaderModeStep
 }
 
 struct ReassignShortcut: Intent, ShortcutIntent, Equatable, Sendable {
@@ -10665,14 +8912,6 @@ struct RejectOfferedPage: Equatable, Sendable {
 
 struct ReleaseNotesDue: CoreChange, Equatable, Sendable {
     let version: String
-}
-
-struct ReleaseNotesPage: Query, Equatable, Sendable {
-    typealias Answer = String
-
-    let platform: DevicePlatform
-    let version: String
-    let channel: String?
 }
 
 struct ReleasePage: Intent, PageIntent, Equatable, Sendable {
@@ -10996,22 +9235,6 @@ struct RouteLocalDocument: Query, Equatable, Sendable {
     let windowIDs: [UUID]
 }
 
-struct RoutedExtensionReview: Sendable {
-    let windowID: UUID
-    let spaceID: UUID
-    let pageID: UUID?
-    let install: ExtensionInstallState
-    let display: PromptDisplay
-}
-
-struct RoutedPrompt: Sendable {
-    let promptID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let pageID: UUID?
-    let surface: PromptSurface
-}
-
 struct SamePage: Query, Equatable, Sendable {
     typealias Answer = PageMatch
 
@@ -11052,10 +9275,6 @@ struct SaveSearchProvider: Intent, SearchCatalogIntent, Equatable, Sendable {
 
 struct Saved: CoreChange, Equatable, Sendable {
     let revision: Int64
-}
-
-struct SavedAddressReturn: Equatable, Sendable {
-    let changesPage: Bool
 }
 
 struct SavedCredentialOrigin: Equatable, Sendable, Identifiable {
@@ -11208,12 +9427,6 @@ struct SearchProvider: Equatable, Sendable {
     }
 }
 
-struct SearchProviderPreview: Query, Equatable, Sendable {
-    typealias Answer = SearchProvider
-
-    let provider: CustomSearchProvider
-}
-
 struct SearchProviderSettings: Equatable, Sendable {
     let provider: BuiltInSearchProvider
     let isEnabled: Bool
@@ -11244,39 +9457,10 @@ struct SelectDeveloperViewport: Equatable, Sendable {
     let preset: DeveloperViewportPreset
 }
 
-struct SelectedRoot: Equatable, Sendable, Identifiable {
-    let id: UUID
-    let kind: SidebarRowKind
-}
-
-struct SelectedTab: Equatable, Sendable, Identifiable {
-    let id: UUID
-    let placement: TabPlacement
-    let folderID: UUID?
-    let splitGroupID: UUID?
-}
-
-struct SelectedTabs: Equatable, Sendable {
-    let selection: TabSelection
-    let roots: [SelectedRoot]
-    let members: [SelectedTab]
-    let folderIDs: [UUID]
-}
-
 struct SelectionChanged: Equatable, Sendable {
     var message: LocalizedStringResource {
         LocalizedStringResource("The selected items changed. Select them again before continuing.")
     }
-}
-
-struct SelectionContextMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let tabIDs: [UUID]
-    let folderIDs: [UUID]
 }
 
 struct SelectionHoldsFolders: Equatable, Sendable {
@@ -11290,15 +9474,6 @@ struct SelectionMenuChoice: Equatable, Sendable {
     let spaceID: UUID
     let selection: TabSelection
     let action: SelectionMenuAction
-}
-
-struct SelectionPreview: Query, Equatable, Sendable {
-    typealias Answer = SelectedTabs
-
-    let workspaceID: UUID
-    let spaceID: UUID
-    let tabIDs: [UUID]
-    let folderIDs: [UUID]
 }
 
 struct SelectionSearch: Query, Equatable, Sendable {
@@ -11719,15 +9894,6 @@ struct SettingsOption: Sendable {
     let select: SettingsCommit
 }
 
-struct SettingsPageContent: Query, Equatable, Sendable {
-    typealias Answer = SettingsPageContentAnswer
-
-    let destination: SettingsDestination
-    let workspaceID: UUID
-    let systemFeatures: [OperatingSystemFeature]
-    let windowID: UUID?
-}
-
 struct SettingsPageContentAnswer: Sendable {
     let title: String
     let sections: [SettingsPageSection]
@@ -11949,26 +10115,8 @@ struct SetupReviewSpace: Equatable, Sendable {
     let broughtExtensions: [ImportExtension]
 }
 
-struct SetupRoom: Query, Equatable, Sendable {
-    typealias Answer = SetupRoomPaint
-
-    let look: SpaceBranding?
-}
-
-struct SetupRoomPaint: Equatable, Sendable {
-    let overParchment: DrawnFill
-    let overSlate: DrawnFill
-}
-
 struct SetupSourcePlace: Equatable, Sendable {
     let source: ImportSource
-}
-
-struct SetupSpaceMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let spaceID: UUID
 }
 
 struct SetupSpaceMenuChoice: Equatable, Sendable {
@@ -12047,26 +10195,9 @@ struct SharedPinsChanged: CoreChange, Equatable, Sendable {
     let sharedPins: SharedPinSidebar?
 }
 
-struct SharesExtensionSidePanel: Query, Equatable, Sendable {
-    typealias Answer = Bool
-
-    let openingProfileID: UUID?
-    let focusedProfileID: UUID?
-    let openingScope: SidePanelScope
-    let focusedScope: SidePanelScope
-}
-
 struct ShiftedDigit: Equatable, Sendable {
     var symbol: String
     var digit: String
-}
-
-struct ShortcutAssignmentAccepted: Sendable {
-    let commit: SettingsCommit
-}
-
-struct ShortcutAssignmentRejected: Equatable, Sendable {
-    let message: String
 }
 
 struct ShortcutBinding: Equatable, Sendable {
@@ -12098,24 +10229,9 @@ struct ShortcutPreferenceChoice: Equatable, Sendable {
     let preference: ShortcutPreference
 }
 
-struct ShortcutRowMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let command: ShortcutCommand
-}
-
 struct ShortcutsChanged: CoreChange, Equatable, Sendable {
     let bindings: [ShortcutBinding]
     let isCustomized: Bool
-}
-
-struct ShouldOpenLinkPull: Query, Equatable, Sendable {
-    typealias Answer = Bool
-
-    let x: Double
-    let y: Double
-    let velocityX: Double
-    let velocityY: Double
 }
 
 struct ShowAbout: Equatable, Sendable {
@@ -12241,14 +10357,6 @@ struct SidePanelRequested: Equatable, Sendable {
     let request: SidePanelRequest
 }
 
-struct SidebarBackgroundMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-}
-
 struct SidebarChanged: CoreChange, Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
@@ -12303,73 +10411,6 @@ struct SidebarTabCentre: Equatable, Sendable {
     let tabID: UUID
 }
 
-struct SidebarTabControl: Equatable, Sendable {
-    let tabID: UUID
-    let button: SidebarTabAction?
-    let middleClick: SidebarTabAction?
-}
-
-struct SidebarTabControls: Query, Equatable, Sendable {
-    typealias Answer = [SidebarTabControl]
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let residentNativeTabIDs: [UUID]
-}
-
-struct SidebarWidgetCard: Equatable, Sendable, Identifiable {
-    let id: String
-    let label: String
-    let corner: SidebarWidgetAction?
-    let media: NowPlayingWidgetCard?
-    let update: SoftwareUpdateWidgetCard?
-}
-
-struct SidebarWidgetDeck: Equatable, Sendable {
-    let cards: [SidebarWidgetCard]
-    let insertions: [String]
-    let selectedID: String?
-}
-
-struct SidebarWidgetMedia: Equatable, Sendable {
-    var pageID: UUID
-    var document: String
-    var ordinal: UInt64
-    var ownerTitle: String?
-    var title: String?
-    var artist: String?
-    var album: String?
-    var playback: MediaPlaybackState
-    var muted: Bool
-    var actions: [MediaSessionAction]
-    var dismissed: Bool
-}
-
-struct SidebarWidgetUpdate: Equatable, Sendable {
-    var step: UpdateStep
-    var title: String?
-    var version: String?
-    var build: String?
-    var message: String?
-    var progress: Double?
-    var hidden: Bool
-    var canSkip: Bool
-}
-
-struct SidebarWidgets: Query, Equatable, Sendable {
-    typealias Answer = SidebarWidgetDeck
-
-    let platform: DevicePlatform
-    let isPrivate: Bool
-    let preferences: AppPreferences
-    let media: [SidebarWidgetMedia]
-    let update: SidebarWidgetUpdate?
-    let previousInsertions: [String]
-    let selectedID: String?
-    let requestedID: String?
-}
-
 struct SignInForm: Equatable, Sendable {
     let purpose: FormPurpose
     let username: Int?
@@ -12382,12 +10423,6 @@ struct SignInPrompt: Sendable {
     let display: PromptDisplay
     let usernameLabel: String
     let passwordLabel: String
-}
-
-struct SiteBlockingReading: Sendable {
-    let title: String
-    let accessibilityTitle: String
-    let `switch`: SettingsSwitchControl
 }
 
 struct SiteConnectionReading: Equatable, Sendable {
@@ -12411,49 +10446,6 @@ struct SiteContentBlockingChanged: CoreChange, Equatable, Sendable {
     let sites: [SiteContentBlocking]
 }
 
-struct SiteControlActionList: Equatable, Sendable {
-    let link: SiteControlPageLink
-    let more: [SiteControlActionSection]
-    let editor: [SiteControlActionSection]
-    let maximumSlots: Int
-}
-
-struct SiteControlActionReading: Equatable, Sendable {
-    let action: SiteControlAction
-    let title: String
-    let shortTitle: String
-    let symbol: String
-    let isAvailable: Bool
-    let isOn: Bool
-    let keys: KeyCombination?
-}
-
-struct SiteControlActionSection: Equatable, Sendable {
-    let group: SiteControlActionGroup
-    let actions: [SiteControlActionReading]
-}
-
-struct SiteControlBlockingBadge: Equatable, Sendable {
-    let title: String
-    let symbol: String
-    let isActive: Bool
-}
-
-struct SiteControlBlockingPage: Equatable, Sendable {
-    let link: SiteControlPageLink
-    let detail: String
-    let level: String
-    let badges: [SiteControlBlockingBadge]
-    let actions: [SiteControlActionReading]
-}
-
-struct SiteControlDataAction: Equatable, Sendable {
-    let title: String
-    let symbol: String?
-    let request: ClearPageSiteData
-    let subtitle: SiteControlLabel?
-}
-
 struct SiteControlDocument: Equatable, Sendable {
     let windowID: UUID
     let revision: Int64
@@ -12462,37 +10454,6 @@ struct SiteControlDocument: Equatable, Sendable {
     let withCertificate: SiteConnectionReading
     let isErrorPage: Bool
     let listingExtensionID: String?
-}
-
-struct SiteControlDownloadReading: Equatable, Sendable, Identifiable {
-    let id: UUID
-    let filename: String
-    let phase: DownloadPhase
-    let percentage: Int?
-}
-
-struct SiteControlDownloads: Equatable, Sendable {
-    let link: SiteControlPageLink
-    let spaceName: String
-    let recent: [SiteControlDownloadReading]
-}
-
-struct SiteControlNavigation: Equatable, Sendable {
-    let space: SiteControlSpace?
-    let connection: SiteControlPageLink?
-    let extensions: SiteControlPageLink?
-    let blocking: SiteControlBlockingPage?
-    let zoom: SiteControlZoom?
-    let rootPages: [SiteControlPageLink]
-    let downloads: SiteControlDownloads
-    let actionList: SiteControlActionList
-}
-
-struct SiteControlPageLink: Equatable, Sendable {
-    let title: SiteControlLabel
-    let symbol: String
-    let value: String?
-    let host: String?
 }
 
 struct SiteControlPermissionChoice: Equatable, Sendable {
@@ -12508,29 +10469,9 @@ struct SiteControlSlotChoice: Equatable, Sendable {
     let replacement: SiteControlAction?
 }
 
-struct SiteControlSlotMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let target: SiteControlTarget
-    let slot: Int
-    let expected: SiteControlAction
-}
-
-struct SiteControlSpace: Equatable, Sendable {
-    let name: String
-    let icon: MenuIcon
-    let menu: SiteControlSpaceMenu?
-}
-
 struct SiteControlSpaceChoice: Equatable, Sendable {
     let target: SiteControlTarget
     let spaceID: UUID
-}
-
-struct SiteControlSpaceMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let target: SiteControlTarget
 }
 
 struct SiteControlTarget: Equatable, Sendable {
@@ -12552,43 +10493,6 @@ struct SiteControlTopActions: Equatable, Sendable {
 
 struct SiteControlTopActionsChanged: CoreChange, Equatable, Sendable {
     let topActions: SiteControlTopActions
-}
-
-struct SiteControlZoom: Equatable, Sendable {
-    let percentage: Int
-    let canZoomOut: Bool
-    let canReset: Bool
-    let canZoomIn: Bool
-}
-
-struct SiteControls: Query, Equatable, Sendable {
-    typealias Answer = SiteControlsContent
-
-    let windowID: UUID
-    let pageID: UUID
-    let hasCertificate: Bool
-    let pageFacts: CommandPageFacts?
-}
-
-struct SiteControlsContent: Sendable {
-    let target: SiteControlTarget
-    let heading: String
-    let host: String?
-    let connection: SiteConnectionReading
-    let blocking: SiteBlockingReading?
-    let permissions: [PanelPermissionReading]
-    let actions: [SiteControlActionReading]
-    let dataActions: [SiteControlDataAction]
-    let install: StoreListingInstall?
-    let showsExtensions: Bool
-    let navigation: SiteControlNavigation
-}
-
-struct SiteControlsPermissionMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let target: SiteControlTarget
-    let permission: SitePermission
 }
 
 struct SiteCookie: Equatable, Sendable {
@@ -12670,21 +10574,6 @@ struct SitePermissionLimitReached: Equatable, Sendable {
     }
 }
 
-struct SitePermissionMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let spaceID: UUID
-    let origin: SiteOrigin
-    let permission: SitePermission
-}
-
-struct SitePermissionRecordMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let spaceID: UUID
-    let recordID: UUID
-}
-
 struct SitePermissionRecordState: Equatable, Sendable, Identifiable {
     let id: UUID
     let spaceID: UUID
@@ -12717,17 +10606,6 @@ struct SiteZoomChanged: CoreChange, Equatable, Sendable {
 struct SiteZoomPreference: Equatable, Sendable {
     let host: String?
     let factor: Double?
-}
-
-struct SoftwareUpdateWidgetCard: Equatable, Sendable {
-    let title: String
-    let versionLine: String?
-    let status: String
-    let message: String?
-    let isWorking: Bool
-    let progress: Double?
-    let releaseNotes: SidebarWidgetAction?
-    let actions: [SidebarWidgetAction]
 }
 
 struct SolidDrawnFill: Equatable, Sendable {
@@ -12893,24 +10771,6 @@ struct SpaceDownloadPreferences: Equatable, Sendable {
     var folder: DownloadFolder?
 }
 
-struct SpaceGroupOhmMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID?
-    let spaceID: UUID
-}
-
-struct SpaceHeaderMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let tidyIsReady: Bool
-    let canTidy: Bool
-}
-
 struct SpaceIsPrivate: Equatable, Sendable {
     let spaceID: UUID
 
@@ -12996,14 +10856,6 @@ struct SpaceOhmMenuIcon: Equatable, Sendable {
     let paint: SpacePaint
 }
 
-struct SpacePageMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID?
-    let spaceID: UUID
-}
-
 struct SpacePaint: Equatable, Sendable {
     let wells: [DrawnFill]
     let slots: [DrawnFill]
@@ -13013,14 +10865,6 @@ struct SpacePaint: Equatable, Sendable {
     let toneInLightWindow: SpaceTextTone
     let toneInDarkWindow: SpaceTextTone
     let charge: OhmCharge
-}
-
-struct SpacePickerOhmMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID?
-    let spaceID: UUID
 }
 
 struct SpaceProfileChanged: Equatable, Sendable {
@@ -13108,14 +10952,6 @@ struct SpaceSettingsChanged: CoreChange, Equatable, Sendable {
     let settings: SpaceSettings
 }
 
-struct SpaceSettingsMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID?
-    let spaceID: UUID
-}
-
 struct SpaceState: Equatable, Sendable, Identifiable {
     let id: UUID
     let ownProfileID: UUID
@@ -13174,20 +11010,6 @@ struct SplitBoundary: Equatable, Sendable {
 struct SplitColumnShares: Equatable, Sendable {
     let groupID: UUID
     let shares: [Double]
-}
-
-struct SplitDropTarget: Equatable, Sendable {
-    let tabID: UUID
-    let refusal: Rejection?
-}
-
-struct SplitGroupContextMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let groupID: UUID
 }
 
 struct SplitGroupMenuChoice: Equatable, Sendable {
@@ -13324,15 +11146,6 @@ struct StaleUnlockRequest: Equatable, Sendable {
     let requestID: UUID
 }
 
-struct StandaloneQuickWindowDestination: Equatable, Sendable {
-    let spaceID: UUID?
-}
-
-struct StandaloneQuickWindowSpace: Query, Equatable, Sendable {
-    typealias Answer = StandaloneQuickWindowDestination
-
-}
-
 struct StandardMenuChoice: Equatable, Sendable {
     let action: StandardMenuAction
 }
@@ -13410,22 +11223,6 @@ struct StorageUnreadable: Equatable, Sendable {
 struct StoreInstallRequested: Equatable, Sendable {
     let pageID: UUID
     let extensionID: String
-}
-
-struct StoreListingExtension: Query, Equatable, Sendable {
-    typealias Answer = StoreListingMatch
-
-    let address: String
-}
-
-struct StoreListingInstall: Equatable, Sendable {
-    let title: String
-    let target: SiteControlTarget
-    let extensionID: String
-}
-
-struct StoreListingMatch: Equatable, Sendable {
-    let extensionID: String?
 }
 
 struct StoreRemovalRequested: Equatable, Sendable {
@@ -13577,18 +11374,6 @@ struct TabContent: Equatable, Sendable {
     var address: String?
     var view: NativeView?
     var title: String?
-}
-
-struct TabContextMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let tabID: UUID
-    let layoutDirection: InterfaceLayoutDirection
-    let isShared: Bool
-    let isNativeResident: Bool
 }
 
 struct TabCopied: CoreChange, Equatable, Sendable {
@@ -13783,21 +11568,6 @@ struct TabsOpened: CoreChange, Equatable, Sendable {
 struct TakeReleaseNotes: Intent, WindowIntent, Equatable, Sendable {
 }
 
-struct TaskbarCommands: Query, Equatable, Sendable {
-    typealias Answer = [DockMenuCommand]
-
-}
-
-struct TaskbarDownloadProgress: Equatable, Sendable {
-    let isTransferring: Bool
-    let progress: Double?
-}
-
-struct TaskbarDownloads: Query, Equatable, Sendable {
-    typealias Answer = TaskbarDownloadProgress
-
-}
-
 struct TearOffPermission: Equatable, Sendable {
     let allowed: Bool
     let reason: TearOffRefusal?
@@ -13912,12 +11682,6 @@ struct UnassignShortcut: Intent, ShortcutIntent, Equatable, Sendable {
     let command: ShortcutCommand
 }
 
-struct UnavailableFeatureNotice: Query, Equatable, Sendable {
-    typealias Answer = ChosenNotice
-
-    let feature: Int
-}
-
 struct UnblockElement: Intent, Equatable, Sendable {
     let pageURL: String
     let selector: String
@@ -14029,16 +11793,6 @@ struct UnsupportedArchiveVersion: Equatable, Sendable {
     }
 }
 
-struct UpdateCandidate: Equatable, Sendable {
-    var build: Int64
-    var version: String?
-    var tag: String?
-}
-
-struct UpdateCandidateChoice: Equatable, Sendable {
-    let index: Int?
-}
-
 struct UpdateChannelSelection: Equatable, Sendable {
     let offered: [UpdateChannel]
     let followed: UpdateChannel?
@@ -14076,65 +11830,11 @@ struct UploadedRecord: Equatable, Sendable {
     var version: SyncVersion
 }
 
-struct UtilityFilterMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let surface: UtilitySurface
-    let filter: UtilityFilter
-}
-
 struct UtilityFilterMenuChoice: Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
     let surface: UtilitySurface
     let filter: UtilityFilter
-}
-
-struct UtilityList: Query, Equatable, Sendable {
-    typealias Answer = UtilityListAnswer
-
-    let workspaceID: UUID
-    let spaceID: UUID
-    let surface: UtilitySurface
-    let filter: UtilityFilter?
-    let searchText: String
-    let now: Date
-    let localMidnight: Date
-    let utcOffsetMinutes: Int
-}
-
-struct UtilityListEmpty: Equatable, Sendable {
-    let surface: UtilitySurface
-    let filter: UtilityFilter
-    let symbol: String
-    let title: String
-    let description: String
-}
-
-struct UtilityListSection: Equatable, Sendable, Identifiable {
-    let id: String
-    let timeSection: UtilityTimeSection
-    let title: String
-    let sortDate: Date
-    let rows: [UtilityListRow]
-}
-
-struct UtilityListSections: Equatable, Sendable {
-    let surface: UtilitySurface
-    let filter: UtilityFilter
-    let sections: [UtilityListSection]
-}
-
-struct UtilitySurfaceMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let workspaceID: UUID
-    let windowID: UUID
-    let spaceID: UUID
-    let chosen: UtilitySurface
 }
 
 struct UtilitySurfaceMenuChoice: Equatable, Sendable {
@@ -14155,13 +11855,6 @@ struct WatchPage: PageRequest, Equatable, Sendable {
     typealias Answer = Bool
 
     let pageID: UUID
-}
-
-struct WearHouseOhm: Query, Equatable, Sendable {
-    typealias Answer = NormalizedBranding
-
-    let branding: SpaceBranding
-    let house: SpaceHouse
 }
 
 struct WebNotificationClosed: Equatable, Sendable {
@@ -14192,14 +11885,6 @@ struct WebsiteDataChoice: Equatable, Sendable {
     let site: String
 }
 
-struct WebsiteDataMenu: Query, Equatable, Sendable {
-    typealias Answer = MenuAnswer
-
-    let profileID: UUID
-    let ephemeral: Bool
-    let site: String
-}
-
 struct WebsiteDataRead: CoreChange, Equatable, Sendable {
     let requestID: UUID
     let sites: [StoredSite]
@@ -14223,21 +11908,8 @@ struct WindowBroughtForward: CoreChange, Equatable, Sendable {
     let windowID: UUID
 }
 
-struct WindowCatchUp: Query, Equatable, Sendable {
-    typealias Answer = CaughtUp
-
-    let workspaceID: UUID
-    let windowID: UUID
-}
-
 struct WindowChanged: CoreChange, Equatable, Sendable {
     let window: WindowState
-}
-
-struct WindowCloseQuits: Query, Equatable, Sendable {
-    typealias Answer = Bool
-
-    let windowID: UUID
 }
 
 struct WindowClosed: CoreChange, Equatable, Sendable {
@@ -14251,17 +11923,6 @@ struct WindowLayout: Equatable, Sendable {
 }
 
 struct WindowNotOpen: Equatable, Sendable {
-    let windowID: UUID
-}
-
-struct WindowPromptAnswer: Sendable {
-    let waiting: [RoutedPrompt]
-    let reviews: [RoutedExtensionReview]
-}
-
-struct WindowPromptQueue: Query, Equatable, Sendable {
-    typealias Answer = WindowPromptAnswer
-
     let windowID: UUID
 }
 
@@ -14285,12 +11946,6 @@ struct WindowToReopen: Query, Equatable, Sendable {
     let windowIDs: [UUID]
 }
 
-struct WorkspaceAllowsProtectedExport: Query, Equatable, Sendable {
-    typealias Answer = Bool
-
-    let workspaceID: UUID
-}
-
 struct WorkspaceBusy: Equatable, Sendable {
     let workspaceID: UUID
 }
@@ -14312,12 +11967,6 @@ struct WorkspaceOpened: CoreChange, Equatable, Sendable {
     let session: SessionState
 }
 
-struct WriteCodeSetup: Query, Equatable, Sendable {
-    typealias Answer = CodeSetupLink
-
-    let setup: OneTimeCodeSetup
-}
-
 struct WriteSiteCookies: Equatable, Sendable {
     let profileID: UUID
     let url: String
@@ -14337,28 +11986,6 @@ struct ZoomPage: PageRequest, Equatable, Sendable {
 }
 
 // MARK: - Redaction
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension AddressFill: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "AddressFill(fields: \(fields.count), focused: <redacted>, address: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension AddressRecord: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "AddressRecord(id: <redacted>, label: <redacted>, givenName: <redacted>, additionalName: <redacted>, familyName: <redacted>, organization: <redacted>, streetLines: \(streetLines.count), city: <redacted>, region: <redacted>, postalCode: <redacted>, country: <redacted>, phone: <redacted>, email: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
 
 /// Conceals sensitive values in text and reflection.
 extension AnswerDownloadDestination: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -14392,171 +12019,6 @@ extension AuthenticationCredential: CustomStringConvertible, CustomDebugStringCo
 
 /// Holds a password, itself or in its fields, so its text names none: it shows
 /// each list's count and nothing else of its values.
-extension AutofillCapture: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "AutofillCapture(fields: \(fields.count), values: \(values.count))"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension AutofillPlan: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "AutofillPlan(values: \(values.count))"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension AutofillProposal: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "AutofillProposal(address: <redacted>, card: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension AutofillValue: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "AutofillValue(field: <redacted>, value: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CardDetails: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CardDetails(number: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CardFill: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CardFill(fields: \(fields.count), focused: <redacted>, card: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CardRecord: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CardRecord(id: <redacted>, nickname: <redacted>, cardholder: <redacted>, number: <redacted>, expiryMonth: <redacted>, expiryYear: <redacted>, securityCode: <redacted>, billingAddressID: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CheckedCredential: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CheckedCredential(id: <redacted>, origin: <redacted>, username: <redacted>, password: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CodeSetupLink: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CodeSetupLink(link: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CredentialExport: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CredentialExport(credentials: \(credentials.count), spaceName: <redacted>, fallbackName: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CredentialExportFile: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CredentialExportFile(fileName: <redacted>, contents: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CredentialImportCandidate: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CredentialImportCandidate(rowNumber: <redacted>, username: <redacted>, displayName: <redacted>, password: <redacted>, note: <redacted>, oneTimeCodeLink: <redacted>, effect: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CredentialImportGroup: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CredentialImportGroup(origin: <redacted>, username: <redacted>, candidates: \(candidates.count), collapsedDuplicateRowCount: <redacted>, existingID: <redacted>, suggestedRow: <redacted>, requiresChoice: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CredentialImportPlan: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CredentialImportPlan(format: <redacted>, groups: \(groups.count), rejections: \(rejections.count), warnings: \(warnings.count), validRowCount: <redacted>, rejectionCounts: \(rejectionCounts.count))"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension CredentialImportPreview: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "CredentialImportPreview(document: <redacted>, existing: \(existing.count))"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
 extension ExistingCredential: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     var description: String {
         "ExistingCredential(id: <redacted>, origin: <redacted>, username: <redacted>, isWebForm: <redacted>, updatedAt: <redacted>, lastUsedAt: <redacted>, password: <redacted>, note: <redacted>, oneTimeCodeLink: <redacted>)"
@@ -14571,17 +12033,6 @@ extension ExistingCredential: CustomStringConvertible, CustomDebugStringConverti
 extension ExportedCredential: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     var description: String {
         "ExportedCredential(id: <redacted>, origin: <redacted>, username: <redacted>, displayName: <redacted>, password: <redacted>, note: <redacted>, oneTimeCodeLink: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension ImportedCredential: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "ImportedCredential(rowNumber: <redacted>, displayName: <redacted>, origin: <redacted>, username: <redacted>, password: <redacted>, note: <redacted>, oneTimeCodeLink: <redacted>)"
     }
 
     var debugDescription: String { description }
@@ -14665,28 +12116,6 @@ extension ParsedCodeSetup: CustomStringConvertible, CustomDebugStringConvertible
     var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
 }
 
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension PasswordHealth: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "PasswordHealth(credentials: \(credentials.count))"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension PasswordImportPreview: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "PasswordImportPreview(credentials: \(credentials.count), existing: \(existing.count))"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
 /// Conceals sensitive values in text and reflection.
 extension SettleDownloadDestination: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     var description: String {
@@ -14712,17 +12141,6 @@ extension SettleScriptDialog: CustomStringConvertible, CustomDebugStringConverti
 extension SpreadOneTimeCode: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     var description: String {
         "SpreadOneTimeCode(fields: <redacted>, code: <redacted>)"
-    }
-
-    var debugDescription: String { description }
-    var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
-}
-
-/// Holds a password, itself or in its fields, so its text names none: it shows
-/// each list's count and nothing else of its values.
-extension WriteCodeSetup: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    var description: String {
-        "WriteCodeSetup(setup: <redacted>)"
     }
 
     var debugDescription: String { description }
@@ -14784,13 +12202,6 @@ enum CredentialUsernameSource: Int, CaseIterable, Sendable {
     case explicit = 1
     case hint = 2
     case currentPassword = 3
-}
-
-enum DateMonthFormat: Int, CaseIterable, Sendable {
-    case none = 0
-    case wide = 1
-    case abbreviated = 2
-    case numeric = 3
 }
 
 enum EngineDownloadInterruption: Int, CaseIterable, Sendable {
@@ -15321,44 +12732,6 @@ struct AppPreferenceSwitch: Hashable, Sendable {
     }
 
     static func == (lhs: AppPreferenceSwitch, rhs: AppPreferenceSwitch) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-
-        init(name: String) {
-            self.name = name
-        }
-    }
-}
-
-/// The members of the core's `AppearanceColor`. A member's wire tag is its index in `all`.
-/// Core-only behavior, not emitted: `read`, `setting`.
-struct AppearanceColor: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    private let facts: Facts
-
-    private init(tag: Int, name: String) {
-        self.tag = tag
-        facts = Facts(name: name)
-    }
-
-    static let tabColor = AppearanceColor(tag: 0, name: "tabs")
-    static let addressColor = AppearanceColor(tag: 1, name: "address")
-
-    static let all: [AppearanceColor] = [tabColor, addressColor]
-
-    static func named(_ name: String?) -> AppearanceColor? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: AppearanceColor, rhs: AppearanceColor) -> Bool {
         lhs.tag == rhs.tag
     }
 
@@ -15954,131 +13327,6 @@ struct ArchiveReason: Hashable, Sendable {
             self.isExplicitDeletion = isExplicitDeletion
             self.isCleanup = isCleanup
             self.isReceived = isReceived
-        }
-    }
-}
-
-/// The members of the core's `ArtworkEditorLabel`. A member's wire tag is its index in `all`.
-struct ArtworkEditorLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let symbol = ArtworkEditorLabel(tag: 0, name: "symbol", text: LocalizedStringResource("Symbol"))
-    static let chooseSystemSymbol = ArtworkEditorLabel(
-        tag: 1,
-        name: "chooseSystemSymbol",
-        text: LocalizedStringResource("Choose SF Symbol")
-    )
-    static let chooseEmoji = ArtworkEditorLabel(
-        tag: 2,
-        name: "chooseEmoji",
-        text: LocalizedStringResource("Choose Emoji")
-    )
-    static let browseSymbols = ArtworkEditorLabel(
-        tag: 3,
-        name: "browseSymbols",
-        text: LocalizedStringResource("Browse symbols")
-    )
-    static let systemSymbols = ArtworkEditorLabel(
-        tag: 4,
-        name: "systemSymbols",
-        text: LocalizedStringResource("SF Symbols")
-    )
-    static let chooseFirstEmoji = ArtworkEditorLabel(
-        tag: 5,
-        name: "chooseFirstEmoji",
-        text: LocalizedStringResource("Choose an emoji")
-    )
-    static let changeEmoji = ArtworkEditorLabel(
-        tag: 6,
-        name: "changeEmoji",
-        text: LocalizedStringResource("Change emoji")
-    )
-    static let spaceIcon = ArtworkEditorLabel(tag: 7, name: "spaceIcon", text: LocalizedStringResource("Space Icon"))
-    static let source = ArtworkEditorLabel(tag: 8, name: "source", text: LocalizedStringResource("Source"))
-    static let findEmblem = ArtworkEditorLabel(
-        tag: 9,
-        name: "findEmblem",
-        text: LocalizedStringResource("Find an emblem")
-    )
-    static let noMatchingEmblems = ArtworkEditorLabel(
-        tag: 10,
-        name: "noMatchingEmblems",
-        text: LocalizedStringResource("No matching emblems. Try an SF Symbol or a monogram.")
-    )
-    static let showFewerEmblems = ArtworkEditorLabel(
-        tag: 11,
-        name: "showFewerEmblems",
-        text: LocalizedStringResource("Show fewer emblems")
-    )
-    static let browseAllEmblems = ArtworkEditorLabel(
-        tag: 12,
-        name: "browseAllEmblems",
-        text: LocalizedStringResource("Browse all emblems (%lld)")
-    )
-    static let letters = ArtworkEditorLabel(tag: 13, name: "letters", text: LocalizedStringResource("Letters"))
-    static let monogramPrompt = ArtworkEditorLabel(
-        tag: 14,
-        name: "monogramPrompt",
-        text: LocalizedStringResource("One or two letters")
-    )
-    static let letterStyle = ArtworkEditorLabel(
-        tag: 15,
-        name: "letterStyle",
-        text: LocalizedStringResource("Letter style")
-    )
-    static let arrangement = ArtworkEditorLabel(
-        tag: 16,
-        name: "arrangement",
-        text: LocalizedStringResource("Arrangement")
-    )
-
-    static let all: [ArtworkEditorLabel] = [
-        symbol,
-        chooseSystemSymbol,
-        chooseEmoji,
-        browseSymbols,
-        systemSymbols,
-        chooseFirstEmoji,
-        changeEmoji,
-        spaceIcon,
-        source,
-        findEmblem,
-        noMatchingEmblems,
-        showFewerEmblems,
-        browseAllEmblems,
-        letters,
-        monogramPrompt,
-        letterStyle,
-        arrangement
-    ]
-
-    static func named(_ name: String?) -> ArtworkEditorLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ArtworkEditorLabel, rhs: ArtworkEditorLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
         }
     }
 }
@@ -17303,206 +14551,6 @@ struct BuiltInSearchProvider: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `ByteSizeStyle`. A member's wire tag is its index in `all`.
-struct ByteSizeStyle: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var unitBase: Int { facts.unitBase }
-    var isBinary: Bool { facts.isBinary }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, unitBase: Int, isBinary: Bool) {
-        self.tag = tag
-        facts = Facts(name: name, unitBase: unitBase, isBinary: isBinary)
-    }
-
-    static let decimal = ByteSizeStyle(tag: 0, name: "decimal", unitBase: 1000, isBinary: false)
-    static let binary = ByteSizeStyle(tag: 1, name: "binary", unitBase: 1024, isBinary: true)
-
-    static let all: [ByteSizeStyle] = [decimal, binary]
-
-    static func named(_ name: String?) -> ByteSizeStyle? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ByteSizeStyle, rhs: ByteSizeStyle) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let unitBase: Int
-        let isBinary: Bool
-
-        init(name: String, unitBase: Int, isBinary: Bool) {
-            self.name = name
-            self.unitBase = unitBase
-            self.isBinary = isBinary
-        }
-    }
-}
-
-/// The members of the core's `CardNetwork`. A member's wire tag is its index in `all`.
-struct CardNetwork: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var displayName: LocalizedStringResource { facts.displayName }
-    var lengths: [Int] { facts.lengths }
-    var securityCodeLength: Int { facts.securityCodeLength }
-    var grouping: [Int] { facts.grouping }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        displayName: LocalizedStringResource,
-        lengths: [Int],
-        securityCodeLength: Int,
-        grouping: [Int]
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            displayName: displayName,
-            lengths: lengths,
-            securityCodeLength: securityCodeLength,
-            grouping: grouping
-        )
-    }
-
-    static let visa = CardNetwork(
-        tag: 0,
-        name: "visa",
-        displayName: LocalizedStringResource("Visa", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [13, 16, 19],
-        securityCodeLength: 3,
-        grouping: [4, 4, 4, 4]
-    )
-    static let mastercard = CardNetwork(
-        tag: 1,
-        name: "mastercard",
-        displayName: LocalizedStringResource("Mastercard", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [16],
-        securityCodeLength: 3,
-        grouping: [4, 4, 4, 4]
-    )
-    static let americanExpress = CardNetwork(
-        tag: 2,
-        name: "americanExpress",
-        displayName: LocalizedStringResource("American Express", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [15],
-        securityCodeLength: 4,
-        grouping: [4, 6, 5]
-    )
-    static let discover = CardNetwork(
-        tag: 3,
-        name: "discover",
-        displayName: LocalizedStringResource("Discover", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [16, 17, 18, 19],
-        securityCodeLength: 3,
-        grouping: [4, 4, 4, 4]
-    )
-    static let dinersClub = CardNetwork(
-        tag: 4,
-        name: "dinersClub",
-        displayName: LocalizedStringResource("Diners Club", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [14, 15, 16, 17, 18, 19],
-        securityCodeLength: 3,
-        grouping: [4, 6, 4]
-    )
-    static let jcb = CardNetwork(
-        tag: 5,
-        name: "jcb",
-        displayName: LocalizedStringResource("JCB", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [16, 17, 18, 19],
-        securityCodeLength: 3,
-        grouping: [4, 4, 4, 4]
-    )
-    static let unionPay = CardNetwork(
-        tag: 6,
-        name: "unionPay",
-        displayName: LocalizedStringResource("UnionPay", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [16, 17, 18, 19],
-        securityCodeLength: 3,
-        grouping: [4, 4, 4, 4]
-    )
-    static let maestro = CardNetwork(
-        tag: 7,
-        name: "maestro",
-        displayName: LocalizedStringResource("Maestro", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [12, 13, 14, 15, 16, 17, 18, 19],
-        securityCodeLength: 3,
-        grouping: [4, 4, 4, 4]
-    )
-    static let mir = CardNetwork(
-        tag: 8,
-        name: "mir",
-        displayName: LocalizedStringResource("Mir", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [16, 17, 18, 19],
-        securityCodeLength: 3,
-        grouping: [4, 4, 4, 4]
-    )
-    static let unknown = CardNetwork(
-        tag: 9,
-        name: "unknown",
-        displayName: LocalizedStringResource("Card", comment: "The name of a payment card network, shown beside a saved card. Keep brand names as they are; “Card” names a card of no known network."),
-        lengths: [12, 13, 14, 15, 16, 17, 18, 19],
-        securityCodeLength: 3,
-        grouping: [4, 4, 4, 4]
-    )
-
-    static let all: [CardNetwork] = [
-        visa,
-        mastercard,
-        americanExpress,
-        discover,
-        dinersClub,
-        jcb,
-        unionPay,
-        maestro,
-        mir,
-        unknown
-    ]
-
-    static func named(_ name: String?) -> CardNetwork? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: CardNetwork, rhs: CardNetwork) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let displayName: LocalizedStringResource
-        let lengths: [Int]
-        let securityCodeLength: Int
-        let grouping: [Int]
-
-        init(
-            name: String,
-            displayName: LocalizedStringResource,
-            lengths: [Int],
-            securityCodeLength: Int,
-            grouping: [Int]
-        ) {
-            self.name = name
-            self.displayName = displayName
-            self.lengths = lengths
-            self.securityCodeLength = securityCodeLength
-            self.grouping = grouping
-        }
-    }
-}
-
 /// The members of the core's `CloudAccountState`. A member's wire tag is its index in `all`.
 struct CloudAccountState: Hashable, Sendable {
     let tag: Int
@@ -18085,49 +15133,6 @@ struct CodeSetupRefusal: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `ColorEditorLabel`. A member's wire tag is its index in `all`.
-struct ColorEditorLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let colorNumber = ColorEditorLabel(tag: 0, name: "colorNumber", text: LocalizedStringResource("Color %lld"))
-    static let direction = ColorEditorLabel(tag: 1, name: "direction", text: LocalizedStringResource("Direction"))
-    static let degrees = ColorEditorLabel(tag: 2, name: "degrees", text: LocalizedStringResource("%lld degrees"))
-    static let brightness = ColorEditorLabel(tag: 3, name: "brightness", text: LocalizedStringResource("Brightness"))
-    static let texture = ColorEditorLabel(tag: 4, name: "texture", text: LocalizedStringResource("Texture"))
-
-    static let all: [ColorEditorLabel] = [colorNumber, direction, degrees, brightness, texture]
-
-    static func named(_ name: String?) -> ColorEditorLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ColorEditorLabel, rhs: ColorEditorLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
 /// The members of the core's `ContentBlockKind`. A member's wire tag is its index in `all`.
 struct ContentBlockKind: Hashable, Sendable {
     let tag: Int
@@ -18491,54 +15496,6 @@ struct CredentialCaptureEvent: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `CredentialFileColumn`. A member's wire tag is its index in `all`.
-struct CredentialFileColumn: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, title: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, title: title)
-    }
-
-    static let site = CredentialFileColumn(tag: 0, name: "site", title: LocalizedStringResource("Site"))
-    static let username = CredentialFileColumn(tag: 1, name: "username", title: LocalizedStringResource("Username"))
-    static let password = CredentialFileColumn(tag: 2, name: "password", title: LocalizedStringResource("Password"))
-    static let displayName = CredentialFileColumn(tag: 3, name: "displayName", title: LocalizedStringResource("Name"))
-    static let note = CredentialFileColumn(tag: 4, name: "note", title: LocalizedStringResource("Notes"))
-    static let oneTimeCode = CredentialFileColumn(
-        tag: 5,
-        name: "oneTimeCode",
-        title: LocalizedStringResource("One-time code")
-    )
-
-    static let all: [CredentialFileColumn] = [site, username, password, displayName, note, oneTimeCode]
-
-    static func named(_ name: String?) -> CredentialFileColumn? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: CredentialFileColumn, rhs: CredentialFileColumn) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-
-        init(name: String, title: LocalizedStringResource) {
-            self.name = name
-            self.title = title
-        }
-    }
-}
-
 /// The members of the core's `CredentialFileFlaw`. A member's wire tag is its index in `all`.
 struct CredentialFileFlaw: Hashable, Sendable {
     let tag: Int
@@ -18662,52 +15619,6 @@ struct CredentialFileFlaw: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `CredentialFileFormat`. A member's wire tag is its index in `all`.
-struct CredentialFileFormat: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, title: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, title: title)
-    }
-
-    static let browser = CredentialFileFormat(tag: 0, name: "browser", title: LocalizedStringResource("Browser CSV"))
-    static let firefox = CredentialFileFormat(tag: 1, name: "firefox", title: LocalizedStringResource("Firefox CSV"))
-    static let safari = CredentialFileFormat(tag: 2, name: "safari", title: LocalizedStringResource("Safari CSV"))
-    static let bitwarden = CredentialFileFormat(
-        tag: 3,
-        name: "bitwarden",
-        title: LocalizedStringResource("Bitwarden CSV")
-    )
-
-    static let all: [CredentialFileFormat] = [browser, firefox, safari, bitwarden]
-
-    static func named(_ name: String?) -> CredentialFileFormat? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: CredentialFileFormat, rhs: CredentialFileFormat) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-
-        init(name: String, title: LocalizedStringResource) {
-            self.name = name
-            self.title = title
-        }
-    }
-}
-
 /// The members of the core's `CredentialFillSource`. A member's wire tag is its index in `all`.
 struct CredentialFillSource: Hashable, Sendable {
     let tag: Int
@@ -18748,48 +15659,6 @@ struct CredentialFillSource: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `CredentialImportEffect`. A member's wire tag is its index in `all`.
-struct CredentialImportEffect: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var changesPasswords: Bool { facts.changesPasswords }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, changesPasswords: Bool) {
-        self.tag = tag
-        facts = Facts(name: name, changesPasswords: changesPasswords)
-    }
-
-    static let adds = CredentialImportEffect(tag: 0, name: "adds", changesPasswords: true)
-    static let replaces = CredentialImportEffect(tag: 1, name: "replaces", changesPasswords: true)
-    static let matches = CredentialImportEffect(tag: 2, name: "matches", changesPasswords: false)
-    static let updatesDetails = CredentialImportEffect(tag: 3, name: "updatesDetails", changesPasswords: true)
-
-    static let all: [CredentialImportEffect] = [adds, replaces, matches, updatesDetails]
-
-    static func named(_ name: String?) -> CredentialImportEffect? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: CredentialImportEffect, rhs: CredentialImportEffect) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let changesPasswords: Bool
-
-        init(name: String, changesPasswords: Bool) {
-            self.name = name
-            self.changesPasswords = changesPasswords
-        }
-    }
-}
-
 /// The members of the core's `CredentialRefusal`. A member's wire tag is its index in `all`.
 struct CredentialRefusal: Hashable, Sendable {
     let tag: Int
@@ -18825,161 +15694,6 @@ struct CredentialRefusal: Hashable, Sendable {
 
         init(name: String) {
             self.name = name
-        }
-    }
-}
-
-/// The members of the core's `CredentialRowCaution`. A member's wire tag is its index in `all`.
-struct CredentialRowCaution: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var message: LocalizedStringResource { facts.message }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, message: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, message: message)
-    }
-
-    static let insecureOrigin = CredentialRowCaution(
-        tag: 0,
-        name: "insecureOrigin",
-        message: LocalizedStringResource("This HTTP site is not encrypted. Ohm will import the password for manual access but will not autofill it on an insecure connection.")
-    )
-
-    static let all: [CredentialRowCaution] = [insecureOrigin]
-
-    static func named(_ name: String?) -> CredentialRowCaution? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: CredentialRowCaution, rhs: CredentialRowCaution) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let message: LocalizedStringResource
-
-        init(name: String, message: LocalizedStringResource) {
-            self.name = name
-            self.message = message
-        }
-    }
-}
-
-/// The members of the core's `CredentialRowFlaw`. A member's wire tag is its index in `all`.
-struct CredentialRowFlaw: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var column: CredentialFileColumn? { facts.column }
-    var message: LocalizedStringResource { facts.message }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, column: CredentialFileColumn?, message: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, column: column, message: message)
-    }
-
-    static let invalidOrigin = CredentialRowFlaw(
-        tag: 0,
-        name: "invalidOrigin",
-        column: CredentialFileColumn.site,
-        message: LocalizedStringResource("The site is not a valid web address.")
-    )
-    static let emptyPassword = CredentialRowFlaw(
-        tag: 1,
-        name: "emptyPassword",
-        column: CredentialFileColumn.password,
-        message: LocalizedStringResource("The password is empty.")
-    )
-    static let malformedRow = CredentialRowFlaw(
-        tag: 2,
-        name: "malformedRow",
-        column: nil,
-        message: LocalizedStringResource("The row does not match the detected columns.")
-    )
-    static let noSite = CredentialRowFlaw(
-        tag: 3,
-        name: "noSite",
-        column: CredentialFileColumn.site,
-        message: LocalizedStringResource("The site is empty.")
-    )
-    static let notWebAddress = CredentialRowFlaw(
-        tag: 4,
-        name: "notWebAddress",
-        column: CredentialFileColumn.site,
-        message: LocalizedStringResource("The site is not an http or https address.")
-    )
-    static let notIPv6Address = CredentialRowFlaw(
-        tag: 5,
-        name: "notIPv6Address",
-        column: CredentialFileColumn.site,
-        message: LocalizedStringResource("The site’s address in brackets is not an IPv6 address.")
-    )
-    static let zoneIdentifier = CredentialRowFlaw(
-        tag: 6,
-        name: "zoneIdentifier",
-        column: CredentialFileColumn.site,
-        message: LocalizedStringResource("The site’s IPv6 address names a network interface, which a web page’s address never does.")
-    )
-    static let notIPv4Address = CredentialRowFlaw(
-        tag: 7,
-        name: "notIPv4Address",
-        column: CredentialFileColumn.site,
-        message: LocalizedStringResource("The site’s IP address is not a valid IPv4 address.")
-    )
-    static let mixedDirectionName = CredentialRowFlaw(
-        tag: 8,
-        name: "mixedDirectionName",
-        column: CredentialFileColumn.site,
-        message: LocalizedStringResource("The site’s name mixes right-to-left and left-to-right text in a way web addresses don’t allow.")
-    )
-    static let invalidPort = CredentialRowFlaw(
-        tag: 9,
-        name: "invalidPort",
-        column: CredentialFileColumn.site,
-        message: LocalizedStringResource("The site’s port is not a number from 1 to 65535.")
-    )
-
-    static let all: [CredentialRowFlaw] = [
-        invalidOrigin,
-        emptyPassword,
-        malformedRow,
-        noSite,
-        notWebAddress,
-        notIPv6Address,
-        zoneIdentifier,
-        notIPv4Address,
-        mixedDirectionName,
-        invalidPort
-    ]
-
-    static func named(_ name: String?) -> CredentialRowFlaw? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: CredentialRowFlaw, rhs: CredentialRowFlaw) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let column: CredentialFileColumn?
-        let message: LocalizedStringResource
-
-        init(name: String, column: CredentialFileColumn?, message: LocalizedStringResource) {
-            self.name = name
-            self.column = column
-            self.message = message
         }
     }
 }
@@ -19241,279 +15955,6 @@ struct DataRetentionCategory: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `DateTextStyle`. A member's wire tag is its index in `all`.
-struct DateTextStyle: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var includesYear: Bool { facts.includesYear }
-    var month: DateMonthFormat { facts.month }
-    var includesDay: Bool { facts.includesDay }
-    var includesTime: Bool { facts.includesTime }
-    var jsYear: String? { facts.jsYear }
-    var jsMonth: String? { facts.jsMonth }
-    var jsDay: String? { facts.jsDay }
-    var jsHour: String? { facts.jsHour }
-    var jsMinute: String? { facts.jsMinute }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        includesYear: Bool,
-        month: DateMonthFormat,
-        includesDay: Bool,
-        includesTime: Bool,
-        jsYear: String?,
-        jsMonth: String?,
-        jsDay: String?,
-        jsHour: String?,
-        jsMinute: String?
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            includesYear: includesYear,
-            month: month,
-            includesDay: includesDay,
-            includesTime: includesTime,
-            jsYear: jsYear,
-            jsMonth: jsMonth,
-            jsDay: jsDay,
-            jsHour: jsHour,
-            jsMinute: jsMinute
-        )
-    }
-
-    static let monthYear = DateTextStyle(
-        tag: 0,
-        name: "monthYear",
-        includesYear: true,
-        month: .wide,
-        includesDay: false,
-        includesTime: false,
-        jsYear: "numeric",
-        jsMonth: "long",
-        jsDay: nil,
-        jsHour: nil,
-        jsMinute: nil
-    )
-
-    static let all: [DateTextStyle] = [monthYear]
-
-    static func named(_ name: String?) -> DateTextStyle? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DateTextStyle, rhs: DateTextStyle) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let includesYear: Bool
-        let month: DateMonthFormat
-        let includesDay: Bool
-        let includesTime: Bool
-        let jsYear: String?
-        let jsMonth: String?
-        let jsDay: String?
-        let jsHour: String?
-        let jsMinute: String?
-
-        init(
-            name: String,
-            includesYear: Bool,
-            month: DateMonthFormat,
-            includesDay: Bool,
-            includesTime: Bool,
-            jsYear: String?,
-            jsMonth: String?,
-            jsDay: String?,
-            jsHour: String?,
-            jsMinute: String?
-        ) {
-            self.name = name
-            self.includesYear = includesYear
-            self.month = month
-            self.includesDay = includesDay
-            self.includesTime = includesTime
-            self.jsYear = jsYear
-            self.jsMonth = jsMonth
-            self.jsDay = jsDay
-            self.jsHour = jsHour
-            self.jsMinute = jsMinute
-        }
-    }
-}
-
-/// The members of the core's `DefaultBrowserLabel`. A member's wire tag is its index in `all`.
-struct DefaultBrowserLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let defaultBrowser = DefaultBrowserLabel(
-        tag: 0,
-        name: "defaultBrowser",
-        text: LocalizedStringResource("Default browser")
-    )
-    static let checking = DefaultBrowserLabel(tag: 1, name: "checking", text: LocalizedStringResource("Checking…"))
-    static let checkAgain = DefaultBrowserLabel(
-        tag: 2,
-        name: "checkAgain",
-        text: LocalizedStringResource("Check Again")
-    )
-
-    static let all: [DefaultBrowserLabel] = [defaultBrowser, checking, checkAgain]
-
-    static func named(_ name: String?) -> DefaultBrowserLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DefaultBrowserLabel, rhs: DefaultBrowserLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
-/// The members of the core's `DefaultBrowserReading`. A member's wire tag is its index in `all`.
-struct DefaultBrowserReading: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    var symbol: String { facts.symbol }
-    var tone: StatusTone? { facts.tone }
-    var detail: LocalizedStringResource? { facts.detail }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        title: LocalizedStringResource,
-        symbol: String,
-        tone: StatusTone?,
-        detail: LocalizedStringResource?
-    ) {
-        self.tag = tag
-        facts = Facts(name: name, title: title, symbol: symbol, tone: tone, detail: detail)
-    }
-
-    static let unchecked = DefaultBrowserReading(
-        tag: 0,
-        name: "unchecked",
-        title: LocalizedStringResource("Not checked"),
-        symbol: "circle.dotted",
-        tone: nil,
-        detail: nil
-    )
-    static let isDefault = DefaultBrowserReading(
-        tag: 1,
-        name: "isDefault",
-        title: LocalizedStringResource("Ohm"),
-        symbol: "checkmark.circle.fill",
-        tone: StatusTone.success,
-        detail: nil
-    )
-    static let anotherBrowser = DefaultBrowserReading(
-        tag: 2,
-        name: "notDefault",
-        title: LocalizedStringResource("Another browser"),
-        symbol: "circle",
-        tone: nil,
-        detail: nil
-    )
-    static let unregistered = DefaultBrowserReading(
-        tag: 3,
-        name: "unregistered",
-        title: LocalizedStringResource("Unavailable"),
-        symbol: "exclamationmark.circle",
-        tone: StatusTone.warning,
-        detail: LocalizedStringResource("Install Ohm to make it your default browser.")
-    )
-    static let indeterminate = DefaultBrowserReading(
-        tag: 4,
-        name: "unknown",
-        title: LocalizedStringResource("Unavailable"),
-        symbol: "exclamationmark.circle",
-        tone: StatusTone.warning,
-        detail: LocalizedStringResource("The system could not determine the default browser.")
-    )
-    static let unavailable = DefaultBrowserReading(
-        tag: 5,
-        name: "unavailable",
-        title: LocalizedStringResource("Unavailable"),
-        symbol: "exclamationmark.circle",
-        tone: StatusTone.warning,
-        detail: LocalizedStringResource("The system could not determine the default browser.")
-    )
-
-    static let all: [DefaultBrowserReading] = [
-        unchecked,
-        isDefault,
-        anotherBrowser,
-        unregistered,
-        indeterminate,
-        unavailable
-    ]
-
-    static func named(_ name: String?) -> DefaultBrowserReading? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DefaultBrowserReading, rhs: DefaultBrowserReading) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-        let symbol: String
-        let tone: StatusTone?
-        let detail: LocalizedStringResource?
-
-        init(
-            name: String,
-            title: LocalizedStringResource,
-            symbol: String,
-            tone: StatusTone?,
-            detail: LocalizedStringResource?
-        ) {
-            self.name = name
-            self.title = title
-            self.symbol = symbol
-            self.tone = tone
-            self.detail = detail
-        }
-    }
-}
-
 /// The members of the core's `DefaultBrowserRequest`. A member's wire tag is its index in `all`.
 struct DefaultBrowserRequest: Hashable, Sendable {
     let tag: Int
@@ -19563,770 +16004,6 @@ struct DefaultBrowserRequest: Hashable, Sendable {
             self.name = name
             self.title = title
             self.accessibilityIdentifier = accessibilityIdentifier
-        }
-    }
-}
-
-/// Visits each member of `DefaultBrowserRequest` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol DefaultBrowserRequestVisitor<Result> {
-    associatedtype Result
-    func direct() -> Result
-    func systemSettings() -> Result
-}
-
-extension DefaultBrowserRequest {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: DefaultBrowserRequestVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.direct.tag: visitor.direct()
-        case Self.systemSettings.tag: visitor.systemSettings()
-        default: preconditionFailure("Unknown DefaultBrowserRequest tag \(tag)")
-        }
-    }
-}
-
-/// The members of the core's `DesignBrandPalette`. A member's wire tag is its index in `all`.
-struct DesignBrandPalette: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var color: DesignRgb { facts.color }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, color: DesignRgb) {
-        self.tag = tag
-        facts = Facts(name: name, color: color)
-    }
-
-    static let ink = DesignBrandPalette(tag: 0, name: "ink", color: DesignRgb(red: 23, green: 34, blue: 56))
-    static let slate = DesignBrandPalette(tag: 1, name: "slate", color: DesignRgb(red: 43, green: 58, blue: 92))
-    static let cinder = DesignBrandPalette(tag: 2, name: "cinder", color: DesignRgb(red: 24, green: 22, blue: 18))
-    static let charcoal = DesignBrandPalette(tag: 3, name: "charcoal", color: DesignRgb(red: 40, green: 37, blue: 31))
-    static let cream = DesignBrandPalette(tag: 4, name: "cream", color: DesignRgb(red: 251, green: 245, blue: 230))
-    static let paper = DesignBrandPalette(tag: 5, name: "paper", color: DesignRgb(red: 255, green: 253, blue: 247))
-    static let parchment = DesignBrandPalette(
-        tag: 6,
-        name: "parchment",
-        color: DesignRgb(red: 246, green: 238, blue: 219)
-    )
-    static let hairline = DesignBrandPalette(
-        tag: 7,
-        name: "hairline",
-        color: DesignRgb(red: 234, green: 223, blue: 198)
-    )
-    static let ohmBlue = DesignBrandPalette(tag: 8, name: "ohmBlue", color: DesignRgb(red: 190, green: 78, blue: 32))
-    static let butter = DesignBrandPalette(tag: 9, name: "butter", color: DesignRgb(red: 242, green: 193, blue: 78))
-    static let coral = DesignBrandPalette(tag: 10, name: "coral", color: DesignRgb(red: 233, green: 96, blue: 75))
-    static let sky = DesignBrandPalette(tag: 11, name: "sky", color: DesignRgb(red: 98, green: 169, blue: 216))
-    static let sage = DesignBrandPalette(tag: 12, name: "sage", color: DesignRgb(red: 141, green: 191, blue: 154))
-    static let gold = DesignBrandPalette(tag: 13, name: "gold", color: DesignRgb(red: 138, green: 106, blue: 34))
-    static let markShadow = DesignBrandPalette(
-        tag: 14,
-        name: "markShadow",
-        color: DesignRgb(red: 6, green: 10, blue: 20)
-    )
-
-    static let all: [DesignBrandPalette] = [
-        ink,
-        slate,
-        cinder,
-        charcoal,
-        cream,
-        paper,
-        parchment,
-        hairline,
-        ohmBlue,
-        butter,
-        coral,
-        sky,
-        sage,
-        gold,
-        markShadow
-    ]
-
-    static func named(_ name: String?) -> DesignBrandPalette? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignBrandPalette, rhs: DesignBrandPalette) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let color: DesignRgb
-
-        init(name: String, color: DesignRgb) {
-            self.name = name
-            self.color = color
-        }
-    }
-}
-
-/// The members of the core's `DesignBrandTheme`. A member's wire tag is its index in `all`.
-struct DesignBrandTheme: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var light: DesignRgb { facts.light }
-    var dark: DesignRgb { facts.dark }
-    var lightAlpha: Double { facts.lightAlpha }
-    var darkAlpha: Double { facts.darkAlpha }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, light: DesignRgb, dark: DesignRgb, lightAlpha: Double, darkAlpha: Double) {
-        self.tag = tag
-        facts = Facts(name: name, light: light, dark: dark, lightAlpha: lightAlpha, darkAlpha: darkAlpha)
-    }
-
-    static let accent = DesignBrandTheme(
-        tag: 0,
-        name: "accent",
-        light: DesignRgb(red: 190, green: 78, blue: 32),
-        dark: DesignRgb(red: 255, green: 162, blue: 102),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let accentText = DesignBrandTheme(
-        tag: 1,
-        name: "accentText",
-        light: DesignRgb(red: 170, green: 66, blue: 24),
-        dark: DesignRgb(red: 255, green: 162, blue: 102),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let action = DesignBrandTheme(
-        tag: 2,
-        name: "action",
-        light: DesignRgb(red: 190, green: 78, blue: 32),
-        dark: DesignRgb(red: 190, green: 78, blue: 32),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let canvas = DesignBrandTheme(
-        tag: 3,
-        name: "canvas",
-        light: DesignRgb(red: 251, green: 245, blue: 230),
-        dark: DesignRgb(red: 24, green: 22, blue: 18),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let surface = DesignBrandTheme(
-        tag: 4,
-        name: "surface",
-        light: DesignRgb(red: 255, green: 253, blue: 247),
-        dark: DesignRgb(red: 40, green: 37, blue: 31),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let label = DesignBrandTheme(
-        tag: 5,
-        name: "label",
-        light: DesignRgb(red: 138, green: 106, blue: 34),
-        dark: DesignRgb(red: 242, green: 193, blue: 78),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let flyout = DesignBrandTheme(
-        tag: 6,
-        name: "flyout",
-        light: DesignRgb(red: 255, green: 253, blue: 247),
-        dark: DesignRgb(red: 40, green: 37, blue: 31),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let textDisplay = DesignBrandTheme(
-        tag: 7,
-        name: "textDisplay",
-        light: DesignRgb(red: 23, green: 34, blue: 56),
-        dark: DesignRgb(red: 255, green: 253, blue: 247),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let textSecondary = DesignBrandTheme(
-        tag: 8,
-        name: "textSecondary",
-        light: DesignRgb(red: 94, green: 92, blue: 88),
-        dark: DesignRgb(red: 186, green: 181, blue: 175),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let line = DesignBrandTheme(
-        tag: 9,
-        name: "line",
-        light: DesignRgb(red: 234, green: 223, blue: 198),
-        dark: DesignRgb(red: 255, green: 253, blue: 247),
-        lightAlpha: 1,
-        darkAlpha: 0.22
-    )
-    static let qrSurface = DesignBrandTheme(
-        tag: 10,
-        name: "qrSurface",
-        light: DesignRgb(red: 255, green: 255, blue: 255),
-        dark: DesignRgb(red: 255, green: 255, blue: 255),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-    static let qrInk = DesignBrandTheme(
-        tag: 11,
-        name: "qrInk",
-        light: DesignRgb(red: 0, green: 0, blue: 0),
-        dark: DesignRgb(red: 0, green: 0, blue: 0),
-        lightAlpha: 1,
-        darkAlpha: 1
-    )
-
-    static let all: [DesignBrandTheme] = [
-        accent,
-        accentText,
-        action,
-        canvas,
-        surface,
-        label,
-        flyout,
-        textDisplay,
-        textSecondary,
-        line,
-        qrSurface,
-        qrInk
-    ]
-
-    static func named(_ name: String?) -> DesignBrandTheme? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignBrandTheme, rhs: DesignBrandTheme) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let light: DesignRgb
-        let dark: DesignRgb
-        let lightAlpha: Double
-        let darkAlpha: Double
-
-        init(name: String, light: DesignRgb, dark: DesignRgb, lightAlpha: Double, darkAlpha: Double) {
-            self.name = name
-            self.light = light
-            self.dark = dark
-            self.lightAlpha = lightAlpha
-            self.darkAlpha = darkAlpha
-        }
-    }
-}
-
-/// The members of the core's `DesignElevation`. A member's wire tag is its index in `all`.
-struct DesignElevation: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var color: DesignRgb { facts.color }
-    var opacity: Double { facts.opacity }
-    var radius: Double { facts.radius }
-    var x: Double { facts.x }
-    var y: Double { facts.y }
-    var staysUnderReducedTransparency: Bool { facts.staysUnderReducedTransparency }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        color: DesignRgb,
-        opacity: Double,
-        radius: Double,
-        x: Double,
-        y: Double,
-        staysUnderReducedTransparency: Bool
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            color: color,
-            opacity: opacity,
-            radius: radius,
-            x: x,
-            y: y,
-            staysUnderReducedTransparency: staysUnderReducedTransparency
-        )
-    }
-
-    static let control = DesignElevation(
-        tag: 0,
-        name: "control",
-        color: DesignRgb(red: 23, green: 34, blue: 56),
-        opacity: 0.18,
-        radius: 2,
-        x: 0,
-        y: 1,
-        staysUnderReducedTransparency: true
-    )
-    static let lifted = DesignElevation(
-        tag: 1,
-        name: "lifted",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.25,
-        radius: 4,
-        x: 0,
-        y: 2,
-        staysUnderReducedTransparency: true
-    )
-    static let handle = DesignElevation(
-        tag: 2,
-        name: "handle",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.3,
-        radius: 3,
-        x: 0,
-        y: 1,
-        staysUnderReducedTransparency: true
-    )
-    static let heldHandle = DesignElevation(
-        tag: 3,
-        name: "heldHandle",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.4,
-        radius: 6,
-        x: 0,
-        y: 3,
-        staysUnderReducedTransparency: true
-    )
-    static let card = DesignElevation(
-        tag: 4,
-        name: "card",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.16,
-        radius: 8,
-        x: 0,
-        y: 3,
-        staysUnderReducedTransparency: true
-    )
-    static let panel = DesignElevation(
-        tag: 5,
-        name: "panel",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.16,
-        radius: 14,
-        x: 0,
-        y: 6,
-        staysUnderReducedTransparency: false
-    )
-    static let dragged = DesignElevation(
-        tag: 6,
-        name: "dragged",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.22,
-        radius: 10,
-        x: 0,
-        y: 5,
-        staysUnderReducedTransparency: true
-    )
-    static let page = DesignElevation(
-        tag: 7,
-        name: "page",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.11,
-        radius: 7,
-        x: 0,
-        y: 2,
-        staysUnderReducedTransparency: false
-    )
-    static let floatingPage = DesignElevation(
-        tag: 8,
-        name: "floatingPage",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.32,
-        radius: 24,
-        x: 0,
-        y: 12,
-        staysUnderReducedTransparency: false
-    )
-    static let floatingSidebar = DesignElevation(
-        tag: 9,
-        name: "floatingSidebar",
-        color: DesignRgb(red: 0, green: 0, blue: 0),
-        opacity: 0.3,
-        radius: 28,
-        x: 8,
-        y: 8,
-        staysUnderReducedTransparency: false
-    )
-    static let window = DesignElevation(
-        tag: 10,
-        name: "window",
-        color: DesignRgb(red: 23, green: 34, blue: 56),
-        opacity: 0.42,
-        radius: 30,
-        x: 0,
-        y: 18,
-        staysUnderReducedTransparency: true
-    )
-
-    static let all: [DesignElevation] = [
-        control,
-        lifted,
-        handle,
-        heldHandle,
-        card,
-        panel,
-        dragged,
-        page,
-        floatingPage,
-        floatingSidebar,
-        window
-    ]
-
-    static func named(_ name: String?) -> DesignElevation? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignElevation, rhs: DesignElevation) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let color: DesignRgb
-        let opacity: Double
-        let radius: Double
-        let x: Double
-        let y: Double
-        let staysUnderReducedTransparency: Bool
-
-        init(
-            name: String,
-            color: DesignRgb,
-            opacity: Double,
-            radius: Double,
-            x: Double,
-            y: Double,
-            staysUnderReducedTransparency: Bool
-        ) {
-            self.name = name
-            self.color = color
-            self.opacity = opacity
-            self.radius = radius
-            self.x = x
-            self.y = y
-            self.staysUnderReducedTransparency = staysUnderReducedTransparency
-        }
-    }
-}
-
-/// The members of the core's `DesignGlyph`. A member's wire tag is its index in `all`.
-struct DesignGlyph: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var size: Double { facts.size }
-    var weight: Int { facts.weight }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, size: Double, weight: Int) {
-        self.tag = tag
-        facts = Facts(name: name, size: size, weight: weight)
-    }
-
-    static let toolbar = DesignGlyph(tag: 0, name: "toolbar", size: 15, weight: 400)
-    static let row = DesignGlyph(tag: 1, name: "row", size: 13, weight: 400)
-    static let menu = DesignGlyph(tag: 2, name: "menu", size: 14, weight: 400)
-    static let badge = DesignGlyph(tag: 3, name: "badge", size: 10, weight: 600)
-    static let compactControl = DesignGlyph(tag: 4, name: "compactControl", size: 13, weight: 600)
-    static let menuAccessory = DesignGlyph(tag: 5, name: "menuAccessory", size: 12, weight: 600)
-    static let rowClose = DesignGlyph(tag: 6, name: "rowClose", size: 12, weight: 400)
-    static let tabStatusMark = DesignGlyph(tag: 7, name: "tabStatusMark", size: 7, weight: 800)
-    static let paletteSearch = DesignGlyph(tag: 8, name: "paletteSearch", size: 19, weight: 500)
-    static let paletteResult = DesignGlyph(tag: 9, name: "paletteResult", size: 16, weight: 500)
-    static let paletteIntent = DesignGlyph(tag: 10, name: "paletteIntent", size: 18, weight: 500)
-    static let paletteFavicon = DesignGlyph(tag: 11, name: "paletteFavicon", size: 20, weight: 400)
-    static let addressSecurity = DesignGlyph(tag: 12, name: "addressSecurity", size: 12, weight: 500)
-    static let recentTabPlaceholder = DesignGlyph(tag: 13, name: "recentTabPlaceholder", size: 40, weight: 400)
-    static let recentTabFavicon = DesignGlyph(tag: 14, name: "recentTabFavicon", size: 16, weight: 400)
-    static let recentTabSpace = DesignGlyph(tag: 15, name: "recentTabSpace", size: 20, weight: 400)
-    static let failureStatus = DesignGlyph(tag: 16, name: "failureStatus", size: 34.56, weight: 600)
-    static let downloadFlight = DesignGlyph(tag: 17, name: "downloadFlight", size: 28, weight: 500)
-
-    static let all: [DesignGlyph] = [
-        toolbar,
-        row,
-        menu,
-        badge,
-        compactControl,
-        menuAccessory,
-        rowClose,
-        tabStatusMark,
-        paletteSearch,
-        paletteResult,
-        paletteIntent,
-        paletteFavicon,
-        addressSecurity,
-        recentTabPlaceholder,
-        recentTabFavicon,
-        recentTabSpace,
-        failureStatus,
-        downloadFlight
-    ]
-
-    static func named(_ name: String?) -> DesignGlyph? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignGlyph, rhs: DesignGlyph) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let size: Double
-        let weight: Int
-
-        init(name: String, size: Double, weight: Int) {
-            self.name = name
-            self.size = size
-            self.weight = weight
-        }
-    }
-}
-
-/// The members of the core's `DesignLayout`. A member's wire tag is its index in `all`.
-struct DesignLayout: Hashable, Sendable {
-    static let sidebarMinimumRowHeight = 24
-    static let sidebarPinHeight = 47
-    static let sidebarMinimumPinHeight = 32
-    static let sidebarPointerTarget = 28
-    static let sidebarFaviconSize = 18
-    static let sidebarFaviconMinimumRadius = 2
-    static let sidebarFaviconRadiusRatio = 0.2
-    static let sidebarLiftTileSize = 52
-    static let sidebarLiftCardWidth = 240
-    static let sidebarLiftCardHeight = 160
-    static let pageLoadingProgressHeight = 2
-
-    let tag: Int
-    var name: String { facts.name }
-    var points: Double { facts.points }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, points: Double) {
-        self.tag = tag
-        facts = Facts(name: name, points: points)
-    }
-
-    static let hairline = DesignLayout(tag: 0, name: "hairline", points: 1)
-    static let focusRing = DesignLayout(tag: 1, name: "focusRing", points: 3)
-    static let pinnedAccentBorderWidth = DesignLayout(tag: 2, name: "pinnedAccentBorderWidth", points: 2)
-    static let sidebarRowHeight = DesignLayout(tag: 3, name: "sidebarRowHeight", points: 40)
-    static let tabPreviewWidth = DesignLayout(tag: 4, name: "tabPreviewWidth", points: 280)
-    static let siteControlsWidth = DesignLayout(tag: 5, name: "siteControlsWidth", points: 320)
-    static let menuRowHeight = DesignLayout(tag: 6, name: "menuRowHeight", points: 28)
-    static let addressFieldHeight = DesignLayout(tag: 7, name: "addressFieldHeight", points: 36)
-    static let addressFieldInset = DesignLayout(tag: 8, name: "addressFieldInset", points: 9)
-    static let addressFieldGap = DesignLayout(tag: 9, name: "addressFieldGap", points: 7)
-    static let addressEditingStroke = DesignLayout(tag: 10, name: "addressEditingStroke", points: 0.5)
-    static let paletteRadius = DesignLayout(tag: 11, name: "paletteRadius", points: 26)
-    static let paletteWidth = DesignLayout(tag: 12, name: "paletteWidth", points: 720)
-    static let paletteResultHeight = DesignLayout(tag: 13, name: "paletteResultHeight", points: 390)
-    static let paletteFieldHeight = DesignLayout(tag: 14, name: "paletteFieldHeight", points: 68)
-    static let paletteRowHeight = DesignLayout(tag: 15, name: "paletteRowHeight", points: 54)
-    static let paletteRowGap = DesignLayout(tag: 16, name: "paletteRowGap", points: 6)
-    static let paletteIconPlate = DesignLayout(tag: 17, name: "paletteIconPlate", points: 34)
-    static let paletteResultInset = DesignLayout(tag: 18, name: "paletteResultInset", points: 14)
-    static let paletteChipStrip = DesignLayout(tag: 19, name: "paletteChipStrip", points: 44)
-    static let paletteInlineWidth = DesignLayout(tag: 20, name: "paletteInlineWidth", points: 440)
-    static let settingsSidebarWidth = DesignLayout(tag: 21, name: "settingsSidebarWidth", points: 224)
-    static let settingsFormWidth = DesignLayout(tag: 22, name: "settingsFormWidth", points: 640)
-    static let settingsFormInset = DesignLayout(tag: 23, name: "settingsFormInset", points: 12)
-    static let settingsHeaderHeight = DesignLayout(tag: 24, name: "settingsHeaderHeight", points: 52)
-    static let settingsBuildIcon = DesignLayout(tag: 25, name: "settingsBuildIcon", points: 40)
-    static let settingsPreviewHeight = DesignLayout(tag: 26, name: "settingsPreviewHeight", points: 300)
-    static let settingsPreviewPageMinimum = DesignLayout(tag: 27, name: "settingsPreviewPageMinimum", points: 72)
-    static let sidebarIdealWidth = DesignLayout(tag: 28, name: "sidebarIdealWidth", points: 289)
-    static let setupRoomMinimumWidth = DesignLayout(tag: 29, name: "setupRoomMinimumWidth", points: 1120)
-    static let setupPanelMinimumWidth = DesignLayout(tag: 30, name: "setupPanelMinimumWidth", points: 380)
-    static let setupPanelMaximumWidth = DesignLayout(tag: 31, name: "setupPanelMaximumWidth", points: 440)
-    static let setupPreviewInset = DesignLayout(tag: 32, name: "setupPreviewInset", points: 44)
-    static let setupWelcomeMark = DesignLayout(tag: 33, name: "setupWelcomeMark", points: 76)
-    static let recentTabThumbnailHeight = DesignLayout(tag: 34, name: "recentTabThumbnailHeight", points: 112)
-    static let recentTabSingleWidth = DesignLayout(tag: 35, name: "recentTabSingleWidth", points: 176)
-    static let recentTabSplitWidth = DesignLayout(tag: 36, name: "recentTabSplitWidth", points: 136)
-    static let recentTabTitleHeight = DesignLayout(tag: 37, name: "recentTabTitleHeight", points: 24)
-    static let recentTabRing = DesignLayout(tag: 38, name: "recentTabRing", points: 2)
-    static let failurePlate = DesignLayout(tag: 39, name: "failurePlate", points: 72)
-    static let failureGap = DesignLayout(tag: 40, name: "failureGap", points: 26)
-    static let failureWidth = DesignLayout(tag: 41, name: "failureWidth", points: 660)
-    static let failureInset = DesignLayout(tag: 42, name: "failureInset", points: 48)
-    static let failureCardInset = DesignLayout(tag: 43, name: "failureCardInset", points: 18)
-    static let sessionRecoveryWidth = DesignLayout(tag: 44, name: "sessionRecoveryWidth", points: 500)
-    static let quickDestinationTitleWidth = DesignLayout(tag: 45, name: "quickDestinationTitleWidth", points: 118)
-    static let quickDestinationMenuWidth = DesignLayout(tag: 46, name: "quickDestinationMenuWidth", points: 30)
-    static let quickDestinationInset = DesignLayout(tag: 47, name: "quickDestinationInset", points: 10)
-    static let sidebarNavigationTarget = DesignLayout(tag: 48, name: "sidebarNavigationTarget", points: 30)
-    static let sidebarScrollBubble = DesignLayout(tag: 49, name: "sidebarScrollBubble", points: 22)
-    static let feedbackCapsuleHeight = DesignLayout(tag: 50, name: "feedbackCapsuleHeight", points: 40)
-    static let feedbackCapsuleWidth = DesignLayout(tag: 51, name: "feedbackCapsuleWidth", points: 520)
-    static let feedbackInset = DesignLayout(tag: 52, name: "feedbackInset", points: 18)
-    static let feedbackInlinePadding = DesignLayout(tag: 53, name: "feedbackInlinePadding", points: 14)
-    static let infoBarWidth = DesignLayout(tag: 54, name: "infoBarWidth", points: 640)
-    static let infoBarBlockPadding = DesignLayout(tag: 55, name: "infoBarBlockPadding", points: 10)
-    static let infoBarControlSize = DesignLayout(tag: 56, name: "infoBarControlSize", points: 24)
-    static let findFieldWidth = DesignLayout(tag: 57, name: "findFieldWidth", points: 190)
-    static let findStatusWidth = DesignLayout(tag: 58, name: "findStatusWidth", points: 62)
-    static let findBarHeight = DesignLayout(tag: 59, name: "findBarHeight", points: 36)
-    static let findBarInset = DesignLayout(tag: 60, name: "findBarInset", points: 10)
-    static let linkStatusWidth = DesignLayout(tag: 61, name: "linkStatusWidth", points: 560)
-    static let linkStatusRadius = DesignLayout(tag: 62, name: "linkStatusRadius", points: 10)
-    static let downloadFlightWidth = DesignLayout(tag: 63, name: "downloadFlightWidth", points: 42)
-    static let downloadFlightHeight = DesignLayout(tag: 64, name: "downloadFlightHeight", points: 46)
-    static let utilityFanButton = DesignLayout(tag: 65, name: "utilityFanButton", points: 44)
-    static let utilityFanSpace = DesignLayout(tag: 66, name: "utilityFanSpace", points: 64)
-    static let utilityFanOffset = DesignLayout(tag: 67, name: "utilityFanOffset", points: 30)
-    static let downloadControlStroke = DesignLayout(tag: 68, name: "downloadControlStroke", points: 2.5)
-    static let findBarGap = DesignLayout(tag: 69, name: "findBarGap", points: 6)
-    static let peekControlHeight = DesignLayout(tag: 70, name: "peekControlHeight", points: 48)
-    static let peekDestinationWidth = DesignLayout(tag: 71, name: "peekDestinationWidth", points: 206)
-    static let peekControlGap = DesignLayout(tag: 72, name: "peekControlGap", points: 10)
-    static let peekCardRadius = DesignLayout(tag: 73, name: "peekCardRadius", points: 15)
-    static let siteControlsActionHeight = DesignLayout(tag: 74, name: "siteControlsActionHeight", points: 46)
-    static let siteControlsRowHeight = DesignLayout(tag: 75, name: "siteControlsRowHeight", points: 32)
-    static let siteControlsChipHeight = DesignLayout(tag: 76, name: "siteControlsChipHeight", points: 24)
-    static let sidebarWidgetArtwork = DesignLayout(tag: 77, name: "sidebarWidgetArtwork", points: 50)
-    static let sidebarWidgetBadge = DesignLayout(tag: 78, name: "sidebarWidgetBadge", points: 30)
-    static let sidebarWidgetFavicon = DesignLayout(tag: 79, name: "sidebarWidgetFavicon", points: 22)
-    static let sidebarWidgetPlayback = DesignLayout(tag: 80, name: "sidebarWidgetPlayback", points: 32)
-    static let sidebarWidgetControl = DesignLayout(tag: 81, name: "sidebarWidgetControl", points: 24)
-    static let sidebarWidgetPeek = DesignLayout(tag: 82, name: "sidebarWidgetPeek", points: 6)
-    static let sidebarWidgetDot = DesignLayout(tag: 83, name: "sidebarWidgetDot", points: 5)
-    static let sidebarWidgetDragThreshold = DesignLayout(tag: 84, name: "sidebarWidgetDragThreshold", points: 40)
-    static let sidePanelWidth = DesignLayout(tag: 85, name: "sidePanelWidth", points: 360)
-    static let sidePanelMinimum = DesignLayout(tag: 86, name: "sidePanelMinimum", points: 280)
-    static let sidePanelMaximum = DesignLayout(tag: 87, name: "sidePanelMaximum", points: 600)
-    static let sidePanelHeader = DesignLayout(tag: 88, name: "sidePanelHeader", points: 32)
-
-    static let all: [DesignLayout] = [
-        hairline,
-        focusRing,
-        pinnedAccentBorderWidth,
-        sidebarRowHeight,
-        tabPreviewWidth,
-        siteControlsWidth,
-        menuRowHeight,
-        addressFieldHeight,
-        addressFieldInset,
-        addressFieldGap,
-        addressEditingStroke,
-        paletteRadius,
-        paletteWidth,
-        paletteResultHeight,
-        paletteFieldHeight,
-        paletteRowHeight,
-        paletteRowGap,
-        paletteIconPlate,
-        paletteResultInset,
-        paletteChipStrip,
-        paletteInlineWidth,
-        settingsSidebarWidth,
-        settingsFormWidth,
-        settingsFormInset,
-        settingsHeaderHeight,
-        settingsBuildIcon,
-        settingsPreviewHeight,
-        settingsPreviewPageMinimum,
-        sidebarIdealWidth,
-        setupRoomMinimumWidth,
-        setupPanelMinimumWidth,
-        setupPanelMaximumWidth,
-        setupPreviewInset,
-        setupWelcomeMark,
-        recentTabThumbnailHeight,
-        recentTabSingleWidth,
-        recentTabSplitWidth,
-        recentTabTitleHeight,
-        recentTabRing,
-        failurePlate,
-        failureGap,
-        failureWidth,
-        failureInset,
-        failureCardInset,
-        sessionRecoveryWidth,
-        quickDestinationTitleWidth,
-        quickDestinationMenuWidth,
-        quickDestinationInset,
-        sidebarNavigationTarget,
-        sidebarScrollBubble,
-        feedbackCapsuleHeight,
-        feedbackCapsuleWidth,
-        feedbackInset,
-        feedbackInlinePadding,
-        infoBarWidth,
-        infoBarBlockPadding,
-        infoBarControlSize,
-        findFieldWidth,
-        findStatusWidth,
-        findBarHeight,
-        findBarInset,
-        linkStatusWidth,
-        linkStatusRadius,
-        downloadFlightWidth,
-        downloadFlightHeight,
-        utilityFanButton,
-        utilityFanSpace,
-        utilityFanOffset,
-        downloadControlStroke,
-        findBarGap,
-        peekControlHeight,
-        peekDestinationWidth,
-        peekControlGap,
-        peekCardRadius,
-        siteControlsActionHeight,
-        siteControlsRowHeight,
-        siteControlsChipHeight,
-        sidebarWidgetArtwork,
-        sidebarWidgetBadge,
-        sidebarWidgetFavicon,
-        sidebarWidgetPlayback,
-        sidebarWidgetControl,
-        sidebarWidgetPeek,
-        sidebarWidgetDot,
-        sidebarWidgetDragThreshold,
-        sidePanelWidth,
-        sidePanelMinimum,
-        sidePanelMaximum,
-        sidePanelHeader
-    ]
-
-    static func named(_ name: String?) -> DesignLayout? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignLayout, rhs: DesignLayout) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let points: Double
-
-        init(name: String, points: Double) {
-            self.name = name
-            self.points = points
         }
     }
 }
@@ -21034,509 +16711,6 @@ struct DesignMotionEase: Hashable, Sendable {
 
         init(name: String) {
             self.name = name
-        }
-    }
-}
-
-/// Visits each member of `DesignMotionEase` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol DesignMotionEaseVisitor<Result> {
-    associatedtype Result
-    func easeIn() -> Result
-    func easeOut() -> Result
-    func easeInOut() -> Result
-}
-
-extension DesignMotionEase {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: DesignMotionEaseVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.easeIn.tag: visitor.easeIn()
-        case Self.easeOut.tag: visitor.easeOut()
-        case Self.easeInOut.tag: visitor.easeInOut()
-        default: preconditionFailure("Unknown DesignMotionEase tag \(tag)")
-        }
-    }
-}
-
-/// The members of the core's `DesignOpacity`. A member's wire tag is its index in `all`.
-struct DesignOpacity: Hashable, Sendable {
-    static let pageLoadingShimmerDark = 0.065
-    static let pageLoadingShimmerLight = 0.68
-    static let pageLoadingShimmerLightTint = 0.03
-
-    let tag: Int
-    var name: String { facts.name }
-    var alpha: Double { facts.alpha }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, alpha: Double) {
-        self.tag = tag
-        facts = Facts(name: name, alpha: alpha)
-    }
-
-    static let brandHairline = DesignOpacity(tag: 0, name: "brandHairline", alpha: 0.18)
-    static let dropIndicator = DesignOpacity(tag: 1, name: "dropIndicator", alpha: 0.72)
-    static let hover = DesignOpacity(tag: 2, name: "hover", alpha: 0.08)
-    static let selection = DesignOpacity(tag: 3, name: "selection", alpha: 0.13)
-    static let selectionBorder = DesignOpacity(tag: 4, name: "selectionBorder", alpha: 0.1)
-    static let selectionShadow = DesignOpacity(tag: 5, name: "selectionShadow", alpha: 0.08)
-    static let chromeSurface = DesignOpacity(tag: 6, name: "chromeSurface", alpha: 0.055)
-    static let border = DesignOpacity(tag: 7, name: "border", alpha: 0.12)
-    static let darkSelectionLift = DesignOpacity(tag: 8, name: "darkSelectionLift", alpha: 0.1)
-    static let darkSelectionBorder = DesignOpacity(tag: 9, name: "darkSelectionBorder", alpha: 0.18)
-    static let disabled = DesignOpacity(tag: 10, name: "disabled", alpha: 0.5)
-    static let unfocusedChrome = DesignOpacity(tag: 11, name: "unfocusedChrome", alpha: 0.5)
-    static let controlShadow = DesignOpacity(tag: 12, name: "controlShadow", alpha: 0.16)
-    static let statusFill = DesignOpacity(tag: 13, name: "statusFill", alpha: 0.18)
-    static let disabledControl = DesignOpacity(tag: 14, name: "disabledControl", alpha: 0.42)
-    static let selectedTabPaper = DesignOpacity(tag: 15, name: "selectedTabPaper", alpha: 0.8)
-    static let selectedPinTint = DesignOpacity(tag: 16, name: "selectedPinTint", alpha: 0.3)
-    static let sheetScrim = DesignOpacity(tag: 17, name: "sheetScrim", alpha: 0.55)
-    static let dropSlot = DesignOpacity(tag: 18, name: "dropSlot", alpha: 0.035)
-    static let unloadedTab = DesignOpacity(tag: 19, name: "unloadedTab", alpha: 0.5)
-    static let folderWash = DesignOpacity(tag: 20, name: "folderWash", alpha: 0.12)
-    static let folderBorder = DesignOpacity(tag: 21, name: "folderBorder", alpha: 0.5)
-    static let statusSurface = DesignOpacity(tag: 22, name: "statusSurface", alpha: 0.35)
-    static let prominentStatusSurface = DesignOpacity(tag: 23, name: "prominentStatusSurface", alpha: 0.6)
-    static let addressLoading = DesignOpacity(tag: 24, name: "addressLoading", alpha: 0.55)
-    static let paletteAccent = DesignOpacity(tag: 25, name: "paletteAccent", alpha: 0.22)
-    static let paletteAccentBorder = DesignOpacity(tag: 26, name: "paletteAccentBorder", alpha: 0.45)
-    static let paletteRow = DesignOpacity(tag: 27, name: "paletteRow", alpha: 0.045)
-    static let completionRest = DesignOpacity(tag: 28, name: "completionRest", alpha: 0.65)
-    static let completionPeak = DesignOpacity(tag: 29, name: "completionPeak", alpha: 0.95)
-    static let failurePlate = DesignOpacity(tag: 30, name: "failurePlate", alpha: 0.12)
-    static let quietButtonRest = DesignOpacity(tag: 31, name: "quietButtonRest", alpha: 0.07)
-    static let quietButtonHover = DesignOpacity(tag: 32, name: "quietButtonHover", alpha: 0.11)
-    static let quietButtonPress = DesignOpacity(tag: 33, name: "quietButtonPress", alpha: 0.16)
-    static let prominentButtonRest = DesignOpacity(tag: 34, name: "prominentButtonRest", alpha: 0.92)
-    static let prominentButtonPress = DesignOpacity(tag: 35, name: "prominentButtonPress", alpha: 0.78)
-    static let peekScrim = DesignOpacity(tag: 36, name: "peekScrim", alpha: 0.34)
-    static let opaquePeekScrim = DesignOpacity(tag: 37, name: "opaquePeekScrim", alpha: 0.56)
-    static let peekBorder = DesignOpacity(tag: 38, name: "peekBorder", alpha: 0.16)
-
-    static let all: [DesignOpacity] = [
-        brandHairline,
-        dropIndicator,
-        hover,
-        selection,
-        selectionBorder,
-        selectionShadow,
-        chromeSurface,
-        border,
-        darkSelectionLift,
-        darkSelectionBorder,
-        disabled,
-        unfocusedChrome,
-        controlShadow,
-        statusFill,
-        disabledControl,
-        selectedTabPaper,
-        selectedPinTint,
-        sheetScrim,
-        dropSlot,
-        unloadedTab,
-        folderWash,
-        folderBorder,
-        statusSurface,
-        prominentStatusSurface,
-        addressLoading,
-        paletteAccent,
-        paletteAccentBorder,
-        paletteRow,
-        completionRest,
-        completionPeak,
-        failurePlate,
-        quietButtonRest,
-        quietButtonHover,
-        quietButtonPress,
-        prominentButtonRest,
-        prominentButtonPress,
-        peekScrim,
-        opaquePeekScrim,
-        peekBorder
-    ]
-
-    static func named(_ name: String?) -> DesignOpacity? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignOpacity, rhs: DesignOpacity) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let alpha: Double
-
-        init(name: String, alpha: Double) {
-            self.name = name
-            self.alpha = alpha
-        }
-    }
-}
-
-/// The members of the core's `DesignRadius`. A member's wire tag is its index in `all`.
-struct DesignRadius: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var points: Double { facts.points }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, points: Double) {
-        self.tag = tag
-        facts = Facts(name: name, points: points)
-    }
-
-    static let compact = DesignRadius(tag: 0, name: "compact", points: 8)
-    static let control = DesignRadius(tag: 1, name: "control", points: 12)
-    static let card = DesignRadius(tag: 2, name: "card", points: 16)
-    static let panel = DesignRadius(tag: 3, name: "panel", points: 24)
-    static let band = DesignRadius(tag: 4, name: "band", points: 48)
-
-    static let all: [DesignRadius] = [compact, control, card, panel, band]
-
-    static func named(_ name: String?) -> DesignRadius? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignRadius, rhs: DesignRadius) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let points: Double
-
-        init(name: String, points: Double) {
-            self.name = name
-            self.points = points
-        }
-    }
-}
-
-/// The members of the core's `DesignSpacing`. A member's wire tag is its index in `all`.
-struct DesignSpacing: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var points: Double { facts.points }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, points: Double) {
-        self.tag = tag
-        facts = Facts(name: name, points: points)
-    }
-
-    static let extraExtraSmall = DesignSpacing(tag: 0, name: "extraExtraSmall", points: 2)
-    static let extraSmall = DesignSpacing(tag: 1, name: "extraSmall", points: 4)
-    static let small = DesignSpacing(tag: 2, name: "small", points: 8)
-    static let medium = DesignSpacing(tag: 3, name: "medium", points: 12)
-    static let large = DesignSpacing(tag: 4, name: "large", points: 16)
-    static let extraLarge = DesignSpacing(tag: 5, name: "extraLarge", points: 20)
-    static let extraExtraLarge = DesignSpacing(tag: 6, name: "extraExtraLarge", points: 24)
-    static let section = DesignSpacing(tag: 7, name: "section", points: 32)
-    static let screen = DesignSpacing(tag: 8, name: "screen", points: 40)
-
-    static let all: [DesignSpacing] = [
-        extraExtraSmall,
-        extraSmall,
-        small,
-        medium,
-        large,
-        extraLarge,
-        extraExtraLarge,
-        section,
-        screen
-    ]
-
-    static func named(_ name: String?) -> DesignSpacing? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignSpacing, rhs: DesignSpacing) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let points: Double
-
-        init(name: String, points: Double) {
-            self.name = name
-            self.points = points
-        }
-    }
-}
-
-/// The members of the core's `DesignTypography`. A member's wire tag is its index in `all`.
-struct DesignTypography: Hashable, Sendable {
-    static let displayWeight = 800
-
-    let tag: Int
-    var name: String { facts.name }
-    var size: Double { facts.size }
-    var weight: Int { facts.weight }
-    var lineHeight: Double { facts.lineHeight }
-    var tracking: Double { facts.tracking }
-    var tabular: Bool { facts.tabular }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, size: Double, weight: Int, lineHeight: Double, tracking: Double, tabular: Bool) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            size: size,
-            weight: weight,
-            lineHeight: lineHeight,
-            tracking: tracking,
-            tabular: tabular
-        )
-    }
-
-    static let displayPage = DesignTypography(
-        tag: 0,
-        name: "displayPage",
-        size: 24,
-        weight: 800,
-        lineHeight: 29,
-        tracking: 0,
-        tabular: false
-    )
-    static let displaySection = DesignTypography(
-        tag: 1,
-        name: "displaySection",
-        size: 17,
-        weight: 800,
-        lineHeight: 21,
-        tracking: 0,
-        tabular: false
-    )
-    static let body = DesignTypography(
-        tag: 2,
-        name: "body",
-        size: 13,
-        weight: 400,
-        lineHeight: 16,
-        tracking: 0,
-        tabular: false
-    )
-    static let supportingBody = DesignTypography(
-        tag: 3,
-        name: "supportingBody",
-        size: 14,
-        weight: 400,
-        lineHeight: 18,
-        tracking: 0,
-        tabular: false
-    )
-    static let controlTitle = DesignTypography(
-        tag: 4,
-        name: "controlTitle",
-        size: 13,
-        weight: 500,
-        lineHeight: 16,
-        tracking: 0,
-        tabular: false
-    )
-    static let label = DesignTypography(
-        tag: 5,
-        name: "label",
-        size: 13,
-        weight: 600,
-        lineHeight: 16,
-        tracking: 0,
-        tabular: false
-    )
-    static let note = DesignTypography(
-        tag: 6,
-        name: "note",
-        size: 12,
-        weight: 400,
-        lineHeight: 15,
-        tracking: 0,
-        tabular: false
-    )
-    static let lead = DesignTypography(
-        tag: 7,
-        name: "lead",
-        size: 20,
-        weight: 500,
-        lineHeight: 25,
-        tracking: 0,
-        tabular: false
-    )
-    static let metadata = DesignTypography(
-        tag: 8,
-        name: "metadata",
-        size: 10,
-        weight: 400,
-        lineHeight: 13,
-        tracking: 0,
-        tabular: false
-    )
-    static let compactMetadata = DesignTypography(
-        tag: 9,
-        name: "compactMetadata",
-        size: 10,
-        weight: 400,
-        lineHeight: 12,
-        tracking: 0,
-        tabular: false
-    )
-    static let badge = DesignTypography(
-        tag: 10,
-        name: "badge",
-        size: 10,
-        weight: 600,
-        lineHeight: 12,
-        tracking: 0,
-        tabular: true
-    )
-    static let buttonTitle = DesignTypography(
-        tag: 11,
-        name: "buttonTitle",
-        size: 13,
-        weight: 700,
-        lineHeight: 16,
-        tracking: 0,
-        tabular: false
-    )
-    static let compactButtonTitle = DesignTypography(
-        tag: 12,
-        name: "compactButtonTitle",
-        size: 11,
-        weight: 700,
-        lineHeight: 14,
-        tracking: 0,
-        tabular: false
-    )
-    static let largeButtonTitle = DesignTypography(
-        tag: 13,
-        name: "largeButtonTitle",
-        size: 15,
-        weight: 800,
-        lineHeight: 19,
-        tracking: 0,
-        tabular: false
-    )
-    static let capsLabel = DesignTypography(
-        tag: 14,
-        name: "capsLabel",
-        size: 12,
-        weight: 800,
-        lineHeight: 15,
-        tracking: 1.7,
-        tabular: false
-    )
-    static let sectionHeading = DesignTypography(
-        tag: 15,
-        name: "sectionHeading",
-        size: 13,
-        weight: 800,
-        lineHeight: 16,
-        tracking: 0,
-        tabular: false
-    )
-    static let startPageTitle = DesignTypography(
-        tag: 16,
-        name: "startPageTitle",
-        size: 30,
-        weight: 800,
-        lineHeight: 36,
-        tracking: 0,
-        tabular: false
-    )
-    static let settingsPageTitle = DesignTypography(
-        tag: 17,
-        name: "settingsPageTitle",
-        size: 20,
-        weight: 800,
-        lineHeight: 24,
-        tracking: 0,
-        tabular: false
-    )
-    static let setupWelcome = DesignTypography(
-        tag: 18,
-        name: "setupWelcome",
-        size: 84,
-        weight: 800,
-        lineHeight: 84,
-        tracking: -1,
-        tabular: false
-    )
-    static let displayFailure = DesignTypography(
-        tag: 19,
-        name: "displayFailure",
-        size: 34,
-        weight: 800,
-        lineHeight: 39,
-        tracking: 0,
-        tabular: false
-    )
-
-    static let all: [DesignTypography] = [
-        displayPage,
-        displaySection,
-        body,
-        supportingBody,
-        controlTitle,
-        label,
-        note,
-        lead,
-        metadata,
-        compactMetadata,
-        badge,
-        buttonTitle,
-        compactButtonTitle,
-        largeButtonTitle,
-        capsLabel,
-        sectionHeading,
-        startPageTitle,
-        settingsPageTitle,
-        setupWelcome,
-        displayFailure
-    ]
-
-    static func named(_ name: String?) -> DesignTypography? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DesignTypography, rhs: DesignTypography) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let size: Double
-        let weight: Int
-        let lineHeight: Double
-        let tracking: Double
-        let tabular: Bool
-
-        init(name: String, size: Double, weight: Int, lineHeight: Double, tracking: Double, tabular: Bool) {
-            self.name = name
-            self.size = size
-            self.weight = weight
-            self.lineHeight = lineHeight
-            self.tracking = tracking
-            self.tabular = tabular
         }
     }
 }
@@ -22373,85 +17547,6 @@ struct DownloadFailure: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `DownloadFileKind`. A member's wire tag is its index in `all`.
-struct DownloadFileKind: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var symbol: String { facts.symbol }
-    var extensions: [String] { facts.extensions }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, symbol: String, extensions: [String]) {
-        self.tag = tag
-        facts = Facts(name: name, symbol: symbol, extensions: extensions)
-    }
-
-    static let image = DownloadFileKind(
-        tag: 0,
-        name: "image",
-        symbol: "photo.fill",
-        extensions: ["png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tiff", "svg"]
-    )
-    static let pdf = DownloadFileKind(tag: 1, name: "pdf", symbol: "doc.richtext.fill", extensions: ["pdf"])
-    static let archive = DownloadFileKind(
-        tag: 2,
-        name: "archive",
-        symbol: "archivebox.fill",
-        extensions: ["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar"]
-    )
-    static let audio = DownloadFileKind(
-        tag: 3,
-        name: "audio",
-        symbol: "waveform",
-        extensions: ["mp3", "m4a", "aac", "wav", "aiff", "flac", "ogg"]
-    )
-    static let video = DownloadFileKind(
-        tag: 4,
-        name: "video",
-        symbol: "film.fill",
-        extensions: ["mov", "mp4", "m4v", "avi", "mkv", "webm"]
-    )
-    static let text = DownloadFileKind(
-        tag: 5,
-        name: "text",
-        symbol: "doc.text.fill",
-        extensions: ["txt", "md", "rtf", "doc", "docx", "pages", "csv"]
-    )
-    static let diskImage = DownloadFileKind(
-        tag: 6,
-        name: "diskImage",
-        symbol: "externaldrive.fill",
-        extensions: ["dmg", "iso", "pkg"]
-    )
-    static let document = DownloadFileKind(tag: 7, name: "document", symbol: "doc.fill", extensions: [])
-
-    static let all: [DownloadFileKind] = [image, pdf, archive, audio, video, text, diskImage, document]
-
-    static func named(_ name: String?) -> DownloadFileKind? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DownloadFileKind, rhs: DownloadFileKind) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let symbol: String
-        let extensions: [String]
-
-        init(name: String, symbol: String, extensions: [String]) {
-            self.name = name
-            self.symbol = symbol
-            self.extensions = extensions
-        }
-    }
-}
-
 /// The members of the core's `DownloadPhase`. A member's wire tag is its index in `all`.
 struct DownloadPhase: Hashable, Sendable {
     let tag: Int
@@ -23045,53 +18140,6 @@ struct DownloadWarning: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `DurationTextStyle`. A member's wire tag is its index in `all`.
-struct DurationTextStyle: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var maximumUnitCount: Int { facts.maximumUnitCount }
-    var jsStyle: String { facts.jsStyle }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, maximumUnitCount: Int, jsStyle: String) {
-        self.tag = tag
-        facts = Facts(name: name, maximumUnitCount: maximumUnitCount, jsStyle: jsStyle)
-    }
-
-    static let abbreviatedRemaining = DurationTextStyle(
-        tag: 0,
-        name: "abbreviatedRemaining",
-        maximumUnitCount: 2,
-        jsStyle: "short"
-    )
-
-    static let all: [DurationTextStyle] = [abbreviatedRemaining]
-
-    static func named(_ name: String?) -> DurationTextStyle? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: DurationTextStyle, rhs: DurationTextStyle) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let maximumUnitCount: Int
-        let jsStyle: String
-
-        init(name: String, maximumUnitCount: Int, jsStyle: String) {
-            self.name = name
-            self.maximumUnitCount = maximumUnitCount
-            self.jsStyle = jsStyle
-        }
-    }
-}
-
 /// The members of the core's `EngineCapability`. A member's wire tag is its index in `all`.
 struct EngineCapability: Hashable, Sendable {
     let tag: Int
@@ -23342,201 +18390,6 @@ struct EngineKind: Hashable, Sendable {
             self.title = title
             self.mark = mark
             self.pageDescription = pageDescription
-        }
-    }
-}
-
-/// The members of the core's `ExportFormat`. A member's wire tag is its index in `all`.
-struct ExportFormat: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var fileName: String { facts.fileName }
-    var contentType: String { facts.contentType }
-    var preparingMessage: LocalizedStringResource { facts.preparingMessage }
-    var savedMessage: LocalizedStringResource { facts.savedMessage }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        fileName: String,
-        contentType: String,
-        preparingMessage: LocalizedStringResource,
-        savedMessage: LocalizedStringResource
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            fileName: fileName,
-            contentType: contentType,
-            preparingMessage: preparingMessage,
-            savedMessage: savedMessage
-        )
-    }
-
-    static let browserData = ExportFormat(
-        tag: 0,
-        name: "browserData",
-        fileName: "Ohm Browser Data.json",
-        contentType: "public.json",
-        preparingMessage: LocalizedStringResource("Preparing browser data…"),
-        savedMessage: LocalizedStringResource("Browser data exported.")
-    )
-    static let bookmarks = ExportFormat(
-        tag: 1,
-        name: "bookmarks",
-        fileName: "Ohm Bookmarks.html",
-        contentType: "public.html",
-        preparingMessage: LocalizedStringResource("Preparing bookmarks…"),
-        savedMessage: LocalizedStringResource("Bookmarks exported.")
-    )
-
-    static let all: [ExportFormat] = [browserData, bookmarks]
-
-    static func named(_ name: String?) -> ExportFormat? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ExportFormat, rhs: ExportFormat) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let fileName: String
-        let contentType: String
-        let preparingMessage: LocalizedStringResource
-        let savedMessage: LocalizedStringResource
-
-        init(
-            name: String,
-            fileName: String,
-            contentType: String,
-            preparingMessage: LocalizedStringResource,
-            savedMessage: LocalizedStringResource
-        ) {
-            self.name = name
-            self.fileName = fileName
-            self.contentType = contentType
-            self.preparingMessage = preparingMessage
-            self.savedMessage = savedMessage
-        }
-    }
-}
-
-/// The members of the core's `ExtensionActionLabel`. A member's wire tag is its index in `all`.
-struct ExtensionActionLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let needsPage = ExtensionActionLabel(
-        tag: 0,
-        name: "needsPage",
-        text: LocalizedStringResource("This extension action needs an open page.")
-    )
-    static let allExtensions = ExtensionActionLabel(
-        tag: 1,
-        name: "allExtensions",
-        text: LocalizedStringResource("All Extensions")
-    )
-
-    static let all: [ExtensionActionLabel] = [needsPage, allExtensions]
-
-    static func named(_ name: String?) -> ExtensionActionLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ExtensionActionLabel, rhs: ExtensionActionLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
-/// The members of the core's `ExtensionCopyLabel`. A member's wire tag is its index in `all`.
-struct ExtensionCopyLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let title = ExtensionCopyLabel(
-        tag: 0,
-        name: "title",
-        text: LocalizedStringResource("Install a Copy in Other Spaces")
-    )
-    static let dataNote = ExtensionCopyLabel(
-        tag: 1,
-        name: "dataNote",
-        text: LocalizedStringResource("Each Space keeps its own extension data; existing data is not copied. Review the verified package and permissions before installing.")
-    )
-    static let review = ExtensionCopyLabel(tag: 2, name: "review", text: LocalizedStringResource("Review Installation"))
-    static let unavailable = ExtensionCopyLabel(
-        tag: 3,
-        name: "unavailable",
-        text: LocalizedStringResource("No other Spaces are available. Unlock a Space to include it; Spaces that already have this extension are excluded.")
-    )
-    static let selected = ExtensionCopyLabel(
-        tag: 4,
-        name: "selected",
-        text: LocalizedStringResource("%@ of %@ selected")
-    )
-    static let selectAll = ExtensionCopyLabel(tag: 5, name: "selectAll", text: LocalizedStringResource("Select All"))
-    static let deselectAll = ExtensionCopyLabel(
-        tag: 6,
-        name: "deselectAll",
-        text: LocalizedStringResource("Deselect All")
-    )
-
-    static let all: [ExtensionCopyLabel] = [title, dataNote, review, unavailable, selected, selectAll, deselectAll]
-
-    static func named(_ name: String?) -> ExtensionCopyLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ExtensionCopyLabel, rhs: ExtensionCopyLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
         }
     }
 }
@@ -23948,151 +18801,6 @@ struct ExtensionReviewLabel: Hashable, Sendable {
         init(name: String, text: LocalizedStringResource) {
             self.name = name
             self.text = text
-        }
-    }
-}
-
-/// The members of the core's `ExtensionSettingsLabel`. A member's wire tag is its index in `all`.
-struct ExtensionSettingsLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let installed = ExtensionSettingsLabel(tag: 0, name: "installed", text: LocalizedStringResource("Installed"))
-    static let empty = ExtensionSettingsLabel(tag: 1, name: "empty", text: LocalizedStringResource("No extensions"))
-    static let add = ExtensionSettingsLabel(tag: 2, name: "add", text: LocalizedStringResource("Add extensions"))
-    static let store = ExtensionSettingsLabel(
-        tag: 3,
-        name: "store",
-        text: LocalizedStringResource("Open Chrome Web Store")
-    )
-    static let manager = ExtensionSettingsLabel(
-        tag: 4,
-        name: "manager",
-        text: LocalizedStringResource("Chromium Extension Manager")
-    )
-    static let shortcuts = ExtensionSettingsLabel(
-        tag: 5,
-        name: "shortcuts",
-        text: LocalizedStringResource("Shortcuts…")
-    )
-    static let copy = ExtensionSettingsLabel(
-        tag: 6,
-        name: "copy",
-        text: LocalizedStringResource("Install a copy in other spaces")
-    )
-    static let permissions = ExtensionSettingsLabel(
-        tag: 7,
-        name: "permissions",
-        text: LocalizedStringResource("Permissions and Website Access")
-    )
-    static let managePermissions = ExtensionSettingsLabel(
-        tag: 8,
-        name: "managePermissions",
-        text: LocalizedStringResource("Manage Permissions in Chromium")
-    )
-    static let options = ExtensionSettingsLabel(
-        tag: 9,
-        name: "options",
-        text: LocalizedStringResource("Extension Settings")
-    )
-    static let remove = ExtensionSettingsLabel(
-        tag: 10,
-        name: "remove",
-        text: LocalizedStringResource("Remove Extension")
-    )
-    static let storeSource = ExtensionSettingsLabel(
-        tag: 11,
-        name: "storeSource",
-        text: LocalizedStringResource("From Chrome Web Store")
-    )
-    static let enabled = ExtensionSettingsLabel(tag: 12, name: "enabled", text: LocalizedStringResource("%@ Enabled"))
-    static let shared = ExtensionSettingsLabel(
-        tag: 13,
-        name: "shared",
-        text: LocalizedStringResource("Shared by %@’s Sub-Spaces.")
-    )
-
-    static let all: [ExtensionSettingsLabel] = [
-        installed,
-        empty,
-        add,
-        store,
-        manager,
-        shortcuts,
-        copy,
-        permissions,
-        managePermissions,
-        options,
-        remove,
-        storeSource,
-        enabled,
-        shared
-    ]
-
-    static func named(_ name: String?) -> ExtensionSettingsLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ExtensionSettingsLabel, rhs: ExtensionSettingsLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
-/// The members of the core's `ExternalApplicationChoice`. A member's wire tag is its index in `all`.
-struct ExternalApplicationChoice: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    private let facts: Facts
-
-    private init(tag: Int, name: String) {
-        self.tag = tag
-        facts = Facts(name: name)
-    }
-
-    static let open = ExternalApplicationChoice(tag: 0, name: "open")
-    static let alwaysAllow = ExternalApplicationChoice(tag: 1, name: "alwaysAllow")
-    static let cancel = ExternalApplicationChoice(tag: 2, name: "cancel")
-
-    static let all: [ExternalApplicationChoice] = [open, alwaysAllow, cancel]
-
-    static func named(_ name: String?) -> ExternalApplicationChoice? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ExternalApplicationChoice, rhs: ExternalApplicationChoice) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-
-        init(name: String) {
-            self.name = name
         }
     }
 }
@@ -24733,54 +19441,6 @@ struct FindBarStatus: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `FindLabel`. A member's wire tag is its index in `all`.
-struct FindLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let findPrompt = FindLabel(tag: 0, name: "findPrompt", text: LocalizedStringResource("Find in Page"))
-    static let previousMatch = FindLabel(tag: 1, name: "previousMatch", text: LocalizedStringResource("Previous Match"))
-    static let nextMatch = FindLabel(tag: 2, name: "nextMatch", text: LocalizedStringResource("Next Match"))
-    static let closeFind = FindLabel(tag: 3, name: "closeFind", text: LocalizedStringResource("Close Find"))
-    static let matchPosition = FindLabel(tag: 4, name: "matchPosition", text: LocalizedStringResource("%lld of %lld"))
-    static let matchPositionSpoken = FindLabel(
-        tag: 5,
-        name: "matchPositionSpoken",
-        text: LocalizedStringResource("Match %lld of %lld")
-    )
-
-    static let all: [FindLabel] = [findPrompt, previousMatch, nextMatch, closeFind, matchPosition, matchPositionSpoken]
-
-    static func named(_ name: String?) -> FindLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: FindLabel, rhs: FindLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
 /// The members of the core's `FolderMenuAction`. A member's wire tag is its index in `all`.
 /// Core-only behavior, not emitted: `offers`, `allows`, `perform`.
 struct FolderMenuAction: Hashable, Sendable {
@@ -25054,547 +19714,6 @@ struct FormPurpose: Hashable, Sendable {
 
         init(name: String) {
             self.name = name
-        }
-    }
-}
-
-/// The members of the core's `GuideChapter`. A member's wire tag is its index in `all`.
-struct GuideChapter: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var number: Int { facts.number }
-    var pickerTitle: LocalizedStringResource { facts.pickerTitle }
-    var title: LocalizedStringResource { facts.title }
-    var introduction: LocalizedStringResource { facts.introduction }
-    var showsLessons: Bool { facts.showsLessons }
-    var showsSplit: Bool { facts.showsSplit }
-    var nextName: String? { facts.nextName }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        number: Int,
-        pickerTitle: LocalizedStringResource,
-        title: LocalizedStringResource,
-        introduction: LocalizedStringResource,
-        showsLessons: Bool,
-        showsSplit: Bool,
-        nextName: String?
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            number: number,
-            pickerTitle: pickerTitle,
-            title: title,
-            introduction: introduction,
-            showsLessons: showsLessons,
-            showsSplit: showsSplit,
-            nextName: nextName
-        )
-    }
-
-    static let tabs = GuideChapter(
-        tag: 0,
-        name: "tabs",
-        number: 1,
-        pickerTitle: LocalizedStringResource("Tabs & folders"),
-        title: LocalizedStringResource("Tabs and folders"),
-        introduction: LocalizedStringResource("Pinned apps stay at the top, saved tabs above the line, and open tabs below it."),
-        showsLessons: true,
-        showsSplit: false,
-        nextName: "splitView"
-    )
-    static let splitView = GuideChapter(
-        tag: 1,
-        name: "splitView",
-        number: 2,
-        pickerTitle: LocalizedStringResource("Split View"),
-        title: LocalizedStringResource("Split View"),
-        introduction: LocalizedStringResource("View pages side by side, change focus, and rearrange cards."),
-        showsLessons: false,
-        showsSplit: true,
-        nextName: nil
-    )
-
-    static let all: [GuideChapter] = [tabs, splitView]
-
-    static func named(_ name: String?) -> GuideChapter? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: GuideChapter, rhs: GuideChapter) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let number: Int
-        let pickerTitle: LocalizedStringResource
-        let title: LocalizedStringResource
-        let introduction: LocalizedStringResource
-        let showsLessons: Bool
-        let showsSplit: Bool
-        let nextName: String?
-
-        init(
-            name: String,
-            number: Int,
-            pickerTitle: LocalizedStringResource,
-            title: LocalizedStringResource,
-            introduction: LocalizedStringResource,
-            showsLessons: Bool,
-            showsSplit: Bool,
-            nextName: String?
-        ) {
-            self.name = name
-            self.number = number
-            self.pickerTitle = pickerTitle
-            self.title = title
-            self.introduction = introduction
-            self.showsLessons = showsLessons
-            self.showsSplit = showsSplit
-            self.nextName = nextName
-        }
-    }
-}
-
-/// The members of the core's `GuideLabel`. A member's wire tag is its index in `all`.
-struct GuideLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let title = GuideLabel(tag: 0, name: "title", text: LocalizedStringResource("Getting Started"))
-    static let resetPractice = GuideLabel(
-        tag: 1,
-        name: "resetPractice",
-        text: LocalizedStringResource("Reset practice")
-    )
-    static let chapters = GuideLabel(tag: 2, name: "chapters", text: LocalizedStringResource("Chapters"))
-    static let tryIt = GuideLabel(tag: 3, name: "tryIt", text: LocalizedStringResource("Try it"))
-    static let next = GuideLabel(tag: 4, name: "next", text: LocalizedStringResource("Next"))
-    static let trySplitView = GuideLabel(tag: 5, name: "trySplitView", text: LocalizedStringResource("Try Split View"))
-    static let previous = GuideLabel(tag: 6, name: "previous", text: LocalizedStringResource("Previous"))
-    static let practiceAgain = GuideLabel(
-        tag: 7,
-        name: "practiceAgain",
-        text: LocalizedStringResource("Practice again")
-    )
-    static let nextChapter = GuideLabel(tag: 8, name: "nextChapter", text: LocalizedStringResource("Next chapter"))
-    static let practiceIsolationNote = GuideLabel(
-        tag: 9,
-        name: "practiceIsolationNote",
-        text: LocalizedStringResource("Practice changes affect only this example Space.")
-    )
-    static let touchPracticeIsolationNote = GuideLabel(
-        tag: 10,
-        name: "touchPracticeIsolationNote",
-        text: LocalizedStringResource("Practice uses an example Space. Your tabs are unchanged.")
-    )
-    static let staysInSavedTabs = GuideLabel(
-        tag: 11,
-        name: "staysInSavedTabs",
-        text: LocalizedStringResource("This guide stays in your Saved tabs.")
-    )
-    static let practiceWindowTitle = GuideLabel(
-        tag: 12,
-        name: "practiceWindowTitle",
-        text: LocalizedStringResource("Practice window")
-    )
-    static let brandName = GuideLabel(tag: 13, name: "brandName", text: LocalizedStringResource("Ohm"))
-    static let practiceSpaceTitle = GuideLabel(
-        tag: 14,
-        name: "practiceSpaceTitle",
-        text: LocalizedStringResource("Practice")
-    )
-    static let practiceSpaceSubtitle = GuideLabel(
-        tag: 15,
-        name: "practiceSpaceSubtitle",
-        text: LocalizedStringResource("Your example Space")
-    )
-    static let practiceSpaceActions = GuideLabel(
-        tag: 16,
-        name: "practiceSpaceActions",
-        text: LocalizedStringResource("Practice Space actions")
-    )
-    static let openTabsClearedTitle = GuideLabel(
-        tag: 17,
-        name: "openTabsClearedTitle",
-        text: LocalizedStringResource("Open tabs cleared")
-    )
-    static let openTabsClearedDetail = GuideLabel(
-        tag: 18,
-        name: "openTabsClearedDetail",
-        text: LocalizedStringResource("Your pinned and saved tabs are still in the sidebar.")
-    )
-    static let examplePageLabel = GuideLabel(
-        tag: 19,
-        name: "examplePageLabel",
-        text: LocalizedStringResource("Example page")
-    )
-    static let splitViewPracticeLabel = GuideLabel(
-        tag: 20,
-        name: "splitViewPracticeLabel",
-        text: LocalizedStringResource("Split View practice")
-    )
-    static let walkingShoes = GuideLabel(tag: 21, name: "walkingShoes", text: LocalizedStringResource("Walking shoes"))
-    static let waterBottle = GuideLabel(tag: 22, name: "waterBottle", text: LocalizedStringResource("Water bottle"))
-    static let trailMap = GuideLabel(tag: 23, name: "trailMap", text: LocalizedStringResource("Trail map"))
-    static let splitPromptTitle = GuideLabel(
-        tag: 24,
-        name: "splitPromptTitle",
-        text: LocalizedStringResource("Drag another tab here")
-    )
-    static let splitPromptDetail = GuideLabel(
-        tag: 25,
-        name: "splitPromptDetail",
-        text: LocalizedStringResource("Drag Packing list from the sidebar onto this page. Or right-click it and choose Split with Current Tab.")
-    )
-    static let splitRearrangeTitle = GuideLabel(
-        tag: 26,
-        name: "splitRearrangeTitle",
-        text: LocalizedStringResource("Rearrange cards")
-    )
-    static let splitRearrangeDetailWithDrag = GuideLabel(
-        tag: 27,
-        name: "splitRearrangeDetailWithDrag",
-        text: LocalizedStringResource("Move this card to either side. Hold ⇧⌘, then click and drag a card to move it in the browser.")
-    )
-    static let splitRearrangeDetail = GuideLabel(
-        tag: 28,
-        name: "splitRearrangeDetail",
-        text: LocalizedStringResource("Move this card to either side.")
-    )
-    static let moveLeft = GuideLabel(tag: 29, name: "moveLeft", text: LocalizedStringResource("Move left"))
-    static let moveRight = GuideLabel(tag: 30, name: "moveRight", text: LocalizedStringResource("Move right"))
-    static let splitMoveShortcut = GuideLabel(
-        tag: 31,
-        name: "splitMoveShortcut",
-        text: LocalizedStringResource("%@ / %@ moves the focused card.")
-    )
-    static let splitFocusTitle = GuideLabel(
-        tag: 32,
-        name: "splitFocusTitle",
-        text: LocalizedStringResource("Choose the focused card")
-    )
-    static let splitFocusDetail = GuideLabel(
-        tag: 33,
-        name: "splitFocusDetail",
-        text: LocalizedStringResource("Click either card. Its border shows which page receives your keyboard commands.")
-    )
-    static let focusThisCard = GuideLabel(
-        tag: 34,
-        name: "focusThisCard",
-        text: LocalizedStringResource("Focus this card")
-    )
-    static let splitFocusShortcut = GuideLabel(
-        tag: 35,
-        name: "splitFocusShortcut",
-        text: LocalizedStringResource("%@ / %@ focuses the previous or next card.")
-    )
-    static let splitHoverNote = GuideLabel(
-        tag: 36,
-        name: "splitHoverNote",
-        text: LocalizedStringResource("To focus by hovering, turn on Focus follows pointer under Split View in Settings → Tabs. Shortcuts can also be changed in Settings.")
-    )
-    static let unexplainedFailure = GuideLabel(
-        tag: 37,
-        name: "unexplainedFailure",
-        text: LocalizedStringResource("Ohm couldn’t complete that. Try again.")
-    )
-
-    static let all: [GuideLabel] = [
-        title,
-        resetPractice,
-        chapters,
-        tryIt,
-        next,
-        trySplitView,
-        previous,
-        practiceAgain,
-        nextChapter,
-        practiceIsolationNote,
-        touchPracticeIsolationNote,
-        staysInSavedTabs,
-        practiceWindowTitle,
-        brandName,
-        practiceSpaceTitle,
-        practiceSpaceSubtitle,
-        practiceSpaceActions,
-        openTabsClearedTitle,
-        openTabsClearedDetail,
-        examplePageLabel,
-        splitViewPracticeLabel,
-        walkingShoes,
-        waterBottle,
-        trailMap,
-        splitPromptTitle,
-        splitPromptDetail,
-        splitRearrangeTitle,
-        splitRearrangeDetailWithDrag,
-        splitRearrangeDetail,
-        moveLeft,
-        moveRight,
-        splitMoveShortcut,
-        splitFocusTitle,
-        splitFocusDetail,
-        focusThisCard,
-        splitFocusShortcut,
-        splitHoverNote,
-        unexplainedFailure
-    ]
-
-    static func named(_ name: String?) -> GuideLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: GuideLabel, rhs: GuideLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
-/// The members of the core's `GuideLesson`. A member's wire tag is its index in `all`.
-/// Core-only behavior, not emitted: `isDone`.
-struct GuideLesson: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var number: Int { facts.number }
-    var title: LocalizedStringResource { facts.title }
-    var touchTitle: LocalizedStringResource { facts.touchTitle }
-    var detail: LocalizedStringResource { facts.detail }
-    var altKeyDetail: LocalizedStringResource? { facts.altKeyDetail }
-    var touchDetail: LocalizedStringResource { facts.touchDetail }
-    var actions: [PracticeAction] { facts.actions }
-    var touchActions: [PracticeAction] { facts.touchActions }
-    var pointerHint: LocalizedStringResource? { facts.pointerHint }
-    var nextName: String? { facts.nextName }
-    var previousName: String? { facts.previousName }
-    var nextChapter: GuideChapter? { facts.nextChapter }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        number: Int,
-        title: LocalizedStringResource,
-        touchTitle: LocalizedStringResource,
-        detail: LocalizedStringResource,
-        altKeyDetail: LocalizedStringResource?,
-        touchDetail: LocalizedStringResource,
-        actions: [PracticeAction],
-        touchActions: [PracticeAction],
-        pointerHint: LocalizedStringResource?,
-        nextName: String?,
-        previousName: String?,
-        nextChapter: GuideChapter?
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            number: number,
-            title: title,
-            touchTitle: touchTitle,
-            detail: detail,
-            altKeyDetail: altKeyDetail,
-            touchDetail: touchDetail,
-            actions: actions,
-            touchActions: touchActions,
-            pointerHint: pointerHint,
-            nextName: nextName,
-            previousName: previousName,
-            nextChapter: nextChapter
-        )
-    }
-
-    static let pin = GuideLesson(
-        tag: 0,
-        name: "pin",
-        number: 1,
-        title: LocalizedStringResource("Pin everyday apps"),
-        touchTitle: LocalizedStringResource("Pin everyday apps"),
-        detail: LocalizedStringResource("Pinned tabs live at the top and are for your everyday apps. Right-click Gmail and choose Pin Tab, or use the button below."),
-        altKeyDetail: nil,
-        touchDetail: LocalizedStringResource("Touch and hold Gmail, then choose Pin Tab. Pinned tabs stay at the top for your everyday apps."),
-        actions: [PracticeAction.pinMail],
-        touchActions: [PracticeAction.pinMail],
-        pointerHint: nil,
-        nextName: "save",
-        previousName: nil,
-        nextChapter: nil
-    )
-    static let save = GuideLesson(
-        tag: 1,
-        name: "save",
-        number: 2,
-        title: LocalizedStringResource("Save a tab"),
-        touchTitle: LocalizedStringResource("Save a tab"),
-        detail: LocalizedStringResource("Saved tabs stay below your pins until you delete them. Save A weekend away and watch it move above the line."),
-        altKeyDetail: nil,
-        touchDetail: LocalizedStringResource("Saved tabs stay above the line until you delete them. The minus button unloads a saved tab while keeping it in your sidebar."),
-        actions: [PracticeAction.saveTrail],
-        touchActions: [PracticeAction.saveTrail],
-        pointerHint: nil,
-        nextName: "folders",
-        previousName: "pin",
-        nextChapter: nil
-    )
-    static let folders = GuideLesson(
-        tag: 2,
-        name: "folders",
-        number: 3,
-        title: LocalizedStringResource("Create folders and nested folders"),
-        touchTitle: LocalizedStringResource("Organize with folders"),
-        detail: LocalizedStringResource("Folders can hold tabs and other folders. Add Weekends, then put Ideas inside it. You can also use folders below the line for open tabs."),
-        altKeyDetail: nil,
-        touchDetail: LocalizedStringResource("Folders hold tabs and other folders. Add Weekends, then nest Ideas inside it. Folders also work below the line with open tabs."),
-        actions: [PracticeAction.addFolder, PracticeAction.nestFolder],
-        touchActions: [PracticeAction.addFolder, PracticeAction.nestFolder],
-        pointerHint: nil,
-        nextName: "clear",
-        previousName: "save",
-        nextChapter: nil
-    )
-    static let clear = GuideLesson(
-        tag: 3,
-        name: "clear",
-        number: 4,
-        title: LocalizedStringResource("Clear open tabs"),
-        touchTitle: LocalizedStringResource("Clear open tabs"),
-        detail: LocalizedStringResource("Below the line are open tabs. They close automatically on your Space's cleanup schedule. Clear sends all but the tab you're on to Archive; hold Option to clear them all. Your pinned and saved tabs stay put."),
-        altKeyDetail: LocalizedStringResource("Below the line are open tabs. They close automatically on your Space's cleanup schedule. Clear sends all but the tab you're on to Archive; hold Alt to clear them all. Your pinned and saved tabs stay put."),
-        touchDetail: LocalizedStringResource("Tabs below the line close automatically on your Space’s cleanup schedule. Clear archives all but the tab you’re on, and Clear All Tabs in the Space’s ••• menu archives every one. Pinned and saved tabs stay."),
-        actions: [],
-        touchActions: [PracticeAction.clearOtherTabs],
-        pointerHint: LocalizedStringResource("Use Clear on the line in the practice sidebar."),
-        nextName: nil,
-        previousName: "folders",
-        nextChapter: GuideChapter.splitView
-    )
-
-    static let all: [GuideLesson] = [pin, save, folders, clear]
-
-    static func named(_ name: String?) -> GuideLesson? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: GuideLesson, rhs: GuideLesson) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let number: Int
-        let title: LocalizedStringResource
-        let touchTitle: LocalizedStringResource
-        let detail: LocalizedStringResource
-        let altKeyDetail: LocalizedStringResource?
-        let touchDetail: LocalizedStringResource
-        let actions: [PracticeAction]
-        let touchActions: [PracticeAction]
-        let pointerHint: LocalizedStringResource?
-        let nextName: String?
-        let previousName: String?
-        let nextChapter: GuideChapter?
-
-        init(
-            name: String,
-            number: Int,
-            title: LocalizedStringResource,
-            touchTitle: LocalizedStringResource,
-            detail: LocalizedStringResource,
-            altKeyDetail: LocalizedStringResource?,
-            touchDetail: LocalizedStringResource,
-            actions: [PracticeAction],
-            touchActions: [PracticeAction],
-            pointerHint: LocalizedStringResource?,
-            nextName: String?,
-            previousName: String?,
-            nextChapter: GuideChapter?
-        ) {
-            self.name = name
-            self.number = number
-            self.title = title
-            self.touchTitle = touchTitle
-            self.detail = detail
-            self.altKeyDetail = altKeyDetail
-            self.touchDetail = touchDetail
-            self.actions = actions
-            self.touchActions = touchActions
-            self.pointerHint = pointerHint
-            self.nextName = nextName
-            self.previousName = previousName
-            self.nextChapter = nextChapter
-        }
-    }
-}
-
-/// The members of the core's `HistoryMenuDirection`. A member's wire tag is its index in `all`.
-/// Core-only behavior, not emitted: `entries`.
-struct HistoryMenuDirection: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var emptyLabel: MenuLabel { facts.emptyLabel }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, emptyLabel: MenuLabel) {
-        self.tag = tag
-        facts = Facts(name: name, emptyLabel: emptyLabel)
-    }
-
-    static let back = HistoryMenuDirection(tag: 0, name: "back", emptyLabel: MenuLabel.noEarlierPages)
-    static let forward = HistoryMenuDirection(tag: 1, name: "forward", emptyLabel: MenuLabel.noLaterPages)
-
-    static let all: [HistoryMenuDirection] = [back, forward]
-
-    static func named(_ name: String?) -> HistoryMenuDirection? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: HistoryMenuDirection, rhs: HistoryMenuDirection) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let emptyLabel: MenuLabel
-
-        init(name: String, emptyLabel: MenuLabel) {
-            self.name = name
-            self.emptyLabel = emptyLabel
         }
     }
 }
@@ -26595,77 +20714,6 @@ struct LinkPeekModifier: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `LinkRouteLabel`. A member's wire tag is its index in `all`.
-struct LinkRouteLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let enableRoute = LinkRouteLabel(tag: 0, name: "enableRoute", text: LocalizedStringResource("Enable route"))
-    static let url = LinkRouteLabel(tag: 1, name: "url", text: LocalizedStringResource("URL"))
-    static let openInSpace = LinkRouteLabel(tag: 2, name: "openInSpace", text: LocalizedStringResource("Open in Space"))
-    static let routeActions = LinkRouteLabel(
-        tag: 3,
-        name: "routeActions",
-        text: LocalizedStringResource("Route actions")
-    )
-    static let moveRouteUp = LinkRouteLabel(tag: 4, name: "moveRouteUp", text: LocalizedStringResource("Move route up"))
-    static let moveRouteDown = LinkRouteLabel(
-        tag: 5,
-        name: "moveRouteDown",
-        text: LocalizedStringResource("Move route down")
-    )
-    static let deleteRoute = LinkRouteLabel(tag: 6, name: "deleteRoute", text: LocalizedStringResource("Delete route"))
-    static let noRoutes = LinkRouteLabel(tag: 7, name: "noRoutes", text: LocalizedStringResource("No routes yet."))
-    static let newRoute = LinkRouteLabel(tag: 8, name: "newRoute", text: LocalizedStringResource("New Route"))
-    static let includeInternalLinks = LinkRouteLabel(
-        tag: 9,
-        name: "includeInternalLinks",
-        text: LocalizedStringResource("Include internal links")
-    )
-
-    static let all: [LinkRouteLabel] = [
-        enableRoute,
-        url,
-        openInSpace,
-        routeActions,
-        moveRouteUp,
-        moveRouteDown,
-        deleteRoute,
-        noRoutes,
-        newRoute,
-        includeInternalLinks
-    ]
-
-    static func named(_ name: String?) -> LinkRouteLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: LinkRouteLabel, rhs: LinkRouteLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
 /// The members of the core's `LinkRouteMatch`. A member's wire tag is its index in `all`.
 /// Core-only behavior, not emitted: `matches`.
 struct LinkRouteMatch: Hashable, Sendable {
@@ -26703,61 +20751,6 @@ struct LinkRouteMatch: Hashable, Sendable {
         init(name: String, title: LocalizedStringResource) {
             self.name = name
             self.title = title
-        }
-    }
-}
-
-/// The members of the core's `LookAndFeelGroup`. A member's wire tag is its index in `all`.
-/// Core-only behavior, not emitted: `choices`.
-struct LookAndFeelGroup: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    private let facts: Facts
-
-    private init(tag: Int, name: String) {
-        self.tag = tag
-        facts = Facts(name: name)
-    }
-
-    static let window = LookAndFeelGroup(tag: 0, name: "window")
-    static let addressBar = LookAndFeelGroup(tag: 1, name: "addressBar")
-    static let spaceIcons = LookAndFeelGroup(tag: 2, name: "spaceIcons")
-    static let tabsAndPins = LookAndFeelGroup(tag: 3, name: "tabsAndPins")
-    static let tabStatus = LookAndFeelGroup(tag: 4, name: "tabStatus")
-    static let addressField = LookAndFeelGroup(tag: 5, name: "addressField")
-    static let folders = LookAndFeelGroup(tag: 6, name: "folders")
-    static let groups = LookAndFeelGroup(tag: 7, name: "groups")
-    static let hoverPreviews = LookAndFeelGroup(tag: 8, name: "hoverPreviews")
-
-    static let all: [LookAndFeelGroup] = [
-        window,
-        addressBar,
-        spaceIcons,
-        tabsAndPins,
-        tabStatus,
-        addressField,
-        folders,
-        groups,
-        hoverPreviews
-    ]
-
-    static func named(_ name: String?) -> LookAndFeelGroup? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: LookAndFeelGroup, rhs: LookAndFeelGroup) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-
-        init(name: String) {
-            self.name = name
         }
     }
 }
@@ -28163,52 +22156,6 @@ struct OhmBackplate: Hashable, Sendable {
     }
 }
 
-/// Visits each member of `OhmBackplate` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol OhmBackplateVisitor<Result> {
-    associatedtype Result
-    func none() -> Result
-    func circle() -> Result
-    func shield() -> Result
-    func frenchShield() -> Result
-    func diamond() -> Result
-    func seal() -> Result
-    func hexagon() -> Result
-    func octagon() -> Result
-    func roundedSquare() -> Result
-    func oval() -> Result
-    func banner() -> Result
-    func badge() -> Result
-    func softShield() -> Result
-    func softHexagon() -> Result
-    func ribbon() -> Result
-}
-
-extension OhmBackplate {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: OhmBackplateVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.none.tag: visitor.none()
-        case Self.circle.tag: visitor.circle()
-        case Self.shield.tag: visitor.shield()
-        case Self.frenchShield.tag: visitor.frenchShield()
-        case Self.diamond.tag: visitor.diamond()
-        case Self.seal.tag: visitor.seal()
-        case Self.hexagon.tag: visitor.hexagon()
-        case Self.octagon.tag: visitor.octagon()
-        case Self.roundedSquare.tag: visitor.roundedSquare()
-        case Self.oval.tag: visitor.oval()
-        case Self.banner.tag: visitor.banner()
-        case Self.badge.tag: visitor.badge()
-        case Self.softShield.tag: visitor.softShield()
-        case Self.softHexagon.tag: visitor.softHexagon()
-        case Self.ribbon.tag: visitor.ribbon()
-        default: preconditionFailure("Unknown OhmBackplate tag \(tag)")
-        }
-    }
-}
-
 /// The members of the core's `OhmChargeKind`. A member's wire tag is its index in `all`.
 /// Core-only behavior, not emitted: `normalize`, `read`, `write`.
 struct OhmChargeKind: Hashable, Sendable {
@@ -28306,32 +22253,6 @@ struct OhmChargeKind: Hashable, Sendable {
             self.title = title
             self.isTinted = isTinted
             self.takesWeight = takesWeight
-        }
-    }
-}
-
-/// Visits each member of `OhmChargeKind` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol OhmChargeKindVisitor<Result> {
-    associatedtype Result
-    func heraldic() -> Result
-    func system() -> Result
-    func emoji() -> Result
-    func monogram() -> Result
-    func none() -> Result
-}
-
-extension OhmChargeKind {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: OhmChargeKindVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.heraldic.tag: visitor.heraldic()
-        case Self.system.tag: visitor.system()
-        case Self.emoji.tag: visitor.emoji()
-        case Self.monogram.tag: visitor.monogram()
-        case Self.none.tag: visitor.none()
-        default: preconditionFailure("Unknown OhmChargeKind tag \(tag)")
         }
     }
 }
@@ -28471,32 +22392,6 @@ struct OhmChargeLayout: Hashable, Sendable {
             self.baseScale = baseScale
             self.horizontalSpacing = horizontalSpacing
             self.verticalSpacing = verticalSpacing
-        }
-    }
-}
-
-/// Visits each member of `OhmChargeLayout` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol OhmChargeLayoutVisitor<Result> {
-    associatedtype Result
-    func single() -> Result
-    func paired() -> Result
-    func trio() -> Result
-    func quad() -> Result
-    func ring() -> Result
-}
-
-extension OhmChargeLayout {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: OhmChargeLayoutVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.single.tag: visitor.single()
-        case Self.paired.tag: visitor.paired()
-        case Self.trio.tag: visitor.trio()
-        case Self.quad.tag: visitor.quad()
-        case Self.ring.tag: visitor.ring()
-        default: preconditionFailure("Unknown OhmChargeLayout tag \(tag)")
         }
     }
 }
@@ -28922,44 +22817,6 @@ struct OhmFieldDivision: Hashable, Sendable {
     }
 }
 
-/// Visits each member of `OhmFieldDivision` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol OhmFieldDivisionVisitor<Result> {
-    associatedtype Result
-    func plain() -> Result
-    func perPale() -> Result
-    func perFess() -> Result
-    func perBend() -> Result
-    func perChevron() -> Result
-    func quarterly() -> Result
-    func perSaltire() -> Result
-    func gyronny() -> Result
-    func barry() -> Result
-    func paly() -> Result
-    func checky() -> Result
-}
-
-extension OhmFieldDivision {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: OhmFieldDivisionVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.plain.tag: visitor.plain()
-        case Self.perPale.tag: visitor.perPale()
-        case Self.perFess.tag: visitor.perFess()
-        case Self.perBend.tag: visitor.perBend()
-        case Self.perChevron.tag: visitor.perChevron()
-        case Self.quarterly.tag: visitor.quarterly()
-        case Self.perSaltire.tag: visitor.perSaltire()
-        case Self.gyronny.tag: visitor.gyronny()
-        case Self.barry.tag: visitor.barry()
-        case Self.paly.tag: visitor.paly()
-        case Self.checky.tag: visitor.checky()
-        default: preconditionFailure("Unknown OhmFieldDivision tag \(tag)")
-        }
-    }
-}
-
 /// The members of the core's `OhmFinish`. A member's wire tag is its index in `all`.
 struct OhmFinish: Hashable, Sendable {
     enum Kinds: Sendable {
@@ -29277,137 +23134,6 @@ struct OhmLayer: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `OhmMeasure`. A member's wire tag is its index in `all`.
-/// Core-only behavior, not emitted: `value`, `shapes`.
-struct OhmMeasure: Hashable, Sendable {
-    static let plateFraction = 0.78
-    static let edgeWidthFraction = 0.06
-    static let minimumEdgeWidth = 0.75
-    static let outlineWidthFraction = 0.012
-    static let minimumOutlineWidth = 0.6
-
-    let tag: Int
-    var name: String { facts.name }
-    var minimum: Double { facts.minimum }
-    var maximum: Double { facts.maximum }
-    var `default`: Double { facts.`default` }
-    var isCount: Bool { facts.isCount }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, minimum: Double, maximum: Double, `default`: Double, isCount: Bool) {
-        self.tag = tag
-        facts = Facts(name: name, minimum: minimum, maximum: maximum, `default`: `default`, isCount: isCount)
-    }
-
-    static let plateScale = OhmMeasure(
-        tag: 0,
-        name: "plateScale",
-        minimum: 0.7,
-        maximum: 1.15,
-        `default`: 1,
-        isCount: false
-    )
-    static let edgeWidth = OhmMeasure(tag: 1, name: "edgeWidth", minimum: 0, maximum: 1, `default`: 0, isCount: false)
-    static let divisionCount = OhmMeasure(
-        tag: 2,
-        name: "divisionCount",
-        minimum: 2,
-        maximum: 8,
-        `default`: 4,
-        isCount: true
-    )
-    static let ordinaryWidth = OhmMeasure(
-        tag: 3,
-        name: "ordinaryWidth",
-        minimum: 0.5,
-        maximum: 1.6,
-        `default`: 1,
-        isCount: false
-    )
-    static let trimWeight = OhmMeasure(
-        tag: 4,
-        name: "trimWeight",
-        minimum: 0.5,
-        maximum: 2,
-        `default`: 1,
-        isCount: false
-    )
-    static let trimDetail = OhmMeasure(
-        tag: 5,
-        name: "trimDetail",
-        minimum: 6,
-        maximum: 24,
-        `default`: 12,
-        isCount: true
-    )
-    static let chargeScale = OhmMeasure(
-        tag: 6,
-        name: "chargeScale",
-        minimum: 0.6,
-        maximum: 1.5,
-        `default`: 1,
-        isCount: false
-    )
-    static let chargeOffset = OhmMeasure(
-        tag: 7,
-        name: "chargeOffset",
-        minimum: -0.2,
-        maximum: 0.2,
-        `default`: 0,
-        isCount: false
-    )
-    static let sheenAngle = OhmMeasure(
-        tag: 8,
-        name: "sheenAngle",
-        minimum: 0,
-        maximum: 360,
-        `default`: 45,
-        isCount: false
-    )
-    static let sealTeeth = OhmMeasure(tag: 9, name: "sealTeeth", minimum: 6, maximum: 24, `default`: 12, isCount: true)
-
-    static let all: [OhmMeasure] = [
-        plateScale,
-        edgeWidth,
-        divisionCount,
-        ordinaryWidth,
-        trimWeight,
-        trimDetail,
-        chargeScale,
-        chargeOffset,
-        sheenAngle,
-        sealTeeth
-    ]
-
-    static func named(_ name: String?) -> OhmMeasure? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: OhmMeasure, rhs: OhmMeasure) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let minimum: Double
-        let maximum: Double
-        let `default`: Double
-        let isCount: Bool
-
-        init(name: String, minimum: Double, maximum: Double, `default`: Double, isCount: Bool) {
-            self.name = name
-            self.minimum = minimum
-            self.maximum = maximum
-            self.`default` = `default`
-            self.isCount = isCount
-        }
-    }
-}
-
 /// The members of the core's `OhmMonogramStyle`. A member's wire tag is its index in `all`.
 struct OhmMonogramStyle: Hashable, Sendable {
     enum Kinds: Sendable {
@@ -29467,26 +23193,6 @@ struct OhmMonogramStyle: Hashable, Sendable {
             self.name = name
             self.title = title
             self.drawnSince = drawnSince
-        }
-    }
-}
-
-/// Visits each member of `OhmMonogramStyle` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol OhmMonogramStyleVisitor<Result> {
-    associatedtype Result
-    func serif() -> Result
-    func sans() -> Result
-}
-
-extension OhmMonogramStyle {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: OhmMonogramStyleVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.serif.tag: visitor.serif()
-        case Self.sans.tag: visitor.sans()
-        default: preconditionFailure("Unknown OhmMonogramStyle tag \(tag)")
         }
     }
 }
@@ -29685,48 +23391,6 @@ struct OhmOrdinary: Hashable, Sendable {
             self.title = title
             self.drawnSince = drawnSince
             self.unitPath = unitPath
-        }
-    }
-}
-
-/// Visits each member of `OhmOrdinary` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol OhmOrdinaryVisitor<Result> {
-    associatedtype Result
-    func none() -> Result
-    func pale() -> Result
-    func fess() -> Result
-    func bend() -> Result
-    func chevron() -> Result
-    func cross() -> Result
-    func saltire() -> Result
-    func chief() -> Result
-    func bordure() -> Result
-    func pall() -> Result
-    func pile() -> Result
-    func canton() -> Result
-    func roundel() -> Result
-}
-
-extension OhmOrdinary {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: OhmOrdinaryVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.none.tag: visitor.none()
-        case Self.pale.tag: visitor.pale()
-        case Self.fess.tag: visitor.fess()
-        case Self.bend.tag: visitor.bend()
-        case Self.chevron.tag: visitor.chevron()
-        case Self.cross.tag: visitor.cross()
-        case Self.saltire.tag: visitor.saltire()
-        case Self.chief.tag: visitor.chief()
-        case Self.bordure.tag: visitor.bordure()
-        case Self.pall.tag: visitor.pall()
-        case Self.pile.tag: visitor.pile()
-        case Self.canton.tag: visitor.canton()
-        case Self.roundel.tag: visitor.roundel()
-        default: preconditionFailure("Unknown OhmOrdinary tag \(tag)")
         }
     }
 }
@@ -30764,40 +24428,6 @@ struct OhmTrim: Hashable, Sendable {
     }
 }
 
-/// Visits each member of `OhmTrim` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol OhmTrimVisitor<Result> {
-    associatedtype Result
-    func none() -> Result
-    func shield() -> Result
-    func line() -> Result
-    func doubleLine() -> Result
-    func laurel() -> Result
-    func sunburst() -> Result
-    func doubleRing() -> Result
-    func seal() -> Result
-    func beaded() -> Result
-}
-
-extension OhmTrim {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: OhmTrimVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.none.tag: visitor.none()
-        case Self.shield.tag: visitor.shield()
-        case Self.line.tag: visitor.line()
-        case Self.doubleLine.tag: visitor.doubleLine()
-        case Self.laurel.tag: visitor.laurel()
-        case Self.sunburst.tag: visitor.sunburst()
-        case Self.doubleRing.tag: visitor.doubleRing()
-        case Self.seal.tag: visitor.seal()
-        case Self.beaded.tag: visitor.beaded()
-        default: preconditionFailure("Unknown OhmTrim tag \(tag)")
-        }
-    }
-}
-
 /// The members of the core's `OhmVocabulary`. A member's wire tag is its index in `all`.
 struct OhmVocabulary: Hashable, Sendable {
     let tag: Int
@@ -31457,89 +25087,6 @@ struct PaletteDestinationKind: Hashable, Sendable {
 
         init(name: String) {
             self.name = name
-        }
-    }
-}
-
-/// The members of the core's `PaletteLabel`. A member's wire tag is its index in `all`.
-struct PaletteLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let dialogTitle = PaletteLabel(tag: 0, name: "dialogTitle", text: LocalizedStringResource("Command Palette"))
-    static let resultsTitle = PaletteLabel(tag: 1, name: "resultsTitle", text: LocalizedStringResource("Results"))
-    static let providersTitle = PaletteLabel(
-        tag: 2,
-        name: "providersTitle",
-        text: LocalizedStringResource("Search providers")
-    )
-    static let close = PaletteLabel(tag: 3, name: "close", text: LocalizedStringResource("Close"))
-    static let tabKey = PaletteLabel(tag: 4, name: "tabKey", text: LocalizedStringResource("Tab"))
-    static let acceptCompletion = PaletteLabel(
-        tag: 5,
-        name: "acceptCompletion",
-        text: LocalizedStringResource("Accept URL completion")
-    )
-    static let acceptCompletionHelp = PaletteLabel(
-        tag: 6,
-        name: "acceptCompletionHelp",
-        text: LocalizedStringResource("Accept URL completion (Tab or Right Arrow)")
-    )
-    static let placeholder = PaletteLabel(
-        tag: 7,
-        name: "placeholder",
-        text: LocalizedStringResource("Search or Enter URL…")
-    )
-    static let showAllResults = PaletteLabel(
-        tag: 8,
-        name: "showAllResults",
-        text: LocalizedStringResource("Show all results")
-    )
-    static let noResults = PaletteLabel(tag: 9, name: "noResults", text: LocalizedStringResource("No results"))
-    static let oneResult = PaletteLabel(tag: 10, name: "oneResult", text: LocalizedStringResource("1 result"))
-    static let resultCount = PaletteLabel(tag: 11, name: "resultCount", text: LocalizedStringResource("%lld results"))
-
-    static let all: [PaletteLabel] = [
-        dialogTitle,
-        resultsTitle,
-        providersTitle,
-        close,
-        tabKey,
-        acceptCompletion,
-        acceptCompletionHelp,
-        placeholder,
-        showAllResults,
-        noResults,
-        oneResult,
-        resultCount
-    ]
-
-    static func named(_ name: String?) -> PaletteLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: PaletteLabel, rhs: PaletteLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
         }
     }
 }
@@ -32809,66 +26356,6 @@ struct PasskeyDeviceConfiguration: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `PasswordConcern`. A member's wire tag is its index in `all`.
-/// Core-only behavior, not emitted: `applies`.
-struct PasswordConcern: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    var message: LocalizedStringResource { facts.message }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, title: LocalizedStringResource, message: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, title: title, message: message)
-    }
-
-    static let reused = PasswordConcern(
-        tag: 0,
-        name: "reused",
-        title: LocalizedStringResource("Reused"),
-        message: LocalizedStringResource("This password is also used for other accounts.")
-    )
-    static let weak = PasswordConcern(
-        tag: 1,
-        name: "weak",
-        title: LocalizedStringResource("Weak"),
-        message: LocalizedStringResource("This password is easy to guess.")
-    )
-    static let insecureSite = PasswordConcern(
-        tag: 2,
-        name: "insecureSite",
-        title: LocalizedStringResource("No HTTPS"),
-        message: LocalizedStringResource("This website doesn’t use an encrypted connection.")
-    )
-
-    static let all: [PasswordConcern] = [reused, weak, insecureSite]
-
-    static func named(_ name: String?) -> PasswordConcern? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: PasswordConcern, rhs: PasswordConcern) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-        let message: LocalizedStringResource
-
-        init(name: String, title: LocalizedStringResource, message: LocalizedStringResource) {
-            self.name = name
-            self.title = title
-            self.message = message
-        }
-    }
-}
-
 /// The members of the core's `PasswordStyle`. A member's wire tag is its index in `all`.
 struct PasswordStyle: Hashable, Sendable {
     let tag: Int
@@ -32902,121 +26389,6 @@ struct PasswordStyle: Hashable, Sendable {
 
         init(name: String) {
             self.name = name
-        }
-    }
-}
-
-/// The members of the core's `PeekLabel`. A member's wire tag is its index in `all`.
-struct PeekLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let close = PeekLabel(tag: 0, name: "close", text: LocalizedStringResource("Close Peek"))
-    static let closeHelp = PeekLabel(
-        tag: 1,
-        name: "closeHelp",
-        text: LocalizedStringResource("Close Peek (Esc or Ctrl+W)")
-    )
-    static let openIn = PeekLabel(tag: 2, name: "openIn", text: LocalizedStringResource("Open In…"))
-    static let openInSpace = PeekLabel(tag: 3, name: "openInSpace", text: LocalizedStringResource("Open in %@"))
-    static let chooseDestinationSpace = PeekLabel(
-        tag: 4,
-        name: "chooseDestinationSpace",
-        text: LocalizedStringResource("Choose Destination Space")
-    )
-    static let openInAnotherSpace = PeekLabel(
-        tag: 5,
-        name: "openInAnotherSpace",
-        text: LocalizedStringResource("Open in another Space")
-    )
-    static let source = PeekLabel(tag: 6, name: "source", text: LocalizedStringResource("Peek from %@"))
-    static let unnamedSource = PeekLabel(tag: 7, name: "unnamedSource", text: LocalizedStringResource("page"))
-    static let openingHost = PeekLabel(tag: 8, name: "openingHost", text: LocalizedStringResource("Opening %@…"))
-    static let openingPage = PeekLabel(tag: 9, name: "openingPage", text: LocalizedStringResource("Opening page…"))
-
-    static let all: [PeekLabel] = [
-        close,
-        closeHelp,
-        openIn,
-        openInSpace,
-        chooseDestinationSpace,
-        openInAnotherSpace,
-        source,
-        unnamedSource,
-        openingHost,
-        openingPage
-    ]
-
-    static func named(_ name: String?) -> PeekLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: PeekLabel, rhs: PeekLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
-/// The members of the core's `PickerLabel`. A member's wire tag is its index in `all`.
-struct PickerLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let customColor = PickerLabel(tag: 0, name: "customColor", text: LocalizedStringResource("Custom Color"))
-    static let emojiPrompt = PickerLabel(
-        tag: 1,
-        name: "emojiPrompt",
-        text: LocalizedStringResource("Type an emoji (Win + .)")
-    )
-
-    static let all: [PickerLabel] = [customColor, emojiPrompt]
-
-    static func named(_ name: String?) -> PickerLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: PickerLabel, rhs: PickerLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
         }
     }
 }
@@ -33110,114 +26482,6 @@ struct PinLayout: Hashable, Sendable {
             self.title = title
             self.namedCount = namedCount
             self.preferredColumns = preferredColumns
-        }
-    }
-}
-
-/// The members of the core's `PortabilityAction`. A member's wire tag is its index in `all`.
-struct PortabilityAction: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    var fileDescription: LocalizedStringResource { facts.fileDescription }
-    var fileExtension: String { facts.fileExtension }
-    var exportFormat: ExportFormat? { facts.exportFormat }
-    var failureMessage: LocalizedStringResource { facts.failureMessage }
-    var progressMessage: LocalizedStringResource { facts.progressMessage }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        title: LocalizedStringResource,
-        fileDescription: LocalizedStringResource,
-        fileExtension: String,
-        exportFormat: ExportFormat?,
-        failureMessage: LocalizedStringResource,
-        progressMessage: LocalizedStringResource
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            title: title,
-            fileDescription: fileDescription,
-            fileExtension: fileExtension,
-            exportFormat: exportFormat,
-            failureMessage: failureMessage,
-            progressMessage: progressMessage
-        )
-    }
-
-    static let exportBrowserData = PortabilityAction(
-        tag: 0,
-        name: "exportBrowserData",
-        title: LocalizedStringResource("Export Browser Data…"),
-        fileDescription: LocalizedStringResource("Ohm Browser Data"),
-        fileExtension: "json",
-        exportFormat: ExportFormat.browserData,
-        failureMessage: LocalizedStringResource("The browser-data file couldn’t be written."),
-        progressMessage: LocalizedStringResource("Preparing browser data…")
-    )
-    static let importBrowserData = PortabilityAction(
-        tag: 1,
-        name: "importBrowserData",
-        title: LocalizedStringResource("Import Browser Data…"),
-        fileDescription: LocalizedStringResource("Ohm Browser Data"),
-        fileExtension: "json",
-        exportFormat: nil,
-        failureMessage: LocalizedStringResource("Ohm could not import this browser-data file."),
-        progressMessage: LocalizedStringResource("Reading browser data…")
-    )
-    static let exportBookmarks = PortabilityAction(
-        tag: 2,
-        name: "exportBookmarks",
-        title: LocalizedStringResource("Export Bookmarks as HTML…"),
-        fileDescription: LocalizedStringResource("HTML Bookmarks"),
-        fileExtension: "html",
-        exportFormat: ExportFormat.bookmarks,
-        failureMessage: LocalizedStringResource("The bookmarks file couldn’t be written."),
-        progressMessage: LocalizedStringResource("Preparing bookmarks…")
-    )
-
-    static let all: [PortabilityAction] = [exportBrowserData, importBrowserData, exportBookmarks]
-
-    static func named(_ name: String?) -> PortabilityAction? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: PortabilityAction, rhs: PortabilityAction) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-        let fileDescription: LocalizedStringResource
-        let fileExtension: String
-        let exportFormat: ExportFormat?
-        let failureMessage: LocalizedStringResource
-        let progressMessage: LocalizedStringResource
-
-        init(
-            name: String,
-            title: LocalizedStringResource,
-            fileDescription: LocalizedStringResource,
-            fileExtension: String,
-            exportFormat: ExportFormat?,
-            failureMessage: LocalizedStringResource,
-            progressMessage: LocalizedStringResource
-        ) {
-            self.name = name
-            self.title = title
-            self.fileDescription = fileDescription
-            self.fileExtension = fileExtension
-            self.exportFormat = exportFormat
-            self.failureMessage = failureMessage
-            self.progressMessage = progressMessage
         }
     }
 }
@@ -33345,214 +26609,6 @@ struct PracticeAction: Hashable, Sendable {
             self.symbol = symbol
             self.touchSymbol = touchSymbol
             self.isPrimary = isPrimary
-        }
-    }
-}
-
-/// The members of the core's `PracticeDocument`. A member's wire tag is its index in `all`.
-struct PracticeDocument: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var symbol: String? { facts.symbol }
-    var heading: LocalizedStringResource { facts.heading }
-    var detail: LocalizedStringResource? { facts.detail }
-    var itemSymbol: String? { facts.itemSymbol }
-    var items: [GuideLabel] { facts.items }
-    var showsSplitRearrange: Bool { facts.showsSplitRearrange }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        symbol: String?,
-        heading: LocalizedStringResource,
-        detail: LocalizedStringResource?,
-        itemSymbol: String?,
-        items: [GuideLabel],
-        showsSplitRearrange: Bool
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            symbol: symbol,
-            heading: heading,
-            detail: detail,
-            itemSymbol: itemSymbol,
-            items: items,
-            showsSplitRearrange: showsSplitRearrange
-        )
-    }
-
-    static let trail = PracticeDocument(
-        tag: 0,
-        name: "trail",
-        symbol: "mountain.2",
-        heading: LocalizedStringResource("Weekend trail guide"),
-        detail: LocalizedStringResource("Distance: 4.2 miles\nDuration: 2 hours\nRoute: lakeside loop"),
-        itemSymbol: nil,
-        items: [],
-        showsSplitRearrange: false
-    )
-    static let packing = PracticeDocument(
-        tag: 1,
-        name: "packing",
-        symbol: nil,
-        heading: LocalizedStringResource("Packing list"),
-        detail: nil,
-        itemSymbol: "checkmark.circle",
-        items: [GuideLabel.walkingShoes, GuideLabel.waterBottle, GuideLabel.trailMap],
-        showsSplitRearrange: true
-    )
-
-    static let all: [PracticeDocument] = [trail, packing]
-
-    static func named(_ name: String?) -> PracticeDocument? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: PracticeDocument, rhs: PracticeDocument) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let symbol: String?
-        let heading: LocalizedStringResource
-        let detail: LocalizedStringResource?
-        let itemSymbol: String?
-        let items: [GuideLabel]
-        let showsSplitRearrange: Bool
-
-        init(
-            name: String,
-            symbol: String?,
-            heading: LocalizedStringResource,
-            detail: LocalizedStringResource?,
-            itemSymbol: String?,
-            items: [GuideLabel],
-            showsSplitRearrange: Bool
-        ) {
-            self.name = name
-            self.symbol = symbol
-            self.heading = heading
-            self.detail = detail
-            self.itemSymbol = itemSymbol
-            self.items = items
-            self.showsSplitRearrange = showsSplitRearrange
-        }
-    }
-}
-
-/// The members of the core's `PracticeTab`. A member's wire tag is its index in `all`.
-struct PracticeTab: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: String { facts.title }
-    var url: String { facts.url }
-    var placement: TabPlacement { facts.placement }
-    var artwork: String { facts.artwork }
-    var document: PracticeDocument { facts.document }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        title: String,
-        url: String,
-        placement: TabPlacement,
-        artwork: String,
-        document: PracticeDocument
-    ) {
-        self.tag = tag
-        facts = Facts(name: name, title: title, url: url, placement: placement, artwork: artwork, document: document)
-    }
-
-    static let calendar = PracticeTab(
-        tag: 0,
-        name: "calendar",
-        title: "Calendar",
-        url: "https://calendar.google.com",
-        placement: TabPlacement.pinned,
-        artwork: "GuideCalendar",
-        document: PracticeDocument.trail
-    )
-    static let reading = PracticeTab(
-        tag: 1,
-        name: "reading",
-        title: "Wikipedia",
-        url: "https://wikipedia.org",
-        placement: TabPlacement.saved,
-        artwork: "GuideWikipedia",
-        document: PracticeDocument.trail
-    )
-    static let mail = PracticeTab(
-        tag: 2,
-        name: "mail",
-        title: "Gmail",
-        url: "https://mail.google.com",
-        placement: TabPlacement.current,
-        artwork: "GuideGmail",
-        document: PracticeDocument.trail
-    )
-    static let trail = PracticeTab(
-        tag: 3,
-        name: "trail",
-        title: "A weekend away",
-        url: "https://www.alltrails.com",
-        placement: TabPlacement.current,
-        artwork: "GuideAllTrails",
-        document: PracticeDocument.trail
-    )
-    static let packing = PracticeTab(
-        tag: 4,
-        name: "packing",
-        title: "Packing list",
-        url: "https://todoist.com",
-        placement: TabPlacement.current,
-        artwork: "GuideTodoist",
-        document: PracticeDocument.packing
-    )
-
-    static let all: [PracticeTab] = [calendar, reading, mail, trail, packing]
-
-    static func named(_ name: String?) -> PracticeTab? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: PracticeTab, rhs: PracticeTab) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: String
-        let url: String
-        let placement: TabPlacement
-        let artwork: String
-        let document: PracticeDocument
-
-        init(
-            name: String,
-            title: String,
-            url: String,
-            placement: TabPlacement,
-            artwork: String,
-            document: PracticeDocument
-        ) {
-            self.name = name
-            self.title = title
-            self.url = url
-            self.placement = placement
-            self.artwork = artwork
-            self.document = document
         }
     }
 }
@@ -33841,176 +26897,6 @@ struct QuickWindowArchivePolicy: Hashable, Sendable {
             self.name = name
             self.title = title
             self.lifetime = lifetime
-        }
-    }
-}
-
-/// The members of the core's `ReaderModeState`. A member's wire tag is its index in `all`.
-struct ReaderModeState: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var canToggle: Bool { facts.canToggle }
-    var isActive: Bool { facts.isActive }
-    var actionTitle: LocalizedStringResource { facts.actionTitle }
-    var symbol: String { facts.symbol }
-    var siteControlsTitle: LocalizedStringResource { facts.siteControlsTitle }
-    var siteControlsStatus: LocalizedStringResource { facts.siteControlsStatus }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        canToggle: Bool,
-        isActive: Bool,
-        actionTitle: LocalizedStringResource,
-        symbol: String,
-        siteControlsTitle: LocalizedStringResource,
-        siteControlsStatus: LocalizedStringResource
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            canToggle: canToggle,
-            isActive: isActive,
-            actionTitle: actionTitle,
-            symbol: symbol,
-            siteControlsTitle: siteControlsTitle,
-            siteControlsStatus: siteControlsStatus
-        )
-    }
-
-    static let unavailable = ReaderModeState(
-        tag: 0,
-        name: "unavailable",
-        canToggle: false,
-        isActive: false,
-        actionTitle: LocalizedStringResource("Show Reader"),
-        symbol: "doc.plaintext",
-        siteControlsTitle: LocalizedStringResource("Reader"),
-        siteControlsStatus: LocalizedStringResource("Off")
-    )
-    static let checking = ReaderModeState(
-        tag: 1,
-        name: "checking",
-        canToggle: false,
-        isActive: false,
-        actionTitle: LocalizedStringResource("Show Reader"),
-        symbol: "doc.plaintext",
-        siteControlsTitle: LocalizedStringResource("Reader"),
-        siteControlsStatus: LocalizedStringResource("Off")
-    )
-    static let available = ReaderModeState(
-        tag: 2,
-        name: "available",
-        canToggle: true,
-        isActive: false,
-        actionTitle: LocalizedStringResource("Show Reader"),
-        symbol: "doc.plaintext",
-        siteControlsTitle: LocalizedStringResource("Reader"),
-        siteControlsStatus: LocalizedStringResource("Off")
-    )
-    static let activating = ReaderModeState(
-        tag: 3,
-        name: "activating",
-        canToggle: false,
-        isActive: false,
-        actionTitle: LocalizedStringResource("Show Reader"),
-        symbol: "doc.plaintext",
-        siteControlsTitle: LocalizedStringResource("Reader"),
-        siteControlsStatus: LocalizedStringResource("Off")
-    )
-    static let active = ReaderModeState(
-        tag: 4,
-        name: "active",
-        canToggle: true,
-        isActive: true,
-        actionTitle: LocalizedStringResource("Hide Reader"),
-        symbol: "doc.plaintext.fill",
-        siteControlsTitle: LocalizedStringResource("Reader"),
-        siteControlsStatus: LocalizedStringResource("On")
-    )
-
-    static let all: [ReaderModeState] = [unavailable, checking, available, activating, active]
-
-    static func named(_ name: String?) -> ReaderModeState? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ReaderModeState, rhs: ReaderModeState) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let canToggle: Bool
-        let isActive: Bool
-        let actionTitle: LocalizedStringResource
-        let symbol: String
-        let siteControlsTitle: LocalizedStringResource
-        let siteControlsStatus: LocalizedStringResource
-
-        init(
-            name: String,
-            canToggle: Bool,
-            isActive: Bool,
-            actionTitle: LocalizedStringResource,
-            symbol: String,
-            siteControlsTitle: LocalizedStringResource,
-            siteControlsStatus: LocalizedStringResource
-        ) {
-            self.name = name
-            self.canToggle = canToggle
-            self.isActive = isActive
-            self.actionTitle = actionTitle
-            self.symbol = symbol
-            self.siteControlsTitle = siteControlsTitle
-            self.siteControlsStatus = siteControlsStatus
-        }
-    }
-}
-
-/// The members of the core's `RecentTabLabel`. A member's wire tag is its index in `all`.
-struct RecentTabLabel: Hashable, Sendable {
-    static let position = "%@, %lld of %lld"
-    static let spacePosition = "%@, %@, %lld of %lld"
-
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let panel = RecentTabLabel(tag: 0, name: "panel", text: LocalizedStringResource("Recent tabs"))
-
-    static let all: [RecentTabLabel] = [panel]
-
-    static func named(_ name: String?) -> RecentTabLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: RecentTabLabel, rhs: RecentTabLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
         }
     }
 }
@@ -35473,64 +28359,6 @@ struct SelectionMenuAction: Hashable, Sendable {
             self.label = label
             self.symbol = symbol
             self.isDestructive = isDestructive
-        }
-    }
-}
-
-/// The members of the core's `SettingsClearingOutcome`. A member's wire tag is its index in `all`.
-struct SettingsClearingOutcome: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    var symbol: String { facts.symbol }
-    var isComplete: Bool { facts.isComplete }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource, symbol: String, isComplete: Bool) {
-        self.tag = tag
-        facts = Facts(name: name, text: text, symbol: symbol, isComplete: isComplete)
-    }
-
-    static let cleared = SettingsClearingOutcome(
-        tag: 0,
-        name: "cleared",
-        text: LocalizedStringResource("Cleared"),
-        symbol: "checkmark",
-        isComplete: true
-    )
-    static let incomplete = SettingsClearingOutcome(
-        tag: 1,
-        name: "incomplete",
-        text: LocalizedStringResource("Couldn’t clear everything"),
-        symbol: "exclamationmark.triangle",
-        isComplete: false
-    )
-
-    static let all: [SettingsClearingOutcome] = [cleared, incomplete]
-
-    static func named(_ name: String?) -> SettingsClearingOutcome? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: SettingsClearingOutcome, rhs: SettingsClearingOutcome) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-        let symbol: String
-        let isComplete: Bool
-
-        init(name: String, text: LocalizedStringResource, symbol: String, isComplete: Bool) {
-            self.name = name
-            self.text = text
-            self.symbol = symbol
-            self.isComplete = isComplete
         }
     }
 }
@@ -38791,90 +31619,6 @@ struct SettingsSurface: Hashable, Sendable {
     }
 }
 
-/// Visits each member of `SettingsSurface` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SettingsSurfaceVisitor<Result> {
-    associatedtype Result
-    func defaultBrowser() -> Result
-    func translationLanguages() -> Result
-    func pictureInPicturePreview() -> Result
-    func tabTidying() -> Result
-    func sidebarWidgets() -> Result
-    func linkRoutes() -> Result
-    func appIdentity() -> Result
-    func softwareUpdates() -> Result
-    func releaseNotes() -> Result
-    func dataPortability() -> Result
-    func paletteSections() -> Result
-    func searchProviders() -> Result
-    func adsAndTrackersFilterLists() -> Result
-    func regionalFilterLists() -> Result
-    func annoyancesFilterLists() -> Result
-    func filterListUpdates() -> Result
-    func customFilterLists() -> Result
-    func customFilters() -> Result
-    func blockingSites() -> Result
-    func shortcuts() -> Result
-    func engineFeatureFlags() -> Result
-    func lookAndFeelPreview() -> Result
-    func addressBarPlacement() -> Result
-    func spaceIconDisplay() -> Result
-    func appearanceAccent() -> Result
-    func appIcon() -> Result
-    func downloadLocation() -> Result
-    func spaceLock() -> Result
-    func systemPermissions() -> Result
-    func chosenSpacePrivacy() -> Result
-    func spaceExtensions() -> Result
-    func savedSitePermissions() -> Result
-    func websiteData() -> Result
-    func clearBrowsingData() -> Result
-}
-
-extension SettingsSurface {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: SettingsSurfaceVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.defaultBrowser.tag: visitor.defaultBrowser()
-        case Self.translationLanguages.tag: visitor.translationLanguages()
-        case Self.pictureInPicturePreview.tag: visitor.pictureInPicturePreview()
-        case Self.tabTidying.tag: visitor.tabTidying()
-        case Self.sidebarWidgets.tag: visitor.sidebarWidgets()
-        case Self.linkRoutes.tag: visitor.linkRoutes()
-        case Self.appIdentity.tag: visitor.appIdentity()
-        case Self.softwareUpdates.tag: visitor.softwareUpdates()
-        case Self.releaseNotes.tag: visitor.releaseNotes()
-        case Self.dataPortability.tag: visitor.dataPortability()
-        case Self.paletteSections.tag: visitor.paletteSections()
-        case Self.searchProviders.tag: visitor.searchProviders()
-        case Self.adsAndTrackersFilterLists.tag: visitor.adsAndTrackersFilterLists()
-        case Self.regionalFilterLists.tag: visitor.regionalFilterLists()
-        case Self.annoyancesFilterLists.tag: visitor.annoyancesFilterLists()
-        case Self.filterListUpdates.tag: visitor.filterListUpdates()
-        case Self.customFilterLists.tag: visitor.customFilterLists()
-        case Self.customFilters.tag: visitor.customFilters()
-        case Self.blockingSites.tag: visitor.blockingSites()
-        case Self.shortcuts.tag: visitor.shortcuts()
-        case Self.engineFeatureFlags.tag: visitor.engineFeatureFlags()
-        case Self.lookAndFeelPreview.tag: visitor.lookAndFeelPreview()
-        case Self.addressBarPlacement.tag: visitor.addressBarPlacement()
-        case Self.spaceIconDisplay.tag: visitor.spaceIconDisplay()
-        case Self.appearanceAccent.tag: visitor.appearanceAccent()
-        case Self.appIcon.tag: visitor.appIcon()
-        case Self.downloadLocation.tag: visitor.downloadLocation()
-        case Self.spaceLock.tag: visitor.spaceLock()
-        case Self.systemPermissions.tag: visitor.systemPermissions()
-        case Self.chosenSpacePrivacy.tag: visitor.chosenSpacePrivacy()
-        case Self.spaceExtensions.tag: visitor.spaceExtensions()
-        case Self.savedSitePermissions.tag: visitor.savedSitePermissions()
-        case Self.websiteData.tag: visitor.websiteData()
-        case Self.clearBrowsingData.tag: visitor.clearBrowsingData()
-        default: preconditionFailure("Unknown SettingsSurface tag \(tag)")
-        }
-    }
-}
-
 /// The members of the core's `SetupButton`. A member's wire tag is its index in `all`.
 struct SetupButton: Hashable, Sendable {
     let tag: Int
@@ -39041,181 +31785,6 @@ struct SetupFailureReason: Hashable, Sendable {
         init(name: String, returnsToReview: Bool) {
             self.name = name
             self.returnsToReview = returnsToReview
-        }
-    }
-}
-
-/// The members of the core's `SetupLabel`. A member's wire tag is its index in `all`.
-struct SetupLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let welcomeTitle = SetupLabel(tag: 0, name: "welcomeTitle", text: LocalizedStringResource("Welcome to Ohm"))
-    static let windowTitle = SetupLabel(tag: 1, name: "windowTitle", text: LocalizedStringResource("Ohm Setup"))
-    static let steps = SetupLabel(tag: 2, name: "steps", text: LocalizedStringResource("Setup steps"))
-    static let starting = SetupLabel(tag: 3, name: "starting", text: LocalizedStringResource("Starting Ohm"))
-    static let preview = SetupLabel(tag: 4, name: "preview", text: LocalizedStringResource("Preview of Ohm"))
-    static let previewSpaceActions = SetupLabel(
-        tag: 5,
-        name: "previewSpaceActions",
-        text: LocalizedStringResource("Space Actions")
-    )
-    static let previewHideSidebar = SetupLabel(
-        tag: 6,
-        name: "previewHideSidebar",
-        text: LocalizedStringResource("Hide Sidebar")
-    )
-    static let noSpaceToEdit = SetupLabel(
-        tag: 7,
-        name: "noSpaceToEdit",
-        text: LocalizedStringResource("No Space to Edit")
-    )
-    static let untitledSpace = SetupLabel(
-        tag: 8,
-        name: "untitledSpace",
-        text: LocalizedStringResource("Untitled Space")
-    )
-    static let spaceName = SetupLabel(tag: 9, name: "spaceName", text: LocalizedStringResource("Name"))
-    static let spaceColors = SetupLabel(tag: 10, name: "spaceColors", text: LocalizedStringResource("Colors"))
-    static let spaceIcon = SetupLabel(tag: 11, name: "spaceIcon", text: LocalizedStringResource("Icon"))
-    static let addSubSpace = SetupLabel(tag: 12, name: "addSubSpace", text: LocalizedStringResource("Add Sub-Space"))
-    static let addSubSpaceTo = SetupLabel(
-        tag: 13,
-        name: "addSubSpaceTo",
-        text: LocalizedStringResource("Add a Sub-Space to %@")
-    )
-    static let subSpaceRow = SetupLabel(tag: 14, name: "subSpaceRow", text: LocalizedStringResource("%@, Sub-Space"))
-    static let subSpacesExplained = SetupLabel(
-        tag: 15,
-        name: "subSpacesExplained",
-        text: LocalizedStringResource("A Sub-Space shares its Space’s sign-ins and history, with tabs and a look of its own.")
-    )
-    static let newSpace = SetupLabel(tag: 16, name: "newSpace", text: LocalizedStringResource("New Space"))
-    static let searchWith = SetupLabel(tag: 17, name: "searchWith", text: LocalizedStringResource("Search with"))
-    static let unexplained = SetupLabel(
-        tag: 18,
-        name: "unexplained",
-        text: LocalizedStringResource("Ohm couldn’t complete that. Try again.")
-    )
-    static let findBrowsers = SetupLabel(
-        tag: 19,
-        name: "findBrowsers",
-        text: LocalizedStringResource("Look for Other Browsers")
-    )
-    static let noBrowsers = SetupLabel(
-        tag: 20,
-        name: "noBrowsers",
-        text: LocalizedStringResource("Ohm couldn’t find another browser. Not every browser can be found.")
-    )
-    static let chooseImportProfile = SetupLabel(
-        tag: 21,
-        name: "chooseImportProfile",
-        text: LocalizedStringResource("Choose a Profile")
-    )
-    static let importNoProfiles = SetupLabel(
-        tag: 22,
-        name: "importNoProfiles",
-        text: LocalizedStringResource("Ohm could not read %@ data there.")
-    )
-    static let importReading = SetupLabel(tag: 23, name: "importReading", text: LocalizedStringResource("Reading…"))
-    static let importApplying = SetupLabel(tag: 24, name: "importApplying", text: LocalizedStringResource("Importing…"))
-    static let importRetry = SetupLabel(tag: 25, name: "importRetry", text: LocalizedStringResource("Try Again"))
-    static let importNewSpace = SetupLabel(
-        tag: 26,
-        name: "importNewSpace",
-        text: LocalizedStringResource("New Space · %@")
-    )
-    static let importJoinsSpace = SetupLabel(
-        tag: 27,
-        name: "importJoinsSpace",
-        text: LocalizedStringResource("Joins your %@ · %@")
-    )
-    static let importSubSpace = SetupLabel(
-        tag: 28,
-        name: "importSubSpace",
-        text: LocalizedStringResource("Sub-Space of %@ · %@")
-    )
-    static let importReady = SetupLabel(tag: 29, name: "importReady", text: LocalizedStringResource("%@ · %@"))
-    static let importFinished = SetupLabel(
-        tag: 30,
-        name: "importFinished",
-        text: LocalizedStringResource("Imported %@ and %@.")
-    )
-    static let importOneSpace = SetupLabel(tag: 31, name: "importOneSpace", text: LocalizedStringResource("%lld Space"))
-    static let importSpaces = SetupLabel(tag: 32, name: "importSpaces", text: LocalizedStringResource("%lld Spaces"))
-    static let importOneTab = SetupLabel(tag: 33, name: "importOneTab", text: LocalizedStringResource("%lld tab"))
-    static let importTabs = SetupLabel(tag: 34, name: "importTabs", text: LocalizedStringResource("%lld tabs"))
-    static let importNoSpaceRoom = SetupLabel(
-        tag: 35,
-        name: "importNoSpaceRoom",
-        text: LocalizedStringResource("There’s no room for another Space.")
-    )
-
-    static let all: [SetupLabel] = [
-        welcomeTitle,
-        windowTitle,
-        steps,
-        starting,
-        preview,
-        previewSpaceActions,
-        previewHideSidebar,
-        noSpaceToEdit,
-        untitledSpace,
-        spaceName,
-        spaceColors,
-        spaceIcon,
-        addSubSpace,
-        addSubSpaceTo,
-        subSpaceRow,
-        subSpacesExplained,
-        newSpace,
-        searchWith,
-        unexplained,
-        findBrowsers,
-        noBrowsers,
-        chooseImportProfile,
-        importNoProfiles,
-        importReading,
-        importApplying,
-        importRetry,
-        importNewSpace,
-        importJoinsSpace,
-        importSubSpace,
-        importReady,
-        importFinished,
-        importOneSpace,
-        importSpaces,
-        importOneTab,
-        importTabs,
-        importNoSpaceRoom
-    ]
-
-    static func named(_ name: String?) -> SetupLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: SetupLabel, rhs: SetupLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
         }
     }
 }
@@ -39464,30 +32033,6 @@ struct SetupWalkStep: Hashable, Sendable {
             self.title = title
             self.symbol = symbol
             self.greeting = greeting
-        }
-    }
-}
-
-/// Visits each member of `SetupWalkStep` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SetupWalkStepVisitor<Result> {
-    associatedtype Result
-    func bring() -> Result
-    func yourSpace() -> Result
-    func spaces() -> Result
-    func home() -> Result
-}
-
-extension SetupWalkStep {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: SetupWalkStepVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.bring.tag: visitor.bring()
-        case Self.yourSpace.tag: visitor.yourSpace()
-        case Self.spaces.tag: visitor.spaces()
-        case Self.home.tag: visitor.home()
-        default: preconditionFailure("Unknown SetupWalkStep tag \(tag)")
         }
     }
 }
@@ -44188,93 +36733,6 @@ struct SidebarChromeLabel: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `SidebarLabel`. A member's wire tag is its index in `all`.
-struct SidebarLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let addressPrompt = SidebarLabel(
-        tag: 0,
-        name: "addressPrompt",
-        text: LocalizedStringResource("Search or enter website")
-    )
-    static let clear = SidebarLabel(tag: 1, name: "clear", text: LocalizedStringResource("Clear"))
-    static let clearAll = SidebarLabel(tag: 2, name: "clearAll", text: LocalizedStringResource("Clear All"))
-    static let clearOthersTitle = SidebarLabel(
-        tag: 3,
-        name: "clearOthersTitle",
-        text: LocalizedStringResource("Clear Other Tabs")
-    )
-    static let clearAllTitle = SidebarLabel(
-        tag: 4,
-        name: "clearAllTitle",
-        text: LocalizedStringResource("Clear All Tabs")
-    )
-    static let clearOthersDescription = SidebarLabel(
-        tag: 5,
-        name: "clearOthersDescription",
-        text: LocalizedStringResource("Moves the other open tabs to Archive")
-    )
-    static let clearAllDescription = SidebarLabel(
-        tag: 6,
-        name: "clearAllDescription",
-        text: LocalizedStringResource("Moves all open tabs to Archive")
-    )
-    static let resizeColumns = SidebarLabel(
-        tag: 7,
-        name: "resizeColumns",
-        text: LocalizedStringResource("Resize Split View Columns")
-    )
-    static let dividerPosition = SidebarLabel(
-        tag: 8,
-        name: "dividerPosition",
-        text: LocalizedStringResource("Divider %lld")
-    )
-    static let spaces = SidebarLabel(tag: 9, name: "spaces", text: LocalizedStringResource("Spaces"))
-
-    static let all: [SidebarLabel] = [
-        addressPrompt,
-        clear,
-        clearAll,
-        clearOthersTitle,
-        clearAllTitle,
-        clearOthersDescription,
-        clearAllDescription,
-        resizeColumns,
-        dividerPosition,
-        spaces
-    ]
-
-    static func named(_ name: String?) -> SidebarLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: SidebarLabel, rhs: SidebarLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
 /// The members of the core's `SidebarRowKind`. A member's wire tag is its index in `all`.
 struct SidebarRowKind: Hashable, Sendable {
     let tag: Int
@@ -44426,251 +36884,6 @@ struct SidebarTabAction: Hashable, Sendable {
             self.symbol = symbol
             self.tooltip = tooltip
             self.accessibleLabel = accessibleLabel
-        }
-    }
-}
-
-/// The members of the core's `SidebarWidgetAction`. A member's wire tag is its index in `all`.
-struct SidebarWidgetAction: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    var symbol: String { facts.symbol }
-    var accessibilityLabel: LocalizedStringResource { facts.accessibilityLabel }
-    var help: LocalizedStringResource { facts.help }
-    var isProminent: Bool { facts.isProminent }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        title: LocalizedStringResource,
-        symbol: String,
-        accessibilityLabel: LocalizedStringResource,
-        help: LocalizedStringResource,
-        isProminent: Bool
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            title: title,
-            symbol: symbol,
-            accessibilityLabel: accessibilityLabel,
-            help: help,
-            isProminent: isProminent
-        )
-    }
-
-    static let showTab = SidebarWidgetAction(
-        tag: 0,
-        name: "showTab",
-        title: LocalizedStringResource("Show Tab"),
-        symbol: "globe",
-        accessibilityLabel: LocalizedStringResource("Show Tab"),
-        help: LocalizedStringResource("Show Tab"),
-        isProminent: false
-    )
-    static let hideNowPlaying = SidebarWidgetAction(
-        tag: 1,
-        name: "hideNowPlaying",
-        title: LocalizedStringResource("Hide Now Playing"),
-        symbol: "xmark",
-        accessibilityLabel: LocalizedStringResource("Hide Now Playing"),
-        help: LocalizedStringResource("Hide until this tab plays again"),
-        isProminent: false
-    )
-    static let mute = SidebarWidgetAction(
-        tag: 2,
-        name: "mute",
-        title: LocalizedStringResource("Mute"),
-        symbol: "speaker.wave.2.fill",
-        accessibilityLabel: LocalizedStringResource("Mute"),
-        help: LocalizedStringResource("Mute"),
-        isProminent: false
-    )
-    static let unmute = SidebarWidgetAction(
-        tag: 3,
-        name: "unmute",
-        title: LocalizedStringResource("Unmute"),
-        symbol: "speaker.slash.fill",
-        accessibilityLabel: LocalizedStringResource("Unmute"),
-        help: LocalizedStringResource("Unmute"),
-        isProminent: false
-    )
-    static let play = SidebarWidgetAction(
-        tag: 4,
-        name: "play",
-        title: LocalizedStringResource("Play"),
-        symbol: "play.fill",
-        accessibilityLabel: LocalizedStringResource("Play"),
-        help: LocalizedStringResource("Play"),
-        isProminent: true
-    )
-    static let pause = SidebarWidgetAction(
-        tag: 5,
-        name: "pause",
-        title: LocalizedStringResource("Pause"),
-        symbol: "pause.fill",
-        accessibilityLabel: LocalizedStringResource("Pause"),
-        help: LocalizedStringResource("Pause"),
-        isProminent: true
-    )
-    static let previousTrack = SidebarWidgetAction(
-        tag: 6,
-        name: "previousTrack",
-        title: LocalizedStringResource("Previous Track"),
-        symbol: "backward.fill",
-        accessibilityLabel: LocalizedStringResource("Previous Track"),
-        help: LocalizedStringResource("Previous Track"),
-        isProminent: false
-    )
-    static let nextTrack = SidebarWidgetAction(
-        tag: 7,
-        name: "nextTrack",
-        title: LocalizedStringResource("Next Track"),
-        symbol: "forward.fill",
-        accessibilityLabel: LocalizedStringResource("Next Track"),
-        help: LocalizedStringResource("Next Track"),
-        isProminent: false
-    )
-    static let hideUpdate = SidebarWidgetAction(
-        tag: 8,
-        name: "hideUpdate",
-        title: LocalizedStringResource("Hide Update"),
-        symbol: "xmark",
-        accessibilityLabel: LocalizedStringResource("Hide Update"),
-        help: LocalizedStringResource("Hide until you check for updates"),
-        isProminent: false
-    )
-    static let openReleaseNotes = SidebarWidgetAction(
-        tag: 9,
-        name: "openReleaseNotes",
-        title: LocalizedStringResource("What's New"),
-        symbol: "",
-        accessibilityLabel: LocalizedStringResource("Open the update's release notes"),
-        help: LocalizedStringResource("Open the update's release notes"),
-        isProminent: false
-    )
-    static let skipUpdate = SidebarWidgetAction(
-        tag: 10,
-        name: "skipUpdate",
-        title: LocalizedStringResource("Skip"),
-        symbol: "forward.end",
-        accessibilityLabel: LocalizedStringResource("Skip This Version"),
-        help: LocalizedStringResource("Skip This Version"),
-        isProminent: false
-    )
-    static let downloadUpdate = SidebarWidgetAction(
-        tag: 11,
-        name: "downloadUpdate",
-        title: LocalizedStringResource("Download"),
-        symbol: "arrow.down.circle",
-        accessibilityLabel: LocalizedStringResource("Download Update"),
-        help: LocalizedStringResource("Download Update"),
-        isProminent: true
-    )
-    static let dismissUpdate = SidebarWidgetAction(
-        tag: 12,
-        name: "dismissUpdate",
-        title: LocalizedStringResource("Dismiss"),
-        symbol: "xmark",
-        accessibilityLabel: LocalizedStringResource("Dismiss"),
-        help: LocalizedStringResource("Dismiss"),
-        isProminent: false
-    )
-
-    static let all: [SidebarWidgetAction] = [
-        showTab,
-        hideNowPlaying,
-        mute,
-        unmute,
-        play,
-        pause,
-        previousTrack,
-        nextTrack,
-        hideUpdate,
-        openReleaseNotes,
-        skipUpdate,
-        downloadUpdate,
-        dismissUpdate
-    ]
-
-    static func named(_ name: String?) -> SidebarWidgetAction? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: SidebarWidgetAction, rhs: SidebarWidgetAction) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-        let symbol: String
-        let accessibilityLabel: LocalizedStringResource
-        let help: LocalizedStringResource
-        let isProminent: Bool
-
-        init(
-            name: String,
-            title: LocalizedStringResource,
-            symbol: String,
-            accessibilityLabel: LocalizedStringResource,
-            help: LocalizedStringResource,
-            isProminent: Bool
-        ) {
-            self.name = name
-            self.title = title
-            self.symbol = symbol
-            self.accessibilityLabel = accessibilityLabel
-            self.help = help
-            self.isProminent = isProminent
-        }
-    }
-}
-
-/// Visits each member of `SidebarWidgetAction` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SidebarWidgetActionVisitor<Result> {
-    associatedtype Result
-    func showTab() -> Result
-    func hideNowPlaying() -> Result
-    func mute() -> Result
-    func unmute() -> Result
-    func play() -> Result
-    func pause() -> Result
-    func previousTrack() -> Result
-    func nextTrack() -> Result
-    func hideUpdate() -> Result
-    func openReleaseNotes() -> Result
-    func skipUpdate() -> Result
-    func downloadUpdate() -> Result
-    func dismissUpdate() -> Result
-}
-
-extension SidebarWidgetAction {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: SidebarWidgetActionVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.showTab.tag: visitor.showTab()
-        case Self.hideNowPlaying.tag: visitor.hideNowPlaying()
-        case Self.mute.tag: visitor.mute()
-        case Self.unmute.tag: visitor.unmute()
-        case Self.play.tag: visitor.play()
-        case Self.pause.tag: visitor.pause()
-        case Self.previousTrack.tag: visitor.previousTrack()
-        case Self.nextTrack.tag: visitor.nextTrack()
-        case Self.hideUpdate.tag: visitor.hideUpdate()
-        case Self.openReleaseNotes.tag: visitor.openReleaseNotes()
-        case Self.skipUpdate.tag: visitor.skipUpdate()
-        case Self.downloadUpdate.tag: visitor.downloadUpdate()
-        case Self.dismissUpdate.tag: visitor.dismissUpdate()
-        default: preconditionFailure("Unknown SidebarWidgetAction tag \(tag)")
         }
     }
 }
@@ -46708,77 +38921,6 @@ struct SpaceAccent: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `SpaceAccessLabel`. A member's wire tag is its index in `all`.
-struct SpaceAccessLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let authenticationDenied = SpaceAccessLabel(
-        tag: 0,
-        name: "authenticationDenied",
-        text: LocalizedStringResource("Authentication failed. Try again.")
-    )
-    static let authenticationUnavailable = SpaceAccessLabel(
-        tag: 1,
-        name: "authenticationUnavailable",
-        text: LocalizedStringResource("Authentication didn’t complete. Try again.")
-    )
-    static let setUpWindowsHello = SpaceAccessLabel(
-        tag: 2,
-        name: "setUpWindowsHello",
-        text: LocalizedStringResource("Set up Windows Hello or a PIN in Windows Settings under Accounts → Sign-in options.")
-    )
-    static let locked = SpaceAccessLabel(tag: 3, name: "locked", text: LocalizedStringResource("Space Locked"))
-    static let unlockToViewTabs = SpaceAccessLabel(
-        tag: 4,
-        name: "unlockToViewTabs",
-        text: LocalizedStringResource("Unlock to view your tabs.")
-    )
-    static let switchSpace = SpaceAccessLabel(
-        tag: 5,
-        name: "switchSpace",
-        text: LocalizedStringResource("Switch Space")
-    )
-
-    static let all: [SpaceAccessLabel] = [
-        authenticationDenied,
-        authenticationUnavailable,
-        setUpWindowsHello,
-        locked,
-        unlockToViewTabs,
-        switchSpace
-    ]
-
-    static func named(_ name: String?) -> SpaceAccessLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: SpaceAccessLabel, rhs: SpaceAccessLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
 /// The members of the core's `SpaceBannerPattern`. A member's wire tag is its index in `all`.
 struct SpaceBannerPattern: Hashable, Sendable {
     enum Kinds: Sendable {
@@ -47032,40 +39174,6 @@ struct SpaceBannerPattern: Hashable, Sendable {
             self.isTiled = isTiled
             self.rects = rects
             self.polygons = polygons
-        }
-    }
-}
-
-/// Visits each member of `SpaceBannerPattern` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SpaceBannerPatternVisitor<Result> {
-    associatedtype Result
-    func solid() -> Result
-    func split() -> Result
-    func bands() -> Result
-    func diagonal() -> Result
-    func chevron() -> Result
-    func quartered() -> Result
-    func stripes() -> Result
-    func checkered() -> Result
-    func lozenges() -> Result
-}
-
-extension SpaceBannerPattern {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: SpaceBannerPatternVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.solid.tag: visitor.solid()
-        case Self.split.tag: visitor.split()
-        case Self.bands.tag: visitor.bands()
-        case Self.diagonal.tag: visitor.diagonal()
-        case Self.chevron.tag: visitor.chevron()
-        case Self.quartered.tag: visitor.quartered()
-        case Self.stripes.tag: visitor.stripes()
-        case Self.checkered.tag: visitor.checkered()
-        case Self.lozenges.tag: visitor.lozenges()
-        default: preconditionFailure("Unknown SpaceBannerPattern tag \(tag)")
         }
     }
 }
@@ -48974,85 +41082,6 @@ struct SpacePalette: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `SpacePickerLabel`. A member's wire tag is its index in `all`.
-struct SpacePickerLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let space = SpacePickerLabel(tag: 0, name: "space", text: LocalizedStringResource("Space"))
-    static let openSpace = SpacePickerLabel(tag: 1, name: "openSpace", text: LocalizedStringResource("Open Space"))
-    static let privateSpace = SpacePickerLabel(
-        tag: 2,
-        name: "privateSpace",
-        text: LocalizedStringResource("Private Space")
-    )
-    static let selectedOpenSpace = SpacePickerLabel(
-        tag: 3,
-        name: "selectedOpenSpace",
-        text: LocalizedStringResource("Selected, Open Space")
-    )
-    static let selectedPrivateSpace = SpacePickerLabel(
-        tag: 4,
-        name: "selectedPrivateSpace",
-        text: LocalizedStringResource("Selected, Private Space")
-    )
-    static let selectHint = SpacePickerLabel(
-        tag: 5,
-        name: "selectHint",
-        text: LocalizedStringResource("Select this Space, or drop a tab to move it here")
-    )
-    static let showNextSpaces = SpacePickerLabel(
-        tag: 6,
-        name: "showNextSpaces",
-        text: LocalizedStringResource("Show Next Spaces")
-    )
-    static let showPreviousSpaces = SpacePickerLabel(
-        tag: 7,
-        name: "showPreviousSpaces",
-        text: LocalizedStringResource("Show Previous Spaces")
-    )
-
-    static let all: [SpacePickerLabel] = [
-        space,
-        openSpace,
-        privateSpace,
-        selectedOpenSpace,
-        selectedPrivateSpace,
-        selectHint,
-        showNextSpaces,
-        showPreviousSpaces
-    ]
-
-    static func named(_ name: String?) -> SpacePickerLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: SpacePickerLabel, rhs: SpacePickerLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
 /// The members of the core's `SpaceQuestionLabel`. A member's wire tag is its index in `all`.
 struct SpaceQuestionLabel: Hashable, Sendable {
     let tag: Int
@@ -49471,26 +41500,6 @@ struct SpaceThemeMode: Hashable, Sendable {
     }
 }
 
-/// Visits each member of `SpaceThemeMode` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SpaceThemeModeVisitor<Result> {
-    associatedtype Result
-    func banner() -> Result
-    func gradient() -> Result
-}
-
-extension SpaceThemeMode {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: SpaceThemeModeVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.banner.tag: visitor.banner()
-        case Self.gradient.tag: visitor.gradient()
-        default: preconditionFailure("Unknown SpaceThemeMode tag \(tag)")
-        }
-    }
-}
-
 /// The members of the core's `SpaceWell`. A member's wire tag is its index in `all`.
 /// Core-only behavior, not emitted: `reading`, `setting`.
 struct SpaceWell: Hashable, Sendable {
@@ -49587,119 +41596,6 @@ struct SpaceWell: Hashable, Sendable {
             self.caption = caption
             self.addTitle = addTitle
             self.removeTitle = removeTitle
-        }
-    }
-}
-
-/// The members of the core's `SpectrumHue`. A member's wire tag is its index in `all`.
-struct SpectrumHue: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    var color: BrandColor { facts.color }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, title: LocalizedStringResource, color: BrandColor) {
-        self.tag = tag
-        facts = Facts(name: name, title: title, color: color)
-    }
-
-    static let red = SpectrumHue(
-        tag: 0,
-        name: "red",
-        title: LocalizedStringResource("Red"),
-        color: BrandColor(red: 0.8390115590542092, green: 0.4659355367012941, blue: 0.4395610539804501, alpha: 1)
-    )
-    static let orange = SpectrumHue(
-        tag: 1,
-        name: "orange",
-        title: LocalizedStringResource("Orange"),
-        color: BrandColor(red: 0.8646327994761275, green: 0.5559124907607578, blue: 0.33551163061696776, alpha: 1)
-    )
-    static let yellow = SpectrumHue(
-        tag: 2,
-        name: "yellow",
-        title: LocalizedStringResource("Yellow"),
-        color: BrandColor(red: 0.8281557527546255, green: 0.6665713836850827, blue: 0.3047266075595711, alpha: 1)
-    )
-    static let lime = SpectrumHue(
-        tag: 3,
-        name: "lime",
-        title: LocalizedStringResource("Lime"),
-        color: BrandColor(red: 0.735497175685627, green: 0.7815951669912785, blue: 0.4114044392755316, alpha: 1)
-    )
-    static let green = SpectrumHue(
-        tag: 4,
-        name: "green",
-        title: LocalizedStringResource("Green"),
-        color: BrandColor(red: 0.5085955787055273, green: 0.7863568323290087, blue: 0.517208398858362, alpha: 1)
-    )
-    static let mint = SpectrumHue(
-        tag: 5,
-        name: "mint",
-        title: LocalizedStringResource("Mint"),
-        color: BrandColor(red: 0.3152552227327431, green: 0.8129168036380405, blue: 0.6981086670196903, alpha: 1)
-    )
-    static let teal = SpectrumHue(
-        tag: 6,
-        name: "teal",
-        title: LocalizedStringResource("Teal"),
-        color: BrandColor(red: 0.20206644177131783, green: 0.7845677933381325, blue: 0.8417635199677598, alpha: 1)
-    )
-    static let sky = SpectrumHue(
-        tag: 7,
-        name: "sky",
-        title: LocalizedStringResource("Sky"),
-        color: BrandColor(red: 0.2921793804253464, green: 0.6848917303061356, blue: 0.8914040591499711, alpha: 1)
-    )
-    static let blue = SpectrumHue(
-        tag: 8,
-        name: "blue",
-        title: LocalizedStringResource("Blue"),
-        color: BrandColor(red: 0.39444004987949494, green: 0.5251909536690679, blue: 0.8197308766948271, alpha: 1)
-    )
-    static let violet = SpectrumHue(
-        tag: 9,
-        name: "violet",
-        title: LocalizedStringResource("Violet"),
-        color: BrandColor(red: 0.5643867851482933, green: 0.4802278024128273, blue: 0.7963590601676959, alpha: 1)
-    )
-    static let purple = SpectrumHue(
-        tag: 10,
-        name: "purple",
-        title: LocalizedStringResource("Purple"),
-        color: BrandColor(red: 0.7544330099267138, green: 0.5024554181861949, blue: 0.7681114036463829, alpha: 1)
-    )
-    static let pink = SpectrumHue(
-        tag: 11,
-        name: "pink",
-        title: LocalizedStringResource("Pink"),
-        color: BrandColor(red: 0.823539235225574, green: 0.46965940673544565, blue: 0.6130774367504509, alpha: 1)
-    )
-
-    static let all: [SpectrumHue] = [red, orange, yellow, lime, green, mint, teal, sky, blue, violet, purple, pink]
-
-    static func named(_ name: String?) -> SpectrumHue? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: SpectrumHue, rhs: SpectrumHue) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-        let color: BrandColor
-
-        init(name: String, title: LocalizedStringResource, color: BrandColor) {
-            self.name = name
-            self.title = title
-            self.color = color
         }
     }
 }
@@ -50180,50 +42076,6 @@ struct StorageFailure: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `StudioLabel`. A member's wire tag is its index in `all`.
-struct StudioLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, title: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, title: title)
-    }
-
-    static let iconColor = StudioLabel(tag: 0, name: "iconColor", title: LocalizedStringResource("Color"))
-    static let chooseOhm = StudioLabel(
-        tag: 1,
-        name: "chooseOhm",
-        title: LocalizedStringResource("Choose Ohm under Emblem to color the ohm")
-    )
-
-    static let all: [StudioLabel] = [iconColor, chooseOhm]
-
-    static func named(_ name: String?) -> StudioLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: StudioLabel, rhs: StudioLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-
-        init(name: String, title: LocalizedStringResource) {
-            self.name = name
-            self.title = title
-        }
-    }
-}
-
 /// The members of the core's `SubmitTrigger`. A member's wire tag is its index in `all`.
 struct SubmitTrigger: Hashable, Sendable {
     let tag: Int
@@ -50347,32 +42199,6 @@ struct SurfaceMaterial: Hashable, Sendable {
     }
 }
 
-/// Visits each member of `SurfaceMaterial` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SurfaceMaterialVisitor<Result> {
-    associatedtype Result
-    func ultraThin() -> Result
-    func thin() -> Result
-    func regular() -> Result
-    func thick() -> Result
-    func ultraThick() -> Result
-}
-
-extension SurfaceMaterial {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: SurfaceMaterialVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.ultraThin.tag: visitor.ultraThin()
-        case Self.thin.tag: visitor.thin()
-        case Self.regular.tag: visitor.regular()
-        case Self.thick.tag: visitor.thick()
-        case Self.ultraThick.tag: visitor.ultraThick()
-        default: preconditionFailure("Unknown SurfaceMaterial tag \(tag)")
-        }
-    }
-}
-
 /// The members of the core's `SurfaceTone`. A member's wire tag is its index in `all`.
 struct SurfaceTone: Hashable, Sendable {
     let tag: Int
@@ -50411,30 +42237,6 @@ struct SurfaceTone: Hashable, Sendable {
         init(name: String, title: LocalizedStringResource) {
             self.name = name
             self.title = title
-        }
-    }
-}
-
-/// Visits each member of `SurfaceTone` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol SurfaceToneVisitor<Result> {
-    associatedtype Result
-    func automatic() -> Result
-    func light() -> Result
-    func dark() -> Result
-    func system() -> Result
-}
-
-extension SurfaceTone {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: SurfaceToneVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.automatic.tag: visitor.automatic()
-        case Self.light.tag: visitor.light()
-        case Self.dark.tag: visitor.dark()
-        case Self.system.tag: visitor.system()
-        default: preconditionFailure("Unknown SurfaceTone tag \(tag)")
         }
     }
 }
@@ -51494,46 +43296,6 @@ struct TabPlacement: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `TabPreviewLabel`. A member's wire tag is its index in `all`.
-struct TabPreviewLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let searchTabs = TabPreviewLabel(tag: 0, name: "searchTabs", text: LocalizedStringResource("Search Tabs"))
-    static let noTabs = TabPreviewLabel(tag: 1, name: "noTabs", text: LocalizedStringResource("No Tabs"))
-
-    static let all: [TabPreviewLabel] = [searchTabs, noTabs]
-
-    static func named(_ name: String?) -> TabPreviewLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: TabPreviewLabel, rhs: TabPreviewLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
 /// The members of the core's `TabStatusStyle`. A member's wire tag is its index in `all`.
 struct TabStatusStyle: Hashable, Sendable {
     let tag: Int
@@ -52543,403 +44305,6 @@ struct UpdateChannel: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `UpdateCommand`. A member's wire tag is its index in `all`.
-struct UpdateCommand: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, title: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, title: title)
-    }
-
-    static let check = UpdateCommand(tag: 0, name: "check", title: LocalizedStringResource("Check for Updates…"))
-    static let install = UpdateCommand(tag: 1, name: "install", title: LocalizedStringResource("Download and Install"))
-    static let dismiss = UpdateCommand(tag: 2, name: "dismiss", title: LocalizedStringResource("Dismiss"))
-
-    static let all: [UpdateCommand] = [check, install, dismiss]
-
-    static func named(_ name: String?) -> UpdateCommand? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: UpdateCommand, rhs: UpdateCommand) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-
-        init(name: String, title: LocalizedStringResource) {
-            self.name = name
-            self.title = title
-        }
-    }
-}
-
-/// Visits each member of `UpdateCommand` and returns a value, one method per member so
-/// a member added in the core fails to compile until every platform handles it.
-@MainActor
-protocol UpdateCommandVisitor<Result> {
-    associatedtype Result
-    func check() -> Result
-    func install() -> Result
-    func dismiss() -> Result
-}
-
-extension UpdateCommand {
-    /// Forwards this member to the matching method on `visitor`.
-    @MainActor func visit<V: UpdateCommandVisitor>(with visitor: V) -> V.Result {
-        switch tag {
-        case Self.check.tag: visitor.check()
-        case Self.install.tag: visitor.install()
-        case Self.dismiss.tag: visitor.dismiss()
-        default: preconditionFailure("Unknown UpdateCommand tag \(tag)")
-        }
-    }
-}
-
-/// The members of the core's `UpdateFailure`. A member's wire tag is its index in `all`.
-struct UpdateFailure: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var message: LocalizedStringResource { facts.message }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, message: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, message: message)
-    }
-
-    static let unreachable = UpdateFailure(
-        tag: 0,
-        name: "unreachable",
-        message: LocalizedStringResource("Ohm couldn't reach its updates. Check your connection, then try again.")
-    )
-    static let download = UpdateFailure(
-        tag: 1,
-        name: "download",
-        message: LocalizedStringResource("The update couldn't be downloaded. Try again later.")
-    )
-    static let length = UpdateFailure(
-        tag: 2,
-        name: "length",
-        message: LocalizedStringResource("The update didn't arrive whole, so Ohm didn't install it.")
-    )
-    static let signature = UpdateFailure(
-        tag: 3,
-        name: "signature",
-        message: LocalizedStringResource("The update isn't signed by Ohm's releases, so Ohm didn't install it.")
-    )
-    static let launch = UpdateFailure(
-        tag: 4,
-        name: "launch",
-        message: LocalizedStringResource("The update's installer couldn't start.")
-    )
-    static let unavailable = UpdateFailure(
-        tag: 5,
-        name: "unavailable",
-        message: LocalizedStringResource("This copy of Ohm can't install updates.")
-    )
-
-    static let all: [UpdateFailure] = [unreachable, download, length, signature, launch, unavailable]
-
-    static func named(_ name: String?) -> UpdateFailure? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: UpdateFailure, rhs: UpdateFailure) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let message: LocalizedStringResource
-
-        init(name: String, message: LocalizedStringResource) {
-            self.name = name
-            self.message = message
-        }
-    }
-}
-
-/// The members of the core's `UpdateLabel`. A member's wire tag is its index in `all`.
-struct UpdateLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let checksAutomatically = UpdateLabel(
-        tag: 0,
-        name: "checksAutomatically",
-        text: LocalizedStringResource("Check for updates automatically")
-    )
-    static let channel = UpdateLabel(tag: 1, name: "channel", text: LocalizedStringResource("Update channel"))
-    static let version = UpdateLabel(tag: 2, name: "version", text: LocalizedStringResource("Version %@"))
-    static let progress = UpdateLabel(
-        tag: 3,
-        name: "progress",
-        text: LocalizedStringResource("Software update progress")
-    )
-    static let uninstalled = UpdateLabel(
-        tag: 4,
-        name: "uninstalled",
-        text: LocalizedStringResource("Ohm updates itself once it is installed.")
-    )
-    static let thisReleaseNotes = UpdateLabel(
-        tag: 5,
-        name: "thisReleaseNotes",
-        text: LocalizedStringResource("What's New in Ohm %@")
-    )
-    static let openUpdateReleaseNotes = UpdateLabel(
-        tag: 6,
-        name: "openUpdateReleaseNotes",
-        text: LocalizedStringResource("Open the update's release notes")
-    )
-
-    static let all: [UpdateLabel] = [
-        checksAutomatically,
-        channel,
-        version,
-        progress,
-        uninstalled,
-        thisReleaseNotes,
-        openUpdateReleaseNotes
-    ]
-
-    static func named(_ name: String?) -> UpdateLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: UpdateLabel, rhs: UpdateLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
-/// The members of the core's `UpdateStep`. A member's wire tag is its index in `all`.
-struct UpdateStep: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    var showsStatus: Bool { facts.showsStatus }
-    var isWorking: Bool { facts.isWorking }
-    var isTransferring: Bool { facts.isTransferring }
-    var offers: [UpdateCommand] { facts.offers }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        title: LocalizedStringResource,
-        showsStatus: Bool,
-        isWorking: Bool,
-        isTransferring: Bool,
-        offers: [UpdateCommand]
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            title: title,
-            showsStatus: showsStatus,
-            isWorking: isWorking,
-            isTransferring: isTransferring,
-            offers: offers
-        )
-    }
-
-    static let idle = UpdateStep(
-        tag: 0,
-        name: "idle",
-        title: LocalizedStringResource("Software Update"),
-        showsStatus: false,
-        isWorking: false,
-        isTransferring: false,
-        offers: []
-    )
-    static let permission = UpdateStep(
-        tag: 1,
-        name: "permission",
-        title: LocalizedStringResource("Keep Ohm Up to Date"),
-        showsStatus: true,
-        isWorking: false,
-        isTransferring: false,
-        offers: []
-    )
-    static let checking = UpdateStep(
-        tag: 2,
-        name: "checking",
-        title: LocalizedStringResource("Checking for Updates"),
-        showsStatus: true,
-        isWorking: true,
-        isTransferring: false,
-        offers: []
-    )
-    static let available = UpdateStep(
-        tag: 3,
-        name: "available",
-        title: LocalizedStringResource("Update Available"),
-        showsStatus: true,
-        isWorking: false,
-        isTransferring: false,
-        offers: [UpdateCommand.install]
-    )
-    static let downloading = UpdateStep(
-        tag: 4,
-        name: "downloading",
-        title: LocalizedStringResource("Downloading Update"),
-        showsStatus: true,
-        isWorking: true,
-        isTransferring: true,
-        offers: []
-    )
-    static let extracting = UpdateStep(
-        tag: 5,
-        name: "extracting",
-        title: LocalizedStringResource("Preparing Update"),
-        showsStatus: true,
-        isWorking: true,
-        isTransferring: true,
-        offers: []
-    )
-    static let readyToInstall = UpdateStep(
-        tag: 6,
-        name: "readyToInstall",
-        title: LocalizedStringResource("Ready to Install"),
-        showsStatus: true,
-        isWorking: false,
-        isTransferring: false,
-        offers: []
-    )
-    static let installing = UpdateStep(
-        tag: 7,
-        name: "installing",
-        title: LocalizedStringResource("Installing Update"),
-        showsStatus: true,
-        isWorking: true,
-        isTransferring: false,
-        offers: []
-    )
-    static let upToDate = UpdateStep(
-        tag: 8,
-        name: "upToDate",
-        title: LocalizedStringResource("Ohm Is Up to Date"),
-        showsStatus: true,
-        isWorking: false,
-        isTransferring: false,
-        offers: [UpdateCommand.dismiss]
-    )
-    static let failed = UpdateStep(
-        tag: 9,
-        name: "failed",
-        title: LocalizedStringResource("Update Check Failed"),
-        showsStatus: true,
-        isWorking: false,
-        isTransferring: false,
-        offers: [UpdateCommand.dismiss]
-    )
-    static let installed = UpdateStep(
-        tag: 10,
-        name: "installed",
-        title: LocalizedStringResource("Update Installed"),
-        showsStatus: true,
-        isWorking: false,
-        isTransferring: false,
-        offers: [UpdateCommand.dismiss]
-    )
-    static let unavailable = UpdateStep(
-        tag: 11,
-        name: "unavailable",
-        title: LocalizedStringResource("Software Update Unavailable"),
-        showsStatus: true,
-        isWorking: false,
-        isTransferring: false,
-        offers: []
-    )
-
-    static let all: [UpdateStep] = [
-        idle,
-        permission,
-        checking,
-        available,
-        downloading,
-        extracting,
-        readyToInstall,
-        installing,
-        upToDate,
-        failed,
-        installed,
-        unavailable
-    ]
-
-    static func named(_ name: String?) -> UpdateStep? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: UpdateStep, rhs: UpdateStep) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-        let showsStatus: Bool
-        let isWorking: Bool
-        let isTransferring: Bool
-        let offers: [UpdateCommand]
-
-        init(
-            name: String,
-            title: LocalizedStringResource,
-            showsStatus: Bool,
-            isWorking: Bool,
-            isTransferring: Bool,
-            offers: [UpdateCommand]
-        ) {
-            self.name = name
-            self.title = title
-            self.showsStatus = showsStatus
-            self.isWorking = isWorking
-            self.isTransferring = isTransferring
-            self.offers = offers
-        }
-    }
-}
-
 /// The members of the core's `UrlScheme`. A member's wire tag is its index in `all`.
 struct UrlScheme: Hashable, Sendable {
     static let maximumSchemeLength = 256
@@ -53179,125 +44544,6 @@ struct UtilityFilter: Hashable, Sendable {
     }
 }
 
-/// The members of the core's `UtilityLabel`. A member's wire tag is its index in `all`.
-struct UtilityLabel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var text: LocalizedStringResource { facts.text }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, text: LocalizedStringResource) {
-        self.tag = tag
-        facts = Facts(name: name, text: text)
-    }
-
-    static let noResults = UtilityLabel(tag: 0, name: "noResults", text: LocalizedStringResource("No Results"))
-    static let noFilteredItems = UtilityLabel(
-        tag: 1,
-        name: "noFilteredItems",
-        text: LocalizedStringResource("No items match the selected filter.")
-    )
-    static let clearSearch = UtilityLabel(tag: 2, name: "clearSearch", text: LocalizedStringResource("Clear"))
-    static let restoreTab = UtilityLabel(tag: 3, name: "restoreTab", text: LocalizedStringResource("Restore %@"))
-    static let openHistoryEntry = UtilityLabel(
-        tag: 4,
-        name: "openHistoryEntry",
-        text: LocalizedStringResource("Open %@")
-    )
-    static let historyVisits = UtilityLabel(
-        tag: 5,
-        name: "historyVisits",
-        text: LocalizedStringResource("%@ · %lld visits")
-    )
-    static let paused = UtilityLabel(tag: 6, name: "paused", text: LocalizedStringResource("Paused"))
-    static let transferRate = UtilityLabel(tag: 7, name: "transferRate", text: LocalizedStringResource("%@/s"))
-    static let timeRemaining = UtilityLabel(
-        tag: 8,
-        name: "timeRemaining",
-        text: LocalizedStringResource("%@ remaining")
-    )
-    static let transferRateAndTimeRemaining = UtilityLabel(
-        tag: 9,
-        name: "transferRateAndTimeRemaining",
-        text: LocalizedStringResource("%@/s · %@ remaining")
-    )
-    static let bytesDownloaded = UtilityLabel(
-        tag: 10,
-        name: "bytesDownloaded",
-        text: LocalizedStringResource("%@ downloaded")
-    )
-    static let bytesOfTotal = UtilityLabel(tag: 11, name: "bytesOfTotal", text: LocalizedStringResource("%@ of %@"))
-    static let transferRateSpoken = UtilityLabel(
-        tag: 12,
-        name: "transferRateSpoken",
-        text: LocalizedStringResource("%@ per second")
-    )
-    static let downloadsCount = UtilityLabel(
-        tag: 13,
-        name: "downloadsCount",
-        text: LocalizedStringResource("%lld downloads")
-    )
-    static let newDownloadsCount = UtilityLabel(
-        tag: 14,
-        name: "newDownloadsCount",
-        text: LocalizedStringResource("%lld new downloads")
-    )
-    static let commonListsTooltip = UtilityLabel(
-        tag: 15,
-        name: "commonListsTooltip",
-        text: LocalizedStringResource("Archive, History, and Downloads")
-    )
-    static let expanded = UtilityLabel(tag: 16, name: "expanded", text: LocalizedStringResource("Expanded"))
-    static let collapsed = UtilityLabel(tag: 17, name: "collapsed", text: LocalizedStringResource("Collapsed"))
-    static let selected = UtilityLabel(tag: 18, name: "selected", text: LocalizedStringResource("Selected"))
-    static let notSelected = UtilityLabel(tag: 19, name: "notSelected", text: LocalizedStringResource("Not selected"))
-
-    static let all: [UtilityLabel] = [
-        noResults,
-        noFilteredItems,
-        clearSearch,
-        restoreTab,
-        openHistoryEntry,
-        historyVisits,
-        paused,
-        transferRate,
-        timeRemaining,
-        transferRateAndTimeRemaining,
-        bytesDownloaded,
-        bytesOfTotal,
-        transferRateSpoken,
-        downloadsCount,
-        newDownloadsCount,
-        commonListsTooltip,
-        expanded,
-        collapsed,
-        selected,
-        notSelected
-    ]
-
-    static func named(_ name: String?) -> UtilityLabel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: UtilityLabel, rhs: UtilityLabel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let text: LocalizedStringResource
-
-        init(name: String, text: LocalizedStringResource) {
-            self.name = name
-            self.text = text
-        }
-    }
-}
-
 /// The members of the core's `UtilitySurface`. A member's wire tag is its index in `all`.
 /// Core-only behavior, not emitted: `collect`.
 struct UtilitySurface: Hashable, Sendable {
@@ -53464,67 +44710,6 @@ struct UtilitySurface: Hashable, Sendable {
             self.clearActionTitle = clearActionTitle
             self.clearActionSymbol = clearActionSymbol
             self.clearsHistory = clearsHistory
-        }
-    }
-}
-
-/// The members of the core's `UtilityTimeSection`. A member's wire tag is its index in `all`.
-/// Core-only behavior, not emitted: `matches`, `describe`.
-struct UtilityTimeSection: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource? { facts.title }
-    var titleFormat: LocalizedStringResource? { facts.titleFormat }
-    private let facts: Facts
-
-    private init(tag: Int, name: String, title: LocalizedStringResource?, titleFormat: LocalizedStringResource?) {
-        self.tag = tag
-        facts = Facts(name: name, title: title, titleFormat: titleFormat)
-    }
-
-    static let today = UtilityTimeSection(
-        tag: 0,
-        name: "today",
-        title: LocalizedStringResource("Today"),
-        titleFormat: nil
-    )
-    static let daysAgo = UtilityTimeSection(
-        tag: 1,
-        name: "daysAgo",
-        title: nil,
-        titleFormat: LocalizedStringResource("%lld days ago")
-    )
-    static let weeksAgo = UtilityTimeSection(
-        tag: 2,
-        name: "weeksAgo",
-        title: nil,
-        titleFormat: LocalizedStringResource("%lld weeks ago")
-    )
-    static let month = UtilityTimeSection(tag: 3, name: "month", title: nil, titleFormat: nil)
-
-    static let all: [UtilityTimeSection] = [today, daysAgo, weeksAgo, month]
-
-    static func named(_ name: String?) -> UtilityTimeSection? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: UtilityTimeSection, rhs: UtilityTimeSection) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource?
-        let titleFormat: LocalizedStringResource?
-
-        init(name: String, title: LocalizedStringResource?, titleFormat: LocalizedStringResource?) {
-            self.name = name
-            self.title = title
-            self.titleFormat = titleFormat
         }
     }
 }
@@ -54811,3 +45996,290 @@ final class TabStateModel: ObservedModel, Identifiable {
         }
     }
 }
+
+// MARK: - Unused
+
+// The contract's other types. To use one, name it and generate again.
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AddressFill {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AddressRecord {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AppMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AppPreferenceOwnerOf {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AppPreferencesOf {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AppearanceColor {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ArchiveUtilityRow {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ArtworkEditorLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AutofillCapture {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AutofillPlan {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AutofillProposal {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AutofillSectionAnswer {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AutofillSectionAt {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum AutofillValue {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum BlockedPopupNotice {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ByteSizeStyle {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CanPreviewSpace {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CanReturnToSavedAddress {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CardDetails {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CardFill {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CardNetwork {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CardRecord {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CardSummary {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CatchUp {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CaughtUp {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CheckShortcutAssignment {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CheckedCredential {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ChooseUpdateCandidate {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ChosenNotice {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CodeSetupLink {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ColorEditorLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialExport {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialExportFile {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialFileColumn {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialFileFormat {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialHealth {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportCandidate {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportEffect {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportGroup {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportPlan {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialImportPreview {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowCaution {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowFlaw {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowFlawCount {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowRejection {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CredentialRowWarning {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CustomDeveloperViewport {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum CustomDeveloperViewportReading {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DateMonthFormat {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DateTextStyle {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DefaultBrowserDisplay {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DefaultBrowserLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DefaultBrowserPresentation {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DefaultBrowserReading {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignBrandPalette {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignBrandTheme {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignElevation {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignGlyph {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignLayout {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignOpacity {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignRadius {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignSpacing {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DesignTypography {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperCaptureControl {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperCaptureMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperInspectorControl {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperToolbarReading {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperToolbarVisibility {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperToolsMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperViewportMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DimmedSpace {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DimmedSpaces {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DimmedSpacesAnswer {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DownloadBadge {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DownloadBadgeState {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DownloadFileKind {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DownloadFileMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DownloadRowMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DownloadRowPresentation {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DownloadUtilityRow {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DropTargetList {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DropTargets {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DurationTextStyle {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum EditedLook {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExportFormat {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExportWorkspace {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExportedDocument {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionActionLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionActionMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionCopyLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionRemovalQuestion {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionSettingsLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionSidePanelOperation {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExtensionSidePanelStep {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExternalApplicationButton {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExternalApplicationChoice {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExternalApplicationHandoff {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExternalApplicationPlan {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ExternalApplicationPrompt {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FallbackTab {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FallbackTabIndex {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FaviconColors {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FaviconPalette {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FindChromiumBrowsers {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FindImportData {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FindLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum FolderContextMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum GuideChapter {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum GuideLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum GuideLesson {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum HarmonizedFill {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum HistoryMenuDirection {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum HistoryUtilityRow {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum HouseTilePaint {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportBrowserApp {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportData {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportFoundBrowser {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPasswordDestinations {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPasswordRoute {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPasswordRoutes {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPasswordStore {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportPreview {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportProfile {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedCredential {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedSpaces {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ImportedWorkspace {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportProfile {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportProfiles {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InstalledImportSources {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum InternalLinkFollowed {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LaunchSetup {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LaunchSetupGate {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LinkRouteLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LinkToCopy {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ListDropTarget {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LockedSpaceMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LookAndFeelGroup {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LookChoices {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LookChoicesAnswer {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LookPaint {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LookTiles {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LookTilesAnswer {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum MainMenuBar {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum NavigationHistoryMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum NowPlayingWidgetCard {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum OhmLayerPaint {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum OhmMeasure {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PageBlocksContent {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PageContentMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PageContentMenuAnswer {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PageGroupChanged {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PageInjectedScript {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PageLoadingPresented {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PageSpellingAtLaunch {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PaletteLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PaletteTilePaint {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PanelPermissionReading {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PasswordConcern {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PasswordHealth {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PasswordHealthReport {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PasswordImportPreview {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PeekDestinationMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PeekLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PickerLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PictureInPictureCandidates {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PictureInPictureOnTabDeparture {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PopupPresentation {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PortabilityAction {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PracticeDocument {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PracticeLessonProgress {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PracticeLessons {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PracticeTab {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PrepareSidebarLift {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PreparedSidebarLift {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum PresentPageLoading {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ProtectedMediaUnavailable {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadArchive {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadImport {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReadInstalledImport {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeBridge {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeState {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeStep {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReaderModeSteps {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum RecentTabLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ReleaseNotesPage {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum RoutedExtensionReview {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum RoutedPrompt {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SavedAddressReturn {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SearchProviderPreview {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectedRoot {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectedTab {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectedTabs {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectionContextMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SelectionPreview {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SettingsClearingOutcome {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SettingsPageContent {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SetupLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SetupRoom {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SetupRoomPaint {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SetupSpaceMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SharesExtensionSidePanel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ShortcutAssignment {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ShortcutAssignmentAccepted {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ShortcutAssignmentRejected {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ShortcutRowMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ShouldOpenLinkPull {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarBackgroundMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarTabControl {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarTabControls {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarWidgetAction {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarWidgetCard {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarWidgetDeck {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarWidgetMedia {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarWidgetUpdate {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SidebarWidgets {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteBlockingReading {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlActionList {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlActionReading {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlActionSection {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlBlockingBadge {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlBlockingPage {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlDataAction {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlDownloadReading {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlDownloads {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlNavigation {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlPageLink {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlSlotMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlSpace {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlSpaceMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlZoom {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControls {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlsContent {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SiteControlsPermissionMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SitePermissionMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SitePermissionRecordMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SoftwareUpdateWidgetCard {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpaceAccessLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpaceGroupOhmMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpaceHeaderMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpacePageMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpacePickerLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpacePickerOhmMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpaceSettingsMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SpectrumHue {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SplitDropTarget {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum SplitGroupContextMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StandaloneQuickWindowDestination {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StandaloneQuickWindowSpace {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingExtension {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingInstall {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StoreListingMatch {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum StudioLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TabContextMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TabPreviewLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TaskbarCommands {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TaskbarDownloadProgress {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum TaskbarDownloads {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UnavailableFeatureNotice {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UpdateCandidate {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UpdateCandidateChoice {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UpdateCommand {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UpdateFailure {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UpdateLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UpdateStep {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityFilterMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityLabel {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityList {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityListAnswer {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityListEmpty {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityListRow {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityListSection {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityListSections {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilitySurfaceMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum UtilityTimeSection {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WearHouseOhm {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WebsiteDataMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WindowCatchUp {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WindowCloseQuits {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WindowPromptAnswer {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WindowPromptQueue {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WorkspaceAllowsProtectedExport {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum WriteCodeSetup {}

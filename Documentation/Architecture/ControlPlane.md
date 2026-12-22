@@ -115,8 +115,12 @@ page shows, matches them with `if case`.
 namespace, and writes the core's codec, the Swift
 models and codec, the C header with each type's tag and the schema
 fingerprint, and the C++ engine codec. No source spells a wire tag, and no
-model is written twice by hand. Run `Scripts/control-plane/generate-contracts.sh`
-after changing a contract; the lint script and the Apple core build fail while
+model is written twice by hand. The Swift files hold only the types the Swift
+sources use, with what those reach: a union Swift reads keeps every member the
+core can send. Every other type is an unavailable name, so a source that starts
+to use one doesn't compile and names the script. Run
+`Scripts/control-plane/generate-contracts.sh` after changing a contract, or the
+contract types Swift uses; the lint script and the Apple core build fail while
 the generated files are stale.
 
 - A fixed set is a sealed class whose static instances carry their data, their
