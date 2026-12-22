@@ -270,6 +270,7 @@ and `Windows` layers'. Every patch states its reason in its header.
 | `network-time-off.patch` | No time queries to Google. |
 | `engine-outside-app.patch` | The framework and its helpers can live outside the app, which then fetches them when a page first needs Chromium. |
 | `downloads-marked.patch` | A download is marked as one although macOS no longer marks every file the app writes, which programs Ask's agents build would inherit. |
+| `permission-answers-per-document.patch` | An Allow the person doesn't save lasts for the document that asked and is stored nowhere, and a refusal they don't save never leads to Chromium's own block of the site. |
 | `intranet-redirect-detector-off.patch` | Never starts the intranet redirect detector, whose probes of random hostnames served only the omnibox. |
 | `web-push-off.patch` | `PushManager.subscribe()` fails at once instead of registering with Google's GCM, which issues a persistent device identity. |
 | `privacy-defaults.patch` | Starting values: Related Website Sets off, Safe Browsing off, `<a ping>` off, no network prediction, no alternate error pages or search suggestions, no Chromium password, address or card saving, no `canMakePayment`, and WebRTC limited to the default route's public address. Third-party cookies keep Chromium's default: allowed, and blocked in private windows. Chromium applies that block only to its primary incognito profile, and each Ohm private window has its own off-the-record profile, so the patch treats every off-the-record profile as incognito for cookie controls. |

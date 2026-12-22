@@ -614,5 +614,13 @@
   "components/services/quarantine/quarantine_mac.mm": {
     "before": "1d98af9881f0228df4b19a2bffa712df05ba2e8618f026bf306e549426018787",
     "after": "2963545e1f60177785274593327c03829cf81c6e8ffa3ee300c2e87f88dfef0d"
+  },
+  "components/permissions/permission_context_base.cc": {
+    "before": "caa9f873ca3b929f99ce0d19302ea5418a1c3467b62dafcec5bafc6f34136aa6",
+    "after": "44bb3d90c62641e1f3065a01dfdfc8cc6309410d14cc6665053b5e8cd0937c90"
+  },
+  "components/permissions/permission_context_base.h": {
+    "before": "1d6873a58914ee8ff01dcae9e939b07c2e0db954aa542bb26c715d5c4c93959b",
+    "after": "95a4228ff294a7e897f176d4866d3d77d870def0c6e910bb774e51f2c3573f9d"
   }
 }

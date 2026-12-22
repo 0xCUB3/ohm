@@ -23,7 +23,7 @@ public sealed record PermissionRequested(Guid PromptId, Guid PageId, PermissionQ
     private SettlePermission? Answer(SitePermissionDecision decision, Page page) =>
         !decision.Asks ? new(PromptId, decision.Grants, decision.IsPersistent)
         : Question.Permission.IsAskedBySystem ? new(PromptId, Grants: true, Remembers: false)
-        : page.Held(Question) is { } grants && (grants || !page.Engine.Kind.CountsRefusals) ? new(PromptId, grants, Remembers: false)
+        : page.Held(Question) is { } grants ? new(PromptId, grants, Remembers: false)
         : null;
 
     #endregion

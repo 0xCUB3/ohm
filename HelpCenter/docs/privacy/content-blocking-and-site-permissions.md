@@ -50,7 +50,7 @@ On Mac, a site's question has a **Remember my decision** box. Leave it off and n
 
 On iPhone and iPad, a site that wants your location, camera or microphone asks in an alert with **Don’t Allow** and **Allow**, and Ohm doesn’t save your answer. The first time you allow each of these, iOS also asks whether Ohm may use it. **Always Allow**, for opening another app, is saved. Once a site has something saved, **Settings > Privacy** lists it under Website permissions, where you can change it or swipe to remove it.
 
-On pages that run in WebKit, an answer that isn't saved lasts until the page reloads, goes to another page or closes. Another tab, or another site inside the page, asks for itself. Locking the Space ends it too. On pages that run in Chromium, a site you didn't allow can ask again, and Chromium decides how long an Allow you didn't save lasts.
+An answer that isn’t saved lasts until the page reloads, goes to another page or closes. Another tab, or another site inside the page, asks for itself. On pages that run in WebKit, locking the Space ends it too.
 
 Screen sharing asks what to share each time. You can block it for a site, but cannot preapprove a tab, screen or window. On pages that run in Chromium on Mac, Ohm first lists the tabs in the same Space, and can share a tab's audio. Choose Window or Screen to use the macOS picker instead, which shares no audio. While a tab is shared, it and the sharing page show a bar with Stop sharing, and the shared tab is outlined in the sidebar. Minimize a bar to hide it until you come back to that tab. To stop from the sidebar, right-click either tab and choose Stop Sharing. Clicking the sharing symbol on a shared tab also offers to go to the tab it is shared to.
 

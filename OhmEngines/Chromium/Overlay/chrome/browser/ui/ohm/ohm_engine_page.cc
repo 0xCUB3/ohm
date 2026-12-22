@@ -45,6 +45,7 @@
 #include "components/favicon/content/content_favicon_driver.h"
 #include "components/find_in_page/find_tab_helper.h"
 #include "components/find_in_page/find_types.h"
+#include "components/permissions/permission_context_base.h"
 #include "components/security_state/core/security_state.h"
 #include "components/sessions/content/content_serialized_navigation_builder.h"
 #include "components/sessions/core/serialized_navigation_entry.h"
@@ -792,6 +793,16 @@ void EnginePage::PrimaryMainDocumentElementAvailable() {
   }
   if (content_) {
     content_->DocumentAvailable(web_contents()->GetPrimaryMainFrame());
+  }
+}
+
+// A document kept for Back and Forward was left, so what the person allowed it
+// without saving is over, as it is for one that went.
+void EnginePage::RenderFrameHostStateChanged(content::RenderFrameHost* frame,
+                                             content::RenderFrameHost::LifecycleState,
+                                             content::RenderFrameHost::LifecycleState new_state) {
+  if (new_state == content::RenderFrameHost::LifecycleState::kInBackForwardCache) {
+    permissions::PermissionContextBase::ForgetDocumentGrants(frame);
   }
 }
 
@@ -1817,6 +1828,9 @@ bool EnginePage::Answer(const engine::SetSitePermission& request) {
   const ContentSetting setting = !request.allowed ? CONTENT_SETTING_DEFAULT
                                  : *request.allowed ? CONTENT_SETTING_ALLOW
                                                     : CONTENT_SETTING_BLOCK;
+  // The Space's choice replaces what its documents were allowed without saving.
+  web_contents()->ForEachRenderFrameHost(
+      [](content::RenderFrameHost* frame) { permissions::PermissionContextBase::ForgetDocumentGrants(frame); });
   HostContentSettingsMapFactory::GetForProfile(Profile::FromBrowserContext(web_contents()->GetBrowserContext()))
       ->SetContentSettingDefaultScope(origin, GURL(), type, setting);
   return true;

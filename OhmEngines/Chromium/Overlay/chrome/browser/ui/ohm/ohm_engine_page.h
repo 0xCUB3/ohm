@@ -267,6 +267,9 @@ class EnginePage final : public content::WebContentsObserver,
   void DidRedirectNavigation(content::NavigationHandle* navigation) override;
   void ReadyToCommitNavigation(content::NavigationHandle* navigation) override;
   void DidFinishNavigation(content::NavigationHandle* navigation) override;
+  void RenderFrameHostStateChanged(content::RenderFrameHost* frame,
+                                   content::RenderFrameHost::LifecycleState old_state,
+                                   content::RenderFrameHost::LifecycleState new_state) override;
   void DidStartLoading() override;
   void DidStopLoading() override;
   void LoadProgressChanged(double progress) override;

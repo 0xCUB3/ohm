@@ -42,12 +42,14 @@ public sealed partial class BrowserContractsTests {
     /// An answer the Space isn't asked to remember answers the same site's
     /// same request again in the document that asked, and nothing else.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void AnUnrememberedAnswerHoldsForTheDocumentThatAskedAndNothingElse(bool grants) {
+    [InlineData(true, "webkit")]
+    [InlineData(false, "webkit")]
+    [InlineData(true, "chromium")]
+    [InlineData(false, "chromium")]
+    public void AnUnrememberedAnswerHoldsForTheDocumentThatAskedAndNothingElse(bool grants, string engineKind) {
         var session = TwoSpaceSession();
         session["spaces"]![0]!["accessPolicy"] = "deviceOwnerAuthentication";
-        var (app, engine, binding, workspace, window) = PageHost(session);
+        var (app, engine, binding, workspace, window) = PageHost(session, engineKind: EngineKind.Named(engineKind));
         using var disposal = app;
         var space = app.Workspace(workspace).Current.Spaces.First().Id;
         Unlock(app.Send, workspace, space);
@@ -106,28 +108,6 @@ public sealed partial class BrowserContractsTests {
         app.Send(new LockSpace(space));
         Unlock(app.Send, workspace, space);
         Assert.Null(Requests(page, location, out _));
-    }
-
-    /// Chromium counts each refusal it isn't asked to remember and saves a
-    /// block after a few, so the core repeats an Allow to it but asks the
-    /// person rather than refuse again.
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void ARefusalIsNeverRepeatedToAnEngineThatCountsThem(bool grants) {
-        var (app, engine, _, workspace, window) = PageHost(TwoSpaceSession(), engineKind: EngineKind.Chromium);
-        using var disposal = app;
-        var (_, page) = LiveTab(app, engine, workspace, window, app.Workspace(workspace).Current.Spaces.First().Id);
-        var site = new SiteOrigin("https", "maps.example", 443);
-        bool Asks(out Guid prompt) {
-            prompt = Guid.NewGuid();
-            app.Drain();
-            app.Report(engine, new PermissionRequested(prompt, page, new(SitePermission.Location, site, site)));
-            return app.Drain().OfType<PermissionAsked>().Any();
-        }
-        Assert.True(Asks(out var first));
-        app.Send(new AnswerPermission(first, grants, Remembers: false));
-        Assert.Equal(!grants, Asks(out _));
     }
 
     [Theory]
