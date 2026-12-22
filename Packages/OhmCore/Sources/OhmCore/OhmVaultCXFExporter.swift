@@ -60,7 +60,7 @@ public struct CXFExportBatch: Sendable, CustomStringConvertible, CustomDebugStri
     // MARK: - Static Variables
 
     /// The domain Ohm goes by among the apps that exchange credentials.
-    public static let exporterRelyingPartyIdentifier = "ohm.app"
+    private static let relyingPartyIdentifier = "ohm.app"
 
     // MARK: - Variables
 
@@ -123,7 +123,7 @@ public struct CXFExportBatch: Sendable, CustomStringConvertible, CustomDebugStri
                         items: logins.map(item(for:)) + passkeys.map(item(for:)))
                 ],
                 formatVersion: version,
-                exporterRelyingPartyIdentifier: Self.exporterRelyingPartyIdentifier,
+                exporterRelyingPartyIdentifier: Self.relyingPartyIdentifier,
                 exporterDisplayName: exporterDisplayName,
                 timestamp: date)
         }

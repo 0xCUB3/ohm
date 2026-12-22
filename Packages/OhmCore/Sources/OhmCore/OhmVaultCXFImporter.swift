@@ -10,10 +10,9 @@ import Foundation
 /// Passwords, TOTP secrets, and passkey private keys are kept in memory only for immediate
 /// Keychain ingestion and are deliberately omitted from `description` / `debugDescription`.
 public struct CXFImportedLogin: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
-    public let itemID: Data
     public let title: String
-    public let origin: String
-    public let additionalOrigins: [String]
+    /// Every website the login signs in to, the one it was saved for first.
+    public let origins: [String]
     public let username: String
     public let password: String?
     public let totp: VaultTOTPConfiguration?
@@ -22,21 +21,11 @@ public struct CXFImportedLogin: Equatable, Sendable, CustomStringConvertible, Cu
     public let lastModifiedAt: Date?
 
     public init(
-        itemID: Data,
-        title: String,
-        origin: String,
-        additionalOrigins: [String] = [],
-        username: String,
-        password: String? = nil,
-        totp: VaultTOTPConfiguration? = nil,
-        notes: String? = nil,
-        createdAt: Date? = nil,
-        lastModifiedAt: Date? = nil
+        title: String, origins: [String], username: String, password: String? = nil,
+        totp: VaultTOTPConfiguration? = nil, notes: String? = nil, createdAt: Date? = nil, lastModifiedAt: Date? = nil
     ) {
-        self.itemID = itemID
         self.title = title
-        self.origin = origin
-        self.additionalOrigins = additionalOrigins
+        self.origins = origins
         self.username = username
         self.password = password
         self.totp = totp
@@ -45,11 +34,8 @@ public struct CXFImportedLogin: Equatable, Sendable, CustomStringConvertible, Cu
         self.lastModifiedAt = lastModifiedAt
     }
 
-    /// Every website the login signs in to, the one it was saved for first.
-    public var origins: [String] { [origin] + additionalOrigins }
-
     public var description: String {
-        "CXFImportedLogin(origin: \(origin), username: \(username), hasPassword: \(password != nil), hasTOTP: \(totp != nil))"
+        "CXFImportedLogin(origin: \(origins.first ?? ""), username: \(username), hasPassword: \(password != nil), hasTOTP: \(totp != nil))"
     }
 
     public var debugDescription: String { description }
@@ -249,15 +235,13 @@ public enum OhmVaultCXFImporter {
                     omissions.insert(.noPassword)
                     return nil
                 }
-                guard let origin = sites.first else {
+                guard !sites.isEmpty else {
                     omissions.insert(.noWebsite)
                     return nil
                 }
                 return CXFImportedLogin(
-                    itemID: item.id,
                     title: item.title,
-                    origin: origin,
-                    additionalOrigins: Array(sites.dropFirst()),
+                    origins: sites,
                     username: signIn.username,
                     password: signIn.password.isEmpty ? nil : signIn.password,
                     totp: code,

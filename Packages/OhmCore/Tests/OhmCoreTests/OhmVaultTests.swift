@@ -1,11 +1,10 @@
-import AuthenticationServices
 import CryptoKit
 import Foundation
 import Testing
 
 @testable import OhmCore
 
-@Suite("Ohm Vault: CXF import, origin policy, TOTP, WebAuthn passkeys, and secret redaction")
+@Suite("Ohm Vault: origin policy, TOTP, WebAuthn passkeys, and secret redaction")
 struct OhmVaultTests {
     /// Whether the site that holds `publicKey` would accept `response`.
     private static func verifies(_ response: WebAuthnAssertionResponse, publicKey: P256.Signing.PublicKey) throws
@@ -14,113 +13,6 @@ struct OhmVaultTests {
         let signed = response.authenticatorData + Data(SHA256.hash(data: response.clientDataJSON))
         return publicKey.isValidSignature(
             try P256.Signing.ECDSASignature(derRepresentation: response.signature), for: signed)
-    }
-
-    // MARK: - 1. Apple Passwords / FIDO CXF Decoding
-
-    @Test(
-        "ASExportedCredentialData / ASImportableAccount decodes passwords, TOTP, and passkeys")
-    func cxfDecoding() throws {
-        guard #available(macOS 26.0, iOS 26.0, *) else {
-            return
-        }
-
-        let passkeyKey = P256.Signing.PrivateKey()
-        let passkeyCredID = Data([0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02, 0x03, 0x04])
-        let userHandle = Data("user-handle-42".utf8)
-        let totpSecret = Data("12345678901234567890".utf8)
-
-        let githubItem = ASImportableItem(
-            id: Data([1, 2, 3, 4]),
-            created: Date(timeIntervalSince1970: 1_700_000_000),
-            lastModified: Date(timeIntervalSince1970: 1_700_000_100),
-            title: "GitHub",
-            scope: ASImportableCredentialScope(urls: [URL(string: "https://github.com/login")!]),
-            credentials: [
-                .basicAuthentication(
-                    ASImportableCredential.BasicAuthentication(
-                        userName: ASImportableEditableField(id: nil, fieldType: .string, value: "alice"),
-                        password: ASImportableEditableField(
-                            id: nil, fieldType: .concealedString, value: "S3cur3-GH-Pass!")
-                    )
-                ),
-                .totp(
-                    ASImportableCredential.TOTP(
-                        secret: totpSecret,
-                        period: 30,
-                        digits: 6,
-                        userName: "alice",
-                        algorithm: .sha1,
-                        issuer: "GitHub"
-                    )
-                ),
-                .passkey(
-                    ASImportableCredential.Passkey(
-                        credentialID: passkeyCredID,
-                        relyingPartyIdentifier: "github.com",
-                        userName: "alice",
-                        userDisplayName: "Alice Dev",
-                        userHandle: userHandle,
-                        key: passkeyKey.derRepresentation
-                    )
-                ),
-            ]
-        )
-
-        let duplicateLoginItem = ASImportableItem(
-            id: Data([5, 6, 7, 8]),
-            created: Date(timeIntervalSince1970: 1_700_000_000),
-            lastModified: Date(timeIntervalSince1970: 1_700_000_000),
-            title: "Example",
-            scope: ASImportableCredentialScope(urls: [URL(string: "https://example.com")!]),
-            credentials: [
-                .basicAuthentication(
-                    ASImportableCredential.BasicAuthentication(
-                        userName: ASImportableEditableField(id: nil, fieldType: .string, value: "bob@example.com"),
-                        password: ASImportableEditableField(
-                            id: nil, fieldType: .concealedString, value: "existing-secret")
-                    )
-                )
-            ]
-        )
-
-        let account = ASImportableAccount(
-            id: Data([9, 9]),
-            userName: "alice@icloud.com",
-            email: "alice@icloud.com",
-            fullName: "Alice",
-            collections: [],
-            items: [githubItem, duplicateLoginItem]
-        )
-
-        let exported = ASExportedCredentialData(
-            accounts: [account],
-            formatVersion: .v1,
-            exporterRelyingPartyIdentifier: "apple.com",
-            exporterDisplayName: "Apple Passwords",
-            timestamp: Date(timeIntervalSince1970: 1_700_001_000)
-        )
-
-        // Round-trip through JSON to validate Codable FIDO CXF decoding path.
-        let encodedJSON = try JSONEncoder().encode(exported)
-        let batch = try OhmVaultCXFImporter.decodeJSON(encodedJSON)
-
-        #expect(batch.exporterDisplayName == "Apple Passwords")
-        #expect(batch.items.map(\.title) == ["GitHub", "Example"])
-
-        let importedGH = try #require(batch.items.first?.logins.first)
-        #expect(importedGH.origin == "https://github.com")
-        #expect(importedGH.username == "alice")
-        #expect(importedGH.password == "S3cur3-GH-Pass!")
-        #expect(importedGH.totp?.algorithm == .sha1)
-        #expect(importedGH.totp?.digits == 6)
-
-        let importedPK = try #require(batch.items.first?.passkeys.first)
-        #expect(importedPK.rpId == "github.com")
-        #expect(importedPK.credentialID == passkeyCredID)
-        #expect(importedPK.userHandle == userHandle)
-        let parsedKey = try OhmVirtualPasskeyAuthenticator.importP256PrivateKey(from: importedPK.privateKeyData)
-        #expect(parsedKey.publicKey.x963Representation == passkeyKey.publicKey.x963Representation)
     }
 
     // MARK: - 2. RFC 6238 TOTP Vectors

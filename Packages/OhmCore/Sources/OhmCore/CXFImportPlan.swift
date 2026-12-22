@@ -132,7 +132,7 @@ extension CXFImportedLogin {
     fileprivate func fitting(_ limits: CXFVaultLimits, omissions: inout Set<CXFOmission>) -> CXFImportedLogin? {
         var kept: [String] = []
         for origin in origins.compactMap(limits.canonicalOrigin) where !kept.contains(origin) { kept.append(origin) }
-        guard let first = kept.first else {
+        guard !kept.isEmpty else {
             omissions.insert(.noWebsite)
             return nil
         }
@@ -142,8 +142,8 @@ extension CXFImportedLogin {
         }
         if let notes, notes.count > limits.maximumNotesLength { omissions.insert(.longNotes) }
         return CXFImportedLogin(
-            itemID: itemID, title: title, origin: first, additionalOrigins: Array(kept.dropFirst()),
-            username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password, totp: totp,
+            title: title, origins: kept, username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: password, totp: totp,
             notes: notes.map { String($0.prefix(limits.maximumNotesLength)) }, createdAt: createdAt,
             lastModifiedAt: lastModifiedAt)
     }

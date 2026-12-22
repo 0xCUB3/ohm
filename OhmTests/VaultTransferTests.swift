@@ -75,8 +75,7 @@ final class VaultTransferTests: XCTestCase {
             title: site,
             logins: [
                 CXFImportedLogin(
-                    itemID: Data(), title: site, origin: "https://\(site)",
-                    additionalOrigins: sites.map { "https://\($0)" },
+                    title: site, origins: ([site] + sites).map { "https://\($0)" },
                     username: "alice", password: password, totp: code, notes: notes, lastModifiedAt: modified)
             ])
     }

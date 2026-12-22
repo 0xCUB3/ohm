@@ -45,8 +45,7 @@ struct CXFExchangeTests {
             title: site,
             logins: [
                 CXFImportedLogin(
-                    itemID: Data(), title: site, origin: "https://\(site)",
-                    additionalOrigins: sites.map { "https://\($0)" },
+                    title: site, origins: ([site] + sites).map { "https://\($0)" },
                     username: username, password: password,
                     totp: try code.map { try VaultTOTPConfiguration(secret: Data(repeating: $0, count: 20)) },
                     notes: notes)
@@ -156,7 +155,7 @@ struct CXFExchangeTests {
 
             for login in batch.items.flatMap(\.logins) {
                 secrets.insert(
-                    "\(login.origin)|\(login.username)|\(login.password ?? "")|\(login.totp?.secret.first ?? 0)")
+                    "\(login.origins[0])|\(login.username)|\(login.password ?? "")|\(login.totp?.secret.first ?? 0)")
                 #expect(vault.logins.values.contains { $0.adding(login, limits: Self.limits) == $0 })
             }
             let again = vault.plan(batch).report
@@ -191,6 +190,12 @@ struct CXFExchangeTests {
                     userName: .init(id: nil, fieldType: .string, value: username),
                     password: .init(id: nil, fieldType: .concealedString, value: value)))
         }
+        func passkey(_ key: Data) -> ASImportableCredential {
+            .passkey(
+                .init(
+                    credentialID: Data([1]), relyingPartyIdentifier: "a.example", userName: "u", userDisplayName: "u",
+                    userHandle: Data([1]), key: key))
+        }
         let note = ASImportableCredential.note(.init(content: .init(id: nil, fieldType: .string, value: "n")))
         let exported = ASExportedCredentialData(
             accounts: [
@@ -201,26 +206,21 @@ struct CXFExchangeTests {
                         item("No site", [], [password("u", "p")]),
                         item("Username only", ["https://a.example"], [password("u", "")]),
                         item("Note", [], [note]),
-                        item(
-                            "P-384", ["https://a.example"],
-                            [
-                                .passkey(
-                                    .init(
-                                        credentialID: Data([1]), relyingPartyIdentifier: "a.example", userName: "u",
-                                        userDisplayName: "u", userHandle: Data([1]),
-                                        key: P384.Signing.PrivateKey().derRepresentation))
-                            ]),
+                        item("P-384", ["https://a.example"], [passkey(P384.Signing.PrivateKey().derRepresentation)]),
                         item(
                             "Bare host", ["a.example", "http://b.example/x", "https://c.example:444"],
                             [
                                 password("u", "p"), note,
                             ]),
                         item("Two", ["https://a.example"], [password("u", "p"), password("v", "q")]),
+                        item(
+                            "Both", ["https://a.example"],
+                            [password("u", "p"), passkey(P256.Signing.PrivateKey().derRepresentation)]),
                     ])
             ], formatVersion: .v1, exporterRelyingPartyIdentifier: "", exporterDisplayName: "", timestamp: .now)
 
         let items = OhmVaultCXFImporter.decode(exported).items
-        #expect(items.count == 7)
+        #expect(items.count == 8)
         #expect(
             items.prefix(5).map(\.omissions) == [
                 [.wifiNetwork], [.noWebsite], [.noPassword], [.noteOnly], [.unsupportedPasskey],
@@ -228,6 +228,7 @@ struct CXFExchangeTests {
         #expect(items[5].logins.first?.origins == ["https://a.example", "https://c.example:444", "http://b.example"])
         #expect(items[5].logins.first?.notes == "n")
         #expect(items[6].logins.map(\.password) == ["p", "q"])
+        #expect(items[7].logins.count == 1 && items[7].passkeys.count == 1 && items[7].omissions.isEmpty)
         #expect(items.allSatisfy { !"\($0)".contains($0.title) })
     }
 
