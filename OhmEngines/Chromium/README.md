@@ -1,8 +1,8 @@
 # Chromium source preparation
 
 Ohm 0.7 packages this engine with the native SwiftUI interface and portable
-core as the standard Mac app. Chromium is the default; WebKit remains available
-per page, per website, or as the default. The WebKit-only `Ohm` Xcode scheme
+core as the standard Mac app. WebKit is the default; Chromium is available per
+page, per website, or as the default, and loads only once a page needs it. The WebKit-only `Ohm` Xcode scheme
 is a contributor build, not a second Mac download. iPhone and iPad use WebKit.
 See the [engine guide](../../HelpCenter/docs/browsing/engines.md) for migration,
 supported features, and current limits, and [Distribution](../../Documentation/Distribution.md)

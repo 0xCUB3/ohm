@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mac-chromium-on-demand",
+      "category": "new",
+      "message": "Open any page or website in Chromium when you want to. New pages open in WebKit, and Chromium loads only when you use it.",
+      "platforms": ["mac"]
+    }
+  ]
+}

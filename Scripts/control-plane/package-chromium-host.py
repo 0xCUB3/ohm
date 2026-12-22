@@ -140,6 +140,24 @@ def require_package_opens_previous_profiles(output, identity, repo):
     print(f"The package opened {chromium_engine.release_tag(key)}'s profile signed in, with no setting reset.")
 
 
+def keep_languages(frameworks, languages):
+    """Drop the engine's text in every other language, which Ohm's own
+    interface doesn't have either. English stays, as the engine's fallback."""
+    kept = {"en", *languages}
+    for folder in frameworks.glob("*.framework/Versions/*/Resources/*.lproj"):
+        # `pt_BR` and gendered variants such as `fr_FEMININE` follow their language.
+        if (folder / "locale.pak").is_file() and re.split(r"[_-]", folder.stem)[0] not in kept:
+            shutil.rmtree(folder)
+
+
+def strip_local_symbols(output):
+    """Remove the symbols only a debugger reads. Exported ones stay: the
+    launcher and the engine find each other by name."""
+    for path in sorted(output.rglob("*")):
+        if path.is_file() and not path.is_symlink() and is_macho(path):
+            subprocess.run(["strip", "-S", "-x", str(path)], check=True, stderr=subprocess.DEVNULL)
+
+
 def remove_engine_alerts_helper(frameworks):
     """Chromium posts alert-style notifications from an alerts helper app, one
     per helper flavor, with its own bundle identifier, which Notification
@@ -286,6 +304,8 @@ def main():
     parser.add_argument("--output", required=True, type=Path, help="New absolute .app path outside /Applications")
     parser.add_argument("--distribution", action="store_true",
                         help="Sign for notarization: hardened runtime, secure timestamps and the engine's helper entitlements")
+    parser.add_argument("--languages", metavar="CODE,...",
+                        help="Keep the engine's text only in English and these languages (default: every language)")
     args = parser.parse_args()
     if args.signing_identity.strip() in ("", "-"):
         parser.error("Use a stable signing identity so keychain access survives rebuilds")
@@ -417,6 +437,13 @@ def main():
         plugins = output / "Contents/PlugIns"
         plugins.mkdir(exist_ok=True)
         subprocess.run(["ditto", str(dock_plugin), str(plugins / dock_plugin.name)], check=True)
+        # What lists Ohm in the system's AutoFill settings and as a place the
+        # Passwords app can export to. An experiment never registers for either.
+        if args.product:
+            provider = ui.parent / "OhmCredentialProviderExtension.appex"
+            if not provider.is_dir():
+                parser.error("The native UI build must supply OhmCredentialProviderExtension.appex")
+            subprocess.run(["ditto", str(provider), str(plugins / provider.name)], check=True)
         # The helper agents run, ohm-browser, which reaches Ohm over its
         # agent socket. It lives in Contents/Helpers, where signing treats it
         # as loose code with the hardened runtime; its embedded Info.plist
@@ -467,14 +494,15 @@ def main():
         if "OhmCloudKitContainerIdentifier" in ohm_info:
             info["OhmCloudKitContainerIdentifier"] = ohm_info["OhmCloudKitContainerIdentifier"]
     if args.product:
-        # Ohm's own browser registration, document handling, update feed and
-        # privacy prompt text. The keys stay owned by the app's Info.plist;
+        # Ohm's own browser registration, document handling, handoffs, device
+        # discovery, update feed and privacy prompt text. The keys stay owned by the app's Info.plist;
         # nothing is restated here.
         for key, value in ohm_info.items():
             if isinstance(value, str) and "$(" in value:
                 continue
             if (key.startswith("SU") or key.endswith("UsageDescription")
-                    or key in ("CFBundleURLTypes", "CFBundleDocumentTypes")):
+                    or key in ("CFBundleURLTypes", "CFBundleDocumentTypes", "NSBonjourServices", "NSUserActivityTypes",
+                               "NSAppTransportSecurity", "UTExportedTypeDeclarations", "LSApplicationCategoryType")):
                 info[key] = value
         # Ohm's Info.plist leaves the channel to its target's build setting;
         # a packaged product follows that same default, read from project.yml
@@ -498,6 +526,10 @@ def main():
         identify_engine_helpers(frameworks, engine_identity, identity)
         name_engine_helpers(frameworks, info["CFBundleDisplayName"])
         name_product_in_localized_info(resources, info["CFBundleDisplayName"])
+    if args.product:
+        if args.languages:
+            keep_languages(frameworks, args.languages.split(","))
+        strip_local_symbols(output)
     if cloud_entitlements:
         shutil.copy2(args.provisioning_profile, output / "Contents/embedded.provisionprofile")
     if args.distribution:

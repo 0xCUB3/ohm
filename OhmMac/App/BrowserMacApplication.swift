@@ -104,15 +104,15 @@ final class BrowserMacApplication {
     }
 
     /// - Parameters:
-    ///   - defaultEngine: The engine new pages open on; nil makes it WebKit,
-    ///     which every composition registers.
+    ///   - secondEngine: An engine beside WebKit, which every composition
+    ///     registers and new pages open on. It starts when a page needs it.
     ///   - siteControlAnchor: A view an engine anchors its popups to behind
     ///     each window's Site Controls button.
     ///   - reviewPersistenceID: The isolated store a review build of this
     ///     composition keeps, so each engine's review app has its own. A test
     ///     run the review build hosts keeps nothing, as in every other host.
     init(
-        defaultEngine: (any NativeEngineBinding)? = nil,
+        secondEngine: (any NativeEngineBinding)? = nil,
         siteControlAnchor: BrowserSiteControlAnchor? = nil,
         reviewPersistenceID: String = "core-native-ui-review"
     ) throws {
@@ -136,13 +136,12 @@ final class BrowserMacApplication {
             launchEnvironment.presentsInstalledApplicationUI
         launchesInBackground = launchEnvironment.launchesInBackground
         let core = try BrowserStore.launchCore(for: launchEnvironment)
-        // Another default engine runs its own extensions, so WebKit's stay out of its way.
         var runsWebKitExtensions = false
-        if #available(macOS 15.4, *) { runsWebKitExtensions = defaultEngine == nil }
+        if #available(macOS 15.4, *) { runsWebKitExtensions = true }
         let webKit = WebKitEngineBinding(
             keepsProfilesInMemory: usesEphemeralProfileStorage, runsExtensions: runsWebKitExtensions)
-        core.engines.register(webKit, isDefault: defaultEngine == nil)
-        if let defaultEngine { core.engines.register(defaultEngine, isDefault: true) }
+        core.engines.register(webKit, isDefault: true)
+        if let secondEngine { core.engines.register(secondEngine, isDefault: false) }
         // The core's device store keeps what an older release kept in its
         // defaults, carried once; the link preferences come first, since every
         // window's store reads them.

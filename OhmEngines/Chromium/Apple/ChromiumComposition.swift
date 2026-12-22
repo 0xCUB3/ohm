@@ -15,7 +15,7 @@
         private(set) static var shell: BrowserMacShell?
         /// Chromium's Mac shell, for what only AppKit does.
         private(set) static var engineHost: (any OhmMacShell)?
-        /// Chromium, the default engine, once the launch built the application.
+        /// Chromium, once the launch built the application.
         private(set) static var chromiumEngine: ChromiumEngine?
         private(set) static var runtime: ChromiumRuntime?
         private static var applicationDelegate: ChromiumApplicationDelegate?
@@ -49,7 +49,7 @@
             shell.start {
                 let chromium = ChromiumEngine(host: host, table: binding, fingerprint: fingerprint, pages: pages)
                 let application = try BrowserMacApplication(
-                    defaultEngine: chromium,
+                    secondEngine: chromium,
                     // Site Controls is where a keyboard-triggered extension popup
                     // opens when the extension has no pinned tile to anchor to.
                     siteControlAnchor: BrowserSiteControlAnchor {
@@ -86,7 +86,7 @@
             self.shell = shell
             shell.start {
                 let application = try BrowserMacApplication(
-                    defaultEngine: runtime,
+                    secondEngine: runtime,
                     siteControlAnchor: BrowserSiteControlAnchor {
                         let anchor = BrowserExtensionPopupAnchorView()
                         anchor.site = .menu

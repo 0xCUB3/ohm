@@ -197,7 +197,11 @@ targetTemplates:
       - target: OhmDockTilePlugin
         link: false
         embed: false
-      # The packager copies the agent helper into Contents/Helpers.
+      # The packager copies the extension into Contents/PlugIns and the agent
+      # helper into Contents/Helpers.
+      - target: OhmCredentialProviderExtension
+        link: false
+        embed: false
       - target: OhmBrowserHelper
         link: false
         embed: false

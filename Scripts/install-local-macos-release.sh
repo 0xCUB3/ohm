@@ -244,7 +244,7 @@ OHM_DEFAULT_UPDATE_CHANNEL=development python3 Scripts/control-plane/package-chr
 
 codesign --verify --deep --strict --verbose=2 "$built_application_path"
 [[ "$(defaults read "$built_application_path/Contents/Info" CFBundleIdentifier)" \
-  == "com.pauldavis.ohm" ]]
+  == "$(sed -n 's/^ *OHM_MAC_BUNDLE_IDENTIFIER: //p' project.yml | head -1)" ]]
 [[ "$(defaults read "$built_application_path/Contents/Info" CFBundleVersion)" == "$build_number" ]]
 
 # Match only the installed app's own main executable, whatever it is named:

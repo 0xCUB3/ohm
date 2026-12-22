@@ -7,7 +7,7 @@ keywords: [engine, Chromium, WebKit, privacy, default engine, website rules, pro
 
 # Chromium and WebKit on Mac
 
-Ohm for Mac includes two web engines. New pages open in Chromium unless you choose otherwise, and any website or page can use WebKit, Apple's web engine. Ohm on iPhone and iPad uses WebKit.
+Ohm for Mac includes two web engines. New pages open in WebKit, Apple's web engine, and you can open any page or website in Chromium when you want to. Ohm on iPhone and iPad uses WebKit.
 
 Your Spaces, tabs, history, passwords and settings are the same whichever engine shows a page. Website data is not: each engine keeps its own cookies and storage for a Space, so signing in to a site in Chromium does not sign you in to it in WebKit.
 
@@ -15,14 +15,14 @@ Your Spaces, tabs, history, passwords and settings are the same whichever engine
 
 Ohm's Chromium engine is Chromium with Ohm's privacy changes. It sends Google none of your browsing, form or account data, and contacts Google only to keep certificate checks, download warnings and your extensions up to date. It runs [Chrome Web Store extensions](../extensions/install-chrome-web-store.md).
 
-Chromium starts the first time you need it. If WebKit is your default and no page uses Chromium, it stays unloaded. Opening a Chromium page or an extension starts it, and it stays running until you quit Ohm.
+Chromium starts the first time a page needs it. Until then it stays unloaded and uses no memory. Once started, it stays running until you quit Ohm.
 
 ## Choose the default engine
 
 1. Open **Ohm Settings → Engines**.
 2. Select **Chromium** or **WebKit**.
 
-The default applies to pages you open afterwards. Open pages keep their engine, and links a page opens stay on that page's engine. After you choose an engine, select **Use Recommended** to return to Chromium.
+The default applies to pages you open afterwards. Open pages keep their engine, and links a page opens stay on that page's engine. After you choose an engine, select **Use Recommended** to return to WebKit.
 
 ## Open a website in the other engine
 

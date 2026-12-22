@@ -6559,6 +6559,13 @@
 			remoteGlobalIDString = 5D14A28B09D2F912423561BC;
 			remoteInfo = OhmBrowserHelper;
 		};
+		5CDF5B51B6D9459B59D23B57 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9D64EB60606E133FB07A5659 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 53188B9B6A7281AC33AC2D48;
+			remoteInfo = OhmCredentialProviderExtension;
+		};
 		6191AC70D44B93E5F6E5BCAC /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 9D64EB60606E133FB07A5659 /* Project object */;
@@ -6608,17 +6615,23 @@
 			remoteGlobalIDString = 53188B9B6A7281AC33AC2D48;
 			remoteInfo = OhmCredentialProviderExtension;
 		};
+		B98D56198DA2890B98A9C6D0 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 9D64EB60606E133FB07A5659 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 53188B9B6A7281AC33AC2D48;
+			remoteInfo = OhmCredentialProviderExtension;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
 		00CA2879C9C87E4F89AC35C0 /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
 			files = (
-				360EE0F53180296394EEB081 /* OhmDockTilePlugin.bundle in Embed Dependencies */,
-				171CB83F29006A58FD471168 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
+				D6F51E2BC614A144E47D00F2 /* OhmBrowserHelper in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -6638,11 +6651,10 @@
 		9BAAA7B8E07CDAAE45956B3C /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 13;
+			dstPath = Contents/Helpers;
+			dstSubfolderSpec = 1;
 			files = (
-				F4A4450DD9DD8EE5B73BA82B /* OhmDockTilePlugin.bundle in Embed Dependencies */,
-				03D19ADE22782ADC11D47540 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
+				B9D52BDA5EA2C4E6890119E7 /* OhmBrowserHelper in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -6650,10 +6662,11 @@
 		C142B889E6C537B7CF019144 /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = Contents/Helpers;
-			dstSubfolderSpec = 1;
+			dstPath = "";
+			dstSubfolderSpec = 13;
 			files = (
-				D6F51E2BC614A144E47D00F2 /* OhmBrowserHelper in Embed Dependencies */,
+				360EE0F53180296394EEB081 /* OhmDockTilePlugin.bundle in Embed Dependencies */,
+				171CB83F29006A58FD471168 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -6661,10 +6674,11 @@
 		FE8953B0ABD66BCE3BF12082 /* Embed Dependencies */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = Contents/Helpers;
-			dstSubfolderSpec = 1;
+			dstPath = "";
+			dstSubfolderSpec = 13;
 			files = (
-				B9D52BDA5EA2C4E6890119E7 /* OhmBrowserHelper in Embed Dependencies */,
+				F4A4450DD9DD8EE5B73BA82B /* OhmDockTilePlugin.bundle in Embed Dependencies */,
+				03D19ADE22782ADC11D47540 /* OhmCredentialProviderExtension.appex in Embed Dependencies */,
 			);
 			name = "Embed Dependencies";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -12342,6 +12356,7 @@
 			);
 			dependencies = (
 				67B0EB83B36B83B5E504D872 /* PBXTargetDependency */,
+				778D318CC7A45FE75FD114AC /* PBXTargetDependency */,
 				F18F94DC774F0F59801851AB /* PBXTargetDependency */,
 			);
 			name = OhmChromiumUIProduct;
@@ -12496,6 +12511,7 @@
 			);
 			dependencies = (
 				72678183A0B32DA8256F8043 /* PBXTargetDependency */,
+				19D6D41658DCBCBCB7B31E8A /* PBXTargetDependency */,
 				523E8110128745969FB0F539 /* PBXTargetDependency */,
 			);
 			name = OhmChromiumUI;
@@ -19499,6 +19515,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		19D6D41658DCBCBCB7B31E8A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 53188B9B6A7281AC33AC2D48 /* OhmCredentialProviderExtension */;
+			targetProxy = B98D56198DA2890B98A9C6D0 /* PBXContainerItemProxy */;
+		};
 		28A63AE2F06B9533C9D2BCCE /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 7211435C6AEB41F45E718240 /* OhmMobile */;
@@ -19528,6 +19549,11 @@
 			isa = PBXTargetDependency;
 			target = 76B9F3DCC6F5E7B3F75B7C77 /* OhmCredentialProviderExtensionMobile */;
 			targetProxy = 179A67D68B75508CCEA4B936 /* PBXContainerItemProxy */;
+		};
+		778D318CC7A45FE75FD114AC /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 53188B9B6A7281AC33AC2D48 /* OhmCredentialProviderExtension */;
+			targetProxy = 5CDF5B51B6D9459B59D23B57 /* PBXContainerItemProxy */;
 		};
 		7996574E2B5F0A862B61BAC9 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
