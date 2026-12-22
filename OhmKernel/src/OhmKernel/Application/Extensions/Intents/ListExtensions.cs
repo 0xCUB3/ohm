@@ -2,18 +2,15 @@ using OhmKernel.Application;
 
 namespace OhmKernel.Contracts;
 
-/// Lists the extensions the engine of `Engine` installed in Space `SpaceId`'s
-/// profile: the core publishes what it already knows as
-/// `InstalledExtensionsChanged`, and the engine lists the profile, loading it
-/// when nothing has, and follows it from then on.
-public sealed record ListExtensions(Guid SpaceId, EngineKind Engine) : ExtensionIntent {
+/// Lists the extensions of Space `SpaceId`'s profile: the core publishes the
+/// list it keeps as `InstalledExtensionsChanged`, and hears what each engine
+/// that runs the profile keeps. An engine that has not started stays so.
+public sealed record ListExtensions(Guid SpaceId) : ExtensionIntent {
     #region Actions - Extensions
 
     /// Refused as `Extensions.Reachable` refuses the Space.
-    internal override void Apply(Extensions extensions, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
-        var (space, engine) = extensions.Reachable(SpaceId, Engine);
-        extensions.List(engine, space.ProfileId, changes, issue);
-    }
+    internal override void Apply(Extensions extensions, ChangeFeed changes, Action<Engine, EngineCommand> issue) =>
+        extensions.List(extensions.Reachable(SpaceId).Space.ProfileId, changes, issue);
 
     #endregion
 }

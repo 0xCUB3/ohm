@@ -25,7 +25,6 @@ final class WebKitExtensionStorefront {
 
     // MARK: - Static Variables
 
-    static let address = URL(string: "https://chromewebstore.google.com/category/extensions")!
     private nonisolated static let host = "chromewebstore.google.com"
     private static let handlerName = "ohmExtensionStore"
     private static let world = WKContentWorld.world(name: "OhmExtensionStore")
@@ -61,23 +60,14 @@ final class WebKitExtensionStorefront {
     }
 
     private func receive(_ message: WKScriptMessage) {
-        guard let request = Request(message), let webView = message.webView, let page = store.page(showing: webView),
-            let space = space(of: page)
+        guard let request = Request(message), let webView = message.webView, let page = store.page(showing: webView)
         else { return }
-        switch request.command {
-        case "install" where !store.isInstalling(request.extensionID):
-            let install = InstallExtension(
-                installID: UUID(), spaceID: space.id, engine: .webKit, extensionID: request.extensionID,
-                copySpaceIDs: [], preApproved: false)
-            if !store.send(install) { refresh() }
-        case "remove": store.confirmRemoval(request.extensionID, in: space)
-        default: show(page)
+        guard request.command != "show" else { return show(page) }
+        Task {
+            await store.extensions?.answerListing(
+                request.extensionID, removes: request.command == "remove", on: page.id)
+            show(page)
         }
-    }
-
-    private func space(of page: WebKitEnginePage) -> SpaceModel? {
-        guard let state = store.core?.state.pages[page.id] else { return nil }
-        return store.core?.state.workspaces[state.workspaceID]?.spaces.model(state.spaceID)
     }
 
     /// Restates the button of every open listing.
@@ -87,10 +77,13 @@ final class WebKitExtensionStorefront {
 
     private func show(_ page: WebKitEnginePage) {
         guard let id = Self.listing(at: page.webView.url) else { return }
-        let installed = store.profile(page.profileID)?.record(id) != nil
+        guard let core = store.core, let extensions = store.extensions, let spaceID = core.state.pages[page.id]?.spaceID
+        else { return }
+        let installed = core.state.installedExtensions[page.profileID]?.contains { $0.id == id } == true
         page.webView.callAsyncJavaScript(
             "window.__ohmStore && window.__ohmStore.apply({ id, installed, busy })",
-            arguments: ["id": id, "installed": installed, "busy": store.isInstalling(id)], in: nil, in: Self.world)
+            arguments: ["id": id, "installed": installed, "busy": extensions.isInstalling(id, in: spaceID)], in: nil,
+            in: Self.world)
     }
 
     // MARK: - Script

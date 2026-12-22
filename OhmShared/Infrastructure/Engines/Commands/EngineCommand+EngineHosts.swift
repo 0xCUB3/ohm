@@ -13,8 +13,8 @@ extension EngineCommand {
             .eraseSiteData, .exitPictureInPicture, .goToHistoryEntry, .groupPages, .installExtensionPackage,
             .listEngineExtensions, .loadPage, .moveEngineExtensionPin, .pauseEngineDownload,
             .readSiteCookies, .readSiteData, .recoverPage, .rejectOfferedPage, .removeEngineDownload,
-            .resumeEngineDownload, .settleAuthentication, .settleDownloadDestination, .settleExtensionInstall,
-            .settlePermission, .settleScriptDialog, .stageNavigation, .writeSiteCookies:
+            .resumeEngineDownload, .setEngineExtensionSites, .settleAuthentication, .settleDownloadDestination,
+            .settleExtensionInstall, .settlePermission, .settleScriptDialog, .stageNavigation, .writeSiteCookies:
             // These act on a page the engine already hosts, or on none.
             break
         }

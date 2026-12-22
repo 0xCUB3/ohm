@@ -96,16 +96,18 @@ final class WebKitExtensionTests: XCTestCase {
                     #"{"manifest_version":3,"name":"Sample","version":"1.0","host_permissions":["https://example.com/*"]}"#
             ], in: root)
         let delegate = Delegate()
+        let packages = WebKitExtensionPackages(folder: root)
         func profile(_ name: String) -> WebKitExtensionProfile {
             WebKitExtensionProfile(
-                id: UUID(), folder: root.appendingPathComponent(name), store: .nonPersistent(), delegate: delegate,
-                pools: { [] })
+                id: UUID(), folder: root.appendingPathComponent(name), packages: packages, store: .nonPersistent(),
+                delegate: delegate, pools: { [] })
         }
 
         let id = String(repeating: "b", count: 32)
         let first = profile("first")
         let web = try await WKWebExtension(resourceBaseURL: archive)
-        try await first.install(WebKitExtensionRecord(id: id, granting: web), from: archive)
+        await first.start()
+        try await first.install(WebKitExtensionRecord(id: id, granting: web, package: archive.lastPathComponent))
         let other = profile("other")
         await other.start()
         XCTAssertNotNil(first.contexts[id])
@@ -119,12 +121,48 @@ final class WebKitExtensionTests: XCTestCase {
         XCTAssertTrue(context.hasAccess(to: URL(string: "https://example.com/page")!))
         XCTAssertFalse(context.hasAccess(to: URL(string: "https://example.org/")!))
 
+        // Kept to the websites the person allows, it runs again on those alone.
+        await relaunched.setAccess(ExtensionSiteAccess(onlyOnSites: true, sites: ["example.org"]), id)
+        let kept = try XCTUnwrap(relaunched.contexts[id])
+        XCTAssertFalse(kept.hasAccess(to: URL(string: "https://example.com/page")!))
+        XCTAssertEqual(relaunched.record(id)?.siteAccess?.sites, ["example.org"])
+        await relaunched.setAccess(ExtensionSiteAccess(onlyOnSites: false, sites: []), id)
+        XCTAssertTrue(try XCTUnwrap(relaunched.contexts[id]).hasAccess(to: URL(string: "https://example.com/page")!))
+
         await relaunched.setEnabled(false, id)
         XCTAssertTrue(relaunched.contexts.isEmpty)
         await relaunched.remove(id)
         let removed = profile("first")
         await removed.start()
         XCTAssertTrue(removed.records.isEmpty)
+    }
+
+    /// What an earlier release kept still runs: its own copy of the archive,
+    /// and a record that says nothing of packages or websites allowed.
+    func testAnExtensionAnEarlierReleaseKeptStillRuns() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let id = String(repeating: "d", count: 32)
+        let archive = try archive(
+            [
+                "manifest.json":
+                    #"{"manifest_version":3,"name":"Old","version":"1.0","host_permissions":["https://example.com/*"]}"#
+            ], in: root)
+        let folder = root.appendingPathComponent("profile")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: archive, to: folder.appendingPathComponent("\(id).zip"))
+        let kept = #"[{"id":"\#(id)","name":"Old","version":"1.0","summary":"","enabled":true,"pinned":false,"#
+        try Data((kept + #""permissions":[],"sites":["https://example.com/*"]}]"#).utf8).write(
+            to: folder.appendingPathComponent("extensions.json"))
+
+        let delegate = Delegate()
+        let profile = WebKitExtensionProfile(
+            id: UUID(), folder: folder, packages: WebKitExtensionPackages(folder: root), store: .nonPersistent(),
+            delegate: delegate, pools: { [] })
+        await profile.start()
+        XCTAssertNotNil(profile.contexts[id])
+        XCTAssertEqual(profile.record(id)?.pinned, false)
+        XCTAssertEqual(profile.record(id)?.siteAccess, ExtensionSiteAccess(onlyOnSites: false, sites: []))
     }
 
     // MARK: - Actions - Pages
@@ -158,11 +196,13 @@ final class WebKitExtensionTests: XCTestCase {
             ], in: root)
         let delegate = Delegate()
         let profile = WebKitExtensionProfile(
-            id: UUID(), folder: root.appendingPathComponent("profile"), store: .nonPersistent(), delegate: delegate,
-            pools: { [] })
+            id: UUID(), folder: root.appendingPathComponent("profile"), packages: WebKitExtensionPackages(folder: root),
+            store: .nonPersistent(), delegate: delegate, pools: { [] })
+        await profile.start()
         let web = try await WKWebExtension(resourceBaseURL: archive)
         try await profile.install(
-            WebKitExtensionRecord(id: String(repeating: "c", count: 32), granting: web), from: archive)
+            WebKitExtensionRecord(
+                id: String(repeating: "c", count: 32), granting: web, package: archive.lastPathComponent))
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()

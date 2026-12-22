@@ -154,6 +154,7 @@ internal sealed partial class SqliteConnection : IDisposable {
         SyncsWithICloud = ReadSyncsWithICloud(),
         SiteControlTopActions = ReadSiteControlTopActions(),
         SiteZoom = ReadSiteZoom(),
+        Extensions = ReadExtensions(),
         Appearance = ReadAppearance()
     };
 
@@ -374,6 +375,17 @@ internal sealed partial class SqliteConnection : IDisposable {
                 choices.Add(new(profile, host, factor));
         });
         return choices;
+    }
+
+    /// Each profile's extensions, by profile. One that does not read is left
+    /// out, and its engines report what they keep again.
+    private Dictionary<Guid, ExtensionLibrary> ReadExtensions() {
+        var libraries = new Dictionary<Guid, ExtensionLibrary>();
+        Rows("SELECT profile, document FROM device_extensions", statement => {
+            if (Identity(statement, 0) is { } profile && ExtensionLibraryDocument.Read(Sqlite.ColumnText(statement, 1)) is { } library)
+                libraries[profile] = library;
+        });
+        return libraries;
     }
 
     /// Each command's choices: no key is a command left without one, and a
@@ -695,6 +707,16 @@ internal sealed partial class SqliteConnection : IDisposable {
                 Bind(statement, 2, choice.Host);
                 Checked(Sqlite.sqlite3_bind_double(statement, 3, choice.Factor));
                 Checked(Sqlite.sqlite3_bind_int64(statement, 4, index));
+            });
+    }
+
+    /// Each profile's extensions, as one document.
+    internal void WriteExtensions(IReadOnlyDictionary<Guid, ExtensionLibrary> libraries) {
+        Execute("DELETE FROM device_extensions");
+        foreach (var (profile, library) in libraries)
+            Insert("INSERT INTO device_extensions(profile, document) VALUES(?,?)", statement => {
+                Bind(statement, 1, Spelling(profile));
+                Bind(statement, 2, ExtensionLibraryDocument.Write(library));
             });
     }
 

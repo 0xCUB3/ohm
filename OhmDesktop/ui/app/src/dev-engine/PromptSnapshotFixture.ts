@@ -410,6 +410,9 @@ export class PromptSnapshotFixture
                         permissions: [],
                         fromWebStore: true,
                         optionsUrl: null,
+                        pinned: false,
+                        siteAccess: null,
+                        unavailableEngines: [],
                     },
                 ],
             }),
@@ -418,7 +421,7 @@ export class PromptSnapshotFixture
 
     /** Reports that the held install's package arrived. */
     public extensionDownloaded(): Promise<void> {
-        return this.registered.report(ExtensionDownloaded({ installId: this.held().installId }));
+        return this.registered.report(ExtensionDownloaded({ installId: this.held().installId, package: null }));
     }
 
     /** Reports the engine's question whether to install the held package, and answers its prompt. */

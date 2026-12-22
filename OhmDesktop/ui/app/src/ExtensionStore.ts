@@ -2,7 +2,6 @@ import {
     BeginExtensionReview,
     type Change,
     ChangeExtension,
-    EngineKind,
     type EnginePresentation,
     EnginePresentationResponder,
     ExtensionChange,
@@ -168,7 +167,6 @@ export class ExtensionStore extends EnginePresentationResponder<Session> {
                 windowId: session.windowId,
                 spaceId,
                 pageId,
-                engine: EngineKind.chromium,
                 extensionId,
                 copySpaceIds: [],
             }),
@@ -222,12 +220,12 @@ export class ExtensionStore extends EnginePresentationResponder<Session> {
 
     /** Enables, disables, removes, pins or unpins an extension in the Space. */
     public change(session: Session, spaceId: string, extensionId: string, change: ExtensionChange): Promise<boolean> {
-        return this.send(session, ChangeExtension({ spaceId, engine: EngineKind.chromium, extensionId, change }));
+        return this.send(session, ChangeExtension({ spaceId, extensionId, change }));
     }
 
     /** Lists the Space's extensions through its engine. */
     public list(session: Session, spaceId: string): Promise<readonly Change[]> {
-        return session.core.send(ListExtensions({ spaceId, engine: EngineKind.chromium }));
+        return session.core.send(ListExtensions({ spaceId }));
     }
 
     /** Opens the extension page in the specified Space. */

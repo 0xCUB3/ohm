@@ -469,7 +469,7 @@ extension WebKitEngineBinding: CorePromptHost {
     }
 
     func ask(_ asked: ExtensionInstallAsked) {
-        extensions?.ask(asked)
+        engines?.extensions?.ask(asked)
     }
 
     /// The download prompts choose where a download goes.

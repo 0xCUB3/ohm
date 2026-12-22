@@ -183,12 +183,10 @@ targetTemplates:
       - path: OhmShared
         excludes:
           - Infrastructure/Engines/BrowserEngineRegistration+Composition.swift
-          - Features/Settings/Components/BrowserEngineExtensionSettingsPane.swift
           - Features/Settings/Components/BrowserEngineRegistration+FeatureFlags.swift
       - path: OhmMac
         excludes:
           - App/Composition
-          - Features/SiteSettings/Components/BrowserEngineSiteSections.swift
       - path: OhmEngines/Chromium/Apple
         excludes:
           - OhmChromiumHost.h

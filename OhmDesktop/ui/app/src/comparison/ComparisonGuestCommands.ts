@@ -94,6 +94,7 @@ export class ComparisonGuestCommands implements EngineCommandPerformer<Registere
     public rejectOfferedPage(): void {}
     public removeEngineDownload(): void {}
     public resumeEngineDownload(): void {}
+    public setEngineExtensionSites(): void {}
     public settleAuthentication(): void {}
     public settleDownloadDestination(): void {}
     public settleExtensionInstall(): void {}

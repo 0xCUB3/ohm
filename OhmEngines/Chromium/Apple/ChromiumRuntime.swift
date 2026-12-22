@@ -3,7 +3,7 @@
     import OhmKernelABI
 
     /// Keeps the core's registration stable while Chromium is unloaded. The
-    /// first command starts its runtime, then attaches the real C++ binding to
+    /// first command that needs Chromium starts its runtime, then attaches the real C++ binding to
     /// the same core handle and delivers the commands in their original order.
     @MainActor
     final class ChromiumRuntime: NativeEngineBinding {
@@ -49,7 +49,6 @@
             commands = []
             for command in queued { run(command) }
             engine.pages.replayStartingRequests()
-            ChromiumComposition.extensions.chromiumStarted()
         }
 
         // MARK: - Actions - Profiles
@@ -112,6 +111,7 @@
 
         fileprivate func run(_ bytes: [UInt8]) {
             guard let binding else {
+                if !startRequested, answersFromDisk(bytes) { return }
                 // Closing a private window or listing website data never starts
                 // Chromium for a profile it keeps nothing for.
                 var reader = WireReader(bytes)
@@ -128,6 +128,20 @@
                 return
             }
             bytes.withUnsafeBufferPointer { binding.run?(binding.context, $0.baseAddress, $0.count) }
+        }
+
+        /// What Chromium keeps can be told without starting it. True once
+        /// `bytes`, a command that only asks that, was answered.
+        private func answersFromDisk(_ bytes: [UInt8]) -> Bool {
+            var reader = WireReader(bytes)
+            guard case .listEngineExtensions(let command) = try? EngineCommand(from: &reader) else { return false }
+            var writer = WireWriter()
+            ExtensionsListed(
+                profileID: command.profileID,
+                extensions: ChromiumExtensionFiles(profileID: command.profileID).installed()
+            ).encodeEngineEvent(into: &writer)
+            _ = writer.bytes.withUnsafeBufferPointer { report?(app, engineID, $0.baseAddress, $0.count) }
+            return true
         }
 
         // MARK: - Actions - Pages
@@ -151,5 +165,9 @@
         let runtime = Unmanaged<ChromiumRuntime>.fromOpaque(context).takeUnretainedValue()
         let command = bytes.map { Array(UnsafeBufferPointer(start: $0, count: length)) } ?? []
         MainActor.assumeIsolated { runtime.run(command) }
+    }
+
+    extension ChromiumRuntime: BrowserExtensionPlaceProviding {
+        var extensionPlace: any BrowserExtensionPlace { ChromiumComposition.extensions }
     }
 #endif

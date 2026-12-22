@@ -35,10 +35,11 @@
         }
 
         private func present() {
-            let action = ChromiumComposition.extensions.actions(for: page).first { $0.id == extensionID }
+            let core = ChromiumComposition.core
+            let item = page.profileID.flatMap { core?.state.installedExtensions[$0] }?.first { $0.id == extensionID }
             BrowserExtensionSidePanelHost.present(
-                extensionID, title: action?.displayName ?? extensionID,
-                icon: action?.icon, page: page, host: host)
+                extensionID, title: item?.name ?? extensionID,
+                icon: item.flatMap { core?.engines.macExtensions?.icon(of: $0) }, page: page, host: host)
         }
     }
 #endif

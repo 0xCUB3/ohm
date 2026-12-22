@@ -1,7 +1,6 @@
 import { untrack } from "svelte";
 
 import {
-    EngineKind,
     type ExtensionAction,
     ExtensionActionLabel,
     ListExtensions,
@@ -91,9 +90,7 @@ export class ExtensionActions {
     /** Prepares the active strip's profile, as ChromiumExtensionStore does on the Mac. */
     private prepare(spaceId: string, profileId: string): void {
         if (this.session.core.state.installedExtensions.has(profileId)) return;
-        void this.session.core
-            .sendQuietly(ListExtensions({ spaceId, engine: EngineKind.chromium }))
-            .catch(() => undefined);
+        void this.session.core.sendQuietly(ListExtensions({ spaceId })).catch(() => undefined);
     }
 
     private refresh(profileId: string, pageId: string | null): () => void {

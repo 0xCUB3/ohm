@@ -36,6 +36,7 @@ import {
     type RejectOfferedPage,
     type RemoveEngineDownload,
     type ResumeEngineDownload,
+    type SetEngineExtensionSites,
     type SettleAuthentication,
     type SettleDownloadDestination,
     type SettleExtensionInstall,
@@ -208,6 +209,11 @@ export class DevEngineCommands implements EngineCommandPerformer<RegisteredEngin
 
     /** The profile pins no extensions, which a move leaves as they were. */
     public moveEngineExtensionPin(command: MoveEngineExtensionPin, engine: RegisteredEngine): void {
+        void engine.report(ExtensionsListed({ profileId: command.profileId, extensions: [] }));
+    }
+
+    /** The profile has no extension to keep to a site. */
+    public setEngineExtensionSites(command: SetEngineExtensionSites, engine: RegisteredEngine): void {
         void engine.report(ExtensionsListed({ profileId: command.profileId, extensions: [] }));
     }
 

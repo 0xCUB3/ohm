@@ -1,10 +1,4 @@
-import {
-    EngineKind,
-    ExtensionRemovalQuestion,
-    messageOfRejection,
-    type Rejection,
-    ToastNotice,
-} from "@ohm/contracts";
+import { ExtensionRemovalQuestion, messageOfRejection, type Rejection, ToastNotice } from "@ohm/contracts";
 
 import { CoreAnswer } from "../../core/CoreAnswer.svelte";
 import { type ExtensionRemoval as StoreRemoval, ExtensionStore } from "../../ExtensionStore";
@@ -93,7 +87,6 @@ export class ExtensionRemoval {
         return removal
             ? ExtensionRemovalQuestion({
                   spaceId: removal.spaceId,
-                  engine: EngineKind.chromium,
                   extensionId: removal.extensionId,
               })
             : null;

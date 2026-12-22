@@ -61,6 +61,9 @@ export class ExtensionSnapshotFixture extends PageRequestResponder implements En
             permissions: ["Read your browsing history"],
             fromWebStore: true,
             optionsUrl: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/options.html",
+            pinned: false,
+            siteAccess: null,
+            unavailableEngines: [],
         };
         this.installed = [
             reader,

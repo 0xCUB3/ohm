@@ -89,6 +89,9 @@ internal sealed record DeviceRecords(IReadOnlyList<SavedWindow> Windows, IReadOn
     /// its hosts, least recent first.
     public IReadOnlyList<SiteZoomChoice> SiteZoom { get; init; } = [];
 
+    /// The extensions each profile the persistent session browses with has.
+    public IReadOnlyDictionary<Guid, ExtensionLibrary> Extensions { get; init; } = new Dictionary<Guid, ExtensionLibrary>();
+
     /// How Ohm looks on this device.
     public DeviceAppearance Appearance { get; init; } = DeviceAppearance.Default;
 

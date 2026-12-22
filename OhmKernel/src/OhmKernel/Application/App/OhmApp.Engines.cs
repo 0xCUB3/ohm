@@ -105,6 +105,7 @@ public sealed partial class OhmApp {
         PublishEngines(changes.Publish);
         prompts.Prune(changes, Issue);
         closePreparations.Prune(changes, Issue);
+        extensions.Follow(Issue);
         extensions.PruneReviews(changes, Issue);
     }
 

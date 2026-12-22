@@ -1282,6 +1282,7 @@ enum Rejection: Equatable, Error, Sendable {
     case noArchivedTabs(NoArchivedTabs)
     case noBrowsingDataCategory(NoBrowsingDataCategory)
     case noCurrentTabs(NoCurrentTabs)
+    case noExtensionEngine(NoExtensionEngine)
     case noIncludedSpaces(NoIncludedSpaces)
     case noManualSetup(NoManualSetup)
     case noSavedAddress(NoSavedAddress)
@@ -1913,6 +1914,11 @@ enum Rejection: Equatable, Error, Sendable {
         if case .noCurrentTabs(let value) = self { value } else { nil }
     }
 
+    /// The `NoExtensionEngine` this rejection carries, or nil for another member.
+    var noExtensionEngine: NoExtensionEngine? {
+        if case .noExtensionEngine(let value) = self { value } else { nil }
+    }
+
     /// The `NoIncludedSpaces` this rejection carries, or nil for another member.
     var noIncludedSpaces: NoIncludedSpaces? {
         if case .noIncludedSpaces(let value) = self { value } else { nil }
@@ -2421,6 +2427,7 @@ enum Rejection: Equatable, Error, Sendable {
         case .invalidSyncRecords(let value): value.message
         case .legacyCloudStateUnreadable(let value): value.message
         case .linkRouteUnavailable(let value): value.message
+        case .noExtensionEngine(let value): value.message
         case .noIncludedSpaces(let value): value.message
         case .noManualSetup(let value): value.message
         case .noSetup(let value): value.message
@@ -2497,6 +2504,7 @@ enum EngineCommand: Equatable, Sendable {
     case rejectOfferedPage(RejectOfferedPage)
     case removeEngineDownload(RemoveEngineDownload)
     case resumeEngineDownload(ResumeEngineDownload)
+    case setEngineExtensionSites(SetEngineExtensionSites)
     case settleAuthentication(SettleAuthentication)
     case settleDownloadDestination(SettleDownloadDestination)
     case settleExtensionInstall(SettleExtensionInstall)
@@ -4531,7 +4539,6 @@ struct BeginExtensionReview: Intent, ExtensionIntent, Equatable, Sendable {
     let windowID: UUID
     let spaceID: UUID
     let pageID: UUID?
-    let engine: EngineKind
     let extensionID: String
     let copySpaceIDs: [UUID]
 }
@@ -4701,7 +4708,6 @@ struct CanChangeExtensions: Query, Equatable, Sendable {
     typealias Answer = SendPermission
 
     let spaceID: UUID
-    let engine: EngineKind
 }
 
 struct CanPreviewSpace: Query, Equatable, Sendable {
@@ -4889,7 +4895,6 @@ struct ChangeEngineExtension: Equatable, Sendable {
 
 struct ChangeExtension: Intent, ExtensionIntent, Equatable, Sendable {
     let spaceID: UUID
-    let engine: EngineKind
     let extensionID: String
     let change: ExtensionChange
 }
@@ -6456,6 +6461,7 @@ struct DownloadExtension: Equatable, Sendable {
     let installID: UUID
     let profileID: UUID
     let extensionID: String
+    let package: String?
 }
 
 struct DownloadFileMenu: Query, Equatable, Sendable {
@@ -7026,9 +7032,7 @@ struct ExtensionActionMenu: Query, Equatable, Sendable {
 
     let windowID: UUID
     let spaceID: UUID
-    let engine: EngineKind
     let extensionID: String
-    let isPinned: Bool
     let offersSidePanel: Bool
 }
 
@@ -7066,7 +7070,6 @@ struct ExtensionCopyDestinations: Query, Equatable, Sendable {
     typealias Answer = ExtensionCopyDestinationList
 
     let spaceID: UUID
-    let engine: EngineKind
     let extensionID: String
 }
 
@@ -7077,6 +7080,7 @@ struct ExtensionDownloadProgressed: Equatable, Sendable {
 
 struct ExtensionDownloaded: EngineEvent, ExtensionEvent, Equatable, Sendable {
     let installID: UUID
+    let package: String?
 }
 
 struct ExtensionIcon: Equatable, Sendable {
@@ -7134,7 +7138,6 @@ struct ExtensionInstallRequested: EngineEvent, ExtensionEvent, Equatable, Sendab
 struct ExtensionInstallState: Equatable, Sendable {
     let installID: UUID
     let spaceID: UUID
-    let engine: EngineKind
     let extensionID: String
     let stage: ExtensionInstallStage
     let installedCount: Int
@@ -7148,7 +7151,6 @@ struct ExtensionInstalled: EngineEvent, ExtensionEvent, Equatable, Sendable {
 
 struct ExtensionMenuChoice: Equatable, Sendable {
     let spaceID: UUID
-    let engine: EngineKind
     let extensionID: String
     let action: ExtensionMenuAction
 }
@@ -7170,7 +7172,6 @@ struct ExtensionRemovalQuestion: Query, Equatable, Sendable {
     typealias Answer = PromptSurface
 
     let spaceID: UUID
-    let engine: EngineKind
     let extensionID: String
 }
 
@@ -7193,6 +7194,13 @@ struct ExtensionSidePanelStep: Query, Equatable, Sendable {
 
     let request: SidePanelRequest
     let isShowing: Bool
+}
+
+struct ExtensionSiteAccess: Equatable, Sendable {
+    static let everywhere = ExtensionSiteAccess(onlyOnSites: false, sites: [])
+
+    var onlyOnSites: Bool
+    var sites: [String]
 }
 
 struct ExtensionsChanged: Equatable, Sendable {
@@ -8033,7 +8041,6 @@ struct InspectorLayoutChanged: Equatable, Sendable {
 struct InstallExtension: Intent, ExtensionIntent, Equatable, Sendable {
     let installID: UUID
     let spaceID: UUID
-    let engine: EngineKind
     let extensionID: String
     let copySpaceIDs: [UUID]
     let preApproved: Bool
@@ -8054,10 +8061,12 @@ struct InstalledExtension: Equatable, Sendable, Identifiable {
     var permissions: [String]
     var fromWebStore: Bool
     var optionsURL: String?
+    var pinned: Bool
+    var siteAccess: ExtensionSiteAccess?
+    var unavailableEngines: [EngineKind]
 }
 
 struct InstalledExtensionsChanged: CoreChange, Equatable, Sendable {
-    let engine: EngineKind
     let profileID: UUID
     let extensions: [InstalledExtension]
 }
@@ -8549,7 +8558,6 @@ struct ListEngineExtensions: Equatable, Sendable {
 
 struct ListExtensions: Intent, ExtensionIntent, Equatable, Sendable {
     let spaceID: UUID
-    let engine: EngineKind
 }
 
 struct LoadAddress: Intent, PageIntent, Equatable, Sendable {
@@ -8852,7 +8860,6 @@ struct MovePaletteSection: Intent, SessionIntent, Equatable, Sendable {
 
 struct MovePinnedExtension: Intent, ExtensionIntent, Equatable, Sendable {
     let spaceID: UUID
-    let engine: EngineKind
     let extensionID: String
     let beforeExtensionID: String?
 }
@@ -9001,6 +9008,12 @@ struct NoBrowsingDataCategory: Equatable, Sendable {
 
 struct NoCurrentTabs: Equatable, Sendable {
     let spaceID: UUID
+}
+
+struct NoExtensionEngine: Equatable, Sendable {
+    var message: LocalizedStringResource {
+        LocalizedStringResource("Extensions aren’t available on this device.")
+    }
 }
 
 struct NoIncludedSpaces: Equatable, Sendable {
@@ -11802,6 +11815,18 @@ struct SetDownloadDestination: Intent, DownloadIntent, Equatable, Sendable {
     let downloadID: UUID
     let destination: String
     let filename: String
+}
+
+struct SetEngineExtensionSites: Equatable, Sendable {
+    let profileID: UUID
+    let extensionID: String
+    let access: ExtensionSiteAccess
+}
+
+struct SetExtensionSites: Intent, ExtensionIntent, Equatable, Sendable {
+    let spaceID: UUID
+    let extensionID: String
+    let access: ExtensionSiteAccess
 }
 
 struct SetFilterList: Intent, Equatable, Sendable {

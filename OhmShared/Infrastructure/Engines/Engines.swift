@@ -4,6 +4,13 @@ import Observation
 
 // MARK: - Types
 
+/// Asks the person about the extensions they add, whichever engine runs them,
+/// on a platform that has any.
+@MainActor
+protocol BrowserExtensionHosting: AnyObject {
+    func ask(_ asked: ExtensionInstallAsked)
+}
+
 /// What an engine's binding built for the platform to host for one page the
 /// core opened: WebKit's page, or the platform's host of a page an engine the
 /// core runs directly created. Each platform hosts it its own way.
@@ -82,7 +89,9 @@ final class Engines {
     private(set) var bindings: [EngineKind: any EngineBinding] = [:]
     /// The registered bindings the core runs directly, by kind. Their commands
     /// and reports never pass through here.
-    @ObservationIgnored private var natives: [EngineKind: any NativeEngineBinding] = [:]
+    @ObservationIgnored private(set) var natives: [EngineKind: any NativeEngineBinding] = [:]
+    /// The platform's extensions, once its composition has any.
+    @ObservationIgnored var extensions: (any BrowserExtensionHosting)?
     /// The core's handle for each registered engine, and its relay, which the
     /// core addresses while the engine stays registered.
     @ObservationIgnored private var registered: [EngineKind: (engine: UInt64, relay: Relay)] = [:]

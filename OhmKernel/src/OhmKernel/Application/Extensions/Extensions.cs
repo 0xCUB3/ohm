@@ -3,30 +3,51 @@ using OhmKernel.Domain;
 
 namespace OhmKernel.Application;
 
-/// The extensions of the person's Spaces, on whichever engine keeps them: what
-/// each engine installed in each Space's profile, and the installs under way.
-/// Every change and install is checked against its Space here before any
-/// engine hears of it: only a Space of the person's own workspace, not
-/// locked, not being deleted and not a private window's, on an engine that
-/// supports `extensions`. The engine owns verification, permissions,
-/// updates and execution; the core owns which Spaces may change, where a
-/// copy may go and which consent answers a later question. Never saved or
-/// synced: each engine lists what it has every time it starts.
-internal sealed class Extensions(Device device, Engines engines, Prompts prompts) {
+/// The extensions of the person's Spaces: the one list each profile has, which
+/// the device keeps, and the installs under way. Every change and install is
+/// checked against its Space here before any engine hears of it: only a Space
+/// of the person's own workspace, not locked, not being deleted and not a
+/// private window's, where some engine runs extensions. The core owns the
+/// list, which Spaces may change, where a copy may go and which consent
+/// answers a later question; the engines own verification and execution.
+///
+/// An engine is a place the list runs in. The first that runs extensions
+/// without having to start is the lead: a person's install goes there, and
+/// what it says of an extension describes it. Every other engine follows: it
+/// is told of changes only while it runs the profile, and catches up when it
+/// next does. Nothing here ever starts an engine that can wait. Never synced.
+internal sealed class Extensions(Device device, Engines engines, Prompts prompts, Pages pages, IIdSource ids) {
     #region Variables
 
     /// The person's own workspace, whose Spaces keep extensions; empty while
     /// none is attached, which `Reachable` refuses first.
     internal Guid PersonalWorkspaceId => device.Persistent() is (var workspaceId, _) ? workspaceId : Guid.Empty;
 
-    /// What each engine last listed for each profile.
-    private readonly Dictionary<(EngineKind Engine, Guid ProfileId), IReadOnlyList<InstalledExtension>> listed = [];
-
     /// The installs under way, by install.
     private readonly Dictionary<Guid, ExtensionInstall> installs = [];
 
     /// Ended installs still showing their result for the reviewing window.
     private readonly Dictionary<Guid, ExtensionInstall> endedReviews = [];
+
+    /// The profiles each engine has a page of, whose extensions it runs.
+    private readonly HashSet<(EngineKind Engine, Guid ProfileId)> followed = [];
+
+    /// The profiles each engine reported since it began running them.
+    private readonly HashSet<(EngineKind Engine, Guid ProfileId)> heard = [];
+
+    /// What each engine was asked since then and has not answered.
+    private readonly Dictionary<(EngineKind Engine, Guid ProfileId, string ExtensionId), ExtensionRequests> requests = [];
+
+    /// Where the package of each extension downloaded in this launch is.
+    private readonly Dictionary<string, string> packages = new(StringComparer.Ordinal);
+
+    /// The registered engines that run extensions, the lead first.
+    private IReadOnlyList<Engine> Runners => [.. engines.All.Where(engine => engine.Supports(EngineCapability.Extensions))
+        .OrderByDescending(engine => engine.Kind.RunsInApp).ThenByDescending(engine => engine.IsDefault)];
+
+    /// The engine a person's install goes to first, or null where none runs
+    /// extensions.
+    internal Engine? Lead => Runners is [var lead, ..] ? lead : null;
 
     #endregion
 
@@ -49,82 +70,216 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
 
     #region Actions - Access
 
-    /// The Space `spaceId` names, with the engine of `kind`, when the Space's
-    /// extensions may change on that engine. Refused with `UnknownSpace` for
-    /// a Space the person's own workspace does not hold, `SpaceIsPrivate` for
-    /// a private window's, `SpaceBeingDeleted`, `SpaceLocked` while it or a
-    /// Space it shares its profile with is locked, `UnregisteredEngine`, and
-    /// `EngineLacksCapability` for an engine without `extensions`.
-    internal (SpaceState Space, Engine Engine) Reachable(Guid spaceId, EngineKind kind) =>
-        Reach(spaceId, kind, out var refusal) ?? throw new Rejected(refusal!);
+    /// The Space `spaceId` names, with the lead engine, when the Space's
+    /// extensions may change. Refused with `UnknownSpace` for a Space the
+    /// person's own workspace does not hold, `SpaceIsPrivate` for a private
+    /// window's, `SpaceBeingDeleted`, `SpaceLocked` while it or a Space it
+    /// shares its profile with is locked, and `NoExtensionEngine` where no
+    /// registered engine runs extensions.
+    internal (SpaceState Space, Engine Engine) Reachable(Guid spaceId) =>
+        Reach(spaceId, out var refusal) ?? throw new Rejected(refusal!);
 
-    /// The refusal `Reachable` would throw for `spaceId` on `kind`, or null
-    /// when the Space's extensions may change there.
-    internal Rejection? Refusal(Guid spaceId, EngineKind kind) =>
-        Reach(spaceId, kind, out var refusal) is null ? refusal : null;
+    /// The refusal `Reachable` would throw for `spaceId`, or null when the
+    /// Space's extensions may change.
+    internal Rejection? Refusal(Guid spaceId) => Reach(spaceId, out var refusal) is null ? refusal : null;
 
     /// The Space and engine `Reachable` answers, or null with the rule that
     /// refuses them.
-    private (SpaceState Space, Engine Engine)? Reach(Guid spaceId, EngineKind kind, out Rejection? refusal) {
+    private (SpaceState Space, Engine Engine)? Reach(Guid spaceId, out Rejection? refusal) {
         var workspace = device.Persistent()?.Authority;
         var space = workspace?.Current.Space(spaceId);
-        var engine = engines.Registered(kind);
+        var engine = Lead;
         refusal = workspace is null || space is null
             ? device.IsPrivate(spaceId) ? new SpaceIsPrivate(spaceId) : new UnknownSpace(spaceId)
             : workspace.IsDeleting(spaceId) ? new SpaceBeingDeleted(spaceId)
             : workspace.IsLocked(space) ? new SpaceLocked(spaceId)
-            : engine is null ? new UnregisteredEngine(kind)
-            : !engine.Supports(EngineCapability.Extensions) ? new EngineLacksCapability(kind, EngineCapability.Extensions)
+            : engine is null ? new NoExtensionEngine()
             : null;
         return refusal is null ? (space!, engine!) : null;
     }
+
+    /// Whether one of the person's own Spaces browses with `profileId`.
+    private bool IsPersonal(Guid profileId) =>
+        device.Persistent()?.Authority.Current.Spaces.Any(space => space.ProfileId == profileId) == true;
+
+    /// Whether `engine` runs `profileId`'s extensions now, or could without
+    /// starting: it runs in the app itself, it is the app's only engine, or
+    /// it has a page of the profile open.
+    private bool Runs(Engine engine, Guid profileId) =>
+        engine.Kind.RunsInApp || !device.Platform.SupportsMultipleEngines || followed.Contains((engine.Kind, profileId));
 
     #endregion
 
     #region Actions - Listing
 
-    /// What `engine` last listed for `profileId`, or null before it listed it.
-    internal IReadOnlyList<InstalledExtension>? Listed(Engine engine, Guid profileId) =>
-        listed.GetValueOrDefault((engine.Kind, profileId));
+    /// The extension `extensionId` of `profileId`, or null.
+    internal InstalledExtension? Extension(Guid profileId, string extensionId) => device.Extensions(profileId).Extension(extensionId);
 
-    /// Whether `engine` listed `extensionId` in `profileId`.
-    private bool Has(Engine engine, Guid profileId, string extensionId) =>
-        Listed(engine, profileId)?.Any(extension => extension.Id == extensionId) == true;
+    /// Whether `profileId` has `extensionId`.
+    private bool Has(Guid profileId, string extensionId) => Extension(profileId, extensionId) is not null;
 
-    /// Publishes what `engine` holds for `profileId` as far as the core
-    /// knows it, and asks the engine to list it again and follow it.
-    internal void List(Engine engine, Guid profileId, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
-        if (Listed(engine, profileId) is { } known) Publish(engine, profileId, known, changes);
-        issue(engine, new ListEngineExtensions(profileId));
+    /// Publishes `profileId`'s list, and asks what each engine keeps that runs
+    /// the profile, or that has never said, so what it kept from before the
+    /// list is taken in. An engine that waits to start answers from its disk.
+    internal void List(Guid profileId, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
+        var library = device.Extensions(profileId);
+        if (library.IsKnown) Publish(profileId, changes);
+        foreach (var engine in Runners)
+            if (Runs(engine, profileId) || !library.Met.Contains(engine.Kind)) issue(engine, new ListEngineExtensions(profileId));
     }
 
-    /// Keeps what `engine` listed for `profileId`, and publishes it.
-    internal void Record(Engine engine, Guid profileId, IReadOnlyList<InstalledExtension> extensions, ChangeFeed changes) {
-        listed[(engine.Kind, profileId)] = extensions;
-        Publish(engine, profileId, extensions, changes);
+    /// Asks each engine that began running one of the person's profiles what
+    /// it keeps there, so it catches up, and forgets what was asked of one
+    /// that let go of its last page of a profile. The caller holds the lock.
+    internal void Follow(Action<Engine, EngineCommand> issue) {
+        var hosting = pages.All.Where(page => page.Engine.Supports(EngineCapability.Extensions) && IsPersonal(page.ProfileId))
+            .Select(page => (page.Engine, page.ProfileId)).ToHashSet();
+        var running = hosting.Select(page => (page.Engine.Kind, page.ProfileId)).ToHashSet();
+        foreach (var place in followed.Where(place => !running.Contains(place)).ToArray()) {
+            followed.Remove(place);
+            if (place.Engine.RunsInApp || !device.Platform.SupportsMultipleEngines) continue;
+            heard.Remove(place);
+            foreach (var key in requests.Keys.Where(key => (key.Engine, key.ProfileId) == place).ToArray()) requests.Remove(key);
+        }
+        foreach (var (engine, profileId) in hosting)
+            if (followed.Add((engine.Kind, profileId))) issue(engine, new ListEngineExtensions(profileId));
     }
 
-    /// Publishes `extensions` when one of the person's own Spaces browses
-    /// with `profileId` and no locked Space does, since a locked Space's
+    /// Takes in what `engine` reported it keeps for `profileId`, publishes the
+    /// list, and has each running engine catch up with it.
+    internal void Record(Engine engine, Guid profileId, IReadOnlyList<InstalledExtension> extensions, ChangeFeed changes,
+        Action<Engine, EngineCommand> issue) {
+        if (!IsPersonal(profileId)) return;
+        bool isFirst = !Runs(engine, profileId) || heard.Add((engine.Kind, profileId));
+        var library = device.Extensions(profileId)
+            .Hearing(engine.Kind, extensions, isFirst, Lead?.Kind, extensionId => Requests(engine, profileId, extensionId));
+        foreach (var (extensionId, package) in packages)
+            library = library.Changing(extensionId, extension => extension with { Package = package });
+        Keep(profileId, library, changes, issue);
+    }
+
+    /// Keeps `library` as `profileId`'s, publishes it, and has each running
+    /// engine catch up with it.
+    private void Keep(Guid profileId, ExtensionLibrary library, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
+        device.KeepExtensions(profileId, library);
+        Publish(profileId, changes);
+        foreach (var engine in Runners.Where(engine => Runs(engine, profileId))) CatchUp(engine, profileId, issue);
+    }
+
+    /// Publishes `profileId`'s list when one of the person's own Spaces
+    /// browses with it and no locked Space does, since a locked Space's
     /// extensions are its grant's to reveal.
-    private void Publish(Engine engine, Guid profileId, IReadOnlyList<InstalledExtension> extensions, ChangeFeed changes) {
-        if (device.Persistent()?.Authority.Current.Spaces.Any(space => space.ProfileId == profileId) == true
-            && device.LockedSpace(profileId) is null)
-            changes.Publish(new InstalledExtensionsChanged(engine.Kind, profileId, extensions));
+    private void Publish(Guid profileId, ChangeFeed changes) {
+        if (IsPersonal(profileId) && device.LockedSpace(profileId) is null)
+            changes.Publish(new InstalledExtensionsChanged(profileId, device.Extensions(profileId).Listed(engines.All)));
+    }
+
+    #endregion
+
+    #region Actions - Catching up
+
+    private ExtensionRequests Requests(Engine engine, Guid profileId, string extensionId) {
+        var key = (engine.Kind, profileId, extensionId);
+        if (!requests.TryGetValue(key, out var asked)) requests[key] = asked = new();
+        return asked;
+    }
+
+    /// Asks `engine`, which runs `profileId`, for each thing its copies differ
+    /// from the list in, once it said what it keeps. Site access comes before
+    /// anything turns on, so an extension never runs with more than the
+    /// person allows.
+    private void CatchUp(Engine engine, Guid profileId, Action<Engine, EngineCommand> issue) {
+        if (!heard.Contains((engine.Kind, profileId))) return;
+        foreach (var kept in device.Extensions(profileId).Extensions) {
+            var asked = Requests(engine, profileId, kept.Id);
+            if (kept.IsMissing(engine.Kind)) {
+                if (!asked.Install) Carry(kept, engine, profileId, asked, issue);
+                continue;
+            }
+            if (kept.Place(engine.Kind) is not { State: not ExtensionPlaceState.Refused } place) continue;
+            if (place.State == ExtensionPlaceState.Removing) {
+                if (!asked.Removal) issue(engine, new ChangeEngineExtension(profileId, kept.Id, ExtensionChange.Remove));
+                asked.Removal = true;
+                continue;
+            }
+            asked.Removal = false;
+            var chosen = kept.Extension;
+            if (chosen.SiteAccess is { } access && place.SiteAccess is { } known && !access.Equals(known) && !asked.SiteAccess) {
+                asked.SiteAccess = true;
+                issue(engine, new SetEngineExtensionSites(profileId, kept.Id, access));
+            }
+            if (chosen.Enabled != place.Enabled && !asked.Enabled) {
+                asked.Enabled = true;
+                issue(engine, new ChangeEngineExtension(profileId, kept.Id,
+                    chosen.Enabled ? ExtensionChange.Enable : ExtensionChange.Disable));
+            }
+            if (chosen.Pinned != place.Pinned && !asked.Pinned) {
+                asked.Pinned = true;
+                issue(engine, new ChangeEngineExtension(profileId, kept.Id, chosen.Pinned ? ExtensionChange.Pin : ExtensionChange.Unpin));
+            }
+        }
+    }
+
+    /// Has `engine` install the extension the profile already has, from the
+    /// package another engine downloaded where there is one. The person
+    /// allowed the extension when they added it, so nobody is asked again. A
+    /// failure other than a refusal is tried again the next time the engine
+    /// begins running the profile.
+    private void Carry(LibraryExtension kept, Engine engine, Guid profileId, ExtensionRequests asked, Action<Engine, EngineCommand> issue) {
+        var space = device.Persistent()?.Authority.Current.Spaces
+            .FirstOrDefault(space => space.ProfileId == profileId && Reach(space.Id, out _) is not null);
+        if (space is null) return;
+        asked.Install = true;
+        var install = new ExtensionInstall(ids.Next(), engine, space.Id, kept.Id, [], preApproved: true) {
+            CarriedAccess = kept.Extension.SiteAccess ?? ExtensionSiteAccess.Everywhere
+        };
+        installs.Add(install.Id, install);
+        issue(engine, new DownloadExtension(install.Id, profileId, kept.Id, kept.Package));
+    }
+
+    /// Changes the extension `extensionId` of Space `spaceId`'s profile as
+    /// `change` leaves it. Refused as `Reachable` refuses the Space, with
+    /// `UnknownExtension` for one the profile does not have and
+    /// `ExtensionNotChangeable` for one the person may not change.
+    internal void Change(Guid spaceId, string extensionId, Func<LibraryExtension, LibraryExtension?> change, ChangeFeed changes,
+        Action<Engine, EngineCommand> issue) {
+        var (space, _) = Reachable(spaceId);
+        var extension = Extension(space.ProfileId, extensionId) ?? throw new Rejected(new UnknownExtension(extensionId));
+        if (!extension.Changeable) throw new Rejected(new ExtensionNotChangeable(extensionId));
+        var library = device.Extensions(space.ProfileId).Changing(extensionId, change);
+        if (library.Extensions.Find(kept => kept.Id == extensionId) is { } kept)
+            foreach (var engine in Runners)
+                Requests(engine, space.ProfileId, extensionId).Renew(kept.Place(engine.Kind), kept.Extension,
+                    isInstalling: installs.Values.Any(install => install.IsCarried && install.ExtensionId == extensionId
+                        && ReferenceEquals(install.Engine, engine)));
+        Keep(space.ProfileId, library, changes, issue);
+    }
+
+    /// Moves the extension `extensionId` in Space `spaceId`'s toolbar to just
+    /// before `beforeExtensionId`, or last. An engine that shows its own pins
+    /// follows.
+    internal void Move(Guid spaceId, string extensionId, string? beforeExtensionId, ChangeFeed changes,
+        Action<Engine, EngineCommand> issue) {
+        var (space, _) = Reachable(spaceId);
+        if (!Has(space.ProfileId, extensionId)) throw new Rejected(new UnknownExtension(extensionId));
+        if (extensionId == beforeExtensionId) return;
+        Keep(space.ProfileId, device.Extensions(space.ProfileId).Moving(extensionId, beforeExtensionId), changes, issue);
+        foreach (var engine in Runners.Where(engine => heard.Contains((engine.Kind, space.ProfileId))))
+            issue(engine, new MoveEngineExtensionPin(space.ProfileId, extensionId, beforeExtensionId));
     }
 
     #endregion
 
     #region Actions - Copies
 
-    /// The Spaces a copy of `extensionId` from `source` may go to on
-    /// `engine`: one for each profile other than `source`'s, a group's
-    /// primary standing for the group, of a Space within reach, and none
-    /// whose profile already has the extension.
-    internal ExtensionCopyDestinationList Destinations(SpaceState source, Engine engine, string extensionId) {
+    /// The Spaces a copy of `extensionId` from `source` may go to: one for
+    /// each profile other than `source`'s, a group's primary standing for the
+    /// group, of a Space within reach, and none whose profile already has the
+    /// extension.
+    internal ExtensionCopyDestinationList Destinations(SpaceState source, string extensionId) {
         var targets = CopyTargets(source);
-        return new([.. targets.Where(space => !Has(engine, space.ProfileId, extensionId)).Select(space => space.Id)],
-            Listed: targets.All(space => Listed(engine, space.ProfileId) is not null));
+        return new([.. targets.Where(space => !Has(space.ProfileId, extensionId)).Select(space => space.Id)],
+            Listed: targets.All(space => device.Extensions(space.ProfileId).IsKnown));
     }
 
     /// One Space for each profile a copy from `source` could go to: the
@@ -166,13 +321,13 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     /// install does for its first Space too.
     internal void Advance(ExtensionInstall install, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
         while (install.TryNext(out var spaceId, out var first)) {
-            if (Reach(spaceId, install.Engine.Kind, out _)?.Space is not { } space) {
+            if (Reach(spaceId, out _)?.Space is not { } space) {
                 if (!first) continue;
                 End(install, ExtensionInstallFailure.SpaceUnavailable, changes, issue);
                 return;
             }
             if (install.Holds(space.ProfileId)
-                || (!first || install.PreApproved) && Has(install.Engine, space.ProfileId, install.ExtensionId)
+                || (!first || install.PreApproved) && !install.IsCarried && Has(space.ProfileId, install.ExtensionId)
                 || !first && !StillOffers(install, space)) continue;
             install.Begin(space.Id, space.ProfileId, first);
             issue(install.Engine, new InstallExtensionPackage(install.Id, space.ProfileId));
@@ -203,7 +358,7 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     /// copy.
     private bool StillOffers(ExtensionInstall install, SpaceState space) =>
         install.Owner is null
-        || Reach(install.SpaceId, install.Engine.Kind, out _)?.Space is { } source && CopyTargets(source).Any(target => target.Id == space.Id);
+        || Reach(install.SpaceId, out _)?.Space is { } source && CopyTargets(source).Any(target => target.Id == space.Id);
 
     /// Forgets the question each review a window shows asked once its engine
     /// withdrew it, so nothing later declines a question no engine waits on,
@@ -241,9 +396,10 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
             return;
         }
         if (install.PreApproved) {
-            install.Approve(question, question.WithholdsSiteAccess);
-            issue(install.Engine, new SettleExtensionInstall(promptId, Accepted: true, question.WithholdsSiteAccess));
-            changes.Publish(new ExtensionInstallChanged(install.State));
+            bool withholds = install.CarriedAccess?.OnlyOnSites ?? question.WithholdsSiteAccess;
+            install.Approve(question, withholds);
+            issue(install.Engine, new SettleExtensionInstall(promptId, Accepted: true, withholds));
+            Publish(install, changes);
             return;
         }
         var declining = new SettleExtensionInstall(promptId, Accepted: false, WithholdsSiteAccess: false);
@@ -282,7 +438,38 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
             && device.OpenWindow(owner.WindowId)?.WorkspaceId == owner.WorkspaceId)
             endedReviews.Add(install.Id, install);
         issue(install.Engine, new EndExtensionInstall(install.Id));
-        changes.Publish(new ExtensionInstallChanged(install.State));
+        Publish(install, changes);
+    }
+
+    /// Publishes how `install` stands, unless it only brings an engine level
+    /// with the list, which is not the person's to follow.
+    private static void Publish(ExtensionInstall install, ChangeFeed changes) {
+        if (!install.IsCarried) changes.Publish(new ExtensionInstallChanged(install.State));
+    }
+
+    /// The package of `install` is at `package`, where any engine may install
+    /// the extension from.
+    internal void Downloaded(ExtensionInstall install, string? package) {
+        install.Downloaded();
+        if (package is not null) packages[install.ExtensionId] = package;
+    }
+
+    /// `install`'s engine could not run the package the person allowed. True
+    /// when another engine may run it, which the list then keeps it for, or
+    /// when the list already has it and now knows this engine cannot.
+    internal bool KeepsRefused(ExtensionInstall install, Guid profileId, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
+        if (install.Consent is not { } consent) return false;
+        var library = device.Extensions(profileId);
+        if (install.IsCarried) {
+            Keep(profileId, library.Changing(install.ExtensionId, kept => kept.Refusing(install.Engine.Kind)), changes, issue);
+            return true;
+        }
+        if (Runners.Count < 2) return false;
+        library = library.Keeping(consent.Question, consent.WithholdsSiteAccess, install.Engine.Kind);
+        if (packages.TryGetValue(install.ExtensionId, out string? package))
+            library = library.Changing(install.ExtensionId, kept => kept with { Package = package });
+        Keep(profileId, library, changes, issue);
+        return true;
     }
 
     /// Stops the install `installId` names, as the person canceling it. One
@@ -299,8 +486,8 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     /// core ignores it. Then each review ends as `PruneReviews` ends it.
     public void Prune(ChangeFeed changes, Action<Engine, EngineCommand> issue) {
         foreach (var install in installs.Values.ToArray()) {
-            var sourceGone = install.InstalledCount == 0 && Reach(install.SpaceId, install.Engine.Kind, out _) is null;
-            var targetGone = install.InstallingSpaceId is { } target && Reach(target, install.Engine.Kind, out _) is null;
+            var sourceGone = install.InstalledCount == 0 && Reach(install.SpaceId, out _) is null;
+            var targetGone = install.InstallingSpaceId is { } target && Reach(target, out _) is null;
             if (sourceGone || targetGone && install.InstallingFirst) {
                 End(install, ExtensionInstallFailure.SpaceUnavailable, changes, issue);
             } else if (targetGone) {
@@ -312,14 +499,14 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     }
 
     /// Cancels each review the person has not consented to yet whose window
-    /// closed, or whose store listing's page went or moved to another
-    /// engine, window or Space; after consent the install finishes the copies
+    /// closed, or whose store listing's page went or moved to another window
+    /// or Space; after consent the install finishes the copies
     /// the person chose. Only an install `BeginExtensionReview` began has a
     /// review: one `InstallExtension` begins has no owner, and nothing here
     /// touches it.
     public void PruneReviews(ChangeFeed changes, Action<Engine, EngineCommand> issue) {
         foreach (var install in installs.Values.ToArray())
-            if (install.Consent is null && install.Owner is { } owner && !Reviewable(owner, install.Engine))
+            if (install.Consent is null && install.Owner is { } owner && !Reviewable(owner))
                 End(install, ExtensionInstallFailure.Canceled, changes, issue, reviewDismissed: true);
         foreach (var (id, install) in endedReviews.ToArray())
             if (install.Owner is { } owner && (device.OpenWindow(owner.WindowId)?.WorkspaceId != owner.WorkspaceId
@@ -333,12 +520,12 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
         || workspace.IsDeleting(owner.SpaceId);
 
     /// Whether a review `owner` holds may still be answered: its window is
-    /// open, and its store listing's page, where it began on one, still
-    /// lives on `engine` in that window and Space.
-    private bool Reviewable(PromptOwner owner, Engine engine) =>
+    /// open, and its store listing's page, where it began on one, is still in
+    /// that window and Space.
+    private bool Reviewable(PromptOwner owner) =>
         device.OpenWindow(owner.WindowId) is not null
         && (!device.Platform.ExtensionReviews.ListsAcrossSpaces || device.OpenWindow(owner.WindowId)?.WorkspaceId == owner.WorkspaceId)
-        && (owner.PageId is not { } pageId || prompts.Asking(pageId) is { } page && ReferenceEquals(page.Engine, engine) && owner.StillHolds(page));
+        && (owner.PageId is not { } pageId || prompts.Asking(pageId) is { } page && owner.StillHolds(page));
 
     #endregion
 
@@ -346,14 +533,13 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
 
     /// Starts `install` for the review its owner holds: the window `WindowId`
     /// names, over the person's own workspace, and, where it began on a store
-    /// listing, that listing's page, which must live on the install's engine
-    /// in that window and Space. Refused with `WindowNotOpen`, and with
+    /// listing, that listing's page, which must be in that window and Space. Refused with `WindowNotOpen`, and with
     /// `ExtensionReviewPageMismatch` for a page that does not.
     internal void Review(ExtensionInstall install, SpaceState source, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
         var owner = install.Owner!;
         if (device.OpenWindow(owner.WindowId) is not { } window || window.WorkspaceId != owner.WorkspaceId)
             throw new Rejected(new WindowNotOpen(owner.WindowId));
-        if (owner.PageId is { } pageId && !Reviewable(owner, install.Engine)) throw new Rejected(new ExtensionReviewPageMismatch(pageId));
+        if (owner.PageId is { } pageId && !Reviewable(owner)) throw new Rejected(new ExtensionReviewPageMismatch(pageId));
         Start(install, source, changes, issue);
     }
 
@@ -399,8 +585,8 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     /// The Spaces a copy of `install`'s extension may go to now, or none
     /// while its first Space is out of reach.
     private ExtensionCopyDestinationList Copies(ExtensionInstall install) =>
-        Reach(install.SpaceId, install.Engine.Kind, out _)?.Space is { } source
-            ? Destinations(source, install.Engine, install.ExtensionId) : new([], Listed: false);
+        Reach(install.SpaceId, out _)?.Space is { } source
+            ? Destinations(source, install.ExtensionId) : new([], Listed: false);
 
     #endregion
 }

@@ -1,5 +1,4 @@
 import {
-    EngineKind,
     type ExtensionAction,
     ExtensionActionMenu,
     HasSidePanel,
@@ -53,9 +52,7 @@ export class ExtensionActionMenus {
             ExtensionActionMenu({
                 windowId: this.session.windowId,
                 spaceId: space.id,
-                engine: EngineKind.chromium,
                 extensionId: action.id,
-                isPinned: action.pinned,
                 offersSidePanel,
             }),
             {

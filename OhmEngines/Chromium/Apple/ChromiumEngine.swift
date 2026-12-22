@@ -192,11 +192,8 @@
             page.ask(asked, dismissal: dismissal(for: asked.promptID))
         }
 
-        /// The install review shows the question, or declines one no review
-        /// shows any more.
-        func ask(_ asked: ExtensionInstallAsked) {
-            ChromiumComposition.extensions.review(asked)
-        }
+        /// The app asks about an extension once, whichever engine runs it.
+        func ask(_ asked: ExtensionInstallAsked) {}
 
         /// The download prompts choose where a download goes.
         func ask(_ asked: DownloadDestinationAsked) {}
@@ -210,6 +207,10 @@
         func dismiss(_ settled: PromptSettled) {
             dismissals.removeValue(forKey: settled.promptID)?.dismiss()
         }
+    }
+
+    extension ChromiumEngine: BrowserExtensionPlaceProviding {
+        var extensionPlace: any BrowserExtensionPlace { ChromiumComposition.extensions }
     }
 
     /// A hosted page, held weakly so it goes with its owner.

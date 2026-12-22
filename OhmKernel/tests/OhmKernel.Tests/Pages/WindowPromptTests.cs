@@ -523,15 +523,15 @@ public sealed partial class BrowserContractsTests {
         var (app, chromium, binding, workspace, first, _, firstProfile, _) = ExtensionHost();
         using var disposal = app;
         Assert.Equal(new UnknownExtension("reader"), Assert.Throws<Rejected>(() =>
-            app.Query(new ExtensionRemovalQuestion(first, EngineKind.Chromium, "reader"))).Rejection);
-        app.Report(chromium, new ExtensionsListed(firstProfile, [Installed("reader"), Installed("managed", changeable: false)]));
+            app.Query(new ExtensionRemovalQuestion(first, "reader"))).Rejection);
+        app.Report(chromium, new ExtensionsListed(firstProfile, [Installed("reader"), Installed("notes"), Installed("managed", changeable: false)]));
         Assert.Equal(new ExtensionNotChangeable("managed"), Assert.Throws<Rejected>(() =>
-            app.Query(new ExtensionRemovalQuestion(first, EngineKind.Chromium, "managed"))).Rejection);
+            app.Query(new ExtensionRemovalQuestion(first, "managed"))).Rejection);
 
         // Remove is destructive and pressed by neither key; Cancel only closes, on Escape.
-        var question = Assert.IsType<ButtonPrompt>(app.Query(new ExtensionRemovalQuestion(first, EngineKind.Chromium, "reader")));
+        var question = Assert.IsType<ButtonPrompt>(app.Query(new ExtensionRemovalQuestion(first, "reader")));
         Assert.Equal(PromptLabel.RemovedFromSpace, Assert.IsType<PromptNamedText>(Assert.Single(question.Display.Paragraphs)).Label);
-        Assert.Equal([(new ChangeExtension(first, EngineKind.Chromium, "reader", ExtensionChange.Remove), false, false, true),
+        Assert.Equal([(new ChangeExtension(first, "reader", ExtensionChange.Remove), false, false, true),
             ((object)new PromptDismissMove(), false, true, false)], Buttons(question));
         app.Send(Assert.IsAssignableFrom<Intent>(Buttons(question)[0].Commits));
         Assert.Equal(new ChangeEngineExtension(firstProfile, "reader", ExtensionChange.Remove), binding.Commands[^1]);
@@ -539,7 +539,7 @@ public sealed partial class BrowserContractsTests {
         // A Space whose profile another Space of its group shares says the removal reaches them all.
         app.Send(new AddSubSpace(workspace, Guid.NewGuid(), Guid.NewGuid(), first));
         Assert.Equal(PromptLabel.RemovedFromGroup, Assert.IsType<PromptNamedText>(Assert.Single(Assert.IsType<ButtonPrompt>(
-            app.Query(new ExtensionRemovalQuestion(first, EngineKind.Chromium, "reader"))).Display.Paragraphs)).Label);
+            app.Query(new ExtensionRemovalQuestion(first, "notes"))).Display.Paragraphs)).Label);
     }
 
     #endregion
@@ -634,11 +634,11 @@ public sealed partial class BrowserContractsTests {
         var elsewhere = Guid.NewGuid();
         app.Send(new OpenWindow(elsewhere, workspace, Saved: false, null, null, [], RestoresTabs: true));
         Assert.Equal(new ExtensionReviewPageMismatch(listing), Refusal(app,
-            new BeginExtensionReview(Guid.NewGuid(), elsewhere, first, listing, EngineKind.Chromium, "reader", [])));
+            new BeginExtensionReview(Guid.NewGuid(), elsewhere, first, listing, "reader", [])));
 
         // Before consent, the listing going cancels the install.
         var canceled = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(canceled, window, first, listing, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(canceled, window, first, listing, "reader", []));
         var review = Assert.Single(app.Query(new WindowPromptQueue(window)).Reviews);
         Assert.Equal((window, first, (Guid?)listing, ExtensionInstallStage.Downloading),
             (review.WindowId, review.SpaceId, review.PageId, review.Install.Stage));
@@ -671,7 +671,7 @@ public sealed partial class BrowserContractsTests {
         app.Send(new OpenPage(listingAgain, workspace, first, null, window));
         app.Report(chromium, new PageCreated(listingAgain));
         var install = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(install, window, first, listingAgain, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(install, window, first, listingAgain, "reader", []));
         app.Report(chromium, new ExtensionDownloaded(install));
         var consenting = Guid.NewGuid();
         app.Report(chromium, new ExtensionInstallRequested(consenting, install, question));
@@ -789,7 +789,7 @@ public sealed partial class BrowserContractsTests {
             return app.Drain();
         }
         var install = Guid.NewGuid();
-        Step(typeof(ExtensionInstallChanged), app.Send(new BeginExtensionReview(install, window, first, listing, EngineKind.Chromium, "reader", [])));
+        Step(typeof(ExtensionInstallChanged), app.Send(new BeginExtensionReview(install, window, first, listing, "reader", [])));
         app.Report(chromium, new ExtensionDownloaded(install));
         app.Drain();
         before = Printed(app.Query(new WindowPromptQueue(window)));
@@ -861,7 +861,7 @@ public sealed partial class BrowserContractsTests {
         var (app, chromium, binding, _, window, first, _, firstProfile, _, listing) = ReviewHost();
         using var disposal = app;
         var install = Guid.NewGuid();
-        app.Send(new InstallExtension(install, first, EngineKind.Chromium, "reader", [], PreApproved: false));
+        app.Send(new InstallExtension(install, first, "reader", [], PreApproved: false));
         app.Report(chromium, new ExtensionDownloaded(install));
         var asked = Guid.NewGuid();
         app.Report(chromium, new ExtensionInstallRequested(asked, install, new ExtensionInstallQuestion("reader", "Reader", "2.1", "",
@@ -926,7 +926,7 @@ public sealed partial class BrowserContractsTests {
             WithholdsSiteAccess: false);
 
         var canceling = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(canceling, window, first, listing, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(canceling, window, first, listing, "reader", []));
         Assert.Equal(new ExtensionReviewNotInWindow(canceling, other), Refusal(app, new CancelExtensionReview(other, canceling)));
         Assert.Single(app.Query(new WindowPromptQueue(window)).Reviews);
         var stopped = app.Send(new CancelExtensionReview(window, canceling));
@@ -934,7 +934,7 @@ public sealed partial class BrowserContractsTests {
 
         // A consent naming Spaces it did not offer copies only to the offered one, once.
         var copying = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(copying, window, first, listing, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(copying, window, first, listing, "reader", []));
         app.Report(chromium, new ExtensionDownloaded(copying));
         var asked = Guid.NewGuid();
         app.Report(chromium, new ExtensionInstallRequested(asked, copying, question));
@@ -950,7 +950,7 @@ public sealed partial class BrowserContractsTests {
         // The engine withdraws a consent: the review prepares again, and
         // canceling it declines no withdrawn question.
         var withdrawing = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(withdrawing, window, first, listing, EngineKind.Chromium, "notes", []));
+        app.Send(new BeginExtensionReview(withdrawing, window, first, listing, "notes", []));
         app.Report(chromium, new ExtensionDownloaded(withdrawing));
         var withdrawn = Guid.NewGuid();
         app.Report(chromium, new ExtensionInstallRequested(withdrawn, withdrawing, question with { ExtensionId = "notes" }));
@@ -1022,7 +1022,7 @@ public sealed partial class BrowserContractsTests {
         var (app, chromium, binding, workspace, window, first, second, firstProfile, secondProfile, listing) = ReviewHost();
         using var disposal = app;
         var install = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(install, window, first, listing, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(install, window, first, listing, "reader", []));
         app.Report(chromium, new ExtensionDownloaded(install));
         var asked = Guid.NewGuid();
         app.Report(chromium, new ExtensionInstallRequested(asked, install, new ExtensionInstallQuestion("reader", "Reader", "2.1", "", [],
@@ -1034,7 +1034,7 @@ public sealed partial class BrowserContractsTests {
         app.Send(new CreateSpace(workspace, Guid.NewGuid(), third));
         var thirdProfile = app.Workspace(workspace).Current.KnownSpace(third).ProfileId;
         app.Report(chromium, new ExtensionsListed(thirdProfile, []));
-        Assert.Contains(third, app.Query(new ExtensionCopyDestinations(first, EngineKind.Chromium, "reader")).SpaceIds);
+        Assert.Contains(third, app.Query(new ExtensionCopyDestinations(first, "reader")).SpaceIds);
         var consent = Assert.IsType<ExtensionConsentPrompt>(Assert.Single(app.Query(new WindowPromptQueue(window)).Waiting).Surface);
         Assert.Equal([second], consent.Copies.SpaceIds);
 
@@ -1175,7 +1175,7 @@ public sealed partial class BrowserContractsTests {
         var (app, chromium, _, _, window, first, _, _, _, listing) = ReviewHost();
         using var disposal = app;
         var install = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(install, window, first, listing, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(install, window, first, listing, "reader", []));
         app.Report(chromium, new ExtensionDownloaded(install));
         app.Report(chromium, new ExtensionInstallRequested(Guid.NewGuid(), install, new ExtensionInstallQuestion("reader",
             "Reader\u2028", "2.1\u202E" + new string('9', 200), "", [], Icon: null, CanWithholdSiteAccess: true, WithholdsSiteAccess: true)));
@@ -1267,17 +1267,17 @@ public sealed partial class BrowserContractsTests {
         var commands = binding.Commands.Count;
         if (refuses) {
             Assert.Equal(new ExtensionInstallNeedsReview(bare), Refusal(app,
-                new InstallExtension(bare, first, EngineKind.Chromium, "reader", [], PreApproved: false)));
+                new InstallExtension(bare, first, "reader", [], PreApproved: false)));
             Assert.Equal(commands, binding.Commands.Count);
         } else {
-            app.Send(new InstallExtension(bare, first, EngineKind.Chromium, "reader", [], PreApproved: false));
+            app.Send(new InstallExtension(bare, first, "reader", [], PreApproved: false));
             Assert.Equal(new DownloadExtension(bare, firstProfile, "reader"), binding.Commands[^1]);
             app.Send(new CancelExtensionInstall(bare));
             Assert.Equal(new EndExtensionInstall(bare), binding.Commands[^1]);
         }
 
         var reviewed = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(reviewed, window, first, null, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(reviewed, window, first, null, "reader", []));
         app.Report(chromium, new ExtensionDownloaded(reviewed));
         var asked = Guid.NewGuid();
         app.Report(chromium, new ExtensionInstallRequested(asked, reviewed, question));
@@ -1390,7 +1390,7 @@ public sealed partial class BrowserContractsTests {
         app.Send(new OpenWindow(other, workspace, Saved: false, null, null, [], RestoresTabs: true));
         app.Send(new ShowSpace(window, second));
         var install = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(install, window, first, null, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(install, window, first, null, "reader", []));
         Assert.Empty(app.Query(new WindowPromptQueue(other)).Reviews);
         if (!keepsReview) {
             Assert.Empty(app.Query(new WindowPromptQueue(window)).Reviews);
@@ -1432,11 +1432,11 @@ public sealed partial class BrowserContractsTests {
         var older = Guid.NewGuid();
         var newer = Guid.NewGuid();
         var waiting = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(older, window, first, null, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(older, window, first, null, "reader", []));
         app.Report(engine, new ExtensionInstallFailed(older, profile, ExtensionInstallFailure.DownloadFailed));
-        app.Send(new BeginExtensionReview(newer, window, first, null, EngineKind.Chromium, "notes", []));
+        app.Send(new BeginExtensionReview(newer, window, first, null, "notes", []));
         app.Report(engine, new ExtensionInstallFailed(newer, profile, ExtensionInstallFailure.DownloadFailed));
-        app.Send(new BeginExtensionReview(waiting, window, first, null, EngineKind.Chromium, "tools", []));
+        app.Send(new BeginExtensionReview(waiting, window, first, null, "tools", []));
         app.Report(engine, new ExtensionDownloaded(waiting));
         var prompt = Guid.NewGuid();
         app.Report(engine, new ExtensionInstallRequested(prompt, waiting,
@@ -1455,7 +1455,7 @@ public sealed partial class BrowserContractsTests {
         var acknowledge = new CancelExtensionReview(window, install);
         var queue = new WindowPromptQueue(window);
         app.Send(new ShowSpace(window, first));
-        app.Send(new BeginExtensionReview(install, window, second, null, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(install, window, second, null, "reader", []));
         app.Report(engine, new ExtensionInstallFailed(install, profile, ExtensionInstallFailure.DownloadFailed));
         Assert.Equal(install, Assert.Single(app.Query(queue).Reviews).Install.InstallId);
 
@@ -1480,10 +1480,10 @@ public sealed partial class BrowserContractsTests {
         app.Send(new ShowSpace(window, second));
         var ended = Guid.NewGuid();
         var waiting = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(ended, window, first, null, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(ended, window, first, null, "reader", []));
         app.Report(engine, new ExtensionInstallFailed(ended, firstProfile, ExtensionInstallFailure.DownloadFailed));
         Assert.True(Assert.Single(app.Query(new WindowPromptQueue(window)).Reviews).Display.Warns);
-        app.Send(new BeginExtensionReview(waiting, window, first, null, EngineKind.Chromium, "notes", []));
+        app.Send(new BeginExtensionReview(waiting, window, first, null, "notes", []));
         app.Send(new CloseWindow(window));
         Assert.Single(binding.Commands.OfType<EndExtensionInstall>(), command => command.InstallId == waiting);
         app.Send(new OpenWindow(window, workspace, Saved: false, null, null, [], RestoresTabs: true));
@@ -1496,7 +1496,7 @@ public sealed partial class BrowserContractsTests {
         var (app, engine, _, _, window, first, second, _, _, _) = ReviewHost(DevicePlatform.Windows, "Re\u202Esearch");
         using var disposal = app;
         var install = Guid.NewGuid();
-        app.Send(new BeginExtensionReview(install, window, first, null, EngineKind.Chromium, "reader", []));
+        app.Send(new BeginExtensionReview(install, window, first, null, "reader", []));
         app.Report(engine, new ExtensionDownloaded(install));
         app.Report(engine, new ExtensionInstallRequested(Guid.NewGuid(), install,
             new ExtensionInstallQuestion("reader", "Reader", "1", "", [], Icon: null, CanWithholdSiteAccess: false, WithholdsSiteAccess: false)));

@@ -10,7 +10,7 @@
     enum ChromiumComposition {
         // MARK: - Static Variables
 
-        static let extensions = ChromiumExtensionStore()
+        static let extensions = ChromiumExtensionPlace()
         /// The shell Ohm runs in, from the engine's start on.
         private(set) static var shell: BrowserMacShell?
         /// Chromium's Mac shell, for what only AppKit does.
@@ -50,13 +50,6 @@
                 let chromium = ChromiumEngine(host: host, table: binding, fingerprint: fingerprint, pages: pages)
                 let application = try BrowserMacApplication(
                     secondEngine: chromium,
-                    // Site Controls is where a keyboard-triggered extension popup
-                    // opens when the extension has no pinned tile to anchor to.
-                    siteControlAnchor: BrowserSiteControlAnchor {
-                        let anchor = BrowserExtensionPopupAnchorView()
-                        anchor.site = .menu
-                        return anchor
-                    },
                     reviewPersistenceID: "chromium-native-ui-review")
                 chromium.follow(application)
                 chromiumEngine = chromium
@@ -87,11 +80,6 @@
             shell.start {
                 let application = try BrowserMacApplication(
                     secondEngine: runtime,
-                    siteControlAnchor: BrowserSiteControlAnchor {
-                        let anchor = BrowserExtensionPopupAnchorView()
-                        anchor.site = .menu
-                        return anchor
-                    },
                     reviewPersistenceID: "chromium-native-ui-review")
                 runtime.engine.follow(application)
                 chromiumEngine = runtime.engine
@@ -149,10 +137,6 @@
         /// nil before the application starts.
         static var core: OhmKernel? { shell?.application?.browser.core }
 
-        /// The person's own Spaces, in the order the application lists them,
-        /// for the extension views to name and to offer as copies.
-        static var personSpaces: [SpaceModel] { shell?.application?.browser.spaceModels ?? [] }
-
         /// The browser window the person is using, which an extension's popup
         /// or page opens against when nothing names one.
         static var activeNativeWindow: NSWindow? { shell?.windows?.activeBrowserWindow }
@@ -165,13 +149,6 @@
                 let destination = URL(string: ChromiumInternalURL.presented(url.absoluteString))
             else { return false }
             return application.openTab(destination, in: space.assignment, window: id)
-        }
-
-        static func openExtensionSettings() {
-            guard let application = shell?.application, let model = shell?.windows?.activeWindowModel,
-                let space = model.browser.shownSpace, !application.spaceAccess.isLocked(space)
-            else { return }
-            application.openExtensionSettings(for: BrowserSpaceRuntimeAssignment(space: space), in: model.id)
         }
 
         /// The engine asked for a side-panel card: `chrome.sidePanel.open()`,

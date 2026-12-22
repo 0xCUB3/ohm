@@ -26,7 +26,8 @@ extension EngineCommand {
         case .installExtensionPackage(let command): binding.extensions?.install(command)
         case .listEngineExtensions(let command): binding.extensions?.list(command)
         case .loadPage(let command): command.perform(on: binding)
-        case .moveEngineExtensionPin(let command): binding.extensions?.movePin(command)
+        // The toolbar shows the core's order.
+        case .moveEngineExtensionPin: break
         case .pauseEngineDownload, .resumeEngineDownload:
             // WebKit downloads do not advertise these controls.
             break
@@ -35,6 +36,7 @@ extension EngineCommand {
         case .recoverPage(let command): command.perform(on: binding)
         case .rejectOfferedPage(let command): command.perform(on: binding)
         case .removeEngineDownload(let command): command.perform(on: binding)
+        case .setEngineExtensionSites(let command): binding.extensions?.setSites(command)
         case .settleAuthentication(let command): command.perform(on: binding)
         case .settleDownloadDestination(let command): command.perform(on: binding)
         case .settleExtensionInstall(let command): binding.extensions?.settle(command)

@@ -328,7 +328,7 @@ struct OrbitSettingsView: View {
             case .spaces:
                 OrbitSpacesSettingsPane(browser: browser, spaceAccess: spaceAccess, dataDeleter: dataDeleter)
             case .extensions:
-                BrowserEngineExtensionSettingsPane(browser: browser, spaceAccess: spaceAccess, spaceID: nil)
+                OrbitExtensionsSettingsPane(browser: browser, spaceAccess: spaceAccess)
                     .frame(minHeight: OrbitSettingsMetrics.listHeight)
             case .aiAndMemory:
                 OrbitAIMemorySettingsPane(browser: browser, ohm: ohm, focusedProviderID: $focusedProviderID)

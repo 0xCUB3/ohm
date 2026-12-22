@@ -624,20 +624,23 @@ struct OrbitMacShellView: View {
                 tabs
                 Divider()
             }
-            OrbitWebContentSurface(
-                model: model,
-                transientBrowsing: transientBrowsing,
-                isOverlayActive: paletteController.isPresented || activePeekRequest != nil,
-                isCommandPalettePresented: paletteController.isPresented,
-                onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
-                onOpenCommandPalette: { model.chrome.openLocation() },
-                onOpenSettings: { destination in openSettingsDestination(destination) },
-                onDockAskToSidebar: eligibleDockWebTab != nil
-                    ? { threadID in dockAskTabToSidebar(threadID: threadID) }
-                    : nil
-            )
-            .environment(\.browserPagePresentationWindowID, model.pages.windowID)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 0) {
+                OrbitWebContentSurface(
+                    model: model,
+                    transientBrowsing: transientBrowsing,
+                    isOverlayActive: paletteController.isPresented || activePeekRequest != nil,
+                    isCommandPalettePresented: paletteController.isPresented,
+                    onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
+                    onOpenCommandPalette: { model.chrome.openLocation() },
+                    onOpenSettings: { destination in openSettingsDestination(destination) },
+                    onDockAskToSidebar: eligibleDockWebTab != nil
+                        ? { threadID in dockAskTabToSidebar(threadID: threadID) }
+                        : nil
+                )
+                .environment(\.browserPagePresentationWindowID, model.pages.windowID)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
+            }
             .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
             .frame(maxWidth: isReaderFocusMode ? 1120 : .infinity)
             .overlay(alignment: .bottom) {

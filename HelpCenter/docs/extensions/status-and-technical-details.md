@@ -13,25 +13,20 @@ Ohm shows each extension's basic state in its own settings. Chromium's extension
 
 ## In Ohm Settings
 
-Open **Ohm Settings**, select the Space in the sidebar, then select **Extensions**. Each installed extension has a row with:
+Open **Ohm Settings**, select **Extensions**, and choose the Space below the list. The checkbox beside an extension turns it off and keeps its data in the Space.
 
-- its name, version and description;
-- **From Chrome Web Store** for store installations;
-- the **Enabled** switch. Turning it off keeps the installation and its data in the Space.
-
-Expand the row to see the permissions and website access Chromium reports, and to reach **Extension Settings**, **Manage Permissions in Chromium**, **Install a copy in other spaces** and **Remove Extension**.
+Select an extension to see its version, description, permissions and website access, and whether an engine can't run it.
 
 ## In Chromium's extension manager
 
 For errors and every other detail, open the manager for the extension's Space:
 
-- From the extension's action menu, choose **Manage Extension…** for that extension, or **Manage Extensions…** for the whole list.
-- On the Space's Extensions page in **Ohm Settings**, select **Chromium Extension Manager**.
+In a tab of that Space, go to `chrome://extensions`. Turning an extension off or removing it there does the same in the whole Space.
 
 The manager shows every detail of the extension, including errors it reported. Include them, with the extension version, Ohm version and the steps that fail, in a bug report.
 
 ## An extension whose files are gone
 
-If an extension is still turned on but its files are missing, Ohm shows no toolbar tile and no settings row for it. Selecting its action reports that the extension is unavailable. Reinstall it from the Chrome Web Store.
+If an engine loses its copy of an extension that is still in the Space's list, Ohm installs it there again the next time the engine shows a page of the Space.
 
 Continue with [Troubleshoot an extension](./troubleshoot-partial-compatibility.md).

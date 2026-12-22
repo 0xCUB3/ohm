@@ -199,19 +199,12 @@
         /// names.
         var mediaSessionLocation: String?
 
-        /// The extension actions the page's toolbar offers, with each one's state
-        /// for the page's own tab.
-        var extensions: [BrowserExtensionActionPresentation] {
-            guard created, let pages else { return [] }
-            return pages.request(PageExtensions(pageID: pageID)).actions.map(BrowserExtensionActionPresentation.init)
-                .sorted { $0.displayName.localizedStandardCompare($1.displayName) == .orderedAscending }
-        }
-
-        func runExtension(_ extensionID: String, anchor: BrowserExtensionPopupAnchor? = nil) {
-            guard created, !disposed else { return }
-            let anchor =
-                anchor ?? BrowserExtensionPopupAnchor(screenPoint: NSEvent.mouseLocation, sourceWindow: surface.window)
-            guard let source = anchor.presentationSource(fallbackWindow: surface.window) else { return }
+        /// Runs the extension's action on this page, whose popup points at the
+        /// extension's icon in the page's window.
+        func runExtension(_ extensionID: String) {
+            guard created, !disposed, let window = surface.window,
+                let source = BrowserExtensionAnchor.source(for: extensionID, in: window)
+            else { return }
             if host?.runExtension(extensionID, page: pageID, anchorView: source.view, anchorRect: source.rect) != true {
                 ChromiumComposition.showNativeNotice(
                     String(localized: "This extension action is unavailable on this page."),
@@ -280,18 +273,10 @@
         /// this page's own Space, which the core refuses for a private window, a
         /// locked Space or one being deleted, so a listing never reaches another.
         func performStoreRequest(_ extensionID: String, removes: Bool) {
-            let store = ChromiumComposition.extensions
-            guard let spaceID = ChromiumComposition.core?.state.pages[pageID]?.spaceID,
-                let space = store.space(spaceID)
-            else {
-                refreshStoreState()
-                return
-            }
-            let refresh: @MainActor () -> Void = { [weak self] in self?.refreshStoreState() }
-            if removes {
-                store.confirmRemoval(extensionID, in: space, completion: refresh)
-            } else {
-                store.install(extensionID, in: space, anchor: surface, completion: refresh)
+            Task { [weak self, pageID] in
+                await ChromiumComposition.core?.engines.macExtensions?
+                    .answerListing(extensionID, removes: removes, on: pageID)
+                self?.refreshStoreState()
             }
         }
 
@@ -300,21 +285,6 @@
         private func refreshStoreState() {
             guard created else { return }
             pages?.request(RefreshStoreListing(pageID: pageID))
-        }
-
-        /// The extension a store listing names. A listing is `/detail/<id>` or
-        /// `/detail/<name>/<id>`, and its reviews and support pages add a segment
-        /// after the identifier.
-        static func webStoreExtensionID(_ url: URL?) -> String? {
-            guard let url, url.webScheme == .https, url.host == "chromewebstore.google.com"
-            else { return nil }
-            let parts = Array(url.pathComponents.dropFirst())
-            guard parts.count >= 2, parts[0] == "detail" else { return nil }
-            let isID: (String) -> Bool = { candidate in
-                candidate.count == 32 && candidate.allSatisfy({ ("a"..."p").contains(String($0)) })
-            }
-            if parts.count > 2, isID(parts[2]) { return parts[2] }
-            return isID(parts[1]) ? parts[1] : nil
         }
 
         /// A page still being created takes the zoom once it exists.

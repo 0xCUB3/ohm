@@ -116,7 +116,8 @@ public sealed record SettlePermission(Guid PromptId, bool Grants, bool Remembers
 
 /// Lists the extensions installed in the profile `ProfileId` names, loading
 /// the profile when nothing has, and reports them as `ExtensionsListed`, now
-/// and whenever they change.
+/// and whenever they change. It never starts an engine: a binding whose engine
+/// has not started answers once, from what the engine left on disk.
 public sealed record ListEngineExtensions(Guid ProfileId) : EngineCommand;
 
 /// Makes `Change` to the extension `ExtensionId` installed in the profile
@@ -131,12 +132,19 @@ public sealed record ChangeEngineExtension(Guid ProfileId, string ExtensionId, E
 public sealed record MoveEngineExtensionPin(Guid ProfileId, string ExtensionId, string? BeforeExtensionId)
     : EngineCommand;
 
-/// Downloads the package of the extension `ExtensionId` for install
-/// `InstallId` through the network of the profile `ProfileId` names, as the
+/// Where the extension `ExtensionId` installed in the profile `ProfileId`
+/// names may use websites from now on. The binding reports the profile's
+/// extensions again once it changed.
+public sealed record SetEngineExtensionSites(Guid ProfileId, string ExtensionId, ExtensionSiteAccess Access) : EngineCommand;
+
+/// Gets the package of the extension `ExtensionId` for install `InstallId`:
+/// the file at `Package`, which another engine already downloaded, or, with
+/// none there, through the network of the profile `ProfileId` names, as the
 /// engine's own installer would, presenting `ExtensionDownloadProgressed` as
-/// it arrives. The binding keeps the package until `EndExtensionInstall` and
-/// reports `ExtensionDownloaded`, or `ExtensionInstallFailed`.
-public sealed record DownloadExtension(Guid InstallId, Guid ProfileId, string ExtensionId) : EngineCommand;
+/// it arrives. The binding verifies the package either way, keeps it until
+/// `EndExtensionInstall` and reports `ExtensionDownloaded`, or
+/// `ExtensionInstallFailed`.
+public sealed record DownloadExtension(Guid InstallId, Guid ProfileId, string ExtensionId, string? Package = null) : EngineCommand;
 
 /// Installs the package install `InstallId` downloaded in the profile
 /// `ProfileId` names. The engine verifies it for that profile, asks the core

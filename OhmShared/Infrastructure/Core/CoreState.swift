@@ -127,14 +127,14 @@ final class CoreState {
         set { publish(newValue, into: \.sitePermissionsStorage, as: \.sitePermissions) }
     }
     @ObservationIgnored private var sitePermissionsStorage: [UUID: [SitePermissionRecordState]] = [:]
-    /// The extensions each engine installed in each profile, as the core last
-    /// published them, by engine and then by profile. A profile missing here
-    /// has not been listed yet, or a locked Space browses with it.
-    var installedExtensions: [EngineKind: [UUID: [InstalledExtension]]] {
+    /// The extensions each profile has, whichever engine runs them, as the core
+    /// last published them. A profile missing here has not been listed yet, or
+    /// a locked Space browses with it.
+    var installedExtensions: [UUID: [InstalledExtension]] {
         get { observed(\.installedExtensionsStorage, as: \.installedExtensions) }
         set { publish(newValue, into: \.installedExtensionsStorage, as: \.installedExtensions) }
     }
-    @ObservationIgnored private var installedExtensionsStorage: [EngineKind: [UUID: [InstalledExtension]]] = [:]
+    @ObservationIgnored private var installedExtensionsStorage: [UUID: [InstalledExtension]] = [:]
     /// Each extension install of this run as the core last published it, by
     /// install, the ended ones included.
     var extensionInstalls: [UUID: ExtensionInstallState] {

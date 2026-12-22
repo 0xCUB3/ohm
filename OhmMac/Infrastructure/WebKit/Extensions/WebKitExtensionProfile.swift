@@ -8,16 +8,6 @@ import WebKit
 @Observable
 @MainActor
 final class WebKitExtensionProfile {
-    // MARK: - Types
-
-    /// What an extension's button shows for one tab.
-    struct Action {
-        let icon: NSImage?
-        let badge: String
-        let label: String
-        let isEnabled: Bool
-    }
-
     // MARK: - Static Variables
 
     private static let manifestName = "extensions.json"
@@ -36,17 +26,23 @@ final class WebKitExtensionProfile {
     @ObservationIgnored private var windows: [UUID: WebKitExtensionWindow] = [:]
     @ObservationIgnored private var activeTabs: [UUID: UUID] = [:]
     @ObservationIgnored private let folder: URL
+    @ObservationIgnored private let packages: WebKitExtensionPackages
+    /// The extensions run from the profile's first page on, so a profile no
+    /// page uses costs nothing.
+    @ObservationIgnored private(set) var isStarted = false
     /// The browser windows showing one of the profile's unlocked Spaces, the front one first.
     @ObservationIgnored private let pools: @MainActor () -> [BrowserPagePool]
 
     // MARK: - Initializers
 
     init(
-        id: UUID, folder: URL, store: WKWebsiteDataStore, delegate: any WKWebExtensionControllerDelegate,
+        id: UUID, folder: URL, packages: WebKitExtensionPackages, store: WKWebsiteDataStore,
+        delegate: any WKWebExtensionControllerDelegate,
         pools: @escaping @MainActor () -> [BrowserPagePool]
     ) {
         self.id = id
         self.folder = folder
+        self.packages = packages
         self.pools = pools
         let configuration: WKWebExtensionController.Configuration =
             store.isPersistent ? .init(identifier: id) : .nonPersistent()
@@ -59,9 +55,11 @@ final class WebKitExtensionProfile {
 
     // MARK: - Actions - Running
 
-    /// Starts every extension that is on. A page that loaded first, as a
+    /// Starts every extension that is on, once. A page that loaded first, as a
     /// restored tab can, loads again when one of them runs on it.
     func start() async {
+        guard !isStarted else { return }
+        isStarted = true
         for record in records where record.enabled { try? await run(record) }
         for tab in tabs.values {
             guard let webView = tab.page?.webView, let url = webView.url,
@@ -72,7 +70,7 @@ final class WebKitExtensionProfile {
     }
 
     private func run(_ record: WebKitExtensionRecord) async throws {
-        let web = try await WKWebExtension(resourceBaseURL: archive(of: record.id))
+        let web = try await web(of: record)
         // It may have been turned off or removed while its files were read.
         guard contexts[record.id] == nil, let current = self.record(record.id), current.enabled else { return }
         let context = WKWebExtensionContext(for: web)
@@ -85,6 +83,9 @@ final class WebKitExtensionProfile {
         context.hasAccessToPrivateData = !controller.configuration.isPersistent
         try controller.load(context)
         contexts[record.id] = context
+        if current.options != context.optionsPageURL?.absoluteString {
+            update(record.id) { $0.options = context.optionsPageURL?.absoluteString }
+        }
         if web.hasBackgroundContent { context.loadBackgroundContent { _ in } }
     }
 
@@ -101,13 +102,16 @@ final class WebKitExtensionProfile {
         contexts.first { $0.value === context }?.key
     }
 
-    /// Adds `record` with the files at `archive`, in place of an older version.
-    func install(_ record: WebKitExtensionRecord, from archive: URL) async throws {
+    /// The extension `record` names, read from its package.
+    func web(of record: WebKitExtensionRecord) async throws -> WKWebExtension {
+        try await WKWebExtension(resourceBaseURL: archive(of: record))
+    }
+
+    /// Adds `record`, in place of an older version, once WebKit could run it.
+    /// A profile no page uses yet stops it again.
+    func install(_ record: WebKitExtensionRecord) async throws {
+        let former = self.record(record.id)
         stop(record.id)
-        let destination = self.archive(of: record.id)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.copyItem(at: archive, to: destination)
         if let index = records.firstIndex(where: { $0.id == record.id }) {
             records[index] = record
         } else {
@@ -117,25 +121,42 @@ final class WebKitExtensionProfile {
             try await run(record)
             try save()
         } catch {
-            await remove(record.id)
+            guard let former else {
+                await remove(record.id)
+                throw error
+            }
+            update(record.id) { $0 = former }
+            try? await run(former)
             throw error
         }
+        if !isStarted { stop(record.id) }
+        if former?.package == nil { try? FileManager.default.removeItem(at: legacyArchive(of: record.id)) }
     }
 
     func setEnabled(_ enabled: Bool, _ extensionID: String) async {
         guard update(extensionID, { $0.enabled = enabled }), let record = record(extensionID) else { return }
-        if enabled { try? await run(record) } else { stop(extensionID) }
+        if !enabled { stop(extensionID) } else if isStarted { try? await run(record) }
+    }
+
+    /// Lets the extension use the websites `access` names, or every one it
+    /// asks for. A running one starts again, so its scripts keep to them.
+    func setAccess(_ access: ExtensionSiteAccess, _ extensionID: String) async {
+        guard let record = record(extensionID), let web = try? await web(of: record) else { return }
+        update(extensionID) {
+            $0.asksForSites = !web.allRequestedMatchPatterns.isEmpty
+            $0.onlyOnSites = access.onlyOnSites
+            $0.sites =
+                access.onlyOnSites
+                ? Set(access.sites.map(WebKitExtensionRecord.pattern(for:)))
+                : Set(web.allRequestedMatchPatterns.map(\.string))
+        }
+        guard contexts[extensionID] != nil, let record = self.record(extensionID) else { return }
+        stop(extensionID)
+        try? await run(record)
     }
 
     func setPinned(_ pinned: Bool, _ extensionID: String) {
         update(extensionID) { $0.pinned = pinned }
-    }
-
-    func movePin(_ extensionID: String, before otherID: String?) {
-        guard let index = records.firstIndex(where: { $0.id == extensionID }) else { return }
-        let record = records.remove(at: index)
-        records.insert(record, at: otherID.flatMap { id in records.firstIndex { $0.id == id } } ?? records.endIndex)
-        try? save()
     }
 
     /// Keeps access the person gave an extension that asked for more.
@@ -146,19 +167,17 @@ final class WebKitExtensionProfile {
         }
     }
 
-    /// Removes the extension, its files and everything it stored.
+    /// Removes the extension, its files and everything it stored, whether or
+    /// not it runs.
     func remove(_ extensionID: String) async {
-        let context = contexts[extensionID]
         records.removeAll { $0.id == extensionID }
         try? save()
-        if let context {
-            let types = WKWebExtensionController.allExtensionDataTypes
-            if let stored = await controller.dataRecord(ofTypes: types, for: context) {
-                await controller.removeData(ofTypes: types, from: [stored])
-            }
-        }
         stop(extensionID)
-        try? FileManager.default.removeItem(at: archive(of: extensionID))
+        try? FileManager.default.removeItem(at: legacyArchive(of: extensionID))
+        let types = WKWebExtensionController.allExtensionDataTypes
+        let stored = await controller.dataRecords(ofTypes: types).filter { $0.uniqueIdentifier == extensionID }
+        // It may have been added again meanwhile.
+        if !stored.isEmpty, record(extensionID) == nil { await controller.removeData(ofTypes: types, from: stored) }
     }
 
     /// Stops every extension and forgets the profile's folder.
@@ -182,7 +201,18 @@ final class WebKitExtensionProfile {
             to: folder.appendingPathComponent(Self.manifestName), options: .atomic)
     }
 
-    private func archive(of extensionID: String) -> URL { folder.appendingPathComponent("\(extensionID).zip") }
+    private func archive(of record: WebKitExtensionRecord) -> URL {
+        record.package.map(packages.file) ?? legacyArchive(of: record.id)
+    }
+
+    private func legacyArchive(of extensionID: String) -> URL { folder.appendingPathComponent("\(extensionID).zip") }
+
+    /// The package names the profile in `folder` uses.
+    static func packageNames(in folder: URL) -> Set<String> {
+        let manifest = try? Data(contentsOf: folder.appendingPathComponent(manifestName))
+        let records = manifest.flatMap { try? JSONDecoder().decode([WebKitExtensionRecord].self, from: $0) } ?? []
+        return Set(records.compactMap(\.package))
+    }
 
     // MARK: - Actions - Tabs
 
@@ -210,12 +240,12 @@ final class WebKitExtensionProfile {
     func actionChanged() { revision &+= 1 }
 
     /// The button of an extension for the tab showing in `pool`'s window.
-    func action(of extensionID: String, in pool: BrowserPagePool?) -> Action? {
+    func action(of extensionID: String, in pool: BrowserPagePool?) -> BrowserExtensionAction? {
         _ = revision
         return contexts[extensionID]?.action(for: activeTab(in: pool)).map {
-            Action(
+            BrowserExtensionAction(
                 icon: $0.icon(for: CGSize(width: 32, height: 32)), badge: $0.badgeText, label: $0.label,
-                isEnabled: $0.isEnabled)
+                isEnabled: $0.isEnabled, hasPopup: $0.presentsPopup)
         }
     }
 

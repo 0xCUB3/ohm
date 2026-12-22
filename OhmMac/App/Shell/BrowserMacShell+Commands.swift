@@ -76,7 +76,7 @@ extension BrowserMacShell {
         // Window's page, a Peek, or the active tab. It goes ahead of the page,
         // as an extension's shortcut expects.
         guard let page = pageActions?.commandPage else { return false }
-        return engineHost.handleUnclaimedShortcut(event, page: page)
+        return application.browser.core.engines.macExtensions?.performShortcut(for: event, page: page) == true
     }
 
     /// Whether `command` runs before the focused page sees `event`, a press of

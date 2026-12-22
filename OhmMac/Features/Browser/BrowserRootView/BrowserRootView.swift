@@ -60,6 +60,7 @@ struct BrowserRootView: View {
         .onChange(of: model.isPrepared && !model.pages.showsOnlyNativeContent) { _, showsWeb in
             if showsWeb { model.prepareDeferredContentBlocking() }
         }
+        .modifier(BrowserExtensionListing(model: model))
         .modifier(BrowserExtensionSidePanelRegistration(host: model.extensionSidePanel, pages: model.pages))
         .modifier(BrowserPopupWindowPresentation(pages: model.pages))
         .modifier(BrowserRootWindowTitle(model: model))

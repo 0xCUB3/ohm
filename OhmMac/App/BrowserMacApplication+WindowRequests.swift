@@ -40,11 +40,6 @@ extension BrowserMacApplication {
             browser: host?.browser
         )
     }
-
-    func openExtensionSettings(for space: BrowserSpaceRuntimeAssignment, in window: UUID) {
-        openSettings(.extensions, for: space, in: window)
-    }
-
     func openSettings(
         _ destination: BrowserSettingsDestination, for space: BrowserSpaceRuntimeAssignment, in window: UUID
     ) {

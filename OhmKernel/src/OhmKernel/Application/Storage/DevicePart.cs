@@ -202,6 +202,15 @@ internal sealed class DevicePart {
         (records, other) => records.SiteZoom.SequenceEqual(other.SiteZoom),
         (store, records, _) => store.WriteSiteZoom(records.SiteZoom));
 
+    /// Each profile's extensions, one document a profile. A library is
+    /// replaced only when it changed, so it is the same only when it is the
+    /// one written.
+    public static readonly DevicePart Extensions = new(
+        ["CREATE TABLE IF NOT EXISTS device_extensions (profile TEXT PRIMARY KEY, document TEXT NOT NULL)"],
+        (records, other) => records.Extensions.Count == other.Extensions.Count
+            && records.Extensions.All(entry => other.Extensions.TryGetValue(entry.Key, out var library) && ReferenceEquals(library, entry.Value)),
+        (store, records, _) => store.WriteExtensions(records.Extensions));
+
     /// How Ohm looks on this device, as one document.
     public static readonly DevicePart Appearance = new(
         ["CREATE TABLE IF NOT EXISTS device_appearance (id INTEGER PRIMARY KEY CHECK (id = 0), document TEXT NOT NULL)"],
@@ -211,7 +220,8 @@ internal sealed class DevicePart {
     public static IReadOnlyList<DevicePart> All { get; } = [
         Windows, Reopening, SitePermissions, SiteEngines, DefaultEngine, Shortcuts, Links, SetupDraft, SetupCompleted, Adoptions,
         TabGroups, PaletteMemories, SearchCatalog, Agents, ReopeningPages, LaunchedRelease, ContentBlockingLevel, FilterListChoices,
-        BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, Appearance
+        BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, Extensions,
+        Appearance
     ];
 
     #endregion

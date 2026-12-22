@@ -9,28 +9,30 @@ keywords: [extension permissions, website access, site access, Space isolation]
 
 # Manage permissions and website access per Space
 
-Every Space keeps its own extension installations, permissions and website access. Allowing a tool in Work does not grant it the same access in Personal or on another Mac. The Spaces of a [Sub-Space](../spaces/sub-spaces.md) group share one installation, with its permissions and website access.
+Every Space keeps its own extensions, permissions and website access. Allowing a tool in Work does not grant it the same access in Personal or on another Mac. The Spaces of a [Sub-Space](../spaces/sub-spaces.md) group share theirs. Within a Space, an extension has the same access in WebKit and Chromium pages.
 
 ## At installation
 
-The install review lists the permission warnings Chromium reports for the extension. Where the extension allows it, turn on **Withhold website access until I grant it** so the extension reaches a site only after you allow it. See [Install from the Chrome Web Store](./install-chrome-web-store.md).
-
-## Review access later
-
-1. Open **Ohm Settings** and select the Space in the sidebar.
-2. Select **Extensions**.
-3. Expand the extension's row to see its **Permissions and Website Access**.
+Ohm lists what the extension can do before it adds it. Turn on **Only on websites I allow** to have it reach a website only after you allow it. See [Install from the Chrome Web Store](./install-chrome-web-store.md).
 
 ## Change website access
 
-In the expanded row, select **Manage Permissions in Chromium**. Chromium's page for that extension opens in the same Space, where you can change its site access and other permissions. The change applies only to this Space's installation, which every Space of its Sub-Space group shares.
+1. Open **Ohm Settings** and select **Extensions**.
+2. Choose the Space below the list, and select the extension.
+3. Under **Use on**, choose **Every website it asks for** or **Only websites I allow**.
+
+Websites you allowed are listed there, each with a button that stops allowing it. To allow the website you're on, open the menu of the extension's toolbar icon and choose **Allow on** that website. An extension can also ask while you use it.
 
 ## Turn an extension off without removing it
 
-Use the **Enabled** switch on the extension's row. The installation and its data in the Space stay put, ready for when you turn it back on.
+Clear the checkbox beside the extension. Its data in the Space stays put, ready for when you turn it back on.
+
+## Settings and sign-ins
+
+An extension keeps its own settings and sign-ins separately in WebKit and Chromium. You may need to sign in to it once in each. When it has both, **Settings** in Extensions settings lets you choose which to open.
 
 ## Remove it and its data
 
-Expand the row, select **Remove Extension**, and confirm **Remove from _Space_**. Ohm removes the extension and its data from that Space, or from every Space of its Sub-Space group. Other Spaces are unchanged.
+Select the extension and choose **Uninstall…**. Ohm removes the extension and its data from that Space, or from every Space of its Sub-Space group. Other Spaces are unchanged.
 
-Private Spaces must be unlocked before Ohm shows or changes their installed extensions.
+A locked Space must be unlocked before Ohm shows or changes its extensions.

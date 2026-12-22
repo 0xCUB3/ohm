@@ -337,7 +337,7 @@ before loading Chromium's framework. `ChromiumComposition` starts Ohm's
 (`OhmMac/App/Shell`). That shell mounts `BrowserMacApplication` in its AppKit
 windows and builds the menu bar from the core's `ShortcutMenu` layout.
 `OhmChromiumUI` compiles Ohm's shared and macOS UI. Its deferred engine
-starts Chromium on the first Chromium page or explicit extension action;
+starts Chromium on the first Chromium page;
 a WebKit-only session never loads the Chromium framework or its services.
 Until then its runtime answers for it what it can tell without it: that it
 keeps nothing for a private profile, or for one it has no folder for, so closing
@@ -347,27 +347,23 @@ Once requested, Chromium stays initialized until Ohm quits. Its
 engine binding and page-request table to the application's existing core.
 A local key monitor runs Ohm's shortcuts before Chromium's content view takes them.
 `ChromiumShellHost` answers the little the shell asks of Chromium: the About
-credits, releasing a closed window's engine state and profiles, and an extension
-shortcut no Ohm command claimed. `ChromiumNativePage` supplies the WebContents
+credits, and releasing a closed window's engine state and profiles.
+`ChromiumNativePage` supplies the WebContents
 view inside the existing page card.
 
-The pinned toolbar row belongs to the Space rather than to a page. Its actions
-come from the Space's own profile, so a Space showing its Start Page still shows
-the extensions pinned to it. The open page's per-tab state, such as its badge
-and dynamic icon, is overlaid when there is one. Clicking a pinned action without a page open
-opens that action's popup against the Space's browser directly: there is no tab
-to activate, grant host access for or inject into, so an action that has no
-popup of its own, including any page action, reports itself unavailable instead.
-A private window reads the same pinned list narrowed to the extensions enabled
-in incognito.
+The toolbar's extension icons belong to the Space, whichever engine shows its
+page, and come from the list the core keeps (see "Extensions" in the control
+plane's page lifecycle). `ChromiumExtensionPlace` adds what only a running
+Chromium knows on its own pages: each badge and dynamic icon, whether the
+action can run, its popup, its side panel and its shortcuts. Clicking an icon
+with no page open runs the extension in WebKit where it can; one only Chromium
+runs opens its popup against the Space's browser directly, and says it needs a
+page when it has none.
 
-The row has the core list the Space's extensions (`ListExtensions`), which
-loads the Space's engine profile, so the tiles are there on the first Start Page
-of a launch rather than only once something has been opened in the Space. The
-core decides which Spaces it lists: one of the person's own Spaces, never a
-private window's, which has no persistent engine profile of its own, a locked
-Space or one being deleted. The listing is idempotent, so it can be asked on
-every appearance and every Space change.
+Listing, installing or changing an extension never starts Chromium. The core
+asks nothing of it until it has a page of the profile, and it then catches up.
+Asked once, before that, what it kept from before the list, `ChromiumRuntime`
+answers from the profile's folder (`ChromiumExtensionFiles`).
 
 An extension that is still enabled in the registry but whose directory is gone
 is treated as unavailable rather than broken: it contributes no tile and no
@@ -399,65 +395,41 @@ An extension can open its own popup with `chrome.action.openPopup()`, as a
 password manager does when its button in a sign-in field is clicked while it is
 locked. Chromium shows that popup from the extension's button in its own
 toolbar, which a Ohm window does not have, so in Ohm mode the host opens it
-over the window's active page instead. It hangs from the extension's pinned
-tile, or from the pointer when the action is not pinned, and Chromium hears
+over the window's active page instead. It hangs from the extension's icon, or
+from the toolbar's end when it shows none, and Chromium hears
 that it opened once its document is on screen. If the person moves to another
 page or window, or minimises or hides Ohm, while it loads, it closes without
 showing. As in Chrome, it grants the
 extension no access to the page, runs no click, and is refused while the page
 already shows a popup or the window is not the one in use.
 
-Ohm reuses its original extension artwork, badge, pinning, toolbar tiles,
-Site Controls grid, and Space-selection list. `Apple/Extensions/Presentation`
-contains those engine-independent views; `ChromiumExtensionStore` supplies the
-toolbar's Chromium state and the native menus, confirmations and install review.
-Which Spaces may change or receive an extension, where a copy may go and which
-consent answers a later question are the core's (see "Extensions" in the
-control plane's page lifecycle). Registry, action, toolbar, and icon observers
-refresh the UI without polling, and the binding reports each listed profile's
-extensions to the core again when they change. Pinning is stored in Chromium's
-per-profile toolbar preferences.
+Registry, action, toolbar and icon observers report each listed profile's
+extensions to the core again when they change, the pinned ones first, with the
+websites each may use. Pins and site access are the core's, and Chromium keeps
+its own copy so an extension sees them.
 
-On a Chrome Web Store listing, the listing's own install button reads **Add to
-Ohm** and runs Ohm's install; **Install Extension…** in Site Controls does
-the same thing from the toolbar. Both have the Space's engine profile download
-the CRX3 package from Google's update service with the request Chromium's own
-Web Store installer makes, so one download can install into every Space the
-person picks; Ohm sets no size or format limits of its own, and closing the
-review stops the download. The request carries no cookies. The service sends a
-private or trusted-tester item on to chrome.google.com, and when it refuses the
-request there, it is made once more with the Space's cookies, so an account in
-the Space that can see the item receives it.
-Chromium verifies the publisher proof and
-expected ID before Ohm shows the original install review layout.
-The review displays Chromium's permission warnings and offers website-access
-withholding where supported. Required API permissions use Chromium's install
-consent semantics rather than the retired WebKit permission emulation.
-Selected additional Spaces install the same downloaded package, each with its own
-signature check and separate extension data. The core reuses consent only when
-the verified extension identity, version, and warnings match, and a locked,
-deleted, or replaced Space profile cannot receive a copy. The package download
-and each install run in the portable binding (`ohm_engine_store.cc`), and the
-question Chromium's installer asks goes to the core rather than to a window.
-
-The native Extensions settings pane retains Space selection, extension artwork,
-disclosure rows, enable/remove controls, options pages, and copying to other
-Spaces. Chromium's manager is available for detailed permissions, developer-mode
-unpacked installs, and engine-specific controls. Ohm takes over the store's
-own Add to Chrome button, so an install goes through Ohm's review and Spaces
-rather than Chromium's Views dialog: a script in
-an isolated world, injected only into `chromewebstore.google.com` documents in a
-regular profile, relabels that button **Add to Ohm**, **Added to Ohm** or
-**Remove from Ohm** from Chromium's own registry and routes a click into the
-same install review. The store words its pages in the reader's language, so the
+On a Chrome Web Store listing in a Chromium page, the listing's own install
+button reads **Add to Ohm**, **Added to Ohm** or **Remove from Ohm**. A script
+in an isolated world, injected only into `chromewebstore.google.com` documents
+in a regular profile, relabels it and routes a click into the install every
+engine shares. The store words its pages in the reader's language, so the
 script finds the button and the store's prompts by their markup and the actions
-they offer rather than by translated text, and a listing behaves the same in
-every store language and on its reviews and support pages. The click is
-delivered as a request in the listing's own URL fragment, and the host installs
-only the extension the listing's address names, so a store page cannot name
-another one. The same script releases the store's desktop minimum width, which
-is wider than a Ohm page card and would otherwise push the listing and its
-button past the card's edge, and hides the store's prompts to switch to Chrome.
+they offer rather than by translated text. The click is delivered as a request
+in the listing's own URL fragment, and the host installs only the extension the
+listing's address names. The same script releases the store's desktop minimum
+width, which is wider than an Ohm page card, and hides the store's prompts to
+switch to Chrome.
+
+Chromium installs from the package another engine already downloaded, or
+downloads its own from Google's update service with the request Chromium's own
+Web Store installer makes. The request carries no cookies. The service sends a
+private or trusted-tester item on to chrome.google.com, and when it refuses the
+request there, it is made once more with the Space's cookies. Either way each
+profile verifies the publisher proof and expected ID of its own copy
+(`ohm_engine_store.cc`), and the question Chromium's installer asks goes to the
+core rather than to a window. Chromium's manager stays available at
+`chrome://extensions` for unpacked installs and developer controls, and what
+changes there reaches the list.
 Extensions update through Chromium's own updater; signature and permission
 checks remain owned by Chromium.
 
@@ -602,10 +574,8 @@ own shortcuts have had the key equivalent, and before the page sees it, as in
 Chrome: a named command is delivered as
 `commands.onCommand` with the active-tab grant Chromium requires, and an
 `_execute_action` binding runs the action through Ohm's own button path,
-anchoring its popup to the extension's pinned tile or, when it has none, to the
-control that opens the window's extension list. The
-bindings themselves belong to the engine; the Extensions settings pane links to
-Chromium's own shortcut page for changing them.
+anchoring its popup to the extension's icon. The bindings themselves belong to
+the engine, and Chromium's own shortcut page changes them.
 
 Packaged experiments require `--signing-identity` with a stable Apple Development
 or Developer ID identity. Ad-hoc signing changes the keychain trust identity on

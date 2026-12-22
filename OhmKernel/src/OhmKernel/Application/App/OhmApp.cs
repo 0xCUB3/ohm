@@ -112,7 +112,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
         engines.Prefer(device.DefaultEngine);
         pages = new(device, engines, clock, ids, dataDeletions);
         prompts = new(device, pages);
-        extensions = new(device, engines, prompts);
+        extensions = new(device, engines, prompts, pages, ids);
         engineDownloads = new(downloads, device, pages, ids);
         closePreparations = new(device, pages, prompts, downloads, dataDeletions, ids);
         access = new(device, grants);
@@ -160,8 +160,9 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     /// again or of a Space this process may not show ends its Picture in
     /// Picture; closed tabs let go of what they kept, a saved or pinned tab's
     /// page forgets the tab that opened it, what a page that went had asked
-    /// no longer waits, and an extension install whose Space went out of
-    /// reach ends. The engine commands the turn caused are delivered once the
+    /// no longer waits, an engine with a new page of a profile catches up with
+    /// its extensions, and an extension install whose Space went out of reach
+    /// ends. The engine commands the turn caused are delivered once the
     /// lock is released. Where the platform refuses them, a page's question
     /// whose page moved to another window or Space is refused to the engine
     /// that still waits for it; a download's question whose window closed
@@ -187,6 +188,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
             // A download's question whose window closed goes to another.
             engineDownloads.Reattach();
             closePreparations.Prune(changes, Issue);
+            extensions.Follow(Issue);
             extensions.Prune(changes, Issue);
             // Agents let go of the tabs they may no longer use.
             device.PruneAgents(changes);

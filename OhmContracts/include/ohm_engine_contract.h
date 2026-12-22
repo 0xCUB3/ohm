@@ -29,7 +29,7 @@ namespace ohm::engine {
 // SHA-256 of the engine contract alone. A binding registers with it, so the
 // core refuses an engine built against any other contract.
 inline constexpr std::array<uint8_t, 32> kFingerprint = {
-    0x06, 0xb5, 0x8c, 0xa8, 0xfa, 0xda, 0x39, 0xd8, 0xb1, 0x20, 0xf9, 0x27, 0x5b, 0x0a, 0x16, 0x9f, 0x11, 0x5c, 0xd3, 0xd9, 0x55, 0xe1, 0xe7, 0x55, 0x0d, 0x2f, 0x11, 0x84, 0x2b, 0x3e, 0x05, 0x16};
+    0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19};
 
 // A GUID in RFC 4122 byte order, as the wire carries it.
 using Guid = std::array<uint8_t, 16>;
@@ -1388,6 +1388,7 @@ struct DownloadExtension {
   Guid install_id = {};
   Guid profile_id = {};
   std::string extension_id;
+  std::optional<std::string> package;
 
   friend bool operator==(const DownloadExtension&, const DownloadExtension&) = default;
 };
@@ -1395,11 +1396,13 @@ inline void Write(WireWriter& writer, const DownloadExtension& value) {
   Write(writer, value.install_id);
   Write(writer, value.profile_id);
   Write(writer, value.extension_id);
+  Write(writer, value.package);
 }
 inline bool Read(WireReader& reader, DownloadExtension& value) {
   return Read(reader, value.install_id)
       && Read(reader, value.profile_id)
-      && Read(reader, value.extension_id);
+      && Read(reader, value.extension_id)
+      && Read(reader, value.package);
 }
 
 struct DownloadRiskFacts {
@@ -1788,14 +1791,17 @@ inline bool Read(WireReader& reader, ExtensionDownloadProgressed& value) {
 
 struct ExtensionDownloaded {
   Guid install_id = {};
+  std::optional<std::string> package;
 
   friend bool operator==(const ExtensionDownloaded&, const ExtensionDownloaded&) = default;
 };
 inline void Write(WireWriter& writer, const ExtensionDownloaded& value) {
   Write(writer, value.install_id);
+  Write(writer, value.package);
 }
 inline bool Read(WireReader& reader, ExtensionDownloaded& value) {
-  return Read(reader, value.install_id);
+  return Read(reader, value.install_id)
+      && Read(reader, value.package);
 }
 
 struct ExtensionIcon {
@@ -1921,6 +1927,21 @@ inline bool Read(WireReader& reader, ExtensionInstalled& value) {
       && Read(reader, value.profile_id);
 }
 
+struct ExtensionSiteAccess {
+  bool only_on_sites = false;
+  std::vector<std::string> sites;
+
+  friend bool operator==(const ExtensionSiteAccess&, const ExtensionSiteAccess&) = default;
+};
+inline void Write(WireWriter& writer, const ExtensionSiteAccess& value) {
+  Write(writer, value.only_on_sites);
+  Write(writer, value.sites);
+}
+inline bool Read(WireReader& reader, ExtensionSiteAccess& value) {
+  return Read(reader, value.only_on_sites)
+      && Read(reader, value.sites);
+}
+
 struct ExtensionsChanged {
   Guid profile_id = {};
 
@@ -1943,6 +1964,9 @@ struct InstalledExtension {
   std::vector<std::string> permissions;
   bool from_web_store = false;
   std::optional<std::string> options_url;
+  bool pinned = false;
+  std::optional<ExtensionSiteAccess> site_access;
+  std::vector<EngineKind> unavailable_engines;
 
   friend bool operator==(const InstalledExtension&, const InstalledExtension&) = default;
 };
@@ -1956,6 +1980,9 @@ inline void Write(WireWriter& writer, const InstalledExtension& value) {
   Write(writer, value.permissions);
   Write(writer, value.from_web_store);
   Write(writer, value.options_url);
+  Write(writer, value.pinned);
+  Write(writer, value.site_access);
+  Write(writer, value.unavailable_engines);
 }
 inline bool Read(WireReader& reader, InstalledExtension& value) {
   return Read(reader, value.id)
@@ -1966,7 +1993,10 @@ inline bool Read(WireReader& reader, InstalledExtension& value) {
       && Read(reader, value.changeable)
       && Read(reader, value.permissions)
       && Read(reader, value.from_web_store)
-      && Read(reader, value.options_url);
+      && Read(reader, value.options_url)
+      && Read(reader, value.pinned)
+      && Read(reader, value.site_access)
+      && Read(reader, value.unavailable_engines);
 }
 
 struct ExtensionsListed {
@@ -3967,6 +3997,24 @@ inline bool Read(WireReader& reader, ScrollPage& value) {
       && Read(reader, value.delta_y);
 }
 
+struct SetEngineExtensionSites {
+  Guid profile_id = {};
+  std::string extension_id;
+  ExtensionSiteAccess access;
+
+  friend bool operator==(const SetEngineExtensionSites&, const SetEngineExtensionSites&) = default;
+};
+inline void Write(WireWriter& writer, const SetEngineExtensionSites& value) {
+  Write(writer, value.profile_id);
+  Write(writer, value.extension_id);
+  Write(writer, value.access);
+}
+inline bool Read(WireReader& reader, SetEngineExtensionSites& value) {
+  return Read(reader, value.profile_id)
+      && Read(reader, value.extension_id)
+      && Read(reader, value.access);
+}
+
 struct SetSitePermission {
   Guid page_id = {};
   SitePermission permission = {};
@@ -4495,7 +4543,7 @@ inline bool Read(WireReader& reader, ZoomPage& value) {
       && Read(reader, value.factor);
 }
 
-using EngineCommand = std::variant<AdoptOfferedPage, ApproveEngineDownload, CancelEngineDownload, ChangeEngineExtension, CheckBeforeUnload, ClosePage, CreatePage, DownloadExtension, DropStagedLink, EndExtensionInstall, EraseBrowsingData, EraseProfileData, EraseSiteData, ExitPictureInPicture, GoToHistoryEntry, GroupPages, InstallExtensionPackage, ListEngineExtensions, LoadPage, MoveEngineExtensionPin, PauseEngineDownload, ReadSiteCookies, ReadSiteData, RecoverPage, RejectOfferedPage, RemoveEngineDownload, ResumeEngineDownload, SettleAuthentication, SettleDownloadDestination, SettleExtensionInstall, SettlePermission, SettleScriptDialog, StageNavigation, WriteSiteCookies>;
+using EngineCommand = std::variant<AdoptOfferedPage, ApproveEngineDownload, CancelEngineDownload, ChangeEngineExtension, CheckBeforeUnload, ClosePage, CreatePage, DownloadExtension, DropStagedLink, EndExtensionInstall, EraseBrowsingData, EraseProfileData, EraseSiteData, ExitPictureInPicture, GoToHistoryEntry, GroupPages, InstallExtensionPackage, ListEngineExtensions, LoadPage, MoveEngineExtensionPin, PauseEngineDownload, ReadSiteCookies, ReadSiteData, RecoverPage, RejectOfferedPage, RemoveEngineDownload, ResumeEngineDownload, SetEngineExtensionSites, SettleAuthentication, SettleDownloadDestination, SettleExtensionInstall, SettlePermission, SettleScriptDialog, StageNavigation, WriteSiteCookies>;
 inline void Write(WireWriter& writer, const EngineCommand& value) {
   writer.WriteVarint(value.index());
   std::visit([&writer](const auto& member) { Write(writer, member); }, value);
@@ -4665,42 +4713,48 @@ inline bool Read(WireReader& reader, EngineCommand& value) {
       return true;
     }
     case 27: {
-      SettleAuthentication member;
+      SetEngineExtensionSites member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 28: {
-      SettleDownloadDestination member;
+      SettleAuthentication member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 29: {
-      SettleExtensionInstall member;
+      SettleDownloadDestination member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 30: {
-      SettlePermission member;
+      SettleExtensionInstall member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 31: {
-      SettleScriptDialog member;
+      SettlePermission member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 32: {
-      StageNavigation member;
+      SettleScriptDialog member;
       if (!Read(reader, member)) return false;
       value = std::move(member);
       return true;
     }
     case 33: {
+      StageNavigation member;
+      if (!Read(reader, member)) return false;
+      value = std::move(member);
+      return true;
+    }
+    case 34: {
       WriteSiteCookies member;
       if (!Read(reader, member)) return false;
       value = std::move(member);

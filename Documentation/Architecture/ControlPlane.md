@@ -407,8 +407,8 @@ The engine contract is a set of contract records like intents and changes:
   `EraseSiteData`), `AdoptOfferedPage` and `RejectOfferedPage` for a page the
   engine offered, `StageNavigation` and `DropStagedLink` for a staged link,
   and the extension commands (`ListEngineExtensions`,
-  `ChangeEngineExtension`, `DownloadExtension`, `InstallExtensionPackage`,
-  `EndExtensionInstall`).
+  `ChangeEngineExtension`, `SetEngineExtensionSites`, `DownloadExtension`,
+  `InstallExtensionPackage`, `EndExtensionInstall`).
   The core delivers them in the order it issued them, never while it holds a
   lock and never on the stack of the report that caused them.
 - **Engine events** a binding reports: `PageCreated`, `PageCreationFailed`,
@@ -817,32 +817,42 @@ core no longer hosts, or that another engine hosts, changes nothing.
   in Picture. It holds each unloaded page's engine restore state in memory,
   never saved, and hands it back to the tab's next page on the same engine
   while the tab still shows that address.
-- **Extensions.** The core owns which Spaces' extensions may change,
-  engine-neutrally (`Extensions`): every intent names a Space and an engine,
-  and the core refuses a Space outside the person's own workspace
-  (`UnknownSpace`), a private window's (`SpaceIsPrivate`, since a private
-  window runs no extension a person installed), one being deleted, one that
-  is locked or shares its profile with a locked Space (`SpaceLocked`), and an
-  engine without the `extensions` capability (`EngineLacksCapability`), before
-  it issues the command to the engine that keeps the Space's profile.
-  `ListExtensions` asks the engine to list and follow a profile, which it
-  reports as `ExtensionsListed`; the core keeps the list and publishes it as
-  `InstalledExtensionsChanged` while no locked Space browses with the profile,
-  so Settings follows the read model. `ChangeExtension` checks the extension
-  against that list and refuses one a policy manages
-  (`ExtensionNotChangeable`). `InstallExtension` downloads the package once
-  through the first Space's profile and installs it there, then in each copy
-  the person chose, one at a time: a copy goes to one Space for each profile
-  (`ExtensionCopyDestinations`), within reach when its turn comes, and leaves
-  out a profile that already has the extension. The engine asks the core
-  about each package it verified (`ExtensionInstallRequested`); the core asks
-  the person the first time, unless an import already chose the extension,
-  and answers each later question with that consent when it names the same
-  package, version and permissions, declining any other. The install
-  publishes `ExtensionInstallChanged` as it moves on, and ends with its
-  failure (`ExtensionInstallFailure`) when its first Space goes out of reach
-  or the engine refuses the package. Toolbar actions, pinning and icons stay
-  page requests, which the core never sees.
+- **Extensions.** A profile has one list of extensions, which the core keeps in
+  the device store (`ExtensionLibrary`), and each engine that supports the
+  `extensions` capability is a place it runs. Every intent names a Space and
+  no engine: `ChangeExtension` turns one on or off, shows or hides its icon or
+  removes it, `SetExtensionSites` says which websites it may use,
+  `MovePinnedExtension` orders the toolbar and `InstallExtension` adds one.
+  The core refuses a Space outside the person's own workspace
+  (`UnknownSpace`), a private window's (`SpaceIsPrivate`), one being deleted
+  and one that is locked or shares its profile with a locked Space
+  (`SpaceLocked`), and publishes the list as `InstalledExtensionsChanged`
+  while no locked Space browses with the profile.
+
+  The lead engine is the one that runs in the app itself, as WebKit does on the
+  Mac, or the only one there is. A person's install goes there first, once
+  they answer its question (`ExtensionInstallRequested`). Any other engine
+  follows. The core asks nothing of an engine that has no page of the
+  profile, so changing an extension never starts one; when a page opens there,
+  `ListEngineExtensions` has it say what it keeps, and the core asks only for
+  what differs: site access first, then on or off, then what it lacks, which
+  it installs from the package the lead engine left (`DownloadExtension`'s
+  `Package`) under the consent already given. An engine that refuses a version
+  is not asked for it again, and the list says so (`UnavailableEngines`).
+
+  For each engine the list also holds what that engine last said. A report
+  that repeats it changes nothing, so an answer to an older request never
+  undoes a newer choice; a report that says something new and unasked is a
+  change made on the engine's own page, which the list follows everywhere. A
+  copy missing from an engine's first report since it began running the
+  profile was lost, and is installed again; one that alone goes missing later
+  was removed there, and leaves the list. The first time an engine reports a
+  profile, whatever it kept from before joins the list. The rules are modeled
+  in `OhmKernel/proofs/extensions`.
+
+  What an extension stores itself, such as its settings and sign-ins, stays in
+  each engine. Icons, badges and popups stay page requests, which the core
+  never sees.
 - **Erasure.** Deleting a Space saves a core-owned deletion intent first; the
   Space becomes unavailable across its windows, and launch resumes a saved
   intent until the engines confirm. Final removal and its sync tombstones share

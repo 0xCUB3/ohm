@@ -124,14 +124,12 @@
 
         // MARK: - Actions - Extensions
 
-        /// The extension's pinned tile in the page's window, as a click on it
-        /// would use, or else the pointer, as a click in Site Controls would.
+        /// The extension's icon in the page's window, as a click on it would use.
         func extensionPopupAnchor(_ extensionID: String, page pageID: UUID) -> (any OhmExtensionPopupAnchor)? {
             guard let window = ChromiumComposition.chromiumEngine?.page(pageID)?.surface.window else { return nil }
-            let anchor =
-                BrowserExtensionToolbarAnchorRegistry.anchor(for: extensionID, in: window)
-                ?? BrowserExtensionPopupAnchor(screenPoint: NSEvent.mouseLocation, sourceWindow: window)
-            return anchor.presentationSource(fallbackWindow: window).map { PopupAnchor(view: $0.view, rect: $0.rect) }
+            return BrowserExtensionAnchor.source(for: extensionID, in: window).map {
+                PopupAnchor(view: $0.view, rect: $0.rect)
+            }
         }
     }
 

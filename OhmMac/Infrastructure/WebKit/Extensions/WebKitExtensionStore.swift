@@ -1,9 +1,10 @@
 import AppKit
 import WebKit
 
-/// Runs extensions from the Chrome Web Store in WebKit's pages. Each profile
-/// keeps its own, so a Space's extensions never see another profile's pages,
-/// and private windows run none.
+/// Runs the profiles' extensions in WebKit's pages. Each profile keeps its
+/// own, so a Space's extensions never see another profile's pages, and private
+/// windows run none. What the person has and chose is the core's; this does
+/// what the core asks and says what it then keeps.
 @available(macOS 15.4, *)
 @MainActor
 final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
@@ -13,10 +14,10 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     private struct Install {
         let extensionID: String
         var download: Task<Void, Never>?
-        var archive: URL?
+        var package: String?
     }
 
-    /// A verified extension waiting on the person's answer.
+    /// A verified extension waiting on the core's answer.
     private struct Question {
         let installID: UUID
         let profileID: UUID
@@ -26,23 +27,33 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
 
     // MARK: - Static Variables
 
-    /// The Chrome version the store is asked for packages for.
-    private nonisolated static let chromeVersion = "150.0.0.0"
+    private static let packagesName = "Packages"
+    /// How often the store is asked for newer versions.
+    private static let updateInterval = Duration.seconds(24 * 60 * 60)
 
     // MARK: - Variables
 
+    let engine = EngineKind.webKit
     private weak var binding: WebKitEngineBinding?
     private let folder: URL
+    private let packages: WebKitExtensionPackages
     /// The open browser windows, the front one first.
     private let windows: @MainActor () -> [BrowserPagePool]
     private let isLocked: @MainActor (SpaceModel) -> Bool
     private var profiles: [UUID: WebKitExtensionProfile] = [:]
     private var installs: [UUID: Install] = [:]
     private var questions: [UUID: Question] = [:]
+    /// The artwork of extensions that aren't running, read from their packages.
+    private var icons: [String: NSImage] = [:]
+    /// Newer versions that ask for more than the person gave, by profile.
+    private var held: [UUID: Set<String>] = [:]
+    private var updates: Task<Void, Never>?
     private lazy var storefront = WebKitExtensionStorefront(store: self)
     private lazy var pages = WebKitExtensionPages(store: self)
+    private let popup = WebKitExtensionPopup()
 
     var core: OhmKernel? { binding?.core }
+    var extensions: BrowserExtensions? { core?.engines.macExtensions }
 
     // MARK: - Initializers
 
@@ -54,6 +65,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         self.binding = binding
         self.folder =
             folder ?? FileManager.default.temporaryDirectory.appendingPathComponent("Extensions-\(UUID().uuidString)")
+        packages = WebKitExtensionPackages(folder: self.folder.appendingPathComponent(Self.packagesName))
         self.windows = windows
         self.isLocked = isLocked
     }
@@ -65,19 +77,26 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     private func profile(_ profileID: UUID, store: WKWebsiteDataStore) -> WebKitExtensionProfile {
         if let profile = profiles[profileID] { return profile }
         let profile = WebKitExtensionProfile(
-            id: profileID, folder: folder.appendingPathComponent(profileID.uuidString), store: store, delegate: self,
-            pools: { [weak self] in self?.pools(showing: profileID) ?? [] })
+            id: profileID, folder: folder.appendingPathComponent(profileID.uuidString), packages: packages,
+            store: store, delegate: self, pools: { [weak self] in self?.pools(showing: profileID) ?? [] })
         profiles[profileID] = profile
-        Task { [weak self] in
-            await profile.start()
-            self?.report(profileID)
-        }
         return profile
     }
 
-    /// The profile a command names, opened when no page has yet.
+    /// The profile a command names, opened when no page has yet, without
+    /// running its extensions.
     private func opened(_ profileID: UUID) -> WebKitExtensionProfile? {
         profiles[profileID] ?? binding.map { profile(profileID, store: $0.store(for: profileID)) }
+    }
+
+    /// The profile a person or a page uses now, whose extensions run.
+    @discardableResult
+    private func started(_ profile: WebKitExtensionProfile) async -> WebKitExtensionProfile {
+        guard !profile.isStarted else { return profile }
+        await profile.start()
+        report(profile.id)
+        checkForUpdates()
+        return profile
     }
 
     private func profile(of context: WKWebExtensionContext) -> WebKitExtensionProfile? {
@@ -97,21 +116,23 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
             ExtensionsListed(
                 profileID: profileID,
                 extensions: profile.records.map { record in
-                    let web = profile.contexts[record.id]?.webExtension
-                    return InstalledExtension(
+                    InstalledExtension(
                         id: record.id, name: record.name, version: record.version, description: record.summary,
-                        enabled: record.enabled, changeable: true, permissions: web?.accessDescriptions ?? [],
-                        fromWebStore: true, optionsURL: profile.contexts[record.id]?.optionsPageURL?.absoluteString)
+                        enabled: record.enabled, changeable: true,
+                        permissions: WKWebExtension.descriptions(of: record), fromWebStore: true,
+                        optionsURL: record.options, pinned: record.pinned, siteAccess: record.siteAccess,
+                        unavailableEngines: [])
                 }))
-        storefront.refresh()
     }
 
     // MARK: - Actions - Pages
 
     func prepare(_ configuration: WKWebViewConfiguration, for profileID: UUID, store: WKWebsiteDataStore) {
-        configuration.webExtensionController = profile(profileID, store: store).controller
+        let profile = profile(profileID, store: store)
+        configuration.webExtensionController = profile.controller
         WebKitExtensionPageScripts.install(in: configuration.userContentController)
         storefront.install(in: configuration.userContentController)
+        Task { await started(profile) }
     }
 
     func opened(_ page: WebKitEnginePage) {
@@ -145,12 +166,16 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
             case .unpin: profile.setPinned(false, command.extensionID)
             }
             report(command.profileID)
+            if command.change == .remove { prunePackages() }
         }
     }
 
-    func movePin(_ command: MoveEngineExtensionPin) {
-        opened(command.profileID)?.movePin(command.extensionID, before: command.beforeExtensionID)
-        report(command.profileID)
+    func setSites(_ command: SetEngineExtensionSites) {
+        guard let profile = opened(command.profileID) else { return }
+        Task {
+            await profile.setAccess(command.access, command.extensionID)
+            report(command.profileID)
+        }
     }
 
     func erase(_ profileID: UUID) {
@@ -159,22 +184,27 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         } else {
             try? FileManager.default.removeItem(at: folder.appendingPathComponent(profileID.uuidString))
         }
+        prunePackages()
+    }
+
+    /// Removes the packages no profile uses, once nothing is being installed.
+    private func prunePackages() {
+        guard installs.isEmpty else { return }
+        let folders = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        packages.prune(
+            keeping: folders.reduce(into: []) { $0.formUnion(WebKitExtensionProfile.packageNames(in: $1)) })
     }
 
     // MARK: - Actions - Installs
 
-    func isInstalling(_ extensionID: String) -> Bool { installs.values.contains { $0.extensionID == extensionID } }
-
     func download(_ command: DownloadExtension) {
-        let task = Task { [weak self] in
+        let task = Task { [weak self, packages] in
             do {
-                let archive = try await Self.archive(of: command.extensionID)
-                guard let self, self.installs[command.installID] != nil else {
-                    try? FileManager.default.removeItem(at: archive)
-                    return
-                }
-                self.installs[command.installID]?.archive = archive
-                self.binding?.report(ExtensionDownloaded(installID: command.installID))
+                let package = try await packages.package(of: command.extensionID, at: command.package)
+                guard let self, self.installs[command.installID] != nil else { return }
+                self.installs[command.installID]?.package = package
+                self.binding?.report(
+                    ExtensionDownloaded(installID: command.installID, package: packages.file(package).path))
             } catch {
                 let reason: ExtensionInstallFailure =
                     error is ChromeExtensionPackage.Failure ? .refused : .downloadFailed
@@ -184,35 +214,12 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         installs[command.installID] = Install(extensionID: command.extensionID, download: task)
     }
 
-    /// Downloads the extension's package from the Chrome Web Store, checks
-    /// its signatures and keeps its files.
-    private nonisolated static func archive(of extensionID: String) async throws -> URL {
-        var components = URLComponents(string: "https://clients2.google.com/service/update2/crx")
-        components?.queryItems = [
-            URLQueryItem(name: "response", value: "redirect"),
-            URLQueryItem(name: "prodversion", value: chromeVersion),
-            URLQueryItem(name: "acceptformat", value: "crx3"),
-            URLQueryItem(name: "x", value: "id=\(extensionID)&installsource=ondemand&uc"),
-        ]
-        guard let url = components?.url else { throw URLError(.badURL) }
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.finishTasksAndInvalidate() }
-        let (file, response) = try await session.download(from: url)
-        defer { try? FileManager.default.removeItem(at: file) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        let package = try ChromeExtensionPackage(
-            verifying: Data(contentsOf: file, options: .mappedIfSafe), as: extensionID)
-        let archive = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).zip")
-        try package.archive.write(to: archive)
-        return archive
-    }
-
     func install(_ command: InstallExtensionPackage) {
-        guard let install = installs[command.installID], let archive = install.archive else {
+        guard let install = installs[command.installID], let package = install.package else {
             return fail(command.installID, in: command.profileID, for: .refused)
         }
-        Task { [weak self] in
-            guard let web = try? await WKWebExtension(resourceBaseURL: archive) else {
+        Task { [weak self, packages] in
+            guard let web = try? await WKWebExtension(resourceBaseURL: packages.file(package)) else {
                 self?.fail(command.installID, in: command.profileID, for: .refused)
                 return
             }
@@ -224,23 +231,26 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
                 ExtensionInstallRequested(
                     promptID: promptID, installID: command.installID,
                     question: ExtensionInstallQuestion(
-                        extensionID: install.extensionID, name: web.displayName ?? "",
-                        version: web.displayVersion ?? web.version ?? "", summary: web.displayDescription ?? "",
-                        permissions: web.accessDescriptions,
+                        extensionID: install.extensionID, name: web.displayName ?? "", version: web.version ?? "",
+                        summary: web.displayDescription ?? "", permissions: web.accessDescriptions,
                         icon: web.icon(for: CGSize(width: 64, height: 64))?.tiffRepresentation,
-                        canWithholdSiteAccess: false, withholdsSiteAccess: false)))
+                        canWithholdSiteAccess: !web.allRequestedMatchPatterns.isEmpty, withholdsSiteAccess: false)))
         }
     }
 
     func settle(_ command: SettleExtensionInstall) {
         guard let question = questions.removeValue(forKey: command.promptID) else { return }
-        guard command.accepted, let archive = installs[question.installID]?.archive,
+        guard command.accepted, let package = installs[question.installID]?.package,
             let profile = opened(question.profileID)
         else { return fail(question.installID, in: question.profileID, for: .canceled) }
         Task { [weak self] in
             do {
                 try await profile.install(
-                    WebKitExtensionRecord(id: question.extensionID, granting: question.web), from: archive)
+                    WebKitExtensionRecord(
+                        id: question.extensionID, granting: question.web, onlyOnSites: command.withholdsSiteAccess,
+                        package: package))
+                self?.icons[question.extensionID] = nil
+                self?.held[question.profileID]?.remove(question.extensionID)
                 self?.binding?.report(
                     ExtensionInstalled(installID: question.installID, profileID: question.profileID))
             } catch {
@@ -255,112 +265,114 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         questions = questions.filter { $0.value.installID != command.installID }
         guard let install = installs.removeValue(forKey: command.installID) else { return }
         install.download?.cancel()
-        if let archive = install.archive { try? FileManager.default.removeItem(at: archive) }
-        storefront.refresh()
+        prunePackages()
     }
 
     private func fail(_ installID: UUID, in profileID: UUID, for reason: ExtensionInstallFailure) {
         binding?.report(ExtensionInstallFailed(installID: installID, profileID: profileID, reason: reason))
-        guard reason != .canceled else { return }
-        BrowserNoticeCenter.shared.post(
-            BrowserNotice(message: String(localized: reason.message), systemImage: "puzzlepiece.extension"))
     }
 
-    // MARK: - Actions - Requests
+    // MARK: - Actions - Updates
 
-    /// Asks the core for an intent, saying why when it refuses.
-    @discardableResult
-    func send(_ intent: some Intent) -> Bool {
-        guard let core else { return false }
-        do {
-            _ = try core.send(intent)
-            return true
-        } catch {
-            if let message = error.message {
-                BrowserNoticeCenter.shared.post(
-                    BrowserNotice(message: String(localized: message), systemImage: "puzzlepiece.extension"))
+    /// Looks for newer versions now and each day the app stays open.
+    private func checkForUpdates() {
+        guard updates == nil else { return }
+        updates = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.update()
+                try? await Task.sleep(for: Self.updateInterval)
             }
-            return false
         }
     }
 
-    /// Asks the person whether to add the extension the core verified.
-    func ask(_ asked: ExtensionInstallAsked) {
-        guard questions[asked.promptID] != nil else { return }
-        let question = asked.question
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Add “\(question.name.isEmpty ? question.extensionID : question.name)”?")
-        alert.informativeText =
-            question.permissions.isEmpty
-            ? String(localized: "It doesn’t ask for any special access.")
-            : String(localized: "It can:") + "\n" + question.permissions.map { "• \($0)" }.joined(separator: "\n")
-        alert.icon = question.icon.flatMap(NSImage.init(data:))
-        alert.addButton(withTitle: String(localized: "Add Extension"))
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        present(alert) { [weak self] accepted in
-            self?.send(
-                AnswerExtensionInstall(
-                    promptID: asked.promptID, accepted: accepted, withholdsSiteAccess: false, copySpaceIDs: []))
+    /// Puts each newer version the store has in every open profile that uses
+    /// the extension. One that asks for more than the person gave waits for
+    /// them in Settings, and the version they allowed goes on.
+    private func update() async {
+        let records = profiles.values.flatMap(\.records)
+        let versions = Dictionary(records.map { ($0.id, $0.version) }) { first, second in
+            first.compare(second, options: .numeric) == .orderedAscending ? first : second
         }
+        guard !versions.isEmpty else { return }
+        for update in await WebKitExtensionPackages.updates(for: versions) {
+            guard let package = try? await packages.package(of: update.extensionID, at: nil),
+                let web = try? await WKWebExtension(resourceBaseURL: packages.file(package))
+            else { continue }
+            for profile in profiles.values {
+                guard let record = profile.record(update.extensionID), record.version != web.version else { continue }
+                guard record.covers(web) else {
+                    held[profile.id, default: []].insert(record.id)
+                    continue
+                }
+                try? await profile.install(record.updated(to: web, package: package))
+                report(profile.id)
+            }
+            icons[update.extensionID] = nil
+        }
+        prunePackages()
     }
 
-    /// Confirms removing the extension from `space`.
-    func confirmRemoval(_ extensionID: String, in space: SpaceModel) {
-        guard let record = profiles[space.profileID]?.record(extensionID) else { return }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Remove “\(record.name)”?")
-        alert.informativeText = String(localized: "Its settings and data are removed too.")
-        alert.addButton(withTitle: String(localized: "Remove")).hasDestructiveAction = true
-        alert.addButton(withTitle: String(localized: "Cancel"))
-        let spaceID = space.id
-        present(alert) { [weak self] accepted in
-            if accepted { self?.change(extensionID, .remove, in: spaceID) }
-        }
+    // MARK: - Actions - Pages of extensions
+
+    /// Opens a page an extension's own window linked to in the browser.
+    func openInBrowser(_ url: URL) { extensions?.openInBrowser(url) }
+}
+
+// MARK: - Toolbar
+
+@available(macOS 15.4, *)
+extension WebKitExtensionStore: BrowserExtensionPlace {
+    func action(of extensionID: String, for page: BrowserPage?, in pool: BrowserPagePool, space: SpaceModel)
+        -> BrowserExtensionAction?
+    {
+        profiles[space.profileID]?.action(of: extensionID, in: pool)
     }
 
-    private func present(_ alert: NSAlert, answer: @escaping @MainActor (Bool) -> Void) {
-        guard let window = windows().first?.presentationWindow else {
-            return answer(alert.runModal() == .alertFirstButtonReturn)
-        }
-        alert.beginSheetModal(for: window) { response in
-            MainActor.assumeIsolated { answer(response == .alertFirstButtonReturn) }
-        }
+    /// The artwork from the extension's package, which needs nothing running.
+    func icon(of extensionID: String, in space: SpaceModel) async -> NSImage? {
+        if let icon = icons[extensionID] { return icon }
+        guard let profile = opened(space.profileID), let record = profile.record(extensionID),
+            let web = try? await profile.web(of: record)
+        else { return nil }
+        icons[extensionID] = web.icon(for: CGSize(width: 96, height: 96))
+        return icons[extensionID]
     }
 
-    func change(_ extensionID: String, _ change: ExtensionChange, in spaceID: UUID) {
-        send(ChangeExtension(spaceID: spaceID, engine: .webKit, extensionID: extensionID, change: change))
-    }
-
-    // MARK: - Actions - Toolbar
-
-    /// Runs the extension's action on the tab `pool` shows, as a click on its icon does.
-    func perform(_ extensionID: String, in pool: BrowserPagePool) {
-        guard let space = pool.browser.shownSpace, let profile = profiles[space.profileID],
-            let context = profile.contexts[extensionID]
-        else { return }
+    /// Runs the extension's action on the tab `pool` shows, as a click on its
+    /// icon does. One whose popup shows closes it.
+    func perform(_ extensionID: String, for page: BrowserPage?, in pool: BrowserPagePool, space: SpaceModel) {
+        guard !popup.closes(extensionID), let profile = opened(space.profileID) else { return }
         pages.personActed()
-        context.performAction(for: profile.activeTab(in: pool))
+        Task {
+            guard let context = await started(profile).contexts[extensionID] else { return }
+            context.performAction(for: profile.activeTab(in: pool))
+        }
     }
+
+    func shownPopup(in pool: BrowserPagePool) -> String? { popup.shown(in: pool.presentationWindow) }
+    func closePopup(in pool: BrowserPagePool) { popup.close() }
 
     func openOptions(_ extensionID: String, in space: SpaceModel) {
-        guard let context = profiles[space.profileID]?.contexts[extensionID], let url = context.optionsPageURL
-        else { return }
-        pages.show(url, of: context)
+        guard let profile = opened(space.profileID) else { return }
+        Task {
+            guard let context = await started(profile).contexts[extensionID], let url = context.optionsPageURL
+            else { return }
+            pages.show(url, of: context)
+        }
     }
 
-    /// Runs the shortcut an extension of `profileID` binds to `event`.
-    func performCommand(for event: NSEvent, in profileID: UUID) -> Bool {
-        guard let profile = profiles[profileID] else { return false }
+    /// Runs the shortcut an extension of the page's profile binds to `event`.
+    func performShortcut(for event: NSEvent, page: BrowserPage) -> Bool {
+        guard let profile = profiles[page.profileID] else { return false }
         pages.personActed()
         return profile.records.contains { profile.contexts[$0.id]?.performCommand(for: event) == true }
     }
 
-    /// Opens a page an extension's own window linked to in the browser.
-    func openInBrowser(_ url: URL) {
-        guard let pool = windows().first, pool.browser.openNewTab(url: url) != nil else { return }
-        pool.select()
-        pool.presentationWindow?.makeKeyAndOrderFront(nil)
+    func holdsUpdate(of extensionID: String, in space: SpaceModel) -> Bool {
+        held[space.profileID]?.contains(extensionID) == true
     }
+
+    func restateListings() { storefront.refresh() }
 }
 
 // MARK: - WebKit
@@ -418,17 +430,10 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
         for context: WKWebExtensionContext
     ) async throws {
         guard let profile = profile(of: context), let extensionID = profile.identifier(of: context),
-            let popover = action.popupPopover, let window = pools(showing: profile.id).first?.presentationWindow
+            let popover = action.popupPopover, let window = pools(showing: profile.id).first?.presentationWindow,
+            let source = BrowserExtensionAnchor.source(for: extensionID, in: window)
         else { return }
-        popover.behavior = .transient
-        if let anchor = WebKitExtensionAnchor.view(for: extensionID, in: window) {
-            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: anchor.isFlipped ? .maxY : .minY)
-        } else if let content = window.contentView {
-            let top = content.isFlipped ? content.safeAreaInsets.top : content.bounds.maxY - content.safeAreaInsets.top
-            popover.show(
-                relativeTo: NSRect(x: content.bounds.maxX - 40, y: top, width: 1, height: 1), of: content,
-                preferredEdge: content.isFlipped ? .maxY : .minY)
-        }
+        popup.show(popover, of: extensionID, from: source)
     }
 
     func webExtensionController(
@@ -475,8 +480,9 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
         alert.informativeText = access.map { "• \($0)" }.joined(separator: "\n")
         alert.addButton(withTitle: String(localized: "Allow"))
         alert.addButton(withTitle: String(localized: "Don’t Allow"))
+        guard let extensions else { return false }
         return await withCheckedContinuation { continuation in
-            present(alert) { continuation.resume(returning: $0) }
+            extensions.present(alert) { continuation.resume(returning: $0) }
         }
     }
 
@@ -485,5 +491,6 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
     ) {
         guard let profile = profile(of: context), let extensionID = profile.identifier(of: context) else { return }
         profile.allow(permissions: permissions, sites: sites, for: extensionID)
+        report(profile.id)
     }
 }

@@ -9,32 +9,28 @@ keywords: [pin extension, extension popup, Site Controls, side panel, toolbar ac
 
 # Pin extensions and use extension popups
 
-Extension actions belong to the Space. Pin the ones you use often and leave occasional tools in Site Controls.
+Extension icons belong to the Space, and sit in the toolbar whichever engine shows the page.
 
-## Open an extension action
+## Open an extension
 
-1. Select **Site Controls** beside the address field.
-2. Find the extension's icon in the extension action area.
-3. Select the icon to run its action or open its popup.
+Select its icon to run it or open its popup. The popup opens below the icon and closes when you click outside it, press Escape or select the icon again.
 
-A popup opens below the icon you selected, attached to the Ohm window. It closes when you click outside it, press Escape, move or resize the window, or switch to another app.
+Open the icon's menu for more: **Extension Settings…**, allowing the website you're on, **Remove from Toolbar**, **Manage Extensions…** and **Remove Extension…**.
 
-Open the icon's menu for more choices: **Extension Settings…**, **Pin to Toolbar**, **Disable Extension**, **Manage Extension…**, **View on Chrome Web Store** and **Remove Extension…**. In a private window the menu offers only the choices that don't change the Space's installation.
+## Choose what the toolbar shows
 
-## Pin an action
+A new extension's icon shows in the toolbar. To hide it, choose **Remove from Toolbar** from its menu, or turn off **Show in toolbar** in Extensions settings. Hiding an icon does not turn the extension off.
 
-Select the pin button beside the action in Site Controls, or choose **Pin to Toolbar** from its menu. Pinned icons appear in the Space's own strip below the address field. They stay there on the Start Page too, before you open any page in the Space.
-
-To remove an icon from the strip, choose **Unpin from Toolbar**. Unpinning does not disable or uninstall the extension.
+Drag extensions in the list in Extensions settings to change the order of their icons.
 
 ## Open an extension's settings
 
-If the extension has a settings page, choose **Extension Settings…** from its menu, or expand it on the Space's Extensions page in **Ohm Settings** and select **Extension Settings**. The page opens in the Space that owns the installation.
+If the extension has a settings page, choose **Extension Settings…** from its menu, or select the extension in Extensions settings and open its settings there.
 
 ## Use side panels
 
-Extensions with a side panel open it as a card beside the page. Choose **Open Side Panel** from the action's menu, select the icon if the extension opens its panel that way, or let the extension open it itself. The panel belongs to the page it opened beside. Ohm does not keep side panels after you quit.
+On Chromium pages, extensions with a side panel open it beside the page. Choose **Open Side Panel** from the icon's menu, select the icon if the extension opens its panel that way, or let the extension open it itself. The panel belongs to the page it opened beside. Ohm does not keep side panels after you quit.
 
 :::note Space-local placement
-Pinning is independent per device, and per Space except within a [Sub-Space](../spaces/sub-spaces.md) group, whose Spaces share one strip. A Work strip can hold work tools while Personal or another Mac uses a different set.
+Which icons show is independent per device, and per Space except within a [Sub-Space](../spaces/sub-spaces.md) group. Work can show work tools while Personal or another Mac shows a different set.
 :::

@@ -2,14 +2,6 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
-struct BrowserSiteControlAnchor: @unchecked Sendable {
-    let makeAnchorView: @MainActor () -> NSView
-}
-
-extension EnvironmentValues {
-    @Entry var browserSiteControlAnchor: BrowserSiteControlAnchor? = nil
-}
-
 /// The application's services, which the Mac shell runs for whichever
 /// engine's product owns the process, and the window content every product
 /// shows.
@@ -92,8 +84,6 @@ final class BrowserMacApplication {
     let launchesInBackground: Bool
     /// The launch flags as the core reads them.
     let launchEnvironment: LaunchEnvironment
-    /// The view an engine anchors its popups to behind Site Controls.
-    let siteControlAnchor: BrowserSiteControlAnchor?
 
     /// The browser windows, frontmost first, by the identity each has in the
     /// core: the order AppKit stacks them in, then any it leaves out, such as
@@ -108,17 +98,13 @@ final class BrowserMacApplication {
     /// - Parameters:
     ///   - secondEngine: An engine beside WebKit, which every composition
     ///     registers and new pages open on. It starts when a page needs it.
-    ///   - siteControlAnchor: A view an engine anchors its popups to behind
-    ///     each window's Site Controls button.
     ///   - reviewPersistenceID: The isolated store a review build of this
     ///     composition keeps, so each engine's review app has its own. A test
     ///     run the review build hosts keeps nothing, as in every other host.
     init(
         secondEngine: (any NativeEngineBinding)? = nil,
-        siteControlAnchor: BrowserSiteControlAnchor? = nil,
         reviewPersistenceID: String = "core-native-ui-review"
     ) throws {
-        self.siteControlAnchor = siteControlAnchor
         _ = BrowserPictureInPicturePresenter.installed
         #if OHM_REVIEW_BUILD
             // Tests and paired desktop comparisons each supply their own
@@ -289,15 +275,26 @@ final class BrowserMacApplication {
             browser: browser, pages: pages, spaceAccess: spaceAccess, windowLayouts: windowLayouts,
             utilityDefaults: utilityDefaults)
         self.windowCoordinator = windowCoordinator
-        if #available(macOS 15.4, *), runsWebKitExtensions {
-            webKit.extensions = WebKitExtensionStore(
+        let openWindows: @MainActor () -> [BrowserPagePool] = { [weak windowCoordinator] in
+            windowCoordinator?.orderedWindowPages ?? []
+        }
+        var extensionPlaces: [any BrowserExtensionPlace] = []
+        if #available(macOS 15.4, *) {
+            let store = WebKitExtensionStore(
                 binding: webKit,
                 folder: usesEphemeralProfileStorage
                     ? nil
                     : try? BrowserStore.sessionDirectory(for: launchEnvironment)?.deletingLastPathComponent()
                         .appendingPathComponent("Extensions", isDirectory: true),
-                windows: { [weak windowCoordinator] in windowCoordinator?.orderedWindowPages ?? [] },
-                isLocked: { [weak spaceAccess] in spaceAccess?.isLocked($0) ?? true })
+                windows: openWindows, isLocked: { [weak spaceAccess] in spaceAccess?.isLocked($0) ?? true })
+            webKit.extensions = store
+            extensionPlaces.append(store)
+        }
+        extensionPlaces += core.engines.natives.values.compactMap {
+            ($0 as? any BrowserExtensionPlaceProviding)?.extensionPlace
+        }
+        if !extensionPlaces.isEmpty {
+            core.engines.extensions = BrowserExtensions(places: extensionPlaces, core: core, windows: openWindows)
         }
         pictureInPictureActivity = BrowserMacPictureInPictureActivity(spaceAccess: spaceAccess) {
             [weak privatePages, weak windowCoordinator] window in
@@ -379,7 +376,6 @@ final class BrowserMacApplication {
         .environment(ohm)
         .environment(browser.core)
         .environment(browser.core.engines)
-        .environment(\.browserSiteControlAnchor, siteControlAnchor)
         .environment(\.filterListUpdater, filterLists)
     }
 
@@ -404,7 +400,6 @@ final class BrowserMacApplication {
             minHeight: BrowserMacWindowKind.browserMinimumContentSize.height
         )
         .preferredColorScheme(.dark)
-        .environment(\.browserSiteControlAnchor, siteControlAnchor)
         .environment(\.filterListUpdater, filterLists)
         .background(
             BrowserMacWindowAttachment(
