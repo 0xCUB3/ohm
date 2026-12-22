@@ -142,22 +142,10 @@ enum BrowserAskMathParser {
             }
 
             if let openMath = mathBlock {
-                if trimmed == openMath.closing {
+                if trimmed.hasSuffix(openMath.closing) {
                     var mathLines = openMath.lines
-                    if openMath.closing.hasPrefix("\\end{") {
-                        mathLines.append(trimmed)
-                    }
-                    let body = mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !body.isEmpty { result.append(.displayMath(body)) }
-                    mathBlock = nil
-                } else if trimmed.hasSuffix(openMath.closing) {
-                    var mathLines = openMath.lines
-                    if openMath.closing.hasPrefix("\\end{") {
-                        mathLines.append(trimmed)
-                    } else {
-                        let prefix = String(trimmed.dropLast(openMath.closing.count))
-                        if !prefix.isEmpty { mathLines.append(prefix) }
-                    }
+                    let isEnvironment = openMath.closing.hasPrefix("\\end{")
+                    mathLines.append(isEnvironment ? trimmed : String(trimmed.dropLast(openMath.closing.count)))
                     let body = mathLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
                     if !body.isEmpty { result.append(.displayMath(body)) }
                     mathBlock = nil
@@ -188,33 +176,17 @@ enum BrowserAskMathParser {
             if isHorizontalRule(trimmed) {
                 endParagraph()
                 result.append(.divider)
-            } else if trimmed.hasPrefix("$$") {
+            } else if let closing = trimmed.hasPrefix("$$") ? "$$" : trimmed.hasPrefix("\\[") ? "\\]" : nil {
                 endParagraph()
                 let afterOpen = String(trimmed.dropFirst(2))
-                if let closeRange = afterOpen.range(of: "$$"), closeRange.upperBound == afterOpen.endIndex {
+                let first = afterOpen.trimmingCharacters(in: .whitespaces)
+                if let closeRange = afterOpen.range(of: closing), closeRange.upperBound == afterOpen.endIndex {
                     let inner = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
                     if !inner.isEmpty { result.append(.displayMath(inner)) }
-                } else if afterOpen.contains("$$"), let inlineSplit = splitInlineDisplayMath(line) {
+                } else if afterOpen.contains(closing), let inlineSplit = splitInlineDisplayMath(line) {
                     result.append(contentsOf: inlineSplit)
                 } else {
-                    var mathLines: [String] = []
-                    let first = afterOpen.trimmingCharacters(in: .whitespaces)
-                    if !first.isEmpty { mathLines.append(first) }
-                    mathBlock = ("$$", mathLines)
-                }
-            } else if trimmed.hasPrefix("\\[") {
-                endParagraph()
-                let afterOpen = String(trimmed.dropFirst(2))
-                if let closeRange = afterOpen.range(of: "\\]"), closeRange.upperBound == afterOpen.endIndex {
-                    let inner = String(afterOpen[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespaces)
-                    if !inner.isEmpty { result.append(.displayMath(inner)) }
-                } else if afterOpen.contains("\\]"), let inlineSplit = splitInlineDisplayMath(line) {
-                    result.append(contentsOf: inlineSplit)
-                } else {
-                    var mathLines: [String] = []
-                    let first = afterOpen.trimmingCharacters(in: .whitespaces)
-                    if !first.isEmpty { mathLines.append(first) }
-                    mathBlock = ("\\]", mathLines)
+                    mathBlock = (closing, first.isEmpty ? [] : [first])
                 }
             } else if let envName = leadingBareDisplayEnvironment(trimmed, allowed: bareDisplayEnvs) {
                 endParagraph()
@@ -226,9 +198,7 @@ enum BrowserAskMathParser {
                 }
             } else if let inlineSplit = splitInlineDisplayMath(line) {
                 endParagraph()
-                for part in inlineSplit {
-                    result.append(part)
-                }
+                result.append(contentsOf: inlineSplit)
             } else if trimmed.isEmpty {
                 endParagraphText()
                 isAfterBlank = true
@@ -263,6 +233,19 @@ enum BrowserAskMathParser {
         }
         endParagraph()
         return result
+    }
+
+    /// Where the code span that opens at `start` ends, past its closing backticks or at the end of the text, and
+    /// whether it closes.
+    private static func codeSpan(in chars: [Character], from start: Int) -> (end: Int, isClosed: Bool) {
+        let ticks = chars[start...].prefix { $0 == "`" }.count
+        var i = start + ticks
+        while i < chars.count {
+            let run = chars[i...].prefix { $0 == "`" }.count
+            i += max(1, run)
+            if run == ticks { return (i, true) }
+        }
+        return (i, false)
     }
 
     private static func codeFenceMarker(in trimmed: String) -> (character: Character, length: Int)? {
@@ -334,39 +317,17 @@ enum BrowserAskMathParser {
 
         while i < chars.count {
             if chars[i] == "`" {
-                var ticks = 0
-                while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }
-                let start = i
-                i += ticks
-                while i < chars.count {
-                    if chars[i] == "`" {
-                        var closeTicks = 0
-                        while i + closeTicks < chars.count, chars[i + closeTicks] == "`" { closeTicks += 1 }
-                        i += closeTicks
-                        if closeTicks == ticks { break }
-                    } else {
-                        i += 1
-                    }
-                }
-                buffer.append(contentsOf: chars[start..<i])
+                let end = codeSpan(in: chars, from: i).end
+                buffer.append(contentsOf: chars[i..<end])
+                i = end
                 continue
             }
 
             if i + 1 < chars.count,
                 (chars[i] == "$" && chars[i + 1] == "$") || (chars[i] == "\\" && chars[i + 1] == "[")
             {
-                let isDollar = chars[i] == "$"
-                let closeA: Character = isDollar ? "$" : "\\"
-                let closeB: Character = isDollar ? "$" : "]"
-                var j = i + 2
-                var closeIdx: Int?
-                while j + 1 < chars.count {
-                    if chars[j] == closeA && chars[j + 1] == closeB {
-                        closeIdx = j
-                        break
-                    }
-                    j += 1
-                }
+                let close: [Character] = chars[i] == "$" ? ["$", "$"] : ["\\", "]"]
+                let closeIdx = (i + 2..<max(i + 2, chars.count - 1)).first { chars[$0...($0 + 1)].elementsEqual(close) }
                 if let closeIdx {
                     let inner = String(chars[(i + 2)..<closeIdx]).trimmingCharacters(in: .whitespaces)
                     if !inner.isEmpty {
@@ -421,58 +382,21 @@ enum BrowserAskMathParser {
         var cells: [String] = []
         var current = ""
         let chars = Array(trimmed)
-        var openBacktickCount = 0
-        var inInlineMath = false
         var i = 0
         while i < chars.count {
-            if openBacktickCount > 0 {
-                if chars[i] == "`" {
-                    var ticks = 0
-                    while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }
-                    current.append(contentsOf: chars[i..<(i + ticks)])
-                    i += ticks
-                    if ticks == openBacktickCount {
-                        openBacktickCount = 0
-                    }
-                } else {
-                    current.append(chars[i])
-                    i += 1
-                }
-                continue
-            }
-
-            if inInlineMath {
-                if chars[i] == "\\", i + 1 < chars.count {
-                    current.append(chars[i])
-                    current.append(chars[i + 1])
-                    i += 2
-                    continue
-                }
-                current.append(chars[i])
-                if chars[i] == "$" {
-                    inInlineMath = false
-                }
-                i += 1
-                continue
-            }
-
             if chars[i] == "`" {
-                var ticks = 0
-                while i + ticks < chars.count, chars[i + ticks] == "`" { ticks += 1 }
-                if hasClosingBackticks(ticks, in: chars, from: i + ticks) {
-                    openBacktickCount = ticks
-                }
-                current.append(contentsOf: chars[i..<(i + ticks)])
-                i += ticks
+                let span = codeSpan(in: chars, from: i)
+                let end = span.isClosed ? span.end : i + chars[i...].prefix { $0 == "`" }.count
+                current.append(contentsOf: chars[i..<end])
+                i = end
                 continue
             }
 
             if chars[i] == "$", i + 1 < chars.count, chars[i + 1] != "$",
-                findClosingDollarMath(in: chars, from: i + 1) != nil
+                let close = findClosingDollarMath(in: chars, from: i + 1)
             {
-                inInlineMath = true
-                current.append("$")
-                i += 1
+                current.append(contentsOf: chars[i...close])
+                i = close + 1
                 continue
             }
 
@@ -498,21 +422,6 @@ enum BrowserAskMathParser {
             cells.removeLast()
         }
         return cells.isEmpty ? nil : cells
-    }
-
-    private static func hasClosingBackticks(_ count: Int, in chars: [Character], from start: Int) -> Bool {
-        var j = start
-        while j < chars.count {
-            if chars[j] == "`" {
-                var run = 0
-                while j + run < chars.count, chars[j + run] == "`" { run += 1 }
-                if run == count { return true }
-                j += run
-            } else {
-                j += 1
-            }
-        }
-        return false
     }
 
     private static func parseTableAlignments(_ line: String) -> [TableAlignment]? {
@@ -556,27 +465,9 @@ enum BrowserAskMathParser {
 
             // Preserve inline code spans verbatim so `$VAR` stays code.
             if ch == "`" {
-                var tickCount = 0
-                while i + tickCount < chars.count, chars[i + tickCount] == "`" { tickCount += 1 }
-                let start = i
-                i += tickCount
-                var foundClose = false
-                while i < chars.count {
-                    if chars[i] == "`" {
-                        var closeTicks = 0
-                        while i + closeTicks < chars.count, chars[i + closeTicks] == "`" { closeTicks += 1 }
-                        if closeTicks == tickCount {
-                            i += closeTicks
-                            foundClose = true
-                            break
-                        }
-                        i += closeTicks
-                    } else {
-                        i += 1
-                    }
-                }
-                buffer.append(contentsOf: chars[start..<i])
-                if !foundClose { break }
+                let end = codeSpan(in: chars, from: i).end
+                buffer.append(contentsOf: chars[i..<end])
+                i = end
                 continue
             }
 
@@ -806,31 +697,25 @@ struct BrowserAskDisplayMathBlock: View {
         if whole.width > 0.5, whole.size.height > 0.5 {
             if whole.width > maxWidth {
                 let stacked = splitTopLevelQuadSeparators(prepared)
-                if stacked.count > 1 {
-                    let rendered: [RenderLine] = stacked.compactMap { piece in
-                        let cleaned = prepareForSwiftUIMath(normalize(piece))
-                        let b = Math.typographicBounds(for: cleaned, fitting: .unspecified, font: font, style: .display)
-                        guard b.width > 0.5, b.size.height > 0.5 else { return nil }
-                        return RenderLine(expr: cleaned, width: b.width)
-                    }
-                    if rendered.count == stacked.count {
-                        return rendered
-                    }
-                }
+                if stacked.count > 1, let lines = measured(stacked, font: font) { return lines }
             }
             return [RenderLine(expr: prepared, width: whole.width)]
         }
         // Fallback: unwrap multi-column aligned environments (>2 columns) or split top-level lines.
         let unwrapped = unwrapAlignedEnvironment(prepared)
         let pieces = splitTopLevelEquations(unwrapped)
-        guard !pieces.isEmpty else { return [] }
-        let rendered: [RenderLine] = pieces.compactMap { piece in
+        return measured(pieces, font: font) ?? []
+    }
+
+    /// Each piece as a line of its own, or nil when one of them can't be set.
+    private static func measured(_ pieces: [String], font: Math.Font) -> [RenderLine]? {
+        let lines = pieces.compactMap { piece -> RenderLine? in
             let cleaned = prepareForSwiftUIMath(normalize(piece))
-            let b = Math.typographicBounds(for: cleaned, fitting: .unspecified, font: font, style: .display)
-            guard b.width > 0.5, b.size.height > 0.5 else { return nil }
-            return RenderLine(expr: cleaned, width: b.width)
+            let bounds = Math.typographicBounds(for: cleaned, fitting: .unspecified, font: font, style: .display)
+            guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }
+            return RenderLine(expr: cleaned, width: bounds.width)
         }
-        return rendered.count == pieces.count ? rendered : []
+        return lines.count == pieces.count ? lines : nil
     }
 
     /// Translates KaTeX/AMS environments and macros (`align`, `align*`, `equation`,
@@ -905,19 +790,7 @@ struct BrowserAskDisplayMathBlock: View {
                 while i < text.endIndex, text[i].isWhitespace {
                     i = text.index(after: i)
                 }
-                if i < text.endIndex, text[i] == "{" {
-                    var depth = 0
-                    while i < text.endIndex {
-                        let c = text[i]
-                        i = text.index(after: i)
-                        if c == "{" {
-                            depth += 1
-                        } else if c == "}" {
-                            depth -= 1
-                            if depth == 0 { break }
-                        }
-                    }
-                }
+                if i < text.endIndex, text[i] == "{" { i = endOfBraces(in: text, from: i) }
                 continue
             }
             if text[i...].hasPrefix("\\end{array}") {
@@ -929,6 +802,17 @@ struct BrowserAskDisplayMathBlock: View {
             i = text.index(after: i)
         }
         return out
+    }
+
+    /// Past the brace that closes the one at `start`, or the end of the text.
+    private static func endOfBraces(in text: String, from start: String.Index) -> String.Index {
+        var depth = 0
+        for i in text[start...].indices {
+            if text[i] == "{" { depth += 1 }
+            if text[i] == "}" { depth -= 1 }
+            if depth == 0 { return text.index(after: i) }
+        }
+        return text.endIndex
     }
 
     private static func findCommandWithBracedArg(
@@ -999,29 +883,12 @@ struct BrowserAskDisplayMathBlock: View {
                 continue
             }
             let ch = text[i]
-            if ch == "{" {
-                braceDepth += 1
-                current.append(ch)
-                i = text.index(after: i)
-                continue
-            }
-            if ch == "}" {
-                braceDepth = max(0, braceDepth - 1)
-                current.append(ch)
-                i = text.index(after: i)
-                continue
-            }
-            if ch == "(" || ch == "[" {
-                parenDepth += 1
-                current.append(ch)
-                i = text.index(after: i)
-                continue
-            }
-            if ch == ")" || ch == "]" {
-                parenDepth = max(0, parenDepth - 1)
-                current.append(ch)
-                i = text.index(after: i)
-                continue
+            switch ch {
+            case "{": braceDepth += 1
+            case "}": braceDepth = max(0, braceDepth - 1)
+            case "(", "[": parenDepth += 1
+            case ")", "]": parenDepth = max(0, parenDepth - 1)
+            default: break
             }
             if envDepth == 0 && braceDepth == 0 && parenDepth == 0 {
                 if let sep = commaSeparators.first(where: { matches($0) }) {
@@ -1102,18 +969,9 @@ struct BrowserAskDisplayMathBlock: View {
                     matrixDepth += 1
                     // Skip required column spec for `array`, e.g. `\begin{array}{cc}`.
                     if envName == "array", i < text.endIndex, text[i] == "{" {
-                        var depth = 0
-                        while i < text.endIndex {
-                            let c = text[i]
-                            out.append(c)
-                            i = text.index(after: i)
-                            if c == "{" {
-                                depth += 1
-                            } else if c == "}" {
-                                depth -= 1
-                                if depth == 0 { break }
-                            }
-                        }
+                        let end = endOfBraces(in: text, from: i)
+                        out.append(contentsOf: text[i..<end])
+                        i = end
                     }
                     atCellStart = true
                 }
@@ -1190,9 +1048,6 @@ struct BrowserAskDisplayMathBlock: View {
             if envDepth == 0 {
                 var piece = current.trimmingCharacters(in: .whitespaces)
                 if piece.hasSuffix("\\\\") { piece = String(piece.dropLast(2)) }
-                if piece.hasSuffix(",") || piece.hasSuffix(".") {
-                    // Keep trailing punctuation attached cleanly unless separating equations.
-                }
                 if !piece.isEmpty { result.append(piece) }
                 current = ""
             }
