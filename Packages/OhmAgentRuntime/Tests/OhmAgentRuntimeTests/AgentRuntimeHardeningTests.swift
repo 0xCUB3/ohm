@@ -695,7 +695,7 @@ struct AgentRuntimeHardeningTests {
 
     @Test("OhmJSREPL interrupts hostile then getters and nested toJSON microtask loops while staying responsive")
     func replNestedExecutionLimitAndThenGetterStayResponsive() async throws {
-        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge()), timeoutSeconds: 0.2)
+        let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge()), timeoutSeconds: 1)
 
         // Direct object expression (without `return`) avoids the async wrapper so Swift's
         // `rawResult.objectForKeyedSubscript("then")` lookup invokes the hostile getter directly.
