@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import OhmCore
 import WebKit
 
 // MARK: - Types
@@ -95,15 +96,10 @@ final class OrbitAskVisualDocument: NSObject {
 
     static let handlerName = "ohmVisual"
 
-    /// The page before it shows anything.
-    private static let shell = html(policy: policy(script: "'none'"), rest: "")
-
-    static let script = resource("visual", "js")
-    static let layoutScript = resource("dagre.min", "js")
-
     // MARK: - Variables
 
     let webView: OrbitAskVisualWebView
+    private let pack = AskPack.current
     /// Hears the visual's height each time it changes, with the width it has it at.
     var onSize: (@MainActor (CGSize) -> Void)?
     var onRequest: (@MainActor (OrbitAskVisualRequest) -> Void)?
@@ -124,7 +120,7 @@ final class OrbitAskVisualDocument: NSObject {
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.addUserScript(
             WKUserScript(
-                source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
+                source: pack[.script], injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient))
         webView = OrbitAskVisualWebView(frame: .zero, configuration: configuration)
         super.init()
         configuration.userContentController.add(
@@ -156,10 +152,10 @@ final class OrbitAskVisualDocument: NSObject {
         // Only a visual with a diagram or a map pays for what draws it.
         if drawing.block.drawsDiagram, !hasLayout {
             _ = try await webView.evaluateJavaScript(
-                Self.layoutScript + "\n;null", in: nil, contentWorld: .defaultClient)
+                pack[.layout] + "\n;null", in: nil, contentWorld: .defaultClient)
             hasLayout = true
         }
-        if drawing.block.drawsMap { request["map"] = Self.resource("world", "json") }
+        if drawing.block.drawsMap { request["map"] = pack[.world] }
         let answer: Answer? = try await call("return await ohmVisual.render(request)", ["request": request])
         guard let answer else { throw CancellationError() }
         if let failure = answer.failure { throw failure == "diagram" ? OrbitAskVisualFailure.diagram : .empty }
@@ -205,7 +201,8 @@ final class OrbitAskVisualDocument: NSObject {
     private func load() {
         isLoaded = false
         hasLayout = false
-        shellLoad = webView.loadHTMLString(Self.shell, baseURL: nil)
+        let shell = Self.html(policy: Self.policy(script: "'none'"), pack: pack, rest: "")
+        shellLoad = webView.loadHTMLString(shell, baseURL: nil)
     }
 
     private func loaded() async throws {
@@ -254,26 +251,19 @@ final class OrbitAskVisualDocument: NSObject {
         """
     }
 
-    static func html(policy: String, title: String = "", rest: String) -> String {
+    static func html(policy: String, title: String = "", pack: AskPack, rest: String) -> String {
         """
         <!doctype html><html><head><meta charset="utf-8">\
         <meta http-equiv="x-dns-prefetch-control" content="off"><meta name="referrer" content="no-referrer">\
         <meta http-equiv="Content-Security-Policy" content="\(policy)">\
         <meta name="viewport" content="width=device-width, initial-scale=1"><title>\(title)</title>\
-        <style>\(resource("visual", "css"))</style><style id="ohm-theme"></style>\
+        <style>\(pack[.style])</style><style id="ohm-theme"></style>\
         </head><body><div id="ohm-root"></div>\(rest)</body></html>
         """
     }
 
     static func theme(_ theme: OrbitAskVisualTheme) -> [String: Any] {
         ["scheme": theme.scheme, "values": theme.values]
-    }
-
-    static func resource(_ name: String, _ type: String) -> String {
-        guard let url = Bundle.main.url(forResource: name, withExtension: type),
-            let text = try? String(contentsOf: url, encoding: .utf8)
-        else { preconditionFailure("Ohm ships \(name).\(type) for Ask visuals.") }
-        return text
     }
 }
 

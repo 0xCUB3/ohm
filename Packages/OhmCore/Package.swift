@@ -12,7 +12,8 @@ let package = Package(
     ],
     targets: [
         .target(
-            name: "OhmCore"
+            name: "OhmCore",
+            resources: [.copy("AskPack")]
         ),
         .testTarget(
             name: "OhmCoreTests",

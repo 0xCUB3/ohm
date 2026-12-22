@@ -1,0 +1,1 @@
+Operate a page by snapshot ref: click, fill, type, press, select, hover, focus, scroll, or upload. In the person's tab they watch it happen, and it waits or stops while they are using the page; in a `browser_copy` nobody sees it. Returns updated diff/tree.

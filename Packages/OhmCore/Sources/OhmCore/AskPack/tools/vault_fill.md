@@ -1,0 +1,1 @@
+Blindly inject a saved login (username and password) from Ohm Vault into a tab's login form after verifying the tab's eTLD+1 origin and the credential's Agent Access Policy. Never returns password text.

@@ -1,0 +1,1 @@
+Open new tabs the person keeps: one URL (`url`) or up to 8 at once in the background (`urls`), optionally returning snapshot or readable text. They stay in their tab list and history; to look something up without leaving tabs behind, use `browser_copy` or `browser_fetch`.
