@@ -213,8 +213,7 @@ struct OrbitTopbarView: View {
                                 }
                             }
                             .id(entry.id)
-                            .transition(
-                                .modifier(active: OrbitTabGrowth(part: 0), identity: OrbitTabGrowth(part: 1)))
+                            .transition(.tabGrowth)
                     }
                 }
                 .overlay(alignment: .trailing) {
@@ -242,7 +241,8 @@ struct OrbitTopbarView: View {
         } else if let tab = entry.tabs.first {
             // Both kinds share the place. The one that leaves goes at once, since the address already shows the
             // tab selected next, and the ground under it fades.
-            let swap = AnyTransition.asymmetric(insertion: .opacity, removal: .identity)
+            let swap = AnyTransition.asymmetric(
+                insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
             ZStack {
                 if compact && tab.id == selectedTabID {
                     Capsule().fill(.regularMaterial)
@@ -307,6 +307,15 @@ private struct OrbitTabGrowth: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         content.environment(\.tabGrowth, part).opacity(part)
+    }
+}
+
+extension AnyTransition {
+    /// A tab that closes has no address of its own any more, so what it shows goes at once and its room follows.
+    fileprivate static var tabGrowth: AnyTransition {
+        let growth = AnyTransition.modifier(active: OrbitTabGrowth(part: 0), identity: OrbitTabGrowth(part: 1))
+        return .asymmetric(
+            insertion: growth, removal: growth.combined(with: .opacity.animation(.linear(duration: 0.03))))
     }
 }
 
