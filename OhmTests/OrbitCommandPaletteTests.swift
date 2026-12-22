@@ -304,8 +304,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
             name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [startPage, extra]
         )
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
-        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
         let model = BrowserRootModel(
             browser: browser,
             pages: BrowserPagePool(browser: browser),
@@ -347,8 +346,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
             name: "Main", symbol: "circle", accent: .indigo, folders: [], tabs: [startPage, activeTab]
         )
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
-        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
         let chrome = BrowserChromeState()
         let model = BrowserRootModel(
             browser: browser,
@@ -608,8 +606,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
         )
 
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [openSpace, lockedSpace]))
-        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
         let model = BrowserRootModel(
             browser: browser,
             pages: BrowserPagePool(browser: browser),
@@ -759,8 +756,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
         )
 
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [primarySeed, subSpaceSeed, lockedSeed]))
-        let spaceAccess = BrowserSpaceAccessController(authenticator: PaletteTestAuthenticator())
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
         let model = BrowserRootModel(
             browser: browser,
             pages: BrowserPagePool(browser: browser),

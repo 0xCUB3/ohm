@@ -160,16 +160,11 @@ final class BrowserMacApplication {
             : BrowserCloudSyncController(core: core)
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let privateTransientBrowsing = BrowserTransientBrowsingCoordinator()
-        let spaceAccess = BrowserSpaceAccessController()
+        let spaceAccess = BrowserSpaceAccessController(core: core)
         vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)
         }
-        spaceAccess.announce = { message in
-            BrowserNoticeCenter.shared.post(BrowserNotice(message: message, systemImage: "lock.fill"))
-        }
-        browser.attachSpaceAccess(spaceAccess)
-        privateBrowser.attachSpaceAccess(spaceAccess)
         browser.attachAgentVault(vault)
         let permissionCenter = BrowserSitePermissionCenter(core: core)
         permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)

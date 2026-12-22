@@ -3,13 +3,6 @@ import Foundation
 // MARK: - Spaces and Import
 
 extension BrowserStore {
-    /// Composition gives the app's one access controller every store whose
-    /// workspace shows Spaces it may unlock, including private browsing. The
-    /// core's own records refuse a locked Space whatever the views believe.
-    func attachSpaceAccess(_ controller: BrowserSpaceAccessController) {
-        controller.attach(self)
-    }
-
     func attachAgentVault(_ controller: OhmAgentVaultController) {
         agentVault = controller
     }
@@ -116,19 +109,19 @@ extension BrowserStore {
             SetDefaultSpace(workspaceID: profileSettingsBrowser.family.workspaceID, spaceID: spaceID))
     }
 
-    /// Sets who may open a Space through the core, and answers the rule that
-    /// refused it, such as the Space being locked, or nil once the core took
-    /// it. A refusal is the caller's to show; it is no sync failure.
+    /// Sets whether a Space asks for the device's owner before it shows, and
+    /// locks it at once when it does. Answers the rule that refused it, such as
+    /// taking the lock off a Space that is locked.
     @discardableResult
-    func updateSpaceAccessPolicy(
-        _ accessPolicy: SpaceAccessPolicy,
-        in spaceID: UUID
-    ) -> Rejection? {
+    func setSpaceLock(_ asks: Bool, in spaceID: UUID) -> Rejection? {
         let owner = profileSettingsBrowser
         do throws(Rejection) {
             try owner.family.commit(
-                SetSpaceAccess(workspaceID: owner.family.workspaceID, spaceID: spaceID, policy: accessPolicy),
+                SetSpaceAccess(
+                    workspaceID: owner.family.workspaceID, spaceID: spaceID,
+                    policy: asks ? .deviceOwnerAuthentication : .open),
                 from: owner)
+            if asks { try core.send(LockSpace(spaceID: spaceID)) }
             return nil
         } catch {
             return error

@@ -29,8 +29,7 @@ final class BrowserDurableTabCloseTests: XCTestCase {
             name: "Shown", symbol: "circle", accent: .indigo, folders: [], tabs: [shown, other])
         let browser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: shown.id])
-        let spaceAccess = BrowserSpaceAccessController()
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core)
         let chrome = BrowserChromeState()
         let actions = BrowserCommandActions(
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: chrome, windows: nil,
@@ -67,8 +66,7 @@ final class BrowserDurableTabCloseTests: XCTestCase {
             name: "Other", symbol: "circle", accent: .indigo, folders: [], tabs: [elsewhere])
         let browser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [space, other]), showing: space.id, tabs: [space.id: shown.id])
-        let spaceAccess = BrowserSpaceAccessController()
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core)
         let actions = BrowserCommandActions(
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(), windows: nil,
             spaceAccess: spaceAccess)

@@ -76,7 +76,7 @@ final class BrowserPageAutofillTests: XCTestCase {
     private var autofill: BrowserPageAutofill!
     private var otherSpaceID: UUID!
     private var lockedSpace: SpaceState.Seed!
-    private let spaceAccess = BrowserSpaceAccessController()
+    private var spaceAccess: BrowserSpaceAccessController!
     private var earlierVault: OhmAgentVaultController?
     private let vault = OhmAgentVaultController(isolated: true)
     /// A vault whose passkeys ask `asker` to verify the person.
@@ -97,7 +97,7 @@ final class BrowserPageAutofillTests: XCTestCase {
             SessionState.Seed(spaces: [space, other]),
             credentialVault: KeychainCredentialVault(store: keychain, servicePrefix: "tests"))
         lockedSpace = space
-        browser.attachSpaceAccess(spaceAccess)
+        spaceAccess = BrowserSpaceAccessController(core: browser.core)
         unlock()
         pool = BrowserPagePool(
             browser: browser,

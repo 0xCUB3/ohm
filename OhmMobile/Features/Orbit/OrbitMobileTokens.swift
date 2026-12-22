@@ -300,8 +300,6 @@ struct OrbitMobileLockedSpaceView: View {
     let spaceAccess: BrowserSpaceAccessController
     let cornerRadius: CGFloat
 
-    private var isAuthenticating: Bool { spaceAccess.isAuthenticating(space) }
-
     // MARK: - Body
 
     var body: some View {
@@ -310,25 +308,19 @@ struct OrbitMobileLockedSpaceView: View {
                 space: space,
                 spaceAccess: spaceAccess,
                 cornerRadius: cornerRadius,
-                onTap: unlock
+                onTap: { Task { await spaceAccess.unlock(space) } }
             )
             .opacity(0.35)
 
             ContentUnavailableView {
                 Label(space.settings.name, systemImage: "lock.fill")
             } actions: {
-                Button(isAuthenticating ? "Unlocking…" : "Unlock", action: unlock)
+                SpaceUnlockButton(space: space, access: spaceAccess)
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
                     .controlSize(.small)
-                    .disabled(isAuthenticating)
             }
         }
-    }
-
-    private func unlock() {
-        guard !isAuthenticating else { return }
-        Task { _ = await spaceAccess.unlock(space) }
     }
 }
 

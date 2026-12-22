@@ -217,13 +217,13 @@ final class CoreState {
         set { publish(newValue, into: \.setupCompletedStorage, as: \.setupCompleted) }
     }
     @ObservationIgnored private var setupCompletedStorage: Bool?
-    /// This process's access to each Space profile that holds a grant or is
-    /// waiting on the device owner, as the core last published it. A profile
-    /// missing here holds no grant.
-    var spaceAccess: [BrowserSpaceRuntimeAssignment: SpaceLockChanged] {
+    /// This process's access to each Space that holds a grant or is waiting on
+    /// the device owner, as the core last published it. A Space missing here
+    /// holds no grant.
+    var spaceAccess: [UUID: SpaceLockChanged] {
         observed(\.spaceAccessStorage, as: \.spaceAccess)
     }
-    @ObservationIgnored var spaceAccessStorage: [BrowserSpaceRuntimeAssignment: SpaceLockChanged] = [:]
+    @ObservationIgnored var spaceAccessStorage: [UUID: SpaceLockChanged] = [:]
 }
 
 extension CoreState: BrowserStoreFirstObservable {}

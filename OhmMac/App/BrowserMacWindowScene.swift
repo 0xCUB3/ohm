@@ -74,7 +74,7 @@ struct BrowserMacWindowScene: View {
         .onAppear(perform: activateWindow)
         .modifier(BrowserTemporaryWorkspaceReconciliation(coordinator: coordinator))
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            spaceAccess.lockAllForInactiveScene()
+            spaceAccess.lockAll(sceneWentInactive: true)
         }
         .onDisappear(perform: closeWindowRuntime)
         .task {

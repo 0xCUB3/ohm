@@ -28,6 +28,11 @@ struct OrbitMobileSpaceSettings: View {
                     menu(.keepsDownloadRecords, "Keep download list", on: .privacy)
                     menu(.currentTabCleanup, "Archive unused tabs", on: .browsing)
                 }
+                Section {
+                    SpaceLockToggle(browser: browser, space: space)
+                } footer: {
+                    Text("Ohm locks this Space whenever you leave the app.")
+                }
             }
         }
         .formStyle(.grouped)

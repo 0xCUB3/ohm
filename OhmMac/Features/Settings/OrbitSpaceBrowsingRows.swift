@@ -59,6 +59,8 @@ struct OrbitSpaceBrowsingRows: View {
         .fileImporter(isPresented: $choosesFolder, allowedContentTypes: [.folder]) { chooseFolder($0) }
         OrbitSettingsCaption(failure: folderFailure)
         coreMenu(.keepsDownloadRecords, "Keep download list", on: .privacy)
+        SpaceLockToggle(browser: browser, space: space)
+            .orbitSettingsGroup()
     }
 
     // MARK: - Actions - Core Menus

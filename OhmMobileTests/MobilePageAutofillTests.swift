@@ -34,7 +34,7 @@ final class MobilePageAutofillTests: XCTestCase {
     // MARK: - Variables
 
     private let owner = Owner()
-    private let access = BrowserSpaceAccessController()
+    private var access: BrowserSpaceAccessController!
     private var browser: BrowserStore!
     private var pages: MobileBrowserPageStore!
     private var page: MobileBrowserPage!
@@ -50,7 +50,7 @@ final class MobilePageAutofillTests: XCTestCase {
         let other = SpaceState.Seed(name: "Home", tabs: [.startPage()])
         otherSpaceID = other.id
         browser = .hostingPages(SessionState.Seed(spaces: [space, other]))
-        browser.attachSpaceAccess(access)
+        access = BrowserSpaceAccessController(core: browser.core)
         browser.unlockForTesting(space)
         pages = MobileBrowserPageStore(
             browser: browser, usesEphemeralWebsiteDataStores: true,

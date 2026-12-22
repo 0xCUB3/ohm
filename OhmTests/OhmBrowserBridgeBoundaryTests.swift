@@ -82,14 +82,14 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertNil(filePage.address)
 
         // Locked Space suppresses activeTabID and tabMetadata.
-        app.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: subSpace.id)
+        app.browser.setSpaceLock(true, in: subSpace.id)
         let lockedActiveID = await bridge.activeTabID()
         XCTAssertNil(lockedActiveID)
         let lockedMeta = bridge.tabMetadata(for: pinnedID, in: subSpace.id)
         XCTAssertNil(lockedMeta.title)
         XCTAssertNil(lockedMeta.address)
         app.browser.unlockForTesting(subSpace.value.seed)
-        app.browser.updateSpaceAccessPolicy(.open, in: subSpace.id)
+        app.browser.setSpaceLock(false, in: subSpace.id)
 
         // Explicit per-turn attached page overrides a stale thread boundTabID.
         let explicitLink = app.browser.core.linkToCopy(
@@ -173,7 +173,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let listed = await bridge.listTabs(includePrivate: true)
         XCTAssertTrue(listed.contains { $0.id == tabID })
 
-        app.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: space.id)
+        app.browser.setSpaceLock(true, in: space.id)
 
         await assertOutOfReach(tabID, of: bridge)
         let spaces = await bridge.listSpaces()
@@ -363,7 +363,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertTrue(open.contains(tabID.uuidString))
         XCTAssertFalse(open.contains(privateTabID.uuidString))
 
-        app.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: space.id)
+        app.browser.setSpaceLock(true, in: space.id)
         let locked = try await ohm("browser_tabs")
         XCTAssertFalse(locked.contains(tabID.uuidString))
         let spaces = try await ohm("browser_spaces")

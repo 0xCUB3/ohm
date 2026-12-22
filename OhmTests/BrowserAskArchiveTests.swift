@@ -2211,8 +2211,8 @@ final class BrowserAskArchiveTests: XCTestCase {
             name: "Locked Only", symbol: "lock", accent: .teal, folders: [], tabs: [lockedTab],
             accessPolicy: .deviceOwnerAuthentication)
         let lockedBrowser = BrowserStore.hostingPages(SessionState.Seed(spaces: [lockedSpace]))
-        let lockedAccess = BrowserSpaceAccessController(authenticator: DeviceLinkTestAuthenticator())
-        lockedBrowser.attachSpaceAccess(lockedAccess)
+        let lockedAccess = BrowserSpaceAccessController(
+            core: lockedBrowser.core, authenticator: DeviceLinkTestAuthenticator())
         XCTAssertFalse(
             OhmMacDeviceLinkHost.receiveSharedTab(
                 "https://example.org", in: lockedBrowser, spaceAccess: lockedAccess))
@@ -2398,9 +2398,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let privateBrowser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [privateSpace]), showing: privateSpace.id,
             workspaceKind: .private, core: core)
-        let spaceAccess = BrowserSpaceAccessController(authenticator: DeviceLinkTestAuthenticator())
-        browser.attachSpaceAccess(spaceAccess)
-        privateBrowser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: DeviceLinkTestAuthenticator())
 
         return DeviceLinkHostFixture(
             core: core,

@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "space-lock-switch",
+      "category": "new",
+      "platforms": ["mac", "ios"],
+      "message": "Lock a Space with Touch ID, Face ID or your password in its settings. It locks again whenever you leave Ohm."
+    }
+  ]
+}

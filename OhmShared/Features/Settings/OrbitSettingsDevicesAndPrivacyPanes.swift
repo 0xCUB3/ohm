@@ -737,14 +737,10 @@ struct OrbitSettingsLockedSpaceSection: View {
     let spaceAccess: BrowserSpaceAccessController
     let description: LocalizedStringKey
 
-    @State private var isUnlockingSpace = false
-
-    private var isUnlocking: Bool { isUnlockingSpace || spaceAccess.isAuthenticating(space) }
-
     #if os(macOS)
         var body: some View {
             Text(description)
-            unlockButton
+            SpaceUnlockButton(space: space, access: spaceAccess)
         }
     #else
         var body: some View {
@@ -754,23 +750,11 @@ struct OrbitSettingsLockedSpaceSection: View {
                 } description: {
                     Text(description)
                 } actions: {
-                    unlockButton.buttonStyle(.borderedProminent)
+                    SpaceUnlockButton(space: space, access: spaceAccess).buttonStyle(.borderedProminent)
                 }
             }
         }
     #endif
-
-    private var unlockButton: some View {
-        Button(isUnlocking ? "Unlocking…" : "Unlock") {
-            guard !isUnlocking else { return }
-            isUnlockingSpace = true
-            Task {
-                defer { isUnlockingSpace = false }
-                _ = await spaceAccess.unlock(space)
-            }
-        }
-        .disabled(isUnlocking)
-    }
 }
 
 // MARK: - Privacy & Website Data

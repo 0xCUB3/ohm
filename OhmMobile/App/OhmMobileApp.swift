@@ -72,7 +72,7 @@ private final class BrowserMobileApplication {
         BrowserAutomaticQuoteSubstitutionPreference.registerDefault()
         presentsInstalledApplicationUI = launchEnvironment.presentsInstalledApplicationUI
         let core = try BrowserStore.launchCore(for: launchEnvironment)
-        let spaceAccess = BrowserSpaceAccessController()
+        let spaceAccess = BrowserSpaceAccessController(core: core)
         let ohm = OhmIntelligenceHost { [weak core, weak spaceAccess] in
             let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
             intelligence.ask.isSpaceLocked = { [weak core, weak spaceAccess] spaceID in
@@ -114,7 +114,6 @@ private final class BrowserMobileApplication {
                 ohm?.intelligence?.deviceLink.localChangesDidStage()
             }
         }
-        browser.attachSpaceAccess(spaceAccess)
         let permissionCenter = BrowserSitePermissionCenter(core: core)
         permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)
         let tabStateArchive = BrowserTabStateArchive.forLaunch(launchEnvironment)

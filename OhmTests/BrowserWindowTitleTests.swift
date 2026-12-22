@@ -59,7 +59,7 @@ final class BrowserWindowTitleTests: XCTestCase {
             model.askTabs(matching: "").contains { if case .switchToTab(id) = $0.action { true } else { false } }
         }
         XCTAssertTrue(listsTab(), "The tab on screen can be attached too.")
-        model.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: model.browser.selectedSpaceID)
+        model.browser.setSpaceLock(true, in: model.browser.selectedSpaceID)
         XCTAssertNil(model.askSource(id))
         XCTAssertNil(model.askPageContext(id))
         XCTAssertFalse(listsTab())
@@ -80,7 +80,7 @@ final class BrowserWindowTitleTests: XCTestCase {
 
     func testLockedSpaceRedactsTitleAndURLBeforePageReconciliation() async {
         let model = makeModel()
-        model.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: model.browser.selectedSpaceID)
+        model.browser.setSpaceLock(true, in: model.browser.selectedSpaceID)
         let space = model.browser.shownSpace!
         XCTAssertEqual(model.windowTitle, ProductIdentity.name)
         let unlocked = await model.spaceAccess.unlock(space)
@@ -114,8 +114,7 @@ final class BrowserWindowTitleTests: XCTestCase {
         let browser =
             browser
             ?? BrowserStore.hostingPages(SessionState.Seed(spaces: [space] + extra))
-        let spaceAccess = BrowserSpaceAccessController(authenticator: TitleAuthenticator())
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: TitleAuthenticator())
         return BrowserRootModel(
             browser: browser,
             pages: BrowserPagePool(browser: browser),

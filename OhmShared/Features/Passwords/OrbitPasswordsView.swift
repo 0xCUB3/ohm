@@ -104,7 +104,7 @@ private struct OrbitPasswordsLockedView: View {
             if let space = model.space, model.isSpaceLocked {
                 Text("“\(space.settings.name)” Is Locked").font(.title.bold())
                 Text("Unlock the Space to see its passwords.")
-                Button("Unlock…") { Task { await model.spaceAccess.unlock(space) } }
+                SpaceUnlockButton(space: space, access: model.spaceAccess)
                     .keyboardShortcut(.defaultAction)
                     .padding(.top, 14)
             } else {

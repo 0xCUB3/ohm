@@ -8,11 +8,11 @@ final class MobileBrowserRootModelTests: XCTestCase {
     func testLockImmediatelyRevokesRetainedPageActionsBeforeReconciliation() async throws {
         var space = makeSpace(index: 52)
         space.settings.accessPolicy = .deviceOwnerAuthentication
-        let access = BrowserSpaceAccessController(authenticator: MobileRootDeviceAuthenticator())
         let fixture = makeFixture(
             spaces: [space], selectedSpaceID: space.id,
-            startupBehavior: .lastActiveTab, spaceAccess: access
+            startupBehavior: .lastActiveTab
         )
+        let access = fixture.model.spaceAccess
         let unlocked = await access.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
         XCTAssertTrue(unlocked)
         fixture.model.presentationChanged(to: .regular)
@@ -44,10 +44,10 @@ final class MobileBrowserRootModelTests: XCTestCase {
         let open = makeSpace(index: 53)
         var locked = makeSpace(index: 54)
         locked.settings.accessPolicy = .deviceOwnerAuthentication
-        let access = BrowserSpaceAccessController(authenticator: MobileRootDeviceAuthenticator())
-        let browser = makeFixture(
-            spaces: [open, locked], selectedSpaceID: open.id, startupBehavior: .lastActiveTab, spaceAccess: access
-        ).browser
+        let model = makeFixture(
+            spaces: [open, locked], selectedSpaceID: open.id, startupBehavior: .lastActiveTab
+        ).model
+        let (browser, access) = (model.browser, model.spaceAccess)
         let unlocked = await access.unlock(try XCTUnwrap(browser.spaceModel(locked.id)))
         XCTAssertTrue(unlocked)
         for (space, host) in [(open.id, "open.example"), (locked.id, "locked.example")] {
@@ -76,10 +76,10 @@ final class MobileBrowserRootModelTests: XCTestCase {
                 id: UUID(fixed: 561), title: "Tides", url: URL(string: "https://tides.example/elsewhere"),
                 placement: .current)
         ]
-        let access = BrowserSpaceAccessController(authenticator: MobileRootDeviceAuthenticator())
         let model = makeFixture(
-            spaces: [space, other], selectedSpaceID: space.id, startupBehavior: .lastActiveTab, spaceAccess: access
+            spaces: [space, other], selectedSpaceID: space.id, startupBehavior: .lastActiveTab
         ).model
+        let access = model.spaceAccess
         let mine = try XCTUnwrap(space.tabs.first)
         let theirs = try XCTUnwrap(other.tabs.first)
         let host = try XCTUnwrap(mine.url.flatMap(URL.init(string:))?.host())
@@ -103,8 +103,7 @@ final class MobileBrowserRootModelTests: XCTestCase {
         spaces: [SpaceState.Seed],
         selectedSpaceID: UUID,
         workspaceKind: WorkspaceKind = .persistent,
-        startupBehavior: StartupBehavior,
-        spaceAccess: BrowserSpaceAccessController = BrowserSpaceAccessController()
+        startupBehavior: StartupBehavior
     ) -> MobileBrowserRootFixture {
         let browser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: spaces),
@@ -121,7 +120,8 @@ final class MobileBrowserRootModelTests: XCTestCase {
             usesEphemeralWebsiteDataStores: true
         )
         let navigation = MobileBrowserNavigationState()
-        browser.attachSpaceAccess(spaceAccess)
+        let spaceAccess = BrowserSpaceAccessController(
+            core: browser.core, authenticator: MobileRootDeviceAuthenticator())
         let model = MobileBrowserRootModel(
             browser: browser,
             pages: pages,

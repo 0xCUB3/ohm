@@ -74,6 +74,7 @@ struct BrowserSpaceIdentity: Equatable, Identifiable {
 @MainActor
 protocol BrowserSpaceIdentifying: Identifiable where ID == UUID {
     var identity: BrowserSpaceIdentity { get }
+    var requiresAuthentication: Bool { get }
 }
 
 extension BrowserSpaceIdentity: BrowserSpaceIdentifying {
@@ -82,4 +83,5 @@ extension BrowserSpaceIdentity: BrowserSpaceIdentifying {
 
 extension SpaceModel: BrowserSpaceIdentifying {
     var identity: BrowserSpaceIdentity { BrowserSpaceIdentity(space: self) }
+    var requiresAuthentication: Bool { settings.requiresAuthentication }
 }

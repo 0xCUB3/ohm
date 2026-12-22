@@ -61,12 +61,7 @@ extension BrowserWindowRootModel {
         return spaceAccess.isLocked(space)
     }
 
-    var lockedSpaceIDs: Set<UUID> {
-        guard spaceAccess.isAttached else {
-            return Set(browser.spaceModels.map(\.id))
-        }
-        return spaceAccess.lockedSpaceIDs
-    }
+    var lockedSpaceIDs: Set<UUID> { spaceAccess.lockedSpaceIDs }
 }
 
 // MARK: - Actions - Sidebar Width

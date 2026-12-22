@@ -197,8 +197,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         let tab = TabState.Seed(title: "Tab", url: URL(string: "https://toolbar.ohm.test"), placement: .current)
         let space = SpaceState.Seed(name: "Test", symbol: "circle", accent: .indigo, folders: [], tabs: [tab])
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
-        let access = BrowserSpaceAccessController(authenticator: Authenticator())
-        browser.attachSpaceAccess(access)
+        let access = BrowserSpaceAccessController(core: browser.core, authenticator: Authenticator())
         let model = BrowserRootModel(
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(),
             spaceAccess: access, windowState: nil, startupBehavior: .lastActiveTab,

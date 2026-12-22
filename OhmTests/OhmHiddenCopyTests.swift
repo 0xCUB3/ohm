@@ -161,7 +161,7 @@ final class OhmHiddenCopyTests: XCTestCase {
         let server = try await Server(html: "<main><p>Private to this Space.</p></main>")
         defer { server.listener.cancel() }
         let copy = try await bridge.openHiddenCopy(of: server.url, like: nil)
-        fixture.application.browser.updateSpaceAccessPolicy(.deviceOwnerAuthentication, in: fixture.space.id)
+        fixture.application.browser.setSpaceLock(true, in: fixture.space.id)
         do {
             _ = try await bridge.readPage(tabID: copy.id)
             XCTFail("A copy in a locked Space should not be read.")

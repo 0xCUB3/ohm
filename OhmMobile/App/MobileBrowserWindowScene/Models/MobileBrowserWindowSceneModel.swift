@@ -103,7 +103,7 @@ final class MobileBrowserWindowSceneModel {
     }
 
     func prepareForInactiveScene() {
-        spaceAccess.lockAllForInactiveScene()
+        spaceAccess.lockAll(sceneWentInactive: true)
         flushPendingPersistence()
     }
 
@@ -191,7 +191,6 @@ final class MobileBrowserWindowSceneModel {
         downloads: MobileBrowserDownloads?
     ) -> PrivateBrowsingRuntime {
         let privateBrowser = BrowserStore.privateBrowsing(core: core)
-        privateBrowser.attachSpaceAccess(spaceAccess)
         let privateNavigation = MobileBrowserNavigationState(
             regularSidebarIsPresented: sidebarIsPresented,
             allowsCompactFloatingSidebar: BrowserDeviceAppearanceStore.shared.allowsFloatingSidebar

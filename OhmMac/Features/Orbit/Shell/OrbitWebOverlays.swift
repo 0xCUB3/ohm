@@ -326,24 +326,13 @@ struct OrbitLockedSpaceCard: View {
     var allowsDefaultAction: Bool = true
     let onUnlocked: () -> Void
 
-    @State private var isUnlocking = false
-
     var body: some View {
         ContentUnavailableView {
             Label(space.settings.name, systemImage: "lock.fill")
         } actions: {
-            Button(isUnlocking ? "Unlocking…" : "Unlock Space") {
-                guard !isUnlocking else { return }
-                isUnlocking = true
-                Task { @MainActor in
-                    let unlocked = await spaceAccess.unlock(space)
-                    isUnlocking = false
-                    if unlocked { onUnlocked() }
-                }
-            }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(allowsDefaultAction ? .defaultAction : nil)
-            .disabled(isUnlocking)
+            SpaceUnlockButton(space: space, access: spaceAccess, onUnlocked: onUnlocked)
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(allowsDefaultAction ? .defaultAction : nil)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {

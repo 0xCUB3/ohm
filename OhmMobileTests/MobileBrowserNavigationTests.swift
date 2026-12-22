@@ -19,8 +19,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
             tabs: shownTabs(in: [locked])
         )
         let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-        let access = BrowserSpaceAccessController()
-        browser.attachSpaceAccess(access)
+        let access = BrowserSpaceAccessController(core: browser.core)
         let navigation = MobileBrowserNavigationState()
         let model = MobileBrowserRootModel(
             browser: browser,
@@ -98,8 +97,7 @@ final class MobileBrowserNavigationTests: XCTestCase {
             core: .hostingPages(contentRuleLists: contentRules)
         )
         let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
-        let access = BrowserSpaceAccessController()
-        browser.attachSpaceAccess(access)
+        let access = BrowserSpaceAccessController(core: browser.core)
         let navigation = MobileBrowserNavigationState()
         let model = MobileBrowserRootModel(
             browser: browser,
