@@ -924,7 +924,7 @@ public actor AgentToolDispatcher {
                 }
             }
 
-            try enforceTrustDial(toolName: call.name, mode: context.trustDialMode)
+            try enforceTrustDial(toolName: call.name, mode: await context.currentPermissions().mode)
             await configureScopeTaintGate(context: context)
             try enforcePrivateSpaceReadGate(for: call.name, context: context)
             try enforceComputerUseGate(for: call.name, context: context)
@@ -987,8 +987,8 @@ public actor AgentToolDispatcher {
 
         case "browser_focus":
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
-            guard asksToSee() else {
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            guard mayShow() else {
                 throw AgentDispatchError.blockedByPolicy(
                     "The user didn't ask to see this tab, so it stays where it is. Go on in the background: clicks, typing, focus, timers and screenshots all work there."
                 )
@@ -1101,7 +1101,7 @@ public actor AgentToolDispatcher {
             return try await executeCopy(args: args, context: context)
 
         case "browser_show":
-            return try await executeShow(args: args)
+            return try await executeShow(args: args, context: context)
 
         case "browser_act":
             return try await executeAct(args: args, context: context)
@@ -1166,6 +1166,7 @@ public actor AgentToolDispatcher {
                 }
                 try await authorizeScriptEvaluation(
                     expression, tabID: tabID, tabURL: tabURL, bridge: bridge, context: context)
+                try await checkStillAllowed(name, context: context)
                 output = try await bridge.evaluateScript(
                     tabID: tabID,
                     expression: expression,
@@ -1344,7 +1345,7 @@ public actor AgentToolDispatcher {
         case "vault_fill":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
             let credentialID = try await vaultCredentialID(from: args, for: .password, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultFill(tabID: tabID, credentialID: credentialID)
             await finishVaultUse(
@@ -1354,7 +1355,7 @@ public actor AgentToolDispatcher {
         case "vault_totp":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
             let credentialID = try await vaultCredentialID(from: args, for: .code, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultTOTP(tabID: tabID, credentialID: credentialID)
             await finishVaultUse(
@@ -1364,7 +1365,7 @@ public actor AgentToolDispatcher {
         case "vault_passkey":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
             let credentialID = try await vaultCredentialID(from: args, for: .passkey, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultPasskey(tabID: tabID, credentialID: credentialID)
             await finishVaultUse(
@@ -1374,7 +1375,7 @@ public actor AgentToolDispatcher {
         case "vault_new_password":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
             let result = try await bridge.vaultNewPassword(tabID: tabID, account: args["account"] as? String)
             await finishVaultUse(
                 .newPassword, site: result.site, account: result.account, tabID: tabID, bridge: bridge,
@@ -1430,7 +1431,7 @@ public actor AgentToolDispatcher {
         let maxChars = min(max(Self.intArg(args["maxChars"]) ?? (fetchTop > 1 ? 3_800 : 10_000), 1), 100_000)
         var responses = await BrowserFetchService.searchMany(
             queries: queries, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
-        if let bridge, !context.isPrivateSpace, context.trustDialMode != .look {
+        if let bridge, !context.isPrivateSpace, await context.currentPermissions().mode != .look {
             for rIdx in responses.indices {
                 guard var fetched = responses[rIdx].fetched else { continue }
                 let blocked = fetched.enumerated().compactMap { idx, page -> (Int, String)? in
@@ -1488,7 +1489,7 @@ public actor AgentToolDispatcher {
         var pages = await BrowserFetchService.fetchMany(
             urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks, grep: grepPattern,
             allowedOrigins: allowedOrigins)
-        if let bridge, !context.isPrivateSpace, context.trustDialMode != .look {
+        if let bridge, !context.isPrivateSpace, await context.currentPermissions().mode != .look {
             let blocked = pages.enumerated().compactMap { idx, page -> (Int, String)? in
                 (page.needsBrowserFallback == true || [403, 429, 503].contains(page.status)) ? (idx, page.url) : nil
             }
@@ -1524,10 +1525,11 @@ public actor AgentToolDispatcher {
         maxLinks: Int,
         allowedOrigins: Set<String>?
     ) async -> [(Int, BrowserFetchService.FetchedPage?, Bool)] {
-        guard context.trustDialMode != .look, !context.isPrivateSpace else { return [] }
+        guard await context.currentPermissions().mode != .look, !context.isPrivateSpace else { return [] }
         let normalizedAllowed = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
         let allowed = blocked.filter { _, rawURL in
-            guard let url = URL(string: rawURL) else { return false }
+            // Opened with the person's sign-ins, such an address would place an order.
+            guard let url = URL(string: rawURL), !AgentPaymentCheck.pays(opening: url) else { return false }
             if let normalizedAllowed {
                 guard let origin = Self.canonicalOrigin(for: url)?.lowercased(),
                     normalizedAllowed.contains(origin)
@@ -1739,9 +1741,9 @@ public actor AgentToolDispatcher {
             returnRead: (args["returnRead"] as? Bool) ?? false, bridge: bridge, context: context)
     }
 
-    private func executeShow(args: [String: Any]) async throws -> String {
+    private func executeShow(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
         let target: AgentShowTarget
         if let raw = args["ref"] as? String, !raw.isEmpty {
             target = .ref(latestRefsByTabID[tabID]?.first { Self.refMatches($0, target: raw) }?.raw ?? raw)
@@ -1822,7 +1824,8 @@ public actor AgentToolDispatcher {
 
         for (index, step) in rawActions.enumerated() {
             do {
-                try enforceTrustDial(toolName: "browser_act", mode: context.trustDialMode)
+                try Task.checkCancellation()
+                try enforceTrustDial(toolName: "browser_act", mode: await context.currentPermissions().mode)
                 await configureScopeTaintGate(context: context)
                 try await enforceDrivingSession(for: "browser_act", context: context)
                 guard let ref = step["ref"] as? String, !ref.isEmpty,
@@ -1856,7 +1859,8 @@ public actor AgentToolDispatcher {
         }
 
         var finalSnap: AgentSnapshotResult?
-        if !context.isPrivateSpace {
+        // A stopped turn leaves its page alone.
+        if !context.isPrivateSpace, !Task.isCancelled {
             if completedCount > 0 {
                 await settleAfterAction(mayNavigate: ranInteractiveTrigger, tabID: tabID, bridge: bridge)
             }
@@ -2462,14 +2466,25 @@ public actor AgentToolDispatcher {
     private func authorizeOpening(_ url: URL, toolName: String, context: AgentPolicyContext) async throws {
         try await authorizeOutboundURL(url, toolName: toolName, context: context)
         let pays = AgentPaymentCheck.pays(opening: url)
-        guard pays || Self.isSensitiveURL(url) else { return }
-        try await requireHighImpactGrant(
-            AgentApprovalRequest(
-                toolName: toolName, domain: url.host ?? "",
-                actionSummary: Self.humanSensitiveURLApprovalTitle(for: url),
-                reversibility: pays ? .irreversible : .ohmCanUndo, detail: url.absoluteString,
-                targetOrigin: Self.strictCanonicalOrigin(for: url), kind: pays ? .pay : nil),
-            tabID: nil, ref: nil, context: context)
+        if pays || Self.isSensitiveURL(url) {
+            try await requireHighImpactGrant(
+                AgentApprovalRequest(
+                    toolName: toolName, domain: url.host ?? "",
+                    actionSummary: Self.humanSensitiveURLApprovalTitle(for: url),
+                    reversibility: pays ? .irreversible : .ohmCanUndo, detail: url.absoluteString,
+                    targetOrigin: Self.strictCanonicalOrigin(for: url), kind: pays ? .pay : nil),
+                tabID: nil, ref: nil, context: context)
+        }
+        try await checkStillAllowed(toolName, context: context)
+    }
+
+    /// Asked right before a step changes something: the checks before it may have waited, for a page or for the person,
+    /// while the turn was stopped, taken over or made Read only.
+    private func checkStillAllowed(_ toolName: String, context: AgentPolicyContext) async throws {
+        try enforceTrustDial(toolName: toolName, mode: await context.currentPermissions().mode)
+        try Task.checkCancellation()
+        if drivingSession.killRevoked { throw AgentDispatchError.sessionStopped }
+        if drivingSession.humanDriving { throw AgentDispatchError.humanDriving }
     }
 
     /// Hosts written out in `words`, such as `play.google.com` or a pasted address.
@@ -2756,7 +2771,7 @@ public actor AgentToolDispatcher {
         }
         let targetOrigin = Self.canonicalOrigin(for: url) ?? url.absoluteString.lowercased()
         try await authorizeOpening(url, toolName: "browser_open", context: context)
-        let background = background || !asksToSee()
+        let background = background || !mayShow()
         let tab =
             background
             ? try await bridge.openBackgroundTab(url: url) : try await bridge.openTab(url: url, background: false)
@@ -2866,6 +2881,18 @@ public actor AgentToolDispatcher {
                 "Unsupported action '\(rawAction)'. Expected click, fill, type, press, select, hover, focus, scroll, or upload."
             )
         }
+        let keys = action == "press" ? AgentPressedKeys(text) : nil
+        if action == "press" {
+            guard let keys else {
+                throw AgentDispatchError.invalidArguments(
+                    "press needs `text` with the keys, such as Enter or Shift+Tab. To press a button, use click.")
+            }
+            guard !keys.activatesAnotherControl else {
+                throw AgentDispatchError.invalidArguments(
+                    "Tab moves to another control, so take a snapshot and press Enter or Space on that control's own ref."
+                )
+            }
+        }
         let clearFirst = clearFirstOverride ?? (trimmed == "fill")
         let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         let domain = URL(string: tabURL)?.host ?? ""
@@ -2893,16 +2920,21 @@ public actor AgentToolDispatcher {
             } ?? ""
         let targetName = (action == "click" || action == "press") ? (matchedRef?.name ?? "") : buttonName
         let isIrreversible = mutates && Self.grantsAccessOrDeletesAccount(targetName: buttonName)
+        let activates = action == "click" || keys?.activates == true
         let isSubmit =
             mutates
-            && (Self.isSubmitSendOrDelete(action: action, ref: resolvedRef, targetName: targetName, text: text)
-                || matchedRef?.isSubmitLike == true)
+            && (Self.isSubmitSendOrDelete(
+                action: action, ref: resolvedRef, targetName: targetName, text: text,
+                isLink: matchedRef?.role.lowercased() == "link")
+                || matchedRef?.isSubmitLike == true
+                // Nothing is known of a control the page doesn't list.
+                || (activates && matchedRef == nil)
+                || (keys?.sends == true && matchedRef.map(Self.sendsOnEnter) == true))
         let targetOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
         if mutates {
             // A link opens the address it names, like browser_navigate.
-            if action == "click", let href = matchedRef?.href, let link = URL(string: href),
-                link.scheme?.hasPrefix("http") == true, opensNewSite(Self.canonicalOrigin(for: link))
-            {
+            let link = activates ? matchedRef?.href.flatMap(URL.init(string:)) : nil
+            if let link, link.scheme?.hasPrefix("http") == true, opensNewSite(Self.canonicalOrigin(for: link)) {
                 try await authorizeOutboundURL(link, toolName: toolName, context: context)
             }
             let control = matchedRef.map {
@@ -2915,6 +2947,7 @@ public actor AgentToolDispatcher {
                 pays =
                     (check ?? AgentPaymentCheck(url: tabURL, title: "", text: "", hasCardFields: false))
                     .pays(action: action, text: text, control: control)
+                    || link.map(AgentPaymentCheck.pays(opening:)) == true
                 amount = pays ? check?.amount : nil
             }
             // Signing in or signing up with one's own address is what the field is for.
@@ -2950,6 +2983,7 @@ public actor AgentToolDispatcher {
         if matchedRef?.isSensitive == true {
             markCredentialed(origin: targetOrigin)
         }
+        try await checkStillAllowed(toolName, context: context)
         let result = try await bridge.act(
             tabID: tabID, ref: resolvedRef, action: action, text: text, clearFirst: clearFirst,
             expectedGeneration: expectedGeneration)
@@ -2994,8 +3028,7 @@ public actor AgentToolDispatcher {
         var gate = AgentTabGate()
         gate.look(
             isOwn: tab.isAgentTab || hiddenCopyIDs.contains(tab.id),
-            isGranted: grantedTabIDs.contains(tab.id) || asksFor(tab), isShown: tab.isActive,
-            personAskedToSee: asksToSee())
+            isGranted: grantedTabIDs.contains(tab.id) || asksFor(tab), personAskedToSee: asksToSee())
         if gate.use() { return candidateID }
         guard let context else {
             // With nothing attached the agent may read the person's tabs to find what they mean.
@@ -3017,6 +3050,13 @@ public actor AgentToolDispatcher {
             asksAlways: true, context: context)
         grantedTabIDs.insert(tab.id)
         return candidateID
+    }
+
+    /// Whether a tab the agent may use comes forward.
+    private func mayShow() -> Bool {
+        var gate = AgentTabGate()
+        gate.look(isOwn: true, isGranted: false, personAskedToSee: asksToSee())
+        return gate.show()
     }
 
     /// Whether the person's request asks to be shown a page. An agent Ohm hears no person of decides itself.
@@ -3403,13 +3443,28 @@ public actor AgentToolDispatcher {
         return "f\(candidate.frameID)e\(candidate.elementIndex)" == target
     }
 
-    static func isSubmitSendOrDelete(action: String, ref: String, targetName: String? = nil, text: String?) -> Bool {
+    /// Whether a control's name says it sends, deletes or commits something, wherever in the name: "Yes, delete this
+    /// repository". A link's name is often a title, so only its first words count.
+    static func isSubmitSendOrDelete(
+        action: String, ref: String, targetName: String? = nil, text: String?, isLink: Bool = false
+    ) -> Bool {
         let words = wordBoundaryText(targetName ?? "")
         let verbs = [
             "submit", "resubmit", "send", "resend", "post", "repost", "publish", "delete", "remove", "confirm", "pay",
-            "buy", "sign in", "log in", "sign up",
+            "buy", "sign in", "log in", "sign up", "trash", "erase", "discard", "destroy", "wipe", "uninstall",
+            "deactivate", "revoke", "unsubscribe", "transfer", "leave", "reset", "approve", "merge", "invite",
+            "purchase", "subscribe", "donate", "register", "create account", "place order", "apply now",
+            "cancel subscription", "cancel membership", "cancel plan", "cancel order", "end subscription",
         ]
-        return action == "submit" || verbs.contains { words.hasPrefix(" \($0) ") }
+        return action == "submit" || verbs.contains { isLink ? words.hasPrefix(" \($0) ") : words.contains(" \($0) ") }
+    }
+
+    /// Whether Enter in the field sends what it holds, as in a chat or a form. A search only looks something up.
+    private static func sendsOnEnter(_ field: PageRef) -> Bool {
+        let role = field.role.lowercased()
+        guard field.isEditable || ["textbox", "combobox", "spinbutton"].contains(role) else { return false }
+        let words = wordBoundaryText(field.name)
+        return role != "searchbox" && !["search", "find", "filter"].contains { words.contains(" \($0) ") }
     }
 
     private static func isCredentialedContent(urlString: String, title: String, body: String) -> Bool {

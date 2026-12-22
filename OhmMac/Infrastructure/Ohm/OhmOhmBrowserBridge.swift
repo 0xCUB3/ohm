@@ -68,6 +68,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var gates: [UUID: VisiblePageGate] = [:]
     private var lastMoved: [UUID: ContinuousClock.Instant] = [:]
     private var lastNotice: ContinuousClock.Instant?
+    /// The turn is over, and nothing it left running reaches a page.
+    private var isReleased = false
     /// Told each tab the agent works in, as it does.
     var onWork: ((UUID) -> Void)?
 
@@ -90,9 +92,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     // MARK: - Actions - Turns
 
+    /// Lets the agent reach pages again, as its next turn starts.
+    func begin() { isReleased = false }
+
     /// Lets go of every tab Ask held, as its last turn ends: pages stop
     /// rendering and keeping activity for it.
     func release() {
+        isReleased = true
         for (tabID, pageID) in held where agentEnginePage(tabID)?.id == pageID {
             agentEnginePage(tabID)?.holdRendering(false, size: .zero)
         }
@@ -1522,6 +1528,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// page the person isn't typing in believe it has the keyboard, so `reading`
     /// leaves that alone.
     private func page(_ tabID: UUID, reading: Bool = false) throws -> BrowserPage {
+        // A step that outlives its turn must not wake the pages the turn let go.
+        guard !isReleased, !Task.isCancelled else { throw CancellationError() }
         personActivity.start()
         guard let space = self.space(of: tabID),
             let page = hiddenCopies.page(tabID)
@@ -1716,7 +1724,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private static func action(_ name: String, text: String?, clearFirst: Bool) -> PageActionKind {
         let text = text ?? ""
         switch name.lowercased() {
-        case "press" where !text.trimmingCharacters(in: .whitespaces).isEmpty: return .press(keys: text)
+        case "press": return .press(keys: text)
         case "type": return .type(text: text, clearFirst: clearFirst)
         case "select": return .select(value: text)
         case "focus": return .focus

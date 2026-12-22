@@ -160,8 +160,11 @@ public struct AgentPaymentCheck: Sendable {
         switch action {
         case "click", "submit": break
         case "press":
-            let keys = (typed ?? "").lowercased().split { $0.isWhitespace || $0 == "+" }
-            guard keys.contains(where: { ["enter", "return", "space"].contains($0) }) else { return false }
+            // A press that names no key counts as a click, so nothing that turns it into one gets past this check.
+            if let keys = AgentPressedKeys(typed) {
+                guard keys.activates else { return false }
+                if keys.activatesAnotherControl { return true }
+            }
         default: return false
         }
         guard let control else { return isCheckout }

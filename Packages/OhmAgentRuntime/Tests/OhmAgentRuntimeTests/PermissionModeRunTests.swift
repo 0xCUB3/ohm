@@ -1,6 +1,7 @@
 import Foundation
 import OhmCore
 import OhmPageProbe
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -18,7 +19,15 @@ private actor RefundRunBridge: OhmBrowserBridge {
     static let orders = "https://play.google.com/store/account/orderhistory"
     static let signIn = "https://shop.example/login"
     static let checkout = "https://shop.example/checkout/review"
+    static let repository = "https://code.example/person/project/settings"
     static let pages: [String: Page] = [
+        repository: Page(
+            title: "Settings", text: "Danger zone. Write a message.",
+            controls: [
+                ("button", "Yes, delete this repository", false, nil), ("button", "Move to Trash", false, nil),
+                ("textbox", "Message", false, nil), ("searchbox", "Search", false, nil), ("button", "Next", false, nil),
+                ("link", "Continue", false, "https://code.example/place-order?id=1"),
+            ]),
         support: Page(
             title: "Get a refund",
             text: "Signed in as sam.doe@mail.example. Sign out. Enter your password again if asked.",
@@ -48,6 +57,9 @@ private actor RefundRunBridge: OhmBrowserBridge {
     }
 
     var isAgentTab = false
+    /// Runs after each step the page took.
+    var onAct: (@Sendable () async -> Void)?
+    func afterEachStep(_ run: @escaping @Sendable () async -> Void) { onAct = run }
 
     func ask(_ request: AgentApprovalRequest) { asked.append(request) }
     func own(_ owns: Bool) { isAgentTab = owns }
@@ -88,6 +100,7 @@ private actor RefundRunBridge: OhmBrowserBridge {
         let index = Int(ref.split(separator: "e").last ?? "") ?? 0
         guard page.controls.indices.contains(index - 1) else { throw BrowserBridgeError.unsupportedAction(ref) }
         acted.append(page.controls[index - 1].name)
+        await onAct?()
         return AgentActResult(ok: true, ref: ref, action: action)
     }
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
@@ -136,6 +149,7 @@ struct PermissionModeRunTests {
                 AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
         }
         func read() async { _ = await call("browser_snapshot", [:]) }
+        @discardableResult
         func go(_ url: String) async -> AgentToolResult { await call("browser_navigate", ["url": url]) }
         func click(_ ref: Int) async -> AgentToolResult {
             await call("browser_act", ["ref": "e\(ref)", "action": "click"])
@@ -179,6 +193,101 @@ struct PermissionModeRunTests {
         #expect(await ask.click(2).isError)
         #expect(await ask.bridge.asked.count == 1)
         #expect(await ask.paid.summaries.isEmpty)
+    }
+
+    @Test("A press counts as what it does: without keys it is none, and every key that activates a button is checked")
+    func presses() async {
+        let run = await Run(.handsFree)
+        await run.bridge.show(RefundRunBridge.checkout)
+        await run.read()
+        for keys in [nil, "", "  ", "\n", "Tab Enter"] as [String?] {
+            var arguments: [String: Any] = ["ref": "e2", "action": "press"]
+            arguments["text"] = keys
+            #expect(await run.call("browser_act", arguments).isError, "\(keys ?? "nil")")
+        }
+        #expect(await run.bridge.asked.isEmpty)
+        for keys in ["Enter", "Return", "Space", "Spacebar", "NumpadEnter"] {
+            #expect(await run.call("browser_act", ["ref": "e2", "action": "press", "text": keys]).isError, "\(keys)")
+        }
+        #expect(await run.bridge.asked.map(\.proposedAction.kind) == Array(repeating: .pay, count: 5))
+
+        // A link whose address places the order pays however it is named.
+        await run.bridge.show(RefundRunBridge.repository)
+        await run.read()
+        #expect(await run.click(6).isError)
+        #expect(await run.bridge.asked.last?.proposedAction.kind == .pay)
+        #expect(await run.bridge.acted.isEmpty)
+    }
+
+    @Test(
+        "Ask asks before a button that deletes or a field that sends, wherever its name says so, and Full Access goes on"
+    )
+    func destructiveNames() async {
+        let ask = await Run(.ask)
+        let full = await Run(.handsFree)
+        for run in [ask, full] {
+            await run.bridge.show(RefundRunBridge.repository)
+            await run.read()
+            _ = await run.click(1)
+            _ = await run.click(2)
+            _ = await run.call("browser_act", ["ref": "e3", "action": "press", "text": "Enter"])
+        }
+        #expect(await ask.bridge.asked.count == 3)
+        #expect(await ask.bridge.acted.isEmpty)
+        #expect(await full.bridge.asked.isEmpty)
+        #expect(await full.bridge.acted.count == 3)
+
+        // A new line, a search and a plain step wait for nobody.
+        #expect(await !ask.call("browser_act", ["ref": "e3", "action": "press", "text": "Shift+Enter"]).isError)
+        #expect(await !ask.call("browser_act", ["ref": "e4", "action": "press", "text": "Enter"]).isError)
+        #expect(await !ask.click(5).isError)
+        #expect(await ask.bridge.asked.count == 3)
+    }
+
+    private static var batch: String {
+        OhmJSON.string(["actions": [1, 2, 4].map { ["ref": "e\($0)", "action": "click"] }])
+    }
+
+    @Test("Stop ends a batch after the step it is in")
+    func stopEndsBatch() async {
+        let run = await Run(.handsFree)
+        await run.go(RefundRunBridge.orders)
+        await run.read()
+        let started = AsyncStream<Void>.makeStream()
+        await run.bridge.afterEachStep {
+            started.continuation.yield()
+            try? await Task.sleep(for: .seconds(30))
+        }
+        let batch = Self.batch
+        let task = Task {
+            await run.dispatcher.dispatch(
+                AgentToolCall(name: "browser_batch", argumentsJSON: batch), context: run.context)
+        }
+        for await _ in started.stream { break }
+        task.cancel()
+        #expect(await task.value.isError)
+        #expect(await run.bridge.acted.count == 1)
+    }
+
+    @Test("Read only chosen in the middle of a turn holds from the next step on")
+    func readOnlyMidTurn() async {
+        let run = await Run(.handsFree)
+        let mode = Mutex(TrustDialMode.handsFree)
+        let context = AgentPolicyContext(
+            trustDialMode: .ask, permissions: { AgentPermissions(mode: mode.withLock { $0 }) })
+        await run.go(RefundRunBridge.orders)
+        await run.read()
+        await run.bridge.afterEachStep { mode.withLock { $0 = .look } }
+        let batch = AgentToolCall(name: "browser_batch", argumentsJSON: Self.batch)
+        #expect(await run.dispatcher.dispatch(batch, context: context).isError)
+        #expect(await run.bridge.acted.count == 1)
+        for (name, arguments) in [
+            ("browser_act", ["ref": "e1", "action": "click"]), ("browser_navigate", ["url": RefundRunBridge.support]),
+        ] {
+            let call = AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments))
+            #expect(await run.dispatcher.dispatch(call, context: context).contentJSON.contains("Read only"))
+        }
+        #expect(await run.bridge.acted.count == 1)
     }
 
     @Test("Ask asks once for a new site after a signed-in page, names it, and carries on without a retry")
@@ -243,6 +352,11 @@ struct PermissionModeRunTests {
         #expect(result.isError && result.contentJSON.contains("user's own tab"))
         #expect(await run.bridge.url == RefundRunBridge.support)
         #expect(await run.call("browser_focus", ["tabID": run.bridge.tabID.uuidString]).isError)
+        // Nor does a saved sign-in go into it, or the page move.
+        for name in ["vault_fill", "vault_totp", "vault_passkey", "vault_new_password", "browser_show"] {
+            let result = await run.call(name, ["to": "top", "credentialID": UUID().uuidString])
+            #expect(result.contentJSON.contains("user's own tab"), "\(name)")
+        }
 
         // "This page" is the one in front, not every tab they have open.
         await run.dispatcher.resetScopeForNewRun(personWords: "fill this page in", personRequest: "fill this page in")

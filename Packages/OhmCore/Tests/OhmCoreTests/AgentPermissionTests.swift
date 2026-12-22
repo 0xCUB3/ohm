@@ -140,6 +140,11 @@ struct AgentPaymentCheckTests {
             #expect(Self.checkout.pays(running: presses), "\(presses)")
             #expect(!Self.refundForm.pays(running: presses), "\(presses)")
         }
+        let button = AgentPaymentCheck.Control(name: "Place order", role: "button", isSubmit: true)
+        for keys in [nil, "", " ", "\n", "Enter", "Shift+Enter", "Spacebar", "numpadenter", "Tab Space"] as [String?] {
+            #expect(Self.checkout.pays(action: "press", text: keys, control: button), "\(keys ?? "nil")")
+        }
+        #expect(!Self.checkout.pays(action: "press", text: "Tab", control: button))
         #expect(AgentPaymentCheck.pays(opening: URL(string: "https://shop.example/place_order?id=1")!))
         #expect(!AgentPaymentCheck.pays(opening: URL(string: "https://shop.example/checkout")!))
     }

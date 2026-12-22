@@ -307,7 +307,8 @@ public final class REPLEvaluationToken: Sendable {
                 memoryAccess: policy.memoryAccess,
                 approvalHandler: approvalHandler,
                 permissions: { await policy.currentPermissions() },
-                onUnaskedPayment: policy.onUnaskedPayment
+                onUnaskedPayment: policy.onUnaskedPayment,
+                onVaultUsed: policy.onVaultUsed
             ))
     }
 

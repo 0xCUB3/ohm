@@ -1,6 +1,7 @@
 import Foundation
 import OhmCore
 import OhmPageProbe
+import Synchronization
 import Testing
 
 @testable import OhmAgentRuntime
@@ -149,6 +150,17 @@ struct OhmVaultRuntimeTests {
         #expect(!pkRes.isError, "\(pkRes.contentJSON)")
         let pkResult = try JSONDecoder().decode(VaultPasskeyResult.self, from: Data(pkRes.contentJSON.utf8))
         #expect(pkResult.ok && pkResult.rpId == "github.com" && pkResult.signCount == 3)
+    }
+
+    @Test("A saved sign-in a script used is told to the chat, as one a tool call used is")
+    func scriptReportsSignIn() async throws {
+        let bridge = MockVaultBridge()
+        let used = Mutex<[VaultUse]>([])
+        let context = AgentPolicyContext(
+            trustDialMode: .handsFree, onVaultUsed: { use in used.withLock { $0.append(use) } })
+        _ = try await OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge)).evaluate(
+            "await vault.passkey('\(bridge.credID.uuidString)')", context: context)
+        #expect(used.withLock { $0 } == [VaultUse(kind: .passkey, site: "github.com", account: "alice")])
     }
 
     @Test("OhmJSREPL redacts passwords, otpauth URIs, and private keys from valueJSON and console logs")

@@ -529,6 +529,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         host.activeTurn = (request.turnID, policy)
+        host.hand.begin()
         host.hand.homeSpaceID = origin.spaceID
         if !origin.access.isPrivateSpace {
             var working: UUID?
