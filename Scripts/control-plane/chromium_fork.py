@@ -842,7 +842,8 @@ def stable_engine_key(repo, repository):
         archive = subprocess.run(["git", "-C", repo, "archive", "--format=tar", ref, "--", *paths],
                                  capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(archive)) as files:
-            files.extractall(into, filter="data")
+            # The Mac's own Python has no filters yet; the archive is this repository's.
+            files.extractall(into, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
 
     # The release keyed its engine with its own inputs and its own script; a
     # later branch may key more files, or key them another way, so the key
