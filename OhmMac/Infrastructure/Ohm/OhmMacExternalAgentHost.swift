@@ -33,6 +33,22 @@ final class OhmMacExternalAgentHost {
                 bridge: bridge, memoryVault: memory, artifactsDirectory: artifacts,
                 allowedToolNames: AgentToolCatalog.mcpToolNames)
         }
+
+        /// Runs a script, whose tabs stay its own while it runs. The ones a command's script leaves open are the person's;
+        /// a script that fails leaves none.
+        func run(_ code: String, _ policy: AgentPolicyContext, isOneCommand: Bool) async throws -> String {
+            bridge.isRunningScript = true
+            defer { bridge.isRunningScript = false }
+            let result = try await repl.evaluate(code, context: policy)
+            if isOneCommand { bridge.keepOwnTabs() }
+            return (result.logs + [result.valueJSON]).joined(separator: "\n")
+        }
+
+        /// Lets go of every page as the connection ends, and closes the tabs that were only its own.
+        func end() {
+            bridge.release()
+            bridge.closeOwnTabs()
+        }
     }
 
     /// Names one question, so an agent that stops waiting closes its own.
@@ -115,10 +131,13 @@ final class OhmMacExternalAgentHost {
         guard wanted != socket else { return }
         socket = wanted
         let earlier = transition
+        // Closing ends each connection's tabs, so the app lasts until that is done.
+        let application = application
         transition = Task {
             await earlier?.value
             await close()
             if let wanted { await open(wanted) }
+            withExtendedLifetime(application) {}
         }
     }
 
@@ -167,7 +186,7 @@ final class OhmMacExternalAgentHost {
             let server = OhmUnixMCPServer(
                 socketURL: socket, sessionNonce: key,
                 dispatcherFactory: { [weak self] identity in
-                    await self?.dispatcher(for: identity.connectionID, artifacts: artifacts) ?? AgentToolDispatcher()
+                    await self?.dispatcher(for: identity, artifacts: artifacts) ?? AgentToolDispatcher()
                 },
                 clientAuthorizationHandler: { OhmUnixMCPServer.admission(of: $0) },
                 onClientConnectionsChanged: { [weak self] _ in
@@ -216,7 +235,7 @@ final class OhmMacExternalAgentHost {
         }
         unlinkStartedSocket()
         removeOwnedArtifacts()
-        for client in clients.values { client.bridge.release() }
+        for client in clients.values { client.end() }
         clients.removeAll()
     }
 
@@ -276,9 +295,11 @@ final class OhmMacExternalAgentHost {
 
     // MARK: - Actions - Clients
 
-    private func dispatcher(for connectionID: UUID, artifacts: URL) async -> AgentToolDispatcher {
+    private func dispatcher(for identity: MCPClientIdentity, artifacts: URL) async -> AgentToolDispatcher {
+        let connectionID = identity.connectionID
         let bridge = OhmOhmBrowserBridge(
-            application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli")
+            application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli",
+            opensForPerson: identity.isOneCommand)
         // The person's memory isn't isolated, so a test launch never opens it.
         let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
         let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
@@ -287,9 +308,8 @@ final class OhmMacExternalAgentHost {
             await MainActor.run { _ = self?.server?.disconnectClient(id: connectionID) }
         }
         await client.dispatcher.setREPLEvaluator { [weak client] code, policy in
-            guard let repl = await client?.repl else { throw AgentDispatchError.replUnavailable }
-            let result = try await repl.evaluate(code, context: policy)
-            return (result.logs + [result.valueJSON]).joined(separator: "\n")
+            guard let client else { throw AgentDispatchError.replUnavailable }
+            return try await client.run(code, policy, isOneCommand: identity.isOneCommand)
         }
         return client.dispatcher
     }
@@ -297,7 +317,7 @@ final class OhmMacExternalAgentHost {
     private func releaseDisconnectedClients() {
         let connected = Set(server?.connectedClients.map(\.id) ?? [])
         for (id, client) in clients where !connected.contains(id) {
-            client.bridge.release()
+            client.end()
             Task { await client.dispatcher.endComputerUse() }
             clients[id] = nil
         }

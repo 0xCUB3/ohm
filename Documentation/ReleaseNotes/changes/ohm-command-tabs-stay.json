@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "ohm-command-tabs-stay",
+      "category": "fixed",
+      "platforms": [
+        "mac"
+      ],
+      "message": "A tab opened with `ohm open` is one of your own tabs, so the next `ohm` command can read it and work in it."
+    }
+  ]
+}

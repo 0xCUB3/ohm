@@ -60,6 +60,13 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         self.peerPID = peerPID
     }
 
+    /// What each `ohm` command calls itself; `ohm mcp` gives the name of the app that runs it.
+    static let commandName = "ohm-cli"
+
+    /// Whether this is one `ohm` command, whose connection ends with its answer: the next command is another connection,
+    /// so nothing it opens can wait for it.
+    public var isOneCommand: Bool { clientName == Self.commandName }
+
     /// Human name for UI ("Claude Code", "Codex", "Cursor", ...).
     public var displayName: String {
         clientName.map(Self.displayName(forClientName:)) ?? "Another app"

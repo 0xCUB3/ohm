@@ -151,7 +151,7 @@ public struct OhmSocketClient: Sendable {
                 [
                     "jsonrpc": "2.0", "id": 0, "method": "ohm_auth",
                     "params": [
-                        "nonce": nonce, "clientName": "ohm-cli", "clientPID": Int(getpid()),
+                        "nonce": nonce, "clientName": MCPClientIdentity.commandName, "clientPID": Int(getpid()),
                     ],
                 ])
             if let error = auth["error"] as? [String: Any] {

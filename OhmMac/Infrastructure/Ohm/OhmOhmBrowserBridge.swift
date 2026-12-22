@@ -70,6 +70,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var lastNotice: ContinuousClock.Instant?
     /// The turn is over, and nothing it left running reaches a page.
     private var isReleased = false
+    /// Whether what it opens is the person's, as with an `ohm` command they ran, which is over before the next one
+    /// works in the tab. A script's own tabs stay its own while it runs.
+    private let opensForPerson: Bool
+    var isRunningScript = false
+    /// Whether its connection is over, after which a call still under way opens nothing, since nothing would close it.
+    private var hasEnded = false
     /// Told each tab the agent works in, as it does.
     var onWork: ((UUID) -> Void)?
 
@@ -77,9 +83,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     init(
         application: BrowserMacApplication, agentName: String = String(localized: "Ask"), agentClient: String? = nil,
-        agentID: UUID = UUID()
+        agentID: UUID = UUID(), opensForPerson: Bool = false
     ) {
         self.application = application
+        self.opensForPerson = opensForPerson
         self.agentName = agentName
         self.agentClient = agentClient
         self.agentID = agentID
@@ -116,6 +123,25 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         onWork = nil
     }
 
+    /// Closes the agent's own tabs as its connection ends, but leaves the person one they are looking at.
+    func closeOwnTabs() {
+        hasEnded = true
+        application.browser.closeAgentTabs(of: agentID, keepingShown: true)
+        // No window may be open to let their pages go.
+        application.pages.reconcile()
+    }
+
+    /// Gives the person the tabs a command's script opened and left open.
+    func keepOwnTabs() {
+        for space in spaces() {
+            for tab in space.tabs.models where tab.agentID == agentID { keep(tab.id, in: space) }
+        }
+    }
+
+    private func keep(_ tabID: UUID, in space: SpaceModel) {
+        (normalWindowModels(over: space).first?.browser ?? application.browser).keepAgentTab(tabID, in: space.id)
+    }
+
     // MARK: - Actions - Tabs
 
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
@@ -144,10 +170,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    /// Opens `url` among the agent's own tabs, which takes nothing from the person: the core shows it in no window.
+    /// Opens `url` among the agent's own tabs, which takes nothing from the person: the core shows it in no window. A
+    /// command's becomes theirs once it loads.
     /// Only a request to see it, which the dispatcher checks, shows it.
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-        guard let space = workingSpace, !application.spaceAccess.isLocked(space),
+        guard !hasEnded, let space = workingSpace, !application.spaceAccess.isLocked(space),
             let store = normalWindowModels(over: space).first?.browser ?? activeBrowser,
             let id = store.openAgentTab(url, for: agentID, in: space.id)
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
@@ -161,6 +188,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
             }
         }
+        if opensForPerson, !isRunningScript { keep(id, in: space) }
         guard let (space, tab) = locate(id) else { throw BrowserBridgeError.tabNotFound(id) }
         return summary(of: tab, in: space, activeID: await activeTabID())
     }
@@ -170,7 +198,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// reach like any page there.
     func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
         let space = source.flatMap(self.space(of:)) ?? workingSpace
-        guard let space, !application.spaceAccess.isLocked(space), !frontmostWindowIsPrivate || source != nil,
+        guard !hasEnded, let space, !application.spaceAccess.isLocked(space),
+            !frontmostWindowIsPrivate || source != nil,
             let id = hiddenCopies.open(
                 url, in: space, pool: normalWindowModels(over: space).first?.pages ?? application.pages,
                 like: source.flatMap { application.pages.residentPage(ofTab: $0) })
@@ -204,7 +233,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             // A page of the agent's own goes without asking the person whether it may.
             tab.agentID == agentID ? target.closeSessionTab(id, in: space.id) : target.closeTab(id, in: space.id)
         else { return false }
-        // No window may be open to let its page go.
         application.pages.reconcile()
         forget(id)
         application.vault.clearTrackedSecrets(forTab: id)
@@ -1651,6 +1679,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         while page.committedNavigationCount == 0 || page.live.isLoading || page.live.pendingURL != nil,
             ContinuousClock.now < deadline, !Task.isCancelled
         {
+            // A page closed while it loads never arrives.
+            if page.enginePage.closed { break }
             if page.live.failure != nil, !page.live.isLoading, page.live.pendingURL == nil { break }
             let now = ContinuousClock.now
             if page.committedNavigationCount > 0 && page.live.pendingURL == nil {

@@ -267,6 +267,95 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertNotNil(privateSpace.tabs.model(privateTabID))
     }
 
+    /// Each `ohm` command is a connection of its own, so what one opens is an ordinary tab the next one finds. A script's
+    /// borrowed tab never becomes one, and an agent that stays connected keeps its tabs to itself and closes them as it
+    /// hangs up.
+    func testATabOneCommandOpensIsThereForTheNextAndALastingAgentsGoWithIt() async throws {
+        guard BrowserLaunchEnvironment.current.requiresIsolation else {
+            return XCTFail("Only an isolated run may listen, or the test would take the person's own socket.")
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(
+            path: "ohm-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let socket = folder.appending(path: "mcp.sock")
+        setenv("OHM_ENABLE_EXTERNAL_CLI", "1", 1)
+        setenv("OHM_MCP_SOCKET", socket.path, 1)
+        let app = try BrowserMacApplication()
+        let host = OhmMacExternalAgentHost(application: app)
+        defer {
+            host.stop()
+            unsetenv("OHM_ENABLE_EXTERNAL_CLI")
+            unsetenv("OHM_MCP_SOCKET")
+            try? FileManager.default.removeItem(at: folder)
+        }
+        host.start()
+        try await waitUntil("the command line's socket") { OhmSocketClient.isOwnedLiveSocket(at: socket) }
+        let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+        func ohm(_ tool: String, _ arguments: [String: any Sendable] = [:]) async throws -> String {
+            try await Task.detached { try client.callTool(tool, arguments: arguments) }.value
+        }
+        let server = try await OhmHiddenCopyTests.Server(
+            html:
+                "<title>Opened</title><main><p>Hello.</p><button onclick=\"document.title='Pressed'\">More</button></main>"
+        )
+        defer { server.listener.cancel() }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let known = Set(space.tabs.models.map(\.id))
+        let opened = { space.tabs.models.filter { !known.contains($0.id) } }
+
+        _ = try await ohm("browser_open", ["url": server.url.absoluteString, "returnSnapshot": false])
+        let tab = try XCTUnwrap(opened().first)
+        XCTAssertTrue(tab.placement.isPersons)
+        let id = tab.id.uuidString
+        let tabs = try await ohm("browser_tabs")
+        XCTAssertTrue(tabs.contains(id))
+        let outline = try await ohm("browser_snapshot", ["tabID": id])
+        XCTAssertTrue(outline.contains("More"), outline)
+        _ = try await ohm("browser_act", ["tabID": id, "ref": "e1", "action": "click"])
+        let title = try await ohm("browser_evaluate", ["tabID": id, "query": "title"])
+        XCTAssertTrue(title.contains("Pressed"), title)
+        let picture = try await ohm("browser_screenshot", ["tabID": id])
+        XCTAssertTrue(picture.contains("base64"))
+
+        let read = try await ohm(
+            "browser_repl", ["code": "await withTab('\(server.url.absoluteString)', (p) => p.title())"])
+        XCTAssertTrue(read.contains("Opened"), read)
+        XCTAssertEqual(opened().map(\.id), [tab.id], "A script's borrowed tab goes with it")
+        _ = try await ohm("browser_repl", ["code": "(await openBackgroundTab('\(server.url.absoluteString)')).id"])
+        XCTAssertEqual(opened().map(\.placement.isPersons), [true, true], "A tab a script leaves is the person's")
+        _ = try await ohm("browser_close", ["tabID": id])
+        XCTAssertFalse(opened().contains { $0.id == tab.id })
+
+        // An agent's lasting connection, as `ohm mcp` holds.
+        let left = Set(space.tabs.models.map(\.id))
+        let key = try XCTUnwrap(client.resolvedNonce())
+        let connection = try XCTUnwrap(OhmMCPStdioBridge.connectUnixSocket(path: socket.path))
+        func ask(_ method: String, _ params: [String: Any]) async throws -> String {
+            var line = try JSONSerialization.data(
+                withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
+            line.append(0x0A)
+            let request = line
+            return try await Task.detached {
+                XCTAssertTrue(OhmMCPStdioBridge.writeAll(fd: connection, data: request))
+                return try XCTUnwrap(OhmMCPStdioBridge.readLineFromFD(connection))
+            }.value
+        }
+        _ = try await ask("ohm_auth", ["nonce": key, "clientName": "claude-code"])
+        _ = try await ask(
+            "tools/call",
+            ["name": "browser_open", "arguments": ["url": server.url.absoluteString, "returnSnapshot": false]])
+        let own = try XCTUnwrap(space.tabs.models.first { !left.contains($0.id) })
+        XCTAssertFalse(own.placement.isPersons)
+        let mine = try await ask("tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
+        XCTAssertTrue(mine.contains(own.id.uuidString))
+        let others = try await ohm("browser_tabs")
+        XCTAssertFalse(others.contains(own.id.uuidString))
+        Darwin.close(connection)
+        try await waitUntil("the agent's tab to close") { space.tabs.model(own.id) == nil }
+        XCTAssertEqual(Set(space.tabs.models.map(\.id)), left)
+    }
+
     // MARK: - Actions - Password suggestions
 
     /// Only the person's own input opens Ohm's password suggestions or answers

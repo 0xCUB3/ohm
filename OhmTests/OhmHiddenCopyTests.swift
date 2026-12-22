@@ -24,7 +24,7 @@ final class OhmHiddenCopyTests: XCTestCase {
     }
 
     /// Serves one page to this process, since a copy loads its address afresh.
-    private final class Server: @unchecked Sendable {
+    final class Server: @unchecked Sendable {
         let listener: NWListener
 
         init(html: String) async throws {
@@ -106,6 +106,25 @@ final class OhmHiddenCopyTests: XCTestCase {
             XCTAssertNil(view?.window)
             try await waitUntil("the closed page's view and window to go") { view == nil && stage == nil }
         }
+    }
+
+    func testNothingOpensForAConnectionThatIsOver() async throws {
+        let fixture = try Fixture()
+        let bridge = OhmOhmBrowserBridge(application: fixture.application)
+        let server = try await Server(html: "<main><p>Too late.</p></main>")
+        defer { server.listener.cancel() }
+        let before = fixture.space.tabs.models.map(\.id)
+        // One is still loading as the connection ends, and one is asked for after.
+        async let loading = bridge.openTab(url: server.url, background: true)
+        await Task.yield()
+        bridge.release()
+        bridge.closeOwnTabs()
+        _ = try? await loading
+        _ = try? await bridge.openTab(url: server.url, background: true)
+        _ = try? await bridge.openHiddenCopy(of: server.url, like: nil)
+        XCTAssertEqual(fixture.space.tabs.models.map(\.id), before)
+        let copies = await bridge.listTabs(includePrivate: false).filter(\.isHiddenCopy)
+        XCTAssertTrue(copies.isEmpty)
     }
 
     func testALockedSpaceTakesNoCopyAndClosesTheReachOfOneItHad() async throws {
