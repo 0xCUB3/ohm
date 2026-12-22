@@ -54,7 +54,7 @@ extension BrowserStore {
         }
         try await dataDeleter.deleteData(for: deletion)
         try await credentialVault.deleteAll(in: id)
-        try await agentVault?.deleteSpaceVault(in: id, successorID: deletion.successorID)
+        try await agentVault?.deleteSpaceVault(in: id)
 
         try family.commit(
             FinishDeletingSpace(

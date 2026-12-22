@@ -20,7 +20,8 @@ final class OhmAgentVaultController {
         let recordedAt: Date
     }
 
-    private struct ArmedPasskeyRequest {
+    /// A sign-in with one passkey that was let through, waiting for its page to ask.
+    struct ArmedPasskeyRequest {
         let credentialID: UUID
         let rpId: String
         let origin: String
@@ -31,6 +32,18 @@ final class OhmAgentVaultController {
         /// The policy it was let through under.
         let policy: VaultAgentPolicy
         let expiresAt: Date
+    }
+
+    /// What agents did in one tab, and what Ohm filled there. All browser-agent bridges (Ask and every
+    /// external MCP client) share it, so the isolation between custom scripts and the vault cannot be
+    /// bypassed across separate connections.
+    private struct AgentTab {
+        var secrets: [TrackedSecret] = []
+        var armedPasskey: ArmedPasskeyRequest?
+        var scriptDocuments: Set<Int> = []
+        var isTainted = false
+        var runningScripts = 0
+        var filledDocument: Int?
     }
 
     // MARK: - Static Variables
@@ -52,14 +65,7 @@ final class OhmAgentVaultController {
     /// Checks whether a Space is currently locked so WebAuthn requests fail closed even if a caller
     /// cannot supply `BrowserSpaceAccessController` directly.
     @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
-    @ObservationIgnored private var recentSecretsByTab: [UUID: [TrackedSecret]] = [:]
-    @ObservationIgnored private var armedPasskeysByTab: [UUID: ArmedPasskeyRequest] = [:]
-    /// Shared across all browser-agent bridges (Ask and every external MCP client) so two-way
-    /// custom-script / Vault isolation cannot be bypassed across separate connections.
-    @ObservationIgnored private var customEvalDocumentsByTab: [UUID: Set<Int>] = [:]
-    @ObservationIgnored private var taintedEvalTabs: Set<UUID> = []
-    @ObservationIgnored private var inFlightEvalCountByTab: [UUID: Int] = [:]
-    @ObservationIgnored private var vaultFilledDocumentByTab: [UUID: Int] = [:]
+    @ObservationIgnored private var agentTabs: [UUID: AgentTab] = [:]
 
     /// Brings in what another app exports. Until a lock checker is set, every Space counts as locked.
     @ObservationIgnored private(set) lazy var imports = VaultImport(
@@ -193,10 +199,6 @@ final class OhmAgentVaultController {
         return VaultAgentPolicy(rawValue: scopedRaw)
     }
 
-    func effectivePolicy(for credentialID: UUID, in spaceID: UUID) -> VaultAgentPolicy {
-        credentialPolicyOverride(for: credentialID, in: spaceID) ?? spaceDefaultPolicy(for: spaceID)
-    }
-
     func setCredentialPolicy(_ policy: VaultAgentPolicy?, for credentialID: UUID, in spaceID: UUID) {
         let key = Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID)
         if let policy {
@@ -204,16 +206,6 @@ final class OhmAgentVaultController {
         } else {
             defaults?.removeObject(forKey: key)
         }
-    }
-
-    func policyOverridesSnapshot(for credentialIDs: [UUID], in spaceID: UUID) -> [UUID: VaultAgentPolicy] {
-        var overrides: [UUID: VaultAgentPolicy] = [:]
-        for id in credentialIDs {
-            if let policy = credentialPolicyOverride(for: id, in: spaceID) {
-                overrides[id] = policy
-            }
-        }
-        return overrides
     }
 
     func copySpaceVault(
@@ -243,7 +235,7 @@ final class OhmAgentVaultController {
         }
     }
 
-    func deleteSpaceVault(in spaceID: UUID, successorID: UUID? = nil) async throws {
+    func deleteSpaceVault(in spaceID: UUID) async throws {
         let sourcePasskeys = try await passkeyStore.passkeys(in: spaceID)
         for passkey in sourcePasskeys {
             try await authenticator.deletePasskey(id: passkey.id, in: spaceID)
@@ -266,19 +258,22 @@ final class OhmAgentVaultController {
 
     func trackFilledSecret(_ value: String, forTab tabID: UUID) {
         guard value.count >= 4 else { return }
-        let now = Date()
-        var list = (recentSecretsByTab[tabID] ?? []).filter { now.timeIntervalSince($0.recordedAt) < Self.secretTTL }
-        if !list.contains(where: { $0.value == value }) {
-            list.append(TrackedSecret(value: value, recordedAt: now))
+        var secrets = unexpiredSecrets(forTab: tabID)
+        if !secrets.contains(where: { $0.value == value }) {
+            secrets.append(TrackedSecret(value: value, recordedAt: Date()))
         }
-        recentSecretsByTab[tabID] = Array(list.suffix(32))
+        agentTabs[tabID, default: AgentTab()].secrets = secrets.suffix(32)
     }
 
     func recentSecrets(forTab tabID: UUID) -> [String] {
+        let secrets = unexpiredSecrets(forTab: tabID)
+        agentTabs[tabID]?.secrets = secrets
+        return secrets.map(\.value)
+    }
+
+    private func unexpiredSecrets(forTab tabID: UUID) -> [TrackedSecret] {
         let now = Date()
-        let active = (recentSecretsByTab[tabID] ?? []).filter { now.timeIntervalSince($0.recordedAt) < Self.secretTTL }
-        recentSecretsByTab[tabID] = active.isEmpty ? nil : active
-        return active.map(\.value)
+        return (agentTabs[tabID]?.secrets ?? []).filter { now.timeIntervalSince($0.recordedAt) < Self.secretTTL }
     }
 
     func hasTrackedSecrets(forTab tabID: UUID) -> Bool {
@@ -286,16 +281,16 @@ final class OhmAgentVaultController {
     }
 
     func beginCustomEvaluation(forTab tabID: UUID, documentToken: Int) {
-        inFlightEvalCountByTab[tabID, default: 0] += 1
-        customEvalDocumentsByTab[tabID, default: []].insert(documentToken)
+        agentTabs[tabID, default: AgentTab()].runningScripts += 1
+        recordCustomEvaluationDocument(forTab: tabID, documentToken: documentToken)
     }
 
     func recordCustomEvaluationDocument(forTab tabID: UUID, documentToken: Int) {
-        customEvalDocumentsByTab[tabID, default: []].insert(documentToken)
+        agentTabs[tabID, default: AgentTab()].scriptDocuments.insert(documentToken)
     }
 
     func markCustomEvaluationTainted(forTab tabID: UUID) {
-        taintedEvalTabs.insert(tabID)
+        agentTabs[tabID, default: AgentTab()].isTainted = true
     }
 
     /// Finalizes a `.page`-world script evaluation before `endCustomEvaluation` releases the Vault
@@ -320,39 +315,28 @@ final class OhmAgentVaultController {
     }
 
     func endCustomEvaluation(forTab tabID: UUID) {
-        let remaining = max(0, (inFlightEvalCountByTab[tabID] ?? 1) - 1)
-        inFlightEvalCountByTab[tabID] = remaining == 0 ? nil : remaining
+        guard let running = agentTabs[tabID]?.runningScripts, running > 0 else { return }
+        agentTabs[tabID]?.runningScripts = running - 1
     }
 
     func hasCustomEvaluationConflict(forTab tabID: UUID, documentToken: Int) -> Bool {
-        (inFlightEvalCountByTab[tabID] ?? 0) > 0
-            || taintedEvalTabs.contains(tabID)
-            || customEvalDocumentsByTab[tabID]?.contains(documentToken) == true
+        guard let tab = agentTabs[tabID] else { return false }
+        return tab.runningScripts > 0 || tab.isTainted || tab.scriptDocuments.contains(documentToken)
     }
 
     func markVaultFilled(forTab tabID: UUID, documentToken: Int) {
-        vaultFilledDocumentByTab[tabID] = documentToken
+        agentTabs[tabID, default: AgentTab()].filledDocument = documentToken
     }
 
     func isVaultFilledDocument(forTab tabID: UUID, documentToken: Int) -> Bool {
-        vaultFilledDocumentByTab[tabID] == documentToken
+        agentTabs[tabID]?.filledDocument == documentToken
     }
 
     func clearTrackedSecrets(forTab tabID: UUID? = nil) {
         if let tabID {
-            recentSecretsByTab[tabID] = nil
-            armedPasskeysByTab[tabID] = nil
-            customEvalDocumentsByTab[tabID] = nil
-            taintedEvalTabs.remove(tabID)
-            inFlightEvalCountByTab[tabID] = nil
-            vaultFilledDocumentByTab[tabID] = nil
+            agentTabs[tabID] = nil
         } else {
-            recentSecretsByTab.removeAll()
-            armedPasskeysByTab.removeAll()
-            customEvalDocumentsByTab.removeAll()
-            taintedEvalTabs.removeAll()
-            inFlightEvalCountByTab.removeAll()
-            vaultFilledDocumentByTab.removeAll()
+            agentTabs = [:]
         }
     }
 
@@ -374,7 +358,7 @@ final class OhmAgentVaultController {
         else {
             return false
         }
-        armedPasskeysByTab[tabID] = ArmedPasskeyRequest(
+        agentTabs[tabID, default: AgentTab()].armedPasskey = ArmedPasskeyRequest(
             credentialID: credentialID,
             rpId: rpId.lowercased(),
             origin: canonicalOrigin,
@@ -391,25 +375,15 @@ final class OhmAgentVaultController {
         tabID: UUID,
         rpId: String,
         origin: String? = nil
-    ) -> (
-        credentialID: UUID, preAuthorized: Bool, preAuthorizedUserVerified: Bool, isAsk: Bool, policy: VaultAgentPolicy
-    )? {
-        guard let armed = armedPasskeysByTab[tabID] else { return nil }
-        if armed.expiresAt < Date() {
-            armedPasskeysByTab[tabID] = nil
-            return nil
-        }
-        guard armed.rpId == rpId.lowercased() else { return nil }
-        guard let canonicalOrigin = Self.canonicalOriginString(from: origin),
+    ) -> ArmedPasskeyRequest? {
+        guard let armed = agentTabs[tabID]?.armedPasskey else { return nil }
+        let isExpired = armed.expiresAt < Date()
+        guard isExpired || armed.rpId == rpId.lowercased() else { return nil }
+        agentTabs[tabID]?.armedPasskey = nil
+        guard !isExpired, let canonicalOrigin = Self.canonicalOriginString(from: origin),
             armed.origin == canonicalOrigin
-        else {
-            armedPasskeysByTab[tabID] = nil
-            return nil
-        }
-        armedPasskeysByTab[tabID] = nil
-        return (
-            armed.credentialID, armed.preAuthorized, armed.preAuthorizedUserVerified, armed.isAsk, armed.policy
-        )
+        else { return nil }
+        return armed
     }
 
     // MARK: - Actions - Policy Enforcement
@@ -445,39 +419,44 @@ final class OhmAgentVaultController {
         askApproval: (@MainActor () async -> Bool)? = nil
     ) async throws -> VaultAgentPolicy {
         let policy = await agentPolicy(for: credentialID, in: spaceID, isAsk: isAsk)
+        func deny(_ detail: String) async {
+            await recordDenial(
+                of: action, in: spaceID, at: origin, credentialID: credentialID, actor: actor, detail: detail)
+        }
         switch policy {
         case .never:
-            await auditLog.record(
-                VaultAuditEntry(
-                    spaceID: spaceID, origin: origin, credentialID: credentialID,
-                    actor: actor, action: action, outcome: .denied, detail: "Policy is never"))
+            await deny("Policy is never")
             throw OhmVaultError.deniedByPolicy(.never)
         case .ask:
             let approved: Bool
             if let askApproval {
                 approved = await askApproval()
             } else {
-                approved = (try? await deviceAuthenticator.authenticate(reason: actionDescription)) ?? false
+                approved = await verifyOwner(actionDescription)
             }
             guard approved else {
-                await auditLog.record(
-                    VaultAuditEntry(
-                        spaceID: spaceID, origin: origin, credentialID: credentialID,
-                        actor: actor, action: action, outcome: .denied, detail: "User declined confirmation"))
+                await deny("User declined confirmation")
                 throw OhmVaultError.userDeclined
             }
         case .whileUnlocked:
             guard isDeviceUnlocked() else {
-                await auditLog.record(
-                    VaultAuditEntry(
-                        spaceID: spaceID, origin: origin, credentialID: credentialID,
-                        actor: actor, action: action, outcome: .denied, detail: "Device is locked"))
+                await deny("Device is locked")
                 throw OhmVaultError.deviceLocked
             }
         case .always:
             break
         }
         return policy
+    }
+
+    private func recordDenial(
+        of action: VaultAuditEntry.Action, in spaceID: UUID, at origin: String, rpId: String? = nil,
+        credentialID: UUID? = nil, actor: String, detail: String
+    ) async {
+        await auditLog.record(
+            VaultAuditEntry(
+                spaceID: spaceID, origin: origin, rpId: rpId, credentialID: credentialID, actor: actor, action: action,
+                outcome: .denied, detail: detail))
     }
 
     // MARK: - Actions - Inventory & Summaries
@@ -635,17 +614,9 @@ final class OhmAgentVaultController {
             if !isPrivate {
                 let dict = body as? [String: Any]
                 let rpId = (dict?["rpId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                await auditLog.record(
-                    VaultAuditEntry(
-                        spaceID: spaceID,
-                        origin: tabOrigin ?? "",
-                        rpId: rpId?.isEmpty == false ? rpId : nil,
-                        actor: "webauthn-bridge",
-                        action: .signPasskey,
-                        outcome: .denied,
-                        detail: "Subframe WebAuthn blocked"
-                    )
-                )
+                await recordDenial(
+                    of: .signPasskey, in: spaceID, at: tabOrigin ?? "", rpId: rpId?.nilIfEmpty,
+                    actor: "webauthn-bridge", detail: "Subframe WebAuthn blocked")
             }
             return ["fallback": true]
         }
@@ -664,17 +635,9 @@ final class OhmAgentVaultController {
 
         if isPrivate || effectiveLocked {
             if !isPrivate {
-                await auditLog.record(
-                    VaultAuditEntry(
-                        spaceID: spaceID,
-                        origin: verifiedOrigin,
-                        rpId: rpId,
-                        actor: "webauthn-bridge",
-                        action: .signPasskey,
-                        outcome: .denied,
-                        detail: "Locked Space blocked"
-                    )
-                )
+                await recordDenial(
+                    of: .signPasskey, in: spaceID, at: verifiedOrigin, rpId: rpId, actor: "webauthn-bridge",
+                    detail: "Locked Space blocked")
             }
             return ["fallback": true]
         }
@@ -692,20 +655,15 @@ final class OhmAgentVaultController {
             let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId.lowercased(), in: spaceID)) ?? []
             guard !candidates.isEmpty else { return ["fallback": true] }
             if spaceLockChecker?(spaceID) ?? false {
-                await auditLog.record(
-                    VaultAuditEntry(
-                        spaceID: spaceID,
-                        origin: verifiedOrigin,
-                        rpId: rpId,
-                        actor: "webauthn-bridge",
-                        action: .signPasskey,
-                        outcome: .denied,
-                        detail: "Locked Space blocked"
-                    )
-                )
+                await recordDenial(
+                    of: .signPasskey, in: spaceID, at: verifiedOrigin, rpId: rpId, actor: "webauthn-bridge",
+                    detail: "Locked Space blocked")
                 return ["fallback": true]
             }
-            var overrides = policyOverridesSnapshot(for: candidates.map(\.id), in: spaceID)
+            var overrides = Dictionary(
+                uniqueKeysWithValues: candidates.compactMap { passkey in
+                    credentialPolicyOverride(for: passkey.id, in: spaceID).map { (passkey.id, $0) }
+                })
             // What let the agent through is looked at again as the page asks: Full Access the person left
             // since, or a login they set to Never or Ask, signs nothing on the strength of it.
             if let armed, let passkey = candidates.first(where: { $0.id == armed.credentialID }),
