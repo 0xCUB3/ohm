@@ -117,8 +117,11 @@ final class BrowserPermissionGuide {
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = NSHostingView(
+        let content = NSHostingView(
             rootView: BrowserPermissionGuideView(title: permission.title) { [weak self] in self?.close() })
+        // The panel keeps its size. The content fills it.
+        content.sizingOptions = []
+        panel.contentView = content
         self.panel = panel
         return panel
     }
