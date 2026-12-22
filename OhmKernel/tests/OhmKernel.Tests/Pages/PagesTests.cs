@@ -382,6 +382,44 @@ public sealed partial class BrowserContractsTests {
         Assert.Contains(CurrentTabs(app, workspace, space), tab => tab.Id == unloadedTab);
     }
 
+    /// An agent's hidden copy of a page reaches the person in no way: its
+    /// visits stay out of history, it opens no tab or window, and what it asks
+    /// is declined rather than shown. A Peek of the same address, the control,
+    /// does record its visit.
+    [Fact]
+    public void AHiddenPageRecordsNoVisitOpensNoWindowAndAsksThePersonNothing() {
+        var session = TwoSpaceSession();
+        var (space, profile) = (SpaceId(session["spaces"]![0]!), ProfileId(session["spaces"]![0]!));
+        var (app, engine, binding, workspace, window) = PageHost(session);
+        using var disposal = app;
+        var (hidden, peek) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenPage(hidden, workspace, space, null, window, TransientPresentation.Hidden));
+        app.Send(new OpenPage(peek, workspace, space, null, window, TransientPresentation.Peek));
+        app.Report(engine, new PageCreated(hidden));
+        app.Report(engine, new PageCreated(peek));
+        app.Drain();
+        int tabs = CurrentTabs(app, workspace, space).Count;
+        bool Visited(string url) => app.Workspace(workspace).Current.Space(space)!.History.Any(entry => entry.Url == url);
+
+        app.Report(engine, new NavigationFinished(hidden, "https://explored.example/", "Explored"));
+        app.Report(engine, new NavigationFinished(peek, "https://peeked.example/", "Peeked"));
+        Assert.False(Visited("https://explored.example/"));
+        Assert.True(Visited("https://peeked.example/"));
+
+        app.Drain();
+        var offer = Guid.NewGuid();
+        app.Report(engine, new PageOffered(offer, profile, hidden, WindowId: null, space, "https://popup.example/", Foreground: true));
+        Assert.Contains(new RejectOfferedPage(offer), binding.Commands);
+        Assert.DoesNotContain(app.Drain(), change => change is OfferedWindowAdopted or OfferedPageAdopted);
+        Assert.Equal(tabs, CurrentTabs(app, workspace, space).Count);
+
+        var prompt = Guid.NewGuid();
+        app.Report(engine, new ScriptDialogOpened(prompt, hidden,
+            new ScriptDialogQuestion(JavaScriptDialogKind.Confirm, "Continue?", "", "https://explored.example/")));
+        Assert.Contains(new SettleScriptDialog(prompt, Accepted: false, Text: null), binding.Commands);
+        Assert.DoesNotContain(app.Drain(), change => change is ScriptDialogAsked);
+    }
+
     [Fact]
     public void OnlyAPageAnotherPageOrAnExtensionOpenedClosesItselfAndWhatOwnsItClosesAsThePersonWould() {
         var session = TwoSpaceSession();

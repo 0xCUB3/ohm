@@ -15,7 +15,7 @@ public sealed record PageStateChanged(Guid PageId, PageSnapshot Snapshot) : Page
     internal override void Apply(Pages pages, Page page, PageTurn turn) {
         pages.Update(page, turn.Changes, () => page.Show(Snapshot));
         var now = pages.Clock.Now;
-        if (page.Retitle(now) is var (url, title, visit) && (page.TabId is not null || visit))
+        if (page.Retitle(now) is var (url, title, visit) && (page.TabId is not null || visit) && !page.IsHidden)
             pages.Edit(page, new TitleRecord(page.Id, page.SpaceId, now, page.TabId, url, title, visit), turn.Changes);
         pages.EndPictureInPicture(page, shownAgain: false, turn.Issue);
     }

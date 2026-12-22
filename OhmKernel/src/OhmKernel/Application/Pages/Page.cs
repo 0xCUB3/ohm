@@ -44,6 +44,9 @@ internal sealed class Page {
     /// How the page presents while it has no tab, as it opened.
     public TransientPresentation? Transient { get; }
 
+    /// Whether the page is an agent's hidden copy, which no window shows.
+    internal bool IsHidden => TabId is null && Transient is { IsSeen: false };
+
     /// The desktop shell's handoff for this page, while the Quick Window
     /// owns it or is waiting for it. Shared read models handle adoption directly.
     internal OfferedWindowHandoff? WindowHandoff { get; set; }

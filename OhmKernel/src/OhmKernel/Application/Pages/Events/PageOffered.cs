@@ -23,6 +23,8 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
     ///   own, opens as a Quick Window in its opener's Space and window, so a
     ///   sign-in popup stays one window whose redirects stay in it, keeps its
     ///   opener, and closes itself when it is done.
+    /// - An agent's hidden page opens no window, and keeps the other pages it
+    ///   opens as a Peek does.
     /// - A Quick Window's or Peek's page keeps the other pages it opens. The engine
     ///   closes the offered page, and the page that opened it loads its web
     ///   address, as a popup there does on every engine.
@@ -52,7 +54,7 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
             && ReferenceEquals(opener.Engine, engine) && opener.ProfileId == ProfileId
                 ? opener
                 : null;
-        if (source is not null && SpaceId is not null) {
+        if (source is { IsHidden: false } && SpaceId is not null) {
             if (!AdoptedAsWindow(pages, engine, source, turn)) turn.Issue(engine, new RejectOfferedPage(OfferId));
             return;
         }

@@ -52855,8 +52855,9 @@ struct TransientPresentation: Hashable, Sendable {
     static let peek = TransientPresentation(tag: 0, name: "peek", opensNewTabsInFront: true)
     static let quickWindow = TransientPresentation(tag: 1, name: "quickWindow", opensNewTabsInFront: false)
     static let settings = TransientPresentation(tag: 2, name: "settings", opensNewTabsInFront: false)
+    static let hidden = TransientPresentation(tag: 3, name: "hidden", opensNewTabsInFront: false)
 
-    static let all: [TransientPresentation] = [peek, quickWindow, settings]
+    static let all: [TransientPresentation] = [peek, quickWindow, settings, hidden]
 
     static func named(_ name: String?) -> TransientPresentation? {
         all.first { $0.name == name }

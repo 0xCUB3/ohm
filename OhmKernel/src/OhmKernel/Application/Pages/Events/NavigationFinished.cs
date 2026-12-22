@@ -11,10 +11,11 @@ namespace OhmKernel.Contracts;
 public sealed record NavigationFinished(Guid PageId, string Url, string Title) : PageEvent(PageId) {
     #region Actions - Pages
 
-    /// The record waits while a transaction holds the workspace's session.
+    /// The record waits while a transaction holds the workspace's session. A
+    /// hidden page's visits are not the person's, so nothing records them.
     internal override void Apply(Pages pages, Page page, PageTurn turn) {
         var now = pages.Clock.Now;
-        if (page.Finish(Url, Title, now))
+        if (page.Finish(Url, Title, now) && !page.IsHidden)
             pages.Edit(page, new NavigationRecord(page.Id, page.SpaceId, now, page.TabId, Url, Title, page.Icon, pages.Ids.Next()),
                 turn.Changes);
     }

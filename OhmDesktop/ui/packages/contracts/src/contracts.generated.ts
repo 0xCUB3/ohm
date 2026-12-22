@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x1c, 0x77, 0x31, 0x10, 0xec, 0x14, 0x67, 0x4f, 0xfa, 0x5b, 0x4f, 0x1c, 0x69, 0xb6, 0xad, 0x9c, 0xa2, 0x9c, 0x51, 0xa8, 0xe6, 0x25, 0x87, 0x06, 0x81, 0x8c, 0x72, 0x52, 0xda, 0x50, 0x9c, 0x3b);
+export const fingerprint = Uint8Array.of(0xe6, 0x7f, 0x83, 0xe5, 0x51, 0x37, 0xbf, 0x0f, 0xf0, 0x0b, 0x55, 0x98, 0x93, 0x47, 0xaf, 0x83, 0x63, 0xe5, 0xb5, 0xe6, 0x44, 0xdd, 0xe4, 0xa2, 0x1f, 0x66, 0x91, 0x11, 0xb5, 0xdd, 0xd0, 0x60);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -11263,11 +11263,13 @@ export interface TransientPresentation {
 const TransientPresentation_Peek: TransientPresentation = Object.freeze({ tag: 0, name: "peek", opensNewTabsInFront: true });
 const TransientPresentation_QuickWindow: TransientPresentation = Object.freeze({ tag: 1, name: "quickWindow", opensNewTabsInFront: false });
 const TransientPresentation_Settings: TransientPresentation = Object.freeze({ tag: 2, name: "settings", opensNewTabsInFront: false });
+const TransientPresentation_Hidden: TransientPresentation = Object.freeze({ tag: 3, name: "hidden", opensNewTabsInFront: false });
 export const TransientPresentation = Object.freeze({
     peek: TransientPresentation_Peek,
     quickWindow: TransientPresentation_QuickWindow,
     settings: TransientPresentation_Settings,
-    all: [TransientPresentation_Peek, TransientPresentation_QuickWindow, TransientPresentation_Settings] as readonly TransientPresentation[],
+    hidden: TransientPresentation_Hidden,
+    all: [TransientPresentation_Peek, TransientPresentation_QuickWindow, TransientPresentation_Settings, TransientPresentation_Hidden] as readonly TransientPresentation[],
     named(name: string | null | undefined): TransientPresentation | undefined {
         return TransientPresentation.all.find(member => member.name === name);
     },

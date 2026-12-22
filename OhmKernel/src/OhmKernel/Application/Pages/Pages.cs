@@ -394,9 +394,10 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     }
 
     /// Whether a window shows the page: a Quick Window's or Peek's page always,
+    /// a hidden page never,
     /// a tab's page when a window over its workspace shows the tab or a split
     /// it belongs to.
-    internal bool IsShown(Page page) => page.TabId is not { } tabId || device.Shows(page.WorkspaceId, page.SpaceId, tabId);
+    internal bool IsShown(Page page) => page.TabId is { } tabId ? device.Shows(page.WorkspaceId, page.SpaceId, tabId) : !page.IsHidden;
 
     /// Applies `update` to the page, and publishes the page when that changed
     /// what readers see of it.

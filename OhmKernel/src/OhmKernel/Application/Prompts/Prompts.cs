@@ -51,8 +51,8 @@ internal sealed class Prompts(Device device, Pages pages) {
         report.Apply(this, engine, changes, issue);
 
     /// Answers whether a question waits on the person now. A repeated report
-    /// changes nothing; a question from a page the core does not host on that
-    /// engine is declined with `declining`, and one `answered` answers from
+    /// changes nothing; a question from a hidden page, which nobody can answer,
+    /// or from a page the core does not host on that engine is declined with `declining`, and one `answered` answers from
     /// the page's Space is answered, both at once and without asking. A page's
     /// question belongs to the page's workspace, window and Space as they are
     /// now; a question no page asks belongs to `owner`, or to nobody. Its
@@ -62,7 +62,7 @@ internal sealed class Prompts(Device device, Pages pages) {
         PromptOwner? owner = null, bool asksToLeavePage = false) {
         if (waiting.ContainsKey(promptId)) return false;
         var page = Asking(pageId);
-        if (pageId is not null && (page is null || !ReferenceEquals(page.Engine, engine))) {
+        if (pageId is not null && (page is null || page.IsHidden || !ReferenceEquals(page.Engine, engine))) {
             issue(engine, declining);
             return false;
         }
