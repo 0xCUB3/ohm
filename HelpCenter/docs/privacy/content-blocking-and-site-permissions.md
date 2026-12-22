@@ -23,7 +23,7 @@ Each level turns the filter lists below it on or off. You can still turn a singl
 
 Under **Your Lists**, subscribe to any other list by its address; it stays up to date like the built-in ones. Under **My Filters**, write your own rules, one per line, in the lists' syntax, then choose **Save**. Ad blocking settings stay on the device and don't sync.
 
-To hide something the lists miss, choose **Hide Elements** from the shield in the Mac's toolbar, from the **Page** menu or by right-clicking the page, or from the address field's actions on iPhone and iPad. Click or tap what you want to hide, and it goes at once. Press and drag away from it to take in something bigger. Undo brings the last one back, and **Done** keeps the rest hidden: Ohm adds the rules to My Filters for that site. To bring something back later, open the shield on Mac and choose **Show** beside it, or choose **Show Hidden Elements** from the Page menu for all of it.
+To hide something the lists miss, choose **Hide Elements** from the shield in the Mac's toolbar, from the **Page** menu or by right-clicking the page, or from the page menu in the address bar on iPhone and iPad. Click or tap what you want to hide, and it goes at once. Press and drag away from it to take in something bigger. Undo brings the last one back, and **Done** keeps the rest hidden: Ohm adds the rules to My Filters for that site. To bring something back later, open the shield on Mac, or **Ad Blocker** in the page menu on iPhone and iPad, and choose **Show** beside it, or choose **Show Hidden Elements** from the Page menu for all of it.
 
 When a site doesn’t work with blocking, choose **Turn Off Blocking on** the site from the page’s actions, or assign **Toggle Content Blocking** a shortcut. The site stays unblocked in every Space until you turn blocking on again from the same place or from **Sites with Blocking Off** in Settings → Ad Blocking. Turned off from a private window, it stays unblocked only until Ohm quits.
 
@@ -48,7 +48,7 @@ Ohm can remember decisions for:
 
 On Mac, a site's question has a **Remember my decision** box. Leave it off and nothing is saved. To inspect or reset a saved decision, open Site Controls on the affected page, or open Settings, select the Space in the sidebar, then select **Privacy**.
 
-On iPhone and iPad, a site that wants your location, camera or microphone asks in an alert with **Don’t Allow** and **Allow**, and Ohm doesn’t save your answer. The first time you allow each of these, iOS also asks whether Ohm may use it. **Always Allow**, for opening another app, is saved. iPhone and iPad have no list of saved site permissions.
+On iPhone and iPad, a site that wants your location, camera or microphone asks in an alert with **Don’t Allow** and **Allow**, and Ohm doesn’t save your answer. The first time you allow each of these, iOS also asks whether Ohm may use it. **Always Allow**, for opening another app, is saved. Once a site has something saved, **Settings > Privacy** lists it under Website permissions, where you can change it or swipe to remove it.
 
 On pages that run in WebKit, an answer that isn't saved lasts until the page reloads, goes to another page or closes. Another tab, or another site inside the page, asks for itself. Locking the Space ends it too. On pages that run in Chromium, a site you didn't allow can ask again, and Chromium decides how long an Allow you didn't save lasts.
 
