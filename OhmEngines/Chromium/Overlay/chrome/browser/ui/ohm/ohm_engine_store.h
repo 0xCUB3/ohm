@@ -139,6 +139,7 @@ class ExtensionInstalls final {
   // The install the core runs as `install`, or nullptr once it ended.
   Running* Find(const engine::Guid& install);
   void StartDownload(const engine::Guid& install, const engine::Guid& profile, bool ready);
+  void Copied(const engine::Guid& install, const engine::Guid& profile, base::FilePath copy);
   void Progressed(const engine::Guid& install, double fraction);
   void Downloaded(const engine::Guid& install, const engine::Guid& profile, std::optional<base::FilePath> package);
   void StagePackage(const engine::Guid& install, const engine::Guid& profile, bool ready);

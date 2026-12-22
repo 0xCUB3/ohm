@@ -476,6 +476,21 @@ void EngineBinding::Handle(const engine::MoveEngineExtensionPin& command) {
                              weak_factory_.GetWeakPtr(), id, command));
 }
 
+void EngineBinding::Handle(const engine::SetEngineExtensionSites& command) {
+  const std::string id = GuidText(command.profile_id);
+  Profiles().Prepare(id, base::BindOnce(
+                             [](base::WeakPtr<EngineBinding> binding, std::string id,
+                                engine::SetEngineExtensionSites command, bool ready) {
+                               if (!binding || binding->disposing_ || !ready) {
+                                 return;
+                               }
+                               if (Profile* profile = binding->Profiles().Find(id)) {
+                                 binding->Extensions().SetSites(profile, id, command.extension_id, command.access);
+                               }
+                             },
+                             weak_factory_.GetWeakPtr(), id, command));
+}
+
 void EngineBinding::Handle(const engine::DownloadExtension& command) {
   Installs().Download(command);
 }
