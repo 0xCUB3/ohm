@@ -276,6 +276,7 @@ struct OrbitMobilePageCardView: View {
                         systemSafeAreaBottom: systemSafeAreaBottom,
                         onFocusTap: onFocusTap
                     )
+                    .modifier(BrowserSitePermissionHost(page: page))
                     .id(page.tabID)
                 }
             }
@@ -467,7 +468,9 @@ struct OrbitMobilePeekOverlay: View {
         ZStack {
             Color(uiColor: activeLease?.page?.themeColor ?? .systemBackground)
             if let page = activeLease?.page {
-                OrbitMobileWebHostRepresentable(page: page).id(page.tabID)
+                OrbitMobileWebHostRepresentable(page: page)
+                    .modifier(BrowserSitePermissionHost(page: page))
+                    .id(page.tabID)
             } else {
                 ProgressView()
             }

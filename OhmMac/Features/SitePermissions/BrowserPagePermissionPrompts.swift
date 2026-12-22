@@ -4,45 +4,19 @@ import SwiftUI
 /// Asks what the page on screen asks, on its own window: whether the site may
 /// use a camera, a location or anything else it needs an answer for, whichever
 /// engine shows it, and whether a site whose pop-up was held back may open
-/// them. A page no window shows waits, and its request ends unanswered.
+/// them.
 struct BrowserPagePermissionPrompts: ViewModifier {
     // MARK: - Variables
 
     let page: BrowserPage
-    @State private var host = UUID()
-    @State private var attached: BrowserPagePermissionController?
-    @State private var asking: BrowserSitePermissionAlert?
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: page.corePage.id, initial: true) {
-                detach()
-                attached = page.sitePermissionRequests
-                attached?.attachHost(host)
-            }
-            .onDisappear(perform: detach)
-            .onChange(of: page.sitePermissionRequests.current?.id, initial: true) { ask() }
+            .modifier(BrowserSitePermissionHost(page: page))
             .onChange(of: page.blockedPopupNotice) { _, notice in offerPopups(notice) }
     }
 
     // MARK: - Actions - Asking
-
-    private func detach() {
-        attached?.detachHost(host)
-        attached = nil
-        asking?.close()
-        asking = nil
-    }
-
-    private func ask() {
-        asking?.close()
-        asking = nil
-        let requests = page.sitePermissionRequests
-        guard let request = requests.current, let window = page.nativeView.window else { return }
-        let alert = BrowserSitePermissionAlert(request)
-        asking = alert
-        alert.show(on: window) { requests.resolve(request.id, response: $0) }
-    }
 
     private func offerPopups(_ notice: BrowserBlockedPopupNotice?) {
         guard let notice, notice.status.offersAllow else { return }
