@@ -404,7 +404,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return .completed(turn.linkingPlaces(in: text))
     }
 
-    private static func streamEvent(from event: BrowserAskEvent) -> RemoteAgentStreamEvent? {
+    static func streamEvent(from event: BrowserAskEvent) -> RemoteAgentStreamEvent? {
         switch event {
         case .textDelta(let chunk): return .textDelta(chunk)
         case .reasoningDelta(let chunk): return .reasoningDelta(chunk)

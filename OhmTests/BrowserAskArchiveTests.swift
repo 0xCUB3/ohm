@@ -2515,4 +2515,12 @@ private final class StubMemoryBackend: BrowserMemoryBackend {
 
     func undo(_: String, for _: BrowserMemoryAccess) async throws {}
     func relieveMemoryPressure() async {}
+
+    @MainActor
+    func testALinkedDeviceIsNotToldOfSignInsAndPayments() {
+        let use = VaultUse(kind: .password, site: "example.com", account: "name")
+        XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .signInUsed(use)))
+        XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .paidUnasked(summary: "Pay", site: "example.com")))
+        XCTAssertNotNil(OhmMacDeviceLinkHost.streamEvent(from: .textDelta("Hi")))
+    }
 }
