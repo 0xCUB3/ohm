@@ -1107,6 +1107,8 @@ enum BrowserAskEvent: Sendable {
     case stepFinished(id: String, isError: Bool, failure: String? = nil)
     /// A payment went ahead because the person turned on payments without asking.
     case paidUnasked(summary: String, site: String)
+    /// A saved sign-in the agent used, by its site and account.
+    case signInUsed(VaultUse)
     /// Local presentation only. No images or tab IDs are relayed or archived.
     case previewTabs(Set<UUID>)
     case approval(BrowserAskApproval)

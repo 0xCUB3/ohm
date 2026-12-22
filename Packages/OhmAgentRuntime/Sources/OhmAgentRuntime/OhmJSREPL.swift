@@ -1192,15 +1192,19 @@ public final class OhmJSREPL: @unchecked Sendable {
               globalThis.vault = {
                 list: (origin) => __ohmDispatch('vault_list', origin ? { origin: String(origin) } : {}),
                 fill: (credentialID, tabID) => __ohmDispatch('vault_fill', {
-                  credentialID: String(credentialID ?? ''),
+                  ...(credentialID ? { credentialID: String(credentialID) } : {}),
                   ...(tabID ? { tabID: String(tabID) } : {})
                 }),
                 totp: (credentialID, tabID) => __ohmDispatch('vault_totp', {
-                  credentialID: String(credentialID ?? ''),
+                  ...(credentialID ? { credentialID: String(credentialID) } : {}),
                   ...(tabID ? { tabID: String(tabID) } : {})
                 }),
                 passkey: (credentialID, tabID) => __ohmDispatch('vault_passkey', {
-                  credentialID: String(credentialID ?? ''),
+                  ...(credentialID ? { credentialID: String(credentialID) } : {}),
+                  ...(tabID ? { tabID: String(tabID) } : {})
+                }),
+                newPassword: (account, tabID) => __ohmDispatch('vault_new_password', {
+                  ...(account ? { account: String(account) } : {}),
                   ...(tabID ? { tabID: String(tabID) } : {})
                 })
               };

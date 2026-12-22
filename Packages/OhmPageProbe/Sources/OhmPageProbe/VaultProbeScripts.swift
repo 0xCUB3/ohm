@@ -206,6 +206,8 @@ extension ProbeScript {
               if (PASSWORD && PASSWORD.length > 0 && passwordInput) {
                 passwordInput.setAttribute('data-ohm-vault-filled', '1');
                 passwordInput.setAttribute('data-ohm-sensitive', '1');
+                // Dots even where the page reveals its password, for a picture an agent takes.
+                passwordInput.style.setProperty('-webkit-text-security', 'disc', 'important');
                 setNativeValue(passwordInput, PASSWORD);
                 filled.push('password');
               }
@@ -247,6 +249,7 @@ extension ProbeScript {
                 const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
                 el.setAttribute('data-ohm-vault-filled', '1');
                 el.setAttribute('data-ohm-sensitive', '1');
+                el.style.setProperty('-webkit-text-security', 'disc', 'important');
                 el.focus();
                 if (setter) setter.call(el, val); else el.value = val;
                 el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
@@ -297,6 +300,61 @@ extension ProbeScript {
               return { ok: true, filled: ['totp'] };
             })()
             """
+    }
+
+    /// The page's text a person could read now, with what its fields show, for a check that no filled
+    /// secret stands in plain sight. Fields that draw dots are left out.
+    public static let plainlyVisibleText = """
+        (() => {
+          const fields = [...document.querySelectorAll('input, textarea')].filter((el) =>
+            (el.type || '').toLowerCase() !== 'password'
+              && (getComputedStyle(el).webkitTextSecurity || 'none') === 'none');
+          return [document.body?.innerText || '', ...fields.map((el) => el.value)].join('\\n');
+        })()
+        """
+
+    /// Fills `password` into a form's new password fields, its repeat included, and leaves the current one
+    /// alone. With no password it only says whether there are any, and the account the form names.
+    public static func vaultNewPasswordScript(password: String?, expectedOrigin: String) -> String {
+        """
+        (() => {
+          if (window.location.origin !== \(encodeJSONLiteral(expectedOrigin))) return { ok: false, error: 'origin_mismatch' };
+          if (window.__ohmCustomScriptRan === true) return { ok: false, error: 'custom_script_ran' };
+          const PASSWORD = \(encodeJSONLiteral(password));
+          const isVisible = (el) => {
+            const style = getComputedStyle(el);
+            const rect = el.getBoundingClientRect();
+            return !el.disabled && !el.readOnly && style.display !== 'none' && style.visibility !== 'hidden'
+              && style.opacity !== '0' && rect.width > 0 && rect.height > 0;
+          };
+          const says = (el, words) => words.test(
+            [el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '));
+          const all = [...document.querySelectorAll('input[type=password]')].filter(isVisible);
+          const marked = all.filter((el) => (el.autocomplete || '').includes('new-password'));
+          const rest = all.filter((el) => !says(el, /current|old|existing/i));
+          const fields = marked.length ? marked : rest.length > 2 ? rest.slice(1) : rest;
+          if (!fields.length) return { ok: false };
+          const scope = fields[0].form || document;
+          const named = [...scope.querySelectorAll('input')].find((el) =>
+            ['text', 'email', 'tel', ''].includes((el.type || 'text').toLowerCase())
+              && says(el, /user|email|login|account/i) && el.value);
+          if (PASSWORD === null) return { ok: true, account: named?.value || '' };
+          if (window.__ohmVaultDocumentFilled !== true) {
+            Object.defineProperty(window, '__ohmVaultDocumentFilled', { value: true, writable: false, configurable: false });
+          }
+          const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+          for (const el of fields) {
+            el.setAttribute('data-ohm-vault-filled', '1');
+            el.setAttribute('data-ohm-sensitive', '1');
+            el.style.setProperty('-webkit-text-security', 'disc', 'important');
+            el.focus();
+            if (set) set.call(el, PASSWORD); else el.value = PASSWORD;
+            el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+          }
+          return { ok: true, filled: ['new_password'] };
+        })()
+        """
     }
 
     // MARK: - Actions - WebAuthn Virtual Authenticator Bridge

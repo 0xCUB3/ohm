@@ -59,6 +59,7 @@ private struct OrbitPasswordDetail: View {
     @State private var password: String?
     @State private var code: VaultTOTPConfiguration?
     @State private var notes: String?
+    @State private var lastAgentUse: Date?
 
     var body: some View {
         Form {
@@ -88,6 +89,11 @@ private struct OrbitPasswordDetail: View {
                     Divider()
                     ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }
+                if let lastAgentUse {
+                    LabeledContent("Used by Ask") {
+                        Text(lastAgentUse, format: .dateTime.month().day().hour().minute())
+                    }
+                }
             }
             if item.hasNotes {
                 Section("Notes") {
@@ -113,6 +119,7 @@ private struct OrbitPasswordDetail: View {
                 }
             }
         }
+        .task { lastAgentUse = await model.vault.lastAgentUse(of: item.id) }
         .task(id: item.changedAt) {
             guard item.hasCode || item.hasNotes, let secret = await secret() else { return }
             code = secret.code

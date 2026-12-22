@@ -318,6 +318,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "vault_fill": ToolMeta(category: .login, done: "Filled login", active: "Filling login"),
         "vault_totp": ToolMeta(category: .login, done: "Used verification code", active: "Using verification code"),
         "vault_passkey": ToolMeta(category: .login, done: "Used passkey", active: "Using passkey"),
+        "vault_new_password": ToolMeta(category: .login, done: "Made password", active: "Making password"),
+        "vault_used": ToolMeta(category: .login, done: "Used Passwords", active: "Using Passwords"),
         "memory_recall": ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory"),
         "memory_search": ToolMeta(category: .memory, done: "Searched memory", active: "Searching memory"),
         "memory_read": ToolMeta(category: .memory, done: "Read memory", active: "Reading memory"),

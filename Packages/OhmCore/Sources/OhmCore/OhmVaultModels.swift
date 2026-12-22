@@ -54,6 +54,8 @@ public enum OhmVaultError: Error, Equatable, Sendable, LocalizedError {
     case invalidTOTPConfiguration
     case fillFailed(String)
     case unsupportedPlatform
+    case severalAccounts([String])
+    case noSavedAccount(others: [String])
 
     public var errorDescription: String? {
         switch self {
@@ -85,6 +87,12 @@ public enum OhmVaultError: Error, Equatable, Sendable, LocalizedError {
             "Could not inject credential into the page: \(reason)"
         case .unsupportedPlatform:
             "This vault operation requires macOS 26 / iOS 26 or later."
+        case .severalAccounts(let accounts):
+            "Several accounts are saved for this site: \(accounts.joined(separator: ", ")). Ask the person which one to use, then pass it as `account`."
+        case .noSavedAccount(let others):
+            others.isEmpty
+                ? "Nothing is saved in Ohm for this site."
+                : "That account isn't saved for this site. Saved: \(others.joined(separator: ", "))."
         }
     }
 }
@@ -136,11 +144,16 @@ public struct VaultFillResult: Codable, Equatable, Hashable, Sendable {
     public let ok: Bool
     public let filled: [String]
     public let detail: String?
+    /// The site and account it was for, which are no secrets.
+    public let site: String?
+    public let account: String?
 
-    public init(ok: Bool, filled: [String], detail: String? = nil) {
+    public init(ok: Bool, filled: [String], detail: String? = nil, site: String? = nil, account: String? = nil) {
         self.ok = ok
         self.filled = filled
         self.detail = detail
+        self.site = site
+        self.account = account
     }
 }
 
@@ -151,8 +164,12 @@ public struct VaultPasskeyResult: Codable, Equatable, Hashable, Sendable {
     public let credentialID: String
     public let signCount: UInt32
     public let detail: String?
+    public let account: String?
 
-    public init(ok: Bool, rpId: String, credentialID: String, signCount: UInt32, detail: String? = nil) {
+    public init(
+        ok: Bool, rpId: String, credentialID: String, signCount: UInt32, detail: String? = nil, account: String? = nil
+    ) {
+        self.account = account
         self.ok = ok
         self.rpId = rpId
         self.credentialID = credentialID
@@ -596,6 +613,7 @@ public struct VaultAuditEntry: Codable, Equatable, Hashable, Sendable, Identifia
         case createPasskey = "create_passkey"
         case importCXF = "import_cxf"
         case exportCXF = "export_cxf"
+        case savePassword = "save_password"
     }
 
     public enum Outcome: String, Codable, Hashable, Sendable {

@@ -132,6 +132,12 @@ struct OrbitAIMemorySettingsPane: View {
                     ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 OrbitSettingsCaption(Text(permissions.dial.subtitle))
+                if permissions.dial == .handsFree {
+                    OrbitSettingsCaption(
+                        Text(
+                            "Ask also signs in with the passwords, codes and passkeys saved in Ohm, on the websites they belong to. One check with Touch ID or your password covers all of them until you choose another mode. Logins you set to Never or Ask keep that."
+                        ))
+                }
                 Toggle(
                     "Edit files and run commands in project folder",
                     isOn: Binding(get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) })

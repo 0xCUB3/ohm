@@ -220,6 +220,8 @@ public struct AgentPolicyContext: Sendable {
     public let permissions: (@Sendable () async -> AgentPermissions)?
     /// Told about each payment that went ahead because the person turned on payments without asking.
     public let onUnaskedPayment: (@Sendable (AgentApprovalRequest) async -> Void)?
+    /// Hears of each saved sign-in an agent used, for the chat to say.
+    public let onVaultUsed: (@Sendable (VaultUse) async -> Void)?
 
     public init(
         isPrivateSpace: Bool = false,
@@ -234,7 +236,8 @@ public struct AgentPolicyContext: Sendable {
         workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)? = nil,
         onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)? = nil,
         permissions: (@Sendable () async -> AgentPermissions)? = nil,
-        onUnaskedPayment: (@Sendable (AgentApprovalRequest) async -> Void)? = nil
+        onUnaskedPayment: (@Sendable (AgentApprovalRequest) async -> Void)? = nil,
+        onVaultUsed: (@Sendable (VaultUse) async -> Void)? = nil
     ) {
         self.isPrivateSpace = isPrivateSpace
         self.trustDialMode = trustDialMode
@@ -249,6 +252,7 @@ public struct AgentPolicyContext: Sendable {
         self.onWorkspaceBound = onWorkspaceBound
         self.permissions = permissions
         self.onUnaskedPayment = onUnaskedPayment
+        self.onVaultUsed = onVaultUsed
     }
 
     func currentPermissions() async -> AgentPermissions {
@@ -583,7 +587,7 @@ public enum AgentToolCatalog {
             description:
                 "Blindly inject a saved login (username and password) from Ohm Vault into a tab's login form after verifying the tab's eTLD+1 origin and the credential's Agent Access Policy. Never returns password text.",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"credentialID":{"type":"string","description":"Credential UUID from vault_list."}},"required":["credentialID"]}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Credential UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
             isReadOnly: false,
             isDestructive: false,
             isIdempotent: false
@@ -593,7 +597,7 @@ public enum AgentToolCatalog {
             description:
                 "Blindly compute and inject a live TOTP verification code from Ohm Vault into a tab's OTP field after verifying the tab's eTLD+1 origin and the credential's Agent Access Policy. Never returns the code.",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"credentialID":{"type":"string","description":"Credential UUID from vault_list."}},"required":["credentialID"]}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Credential UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
             isReadOnly: false,
             isDestructive: false,
             isIdempotent: false
@@ -603,7 +607,17 @@ public enum AgentToolCatalog {
             description:
                 "Authorize an Ohm Vault WebAuthn P-256 passkey assertion for a tab's verified rpId under the credential's Agent Access Policy. Never exposes private key material.",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"credentialID":{"type":"string","description":"Passkey UUID from vault_list."}},"required":["credentialID"]}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Passkey UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
+            isReadOnly: false,
+            isDestructive: false,
+            isIdempotent: false
+        ),
+        AgentToolDefinition(
+            name: "vault_new_password",
+            description:
+                "Make a strong password for the sign-up or change-password form in a tab, save it in Ohm Vault, and fill the form's new password fields. Never returns the password. Fill the current password first with vault_fill, and tell the person that a new one was made and saved.",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the password is for, if the form doesn't show it."}}}"#,
             isReadOnly: false,
             isDestructive: false,
             isIdempotent: false
@@ -703,7 +717,7 @@ public enum AgentToolCatalog {
         "browser_batch", "browser_screenshot", "browser_evaluate", "browser_repl", "browser_fetch", "browser_search",
         "browser_console",
         "browser_network", "browser_spaces", "computer",
-        "vault_list", "vault_fill", "vault_totp", "vault_passkey",
+        "vault_list", "vault_fill", "vault_totp", "vault_passkey", "vault_new_password",
         "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
         "skills_list", "skills_show",
     ]
@@ -1366,51 +1380,72 @@ public actor AgentToolDispatcher {
         case "vault_fill":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            guard let rawCred = (args["credentialID"] as? String) ?? (args["credential"] as? String),
-                let credentialID = UUID(uuidString: rawCred)
-            else {
-                throw AgentDispatchError.invalidArguments("vault_fill requires a valid `credentialID` UUID")
-            }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let credentialID = try await vaultCredentialID(from: args, for: .password, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultFill(tabID: tabID, credentialID: credentialID)
-            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
-            invalidatePendingGrantsOnMutation()
+            await finishVaultUse(
+                .password, site: result.site, account: result.account, tabID: tabID, bridge: bridge, context: context)
             return try encodeCodable(result)
 
         case "vault_totp":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            guard let rawCred = (args["credentialID"] as? String) ?? (args["credential"] as? String),
-                let credentialID = UUID(uuidString: rawCred)
-            else {
-                throw AgentDispatchError.invalidArguments("vault_totp requires a valid `credentialID` UUID")
-            }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let credentialID = try await vaultCredentialID(from: args, for: .code, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultTOTP(tabID: tabID, credentialID: credentialID)
-            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
-            invalidatePendingGrantsOnMutation()
+            await finishVaultUse(
+                .code, site: result.site, account: result.account, tabID: tabID, bridge: bridge, context: context)
             return try encodeCodable(result)
 
         case "vault_passkey":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            guard let rawCred = (args["credentialID"] as? String) ?? (args["credential"] as? String),
-                let credentialID = UUID(uuidString: rawCred)
-            else {
-                throw AgentDispatchError.invalidArguments("vault_passkey requires a valid `credentialID` UUID")
-            }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let credentialID = try await vaultCredentialID(from: args, for: .passkey, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultPasskey(tabID: tabID, credentialID: credentialID)
-            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
-            invalidatePendingGrantsOnMutation()
+            await finishVaultUse(
+                .passkey, site: result.rpId, account: result.account, tabID: tabID, bridge: bridge, context: context)
+            return try encodeCodable(result)
+
+        case "vault_new_password":
+            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
+            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let result = try await bridge.vaultNewPassword(tabID: tabID, account: args["account"] as? String)
+            await finishVaultUse(
+                .newPassword, site: result.site, account: result.account, tabID: tabID, bridge: bridge,
+                context: context)
             return try encodeCodable(result)
 
         default:
             throw AgentDispatchError.unknownTool(name)
         }
+    }
+
+    // MARK: - Vault
+
+    /// The saved sign-in a call names, or the one its account, or the tab's site alone, leads to.
+    private func vaultCredentialID(
+        from args: [String: Any], for kind: VaultUse.Kind, tabID: UUID, bridge: any OhmBrowserBridge
+    ) async throws -> UUID {
+        guard let raw = (args["credentialID"] as? String) ?? (args["credential"] as? String), !raw.isEmpty else {
+            return try await bridge.vaultCredential(tabID: tabID, account: args["account"] as? String, kind: kind)
+        }
+        guard let id = UUID(uuidString: raw) else {
+            throw AgentDispatchError.invalidArguments("`credentialID` must be a UUID from vault_list")
+        }
+        return id
+    }
+
+    /// Remembers that the tab's site now holds a sign-in, and says in the chat which one was used.
+    private func finishVaultUse(
+        _ kind: VaultUse.Kind, site: String?, account: String?, tabID: UUID, bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
+    ) async {
+        let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: tabURL))
+        invalidatePendingGrantsOnMutation()
+        if let site { await context.onVaultUsed?(VaultUse(kind: kind, site: site, account: account ?? "")) }
     }
 
     // MARK: - Browser Tool Implementations

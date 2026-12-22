@@ -97,7 +97,10 @@ final class AskSessionStore {
 
     /// How far this Mac's agents act without asking. Kept for next launch.
     var trust = OhmAskTrust.saved {
-        didSet { trust.save() }
+        didSet {
+            trust.save()
+            if trust.dial != oldValue.dial { trustDialChanged?() }
+        }
     }
 
     /// How far this Mac's agents go, as a linked device sees and changes it.
@@ -108,6 +111,8 @@ final class AskSessionStore {
             if grantsFullAccess != newValue.editsFiles { grantsFullAccess = newValue.editsFiles }
         }
     }
+    /// Told once the person chose another mode for Ask, which is saved by then.
+    @ObservationIgnored var trustDialChanged: (() -> Void)?
 
     /// Whether this device runs Ask itself, which only a Mac does.
     var runsLocally: Bool { local != nil }
@@ -2120,6 +2125,12 @@ final class AskSessionStore {
                 try? await Task.sleep(for: Self.stepsSaveDelay)
                 self?.stepsSave = nil
                 self?.save()
+            }
+        case .signInUsed(let use):
+            setTurn(turnID, in: id) { turn in
+                turn.steps.append(
+                    BrowserAskStep(
+                        id: UUID().uuidString, toolName: "vault_used", detail: use.sentence, isFinished: true))
             }
         case .approval(let approval):
             setTurn(turnID, in: id) { turn in

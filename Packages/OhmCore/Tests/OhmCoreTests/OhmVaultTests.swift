@@ -895,4 +895,31 @@ struct OhmVaultTests {
         #expect(!scrubbed.contains(secret))
         #expect(scrubbed.contains("[REDACTED]"))
     }
+
+    // MARK: - 6. Choosing an account
+
+    @Test("An agent takes the account named, the only one, or the last used, and otherwise asks which")
+    func accountChoice() throws {
+        func candidate(_ account: String, used: TimeInterval? = nil) -> VaultAccountCandidate {
+            VaultAccountCandidate(id: UUID(), account: account, lastUsedAt: used.map(Date.init(timeIntervalSince1970:)))
+        }
+        func choice(_ candidates: [VaultAccountCandidate], named: String? = nil) throws -> String {
+            try VaultAccountCandidate.choice(from: candidates, named: named).account
+        }
+        let home = candidate("home", used: 1)
+        let work = candidate("Work", used: 2)
+        let new = candidate("new")
+
+        #expect(try choice([new]) == "new")
+        #expect(try choice([home, work, new]) == "Work")
+        #expect(try choice([home, work, new], named: " NEW ") == "new")
+        #expect(throws: OhmVaultError.severalAccounts(["new", "other"])) { try choice([new, candidate("other")]) }
+        #expect(throws: OhmVaultError.severalAccounts(["a", "b"])) {
+            try choice([candidate("b", used: 3), candidate("a", used: 3)])
+        }
+        #expect(throws: OhmVaultError.noSavedAccount(others: ["Work", "home"])) {
+            try choice([home, work], named: "someone")
+        }
+        #expect(throws: OhmVaultError.noSavedAccount(others: [])) { try choice([]) }
+    }
 }

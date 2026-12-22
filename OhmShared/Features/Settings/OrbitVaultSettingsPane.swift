@@ -71,7 +71,7 @@ struct OrbitVaultSettingsPane: View {
                         }
                         .orbitSettingsGroup()
                         OrbitSettingsCaption(
-                            Text(verbatim: spacePolicy(of: space, in: vault).wrappedValue.summary))
+                            policySummary(of: space, in: vault))
                     }
                 }
             }
@@ -116,7 +116,7 @@ struct OrbitVaultSettingsPane: View {
                                 if showsActivity { await loadActivity(of: space, from: vault) }
                             }
                         } footer: {
-                            Text(verbatim: spacePolicy(of: space, in: vault).wrappedValue.summary)
+                            policySummary(of: space, in: vault)
                         }
                     }
                 }
@@ -140,8 +140,19 @@ struct OrbitVaultSettingsPane: View {
         ForEach(browser.spaceModels) { Text($0.settings.name).tag(Optional($0.id)) }
     }
 
+    @ViewBuilder
     private var policyChoices: some View {
-        ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag($0) }
+        Text("Default").tag(VaultAgentPolicy?.none)
+        Divider()
+        ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
+    }
+
+    /// What the Space's choice means, or what happens while there is none.
+    private func policySummary(of space: SpaceModel, in vault: OhmAgentVaultController) -> Text {
+        if let choice = spacePolicy(of: space, in: vault).wrappedValue { return Text(verbatim: choice.summary) }
+        return Text(
+            "Only Ask in \(TrustDialMode.handsFree.title) can use saved passwords, codes and passkeys. You confirm that once."
+        )
     }
 
     private var activityRows: some View {
@@ -161,10 +172,10 @@ struct OrbitVaultSettingsPane: View {
 
     // MARK: - Actions - Policies
 
-    private func spacePolicy(of space: SpaceModel, in vault: OhmAgentVaultController) -> Binding<VaultAgentPolicy> {
+    private func spacePolicy(of space: SpaceModel, in vault: OhmAgentVaultController) -> Binding<VaultAgentPolicy?> {
         _ = policyRevision
         return Binding(
-            get: { vault.spaceDefaultPolicy(for: space.id) },
+            get: { vault.spacePolicyChoice(for: space.id) },
             set: { policy in
                 guard !spaceAccess.isLocked(space) else { return }
                 vault.setSpaceDefaultPolicy(policy, for: space.id)
@@ -191,6 +202,7 @@ extension VaultAuditEntry.Action {
         case .createPasskey: String(localized: "Created passkey")
         case .importCXF: String(localized: "Imported passwords")
         case .exportCXF: String(localized: "Exported passwords")
+        case .savePassword: String(localized: "Saved new password")
         }
     }
 }

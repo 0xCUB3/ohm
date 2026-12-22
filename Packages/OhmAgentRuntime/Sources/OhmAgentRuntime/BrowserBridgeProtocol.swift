@@ -636,6 +636,10 @@ public protocol OhmBrowserBridge: Sendable {
     /// Authorizes/executes an Ohm Vault WebAuthn P-256 passkey assertion for `tabID`'s verified `rpId` under the
     /// credential's `VaultAgentPolicy`. Never returns private key bytes.
     func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult
+    /// The saved sign-in to use in a tab: the account the person named, the only one, or the one used last.
+    func vaultCredential(tabID: UUID, account: String?, kind: VaultUse.Kind) async throws -> UUID
+    /// Makes, saves and fills a strong password in a sign-up or change form. Never returns it.
+    func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult
 }
 
 extension OhmBrowserBridge {
@@ -657,6 +661,14 @@ extension OhmBrowserBridge {
 
     public func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
         throw BrowserBridgeError.unsupportedAction("vault_passkey")
+    }
+
+    public func vaultCredential(tabID: UUID, account: String?, kind: VaultUse.Kind) async throws -> UUID {
+        throw BrowserBridgeError.unsupportedAction("vault")
+    }
+
+    public func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult {
+        throw BrowserBridgeError.unsupportedAction("vault_new_password")
     }
 
     public func evaluateScript(tabID: UUID, expression: String) async throws -> String {

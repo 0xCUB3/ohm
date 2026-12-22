@@ -70,7 +70,12 @@ struct OhmVaultRuntimeTests {
         }
 
         func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
-            VaultPasskeyResult(ok: true, rpId: "github.com", credentialID: "cred-abc", signCount: 3)
+            VaultPasskeyResult(ok: true, rpId: "github.com", credentialID: "cred-abc", signCount: 3, account: "alice")
+        }
+
+        func vaultCredential(tabID: UUID, account: String?, kind: VaultUse.Kind) async throws -> UUID {
+            guard account == "alice" else { throw OhmVaultError.severalAccounts(["alice", "bob"]) }
+            return credID
         }
     }
 
@@ -86,6 +91,7 @@ struct OhmVaultRuntimeTests {
         // Private Space structurally blocks every vault tool.
         for (toolName, argsJSON) in [
             ("vault_list", "{}"),
+            ("vault_new_password", "{}"),
             ("vault_fill", #"{"credentialID":"\#(bridge.credID.uuidString)"}"#),
             ("vault_totp", #"{"credentialID":"\#(bridge.credID.uuidString)"}"#),
             ("vault_passkey", #"{"credentialID":"\#(bridge.credID.uuidString)"}"#),
@@ -187,5 +193,27 @@ struct OhmVaultRuntimeTests {
             "passkey", "--credential", credID.uuidString,
         ])
         #expect(passkey == .passkey(tabID: nil, credentialID: credID, asJSON: false))
+    }
+
+    /// What an agent used reaches the chat by site and account, and a choice it can't make reaches the person.
+    @Test("vault tools find the account by themselves and report what they used")
+    func vaultToolsChooseAndReport() async throws {
+        actor Uses {
+            var all: [VaultUse] = []
+            func add(_ use: VaultUse) { all.append(use) }
+        }
+        let uses = Uses()
+        let dispatcher = AgentToolDispatcher(bridge: MockVaultBridge())
+        let context = AgentPolicyContext(onVaultUsed: { await uses.add($0) })
+
+        let used = await dispatcher.dispatch(
+            AgentToolCall(id: "1", name: "vault_passkey", argumentsJSON: #"{"account":"alice"}"#), context: context)
+        #expect(!used.isError)
+        #expect(await uses.all == [VaultUse(kind: .passkey, site: "github.com", account: "alice")])
+
+        let unclear = await dispatcher.dispatch(
+            AgentToolCall(id: "2", name: "vault_passkey", argumentsJSON: "{}"), context: context)
+        #expect(unclear.isError)
+        #expect(await uses.all.count == 1)
     }
 }
