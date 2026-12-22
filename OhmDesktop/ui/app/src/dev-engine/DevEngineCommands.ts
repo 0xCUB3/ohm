@@ -31,6 +31,7 @@ import {
     PageCreationFailed,
     type PauseEngineDownload,
     performEngineCommand,
+    type ReadSiteCookies,
     type ReadSiteData,
     type RecoverPage,
     type RejectOfferedPage,
@@ -42,9 +43,12 @@ import {
     type SettleExtensionInstall,
     type SettlePermission,
     type SettleScriptDialog,
+    SiteCookiesRead,
+    SiteCookiesWritten,
     SiteDataRead,
     StagedLinkUnavailable,
     type StageNavigation,
+    type WriteSiteCookies,
 } from "@ohm/contracts";
 import type { RegisteredEngine } from "@ohm/core-client";
 
@@ -258,6 +262,15 @@ export class DevEngineCommands implements EngineCommandPerformer<RegisteredEngin
     public readSiteData(command: ReadSiteData, engine: RegisteredEngine): void {
         if (this.pages.websiteDataSnapshot) return this.pages.websiteDataSnapshot.read(command, engine);
         void engine.report(SiteDataRead({ readingId: command.readingId, sites: [], read: true }));
+    }
+
+    /** A frame's cookies are the browser's own, so a page takes none with it from here. */
+    public readSiteCookies(command: ReadSiteCookies, engine: RegisteredEngine): void {
+        void engine.report(SiteCookiesRead({ readingId: command.readingId, cookies: [] }));
+    }
+
+    public writeSiteCookies(command: WriteSiteCookies, engine: RegisteredEngine): void {
+        void engine.report(SiteCookiesWritten({ writingId: command.writingId }));
     }
 
     // #endregion

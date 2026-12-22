@@ -89,6 +89,7 @@ export class ComparisonGuestCommands implements EngineCommandPerformer<Registere
     public listEngineExtensions(): void {}
     public moveEngineExtensionPin(): void {}
     public pauseEngineDownload(): void {}
+    public readSiteCookies(): void {}
     public readSiteData(): void {}
     public recoverPage(): void {}
     public rejectOfferedPage(): void {}
@@ -101,6 +102,7 @@ export class ComparisonGuestCommands implements EngineCommandPerformer<Registere
     public settlePermission(): void {}
     public settleScriptDialog(): void {}
     public stageNavigation(): void {}
+    public writeSiteCookies(): void {}
 
     // #endregion
 }
