@@ -10,7 +10,14 @@ struct OrbitTopbarView: View {
     let model: BrowserRootModel
     let compact: Bool
     var editor: OrbitCommandPaletteOverlay?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveredTabID: UUID?
+    @State private var isPointerInside = false
+    /// How many tabs the widths make room for. Closing tabs with the pointer over them keeps their widths,
+    /// so the next close button comes under it.
+    @State private var heldCount: Int?
+
+    private var motion: Animation? { reduceMotion ? nil : OrbitTokens.tabMotion }
 
     var supportsInlineEditing: Bool {
         selectedPin != nil || horizontalEntries.contains { $0.tabs.count == 1 && $0.id == selectedTabID }
@@ -111,11 +118,14 @@ struct OrbitTopbarView: View {
             let entries = [address].compactMap { $0 } + horizontalEntries
             let beforeSelection = entries.prefix { $0.id != selectedTabID }.last?.id
             GeometryReader { proxy in
-                let slots = max(1, Int((proxy.size.width * 0.4) / 37))
+                // In the toolbar the strip keeps all its room, and its contents grow and shrink within it.
+                let total = compact ? min(proxy.size.width, compactWidth) : proxy.size.width
+                let slots = max(1, Int((total * 0.4) / 37))
                 let visibleCount = pins.count > slots ? slots - 1 : pins.count
-                let available = proxy.size.width - CGFloat(min(slots, pins.count)) * 37
-                let extra: CGFloat = compact && available / CGFloat(max(1, entries.count)) < 260 ? 80 : 0
-                let width = max(compact ? 78 : 108, floor((available - 4 - extra) / CGFloat(max(1, entries.count))))
+                let available = total - CGFloat(min(slots, pins.count)) * 37
+                let count = CGFloat(max(1, entries.count, heldCount ?? 0))
+                let extra: CGFloat = compact && available / count < 260 ? 80 : 0
+                let width = max(compact ? 78 : 108, floor((available - 4 - extra) / count))
                 HStack(spacing: 0) {
                     ForEach(pins.prefix(visibleCount)) { pin in
                         OrbitPinnedTab(tab: pin, space: space, model: model, selected: pin.id == selectedTabID)
@@ -211,6 +221,7 @@ struct OrbitTopbarView: View {
                                         }
                                     }
                                     .id(entry.id)
+                                    .transition(.opacity)
                                 }
                             }
                             .overlay(alignment: .trailing) {
@@ -227,7 +238,7 @@ struct OrbitTopbarView: View {
                             guard let selected,
                                 let entry = entries.first(where: { $0.tabs.contains { $0.id == selected } })
                             else { return }
-                            scroll.scrollTo(entry.id)
+                            withAnimation(motion) { scroll.scrollTo(entry.id) }
                         }
                     }
                 }
@@ -238,11 +249,39 @@ struct OrbitTopbarView: View {
                             space: space, model: model, length: 12)
                     }
                 }
+                .frame(width: total, height: 36)
+                .modifier(OrbitTabStripSurface(isShown: compact))
+                .frame(maxWidth: .infinity)
+                .onHover { inside in
+                    isPointerInside = inside
+                    if !inside { heldCount = nil }
+                }
+                .onChange(of: entries.map(\.id)) { old, new in
+                    heldCount = isPointerInside && new.count < old.count ? max(heldCount ?? 0, old.count) : nil
+                }
+                .animation(motion, value: entries.map(\.id))
+                .animation(motion, value: pins.map(\.id))
+                .animation(motion, value: selectedTabID)
+                .animation(motion, value: heldCount)
             }
             .frame(height: 36)
             .background {
                 if !compact { Rectangle().fill(.quaternary.opacity(0.22)) }
             }
+        }
+    }
+}
+
+/// The glass behind a strip in the toolbar. The strip draws it itself, so it changes size with the tabs
+/// rather than a moment after them.
+struct OrbitTabStripSurface: ViewModifier {
+    let isShown: Bool
+
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *), isShown {
+            content.glassEffect(.regular, in: .capsule)
+        } else {
+            content
         }
     }
 }

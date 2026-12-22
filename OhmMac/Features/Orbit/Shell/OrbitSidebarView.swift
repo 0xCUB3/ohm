@@ -162,6 +162,9 @@ struct OrbitSidebarView: View {
                 )
             }
             .padding(.horizontal, 8)
+            .animation(
+                reduceMotion ? nil : OrbitTokens.tabMotion,
+                value: [savedRows.map(\.id), currentRows.map(\.id), space.shownPins.map(\.id)])
         }
     }
 
@@ -386,6 +389,7 @@ private struct OrbitSidebarRowList: View {
                     isActive: tab.id == selectedTabID,
                     isPartOfActiveSplit: activeSplitTabIDs.count > 1 && activeSplitTabIDs.contains(tab.id)
                 )
+                .transition(.opacity)
             }
         }
     }

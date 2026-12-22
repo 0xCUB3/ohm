@@ -21,6 +21,9 @@ struct BrowserToolbar: CustomizableToolbarContent {
     @Environment(\.layoutDirection) private var layoutDirection
 
     private var locked: Bool { model.selectedSpaceIsLocked }
+    private var stripDrawsGlass: Bool {
+        if #available(macOS 26, *) { true } else { false }
+    }
     private var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
 
     // AppKit expands the principal item to its maximum before overflowing
@@ -81,8 +84,10 @@ struct BrowserToolbar: CustomizableToolbarContent {
         ToolbarItem(id: "location", placement: center) {
             Group {
                 let tabs = OrbitTopbarView(model: model, compact: true, editor: editor)
-                if layout.inline && tabs.needsStrip && tabs.supportsInlineEditing {
-                    let maximum = min(availableWidth, tabs.compactWidth)
+                if layout.inline && tabs.supportsInlineEditing {
+                    // Where the strip draws its own glass, the item never changes size, so the toolbar
+                    // lays nothing out while tabs move.
+                    let maximum = stripDrawsGlass ? availableWidth : min(availableWidth, tabs.compactWidth)
                     tabs.frame(minWidth: 160, idealWidth: maximum, maxWidth: maximum)
                 } else {
                     ZStack {
@@ -91,11 +96,13 @@ struct BrowserToolbar: CustomizableToolbarContent {
                     .frame(minWidth: 120, idealWidth: min(availableWidth, 620), maxWidth: min(availableWidth, 620))
                     .frame(height: 32)
                     .animation(nil, value: editor != nil)
+                    .modifier(OrbitTabStripSurface(isShown: layout.inline))
                 }
             }
             .environment(\.colorScheme, scheme)
         }
         .customizationBehavior(.disabled)
+        .withoutSharedGlass(layout.inline)
         flexibleSpacer
         ForEach(extensions.items) { item in
             ToolbarItem(id: item.id) {
@@ -187,6 +194,16 @@ struct BrowserToolbar: CustomizableToolbarContent {
 }
 
 extension CustomizableToolbarContent {
+    /// Leaves an item's glass to the item, where it draws its own.
+    @ToolbarContentBuilder
+    fileprivate func withoutSharedGlass(_ isHidden: Bool) -> some CustomizableToolbarContent {
+        if #available(macOS 26, *) {
+            sharedBackgroundVisibility(isHidden ? .hidden : .automatic)
+        } else {
+            self
+        }
+    }
+
     /// Leaves an item the person removed to the customization palette.
     fileprivate func startsHidden(_ hidden: Bool) -> some CustomizableToolbarContent {
         defaultCustomization(hidden ? .hidden : .automatic)

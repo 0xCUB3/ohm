@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "mac-tab-motion",
+      "category": "improved",
+      "message": "Tabs open, close and change places smoothly in every layout. Close several in a row without moving the pointer.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-launch-question-timeout",
+      "category": "fixed",
+      "message": "Your other devices can reach a Mac again when Ohm reopens after a crash and nobody is there to answer.",
+      "platforms": ["mac"]
+    }
+  ]
+}

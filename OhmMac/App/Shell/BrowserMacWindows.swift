@@ -218,6 +218,8 @@ final class BrowserMacWindows {
         application.startPageWindowIDs = []
     }
 
+    /// Whether to open the pages again. Nobody may be at a Mac that serves the person's other devices, so
+    /// the question answers itself after a while with the choice that can't fail again. The tabs stay.
     private static func reopensPagesAfterQuit() -> Bool {
         let alert = NSAlert()
         alert.messageText = String(localized: "Ohm quit unexpectedly while reopening your pages.")
@@ -225,6 +227,11 @@ final class BrowserMacWindows {
         alert.addButton(withTitle: String(localized: "Reopen"))
         alert.addButton(withTitle: String(localized: "Don’t Reopen"))
         NSApp.activate(ignoringOtherApps: true)
+        let patience = Timer(timeInterval: 30, repeats: false) { _ in
+            MainActor.assumeIsolated { NSApp.abortModal() }
+        }
+        RunLoop.main.add(patience, forMode: .modalPanel)
+        defer { patience.invalidate() }
         return alert.runModal() == .alertFirstButtonReturn
     }
 
