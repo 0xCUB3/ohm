@@ -117,6 +117,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let reason: String?
     /// What the person is asked about another Mac app, for `computer`.
     public var computer: ComputerQuestion?
+    /// The Mac app the action works in, for `computer`.
+    public var appName: String?
 
     public init(
         requestID: UUID = UUID(),
@@ -176,6 +178,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             reason: reason ?? self.reason
         )
         request.computer = computer
+        request.appName = appName
         return request
     }
 
@@ -2118,15 +2121,15 @@ public actor AgentToolDispatcher {
         let runsCommands = target.protection == .alwaysAsk
         guard runsCommands || target.pays || carried != nil else { return }
         let permissions = await context.currentPermissions()
-        try await requireHighImpactGrant(
-            AgentApprovalRequest(
-                toolName: "computer", domain: "",
-                actionSummary: action.approvalSummary(arguments, pressing: target.presses.first),
-                reversibility: runsCommands || target.pays ? .irreversible : .siteCanUndo,
-                detail: call.map(BrowserComputerAction.stepSummary),
-                kind: target.pays ? .pay : runsCommands ? .command : .submit, signedInTextSource: carried?.site,
-                isSwitchedOff: runsCommands && !permissions.runsCommands, reason: carried?.reason(to: app)),
-            tabID: nil, ref: nil, context: context)
+        var request = AgentApprovalRequest(
+            toolName: "computer", domain: "",
+            actionSummary: action.approvalSummary(arguments, pressing: target.presses.first),
+            reversibility: runsCommands || target.pays ? .irreversible : .siteCanUndo,
+            detail: call.map(BrowserComputerAction.stepSummary),
+            kind: target.pays ? .pay : runsCommands ? .command : .submit, signedInTextSource: carried?.site,
+            isSwitchedOff: runsCommands && !permissions.runsCommands, reason: carried?.reason(to: app))
+        request.appName = app
+        try await requireHighImpactGrant(request, tabID: nil, ref: nil, context: context)
         if let carried { approvedTextRoutes.insert(TextRoute(source: carried.site, target: target.app.bundleID)) }
     }
 

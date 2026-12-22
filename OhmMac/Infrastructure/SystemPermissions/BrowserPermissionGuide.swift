@@ -70,14 +70,18 @@ final class BrowserPermissionGuide {
     private var panel: NSPanel?
     private var following: Task<Void, Never>?
     private var closed: CheckedContinuation<Void, Never>?
+    /// The permissions whose old answer went in this launch.
+    private var cleared: Set<String> = []
 
     // MARK: - Actions - Showing
 
     func show(_ permission: Permission) {
         guard !permission.isAllowed(), let url = permission.settingsURL else { return }
         close()
+        // Once a launch: a later answer is the person's own, which macOS may keep from Ohm until it opens again.
+        let isFirst = cleared.insert(permission.id).inserted
         following = Task { [weak self] in
-            await Self.clearStaleAnswer(to: permission)
+            if isFirst { await Self.clearStaleAnswer(to: permission) }
             guard !Task.isCancelled else { return }
             NSWorkspace.shared.open(url)
             await self?.follow(permission)

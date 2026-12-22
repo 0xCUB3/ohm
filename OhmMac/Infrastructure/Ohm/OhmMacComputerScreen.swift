@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import OhmAgentRuntime
+import Synchronization
 
 /// One running app as `ComputerHand` sees and works it, through Accessibility and Core Graphics.
 struct OhmMacComputerScreen: ComputerScreen {
@@ -18,6 +19,9 @@ struct OhmMacComputerScreen: ComputerScreen {
     private final class Earlier { var app: NSRunningApplication? }
 
     // MARK: - Static Variables
+
+    /// The apps describing themselves fully because Ohm asked.
+    private static let describing = Mutex<Set<pid_t>>([])
 
     private static let secureField = "AXSecureTextField"
     private static let windowControls: Set<String> = [
@@ -105,6 +109,7 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func describeFully() -> Bool {
         guard isBuiltOnChromium else { return false }
+        _ = Self.describing.withLock { $0.insert(app.processIdentifier) }
         // Electron answers to the first name, other apps built on Chromium to the second, which say they refuse it
         // and turn it on all the same.
         if AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
@@ -122,7 +127,16 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     /// Ends the app's extra work for `describeFully`.
-    func describeBriefly() {
+    func describeBriefly() { Self.describeBriefly(app.processIdentifier) }
+
+    /// Ends it in every app at once, as Ohm quits and can't come back to it. It doesn't wait for an action under way.
+    static func describeBriefly() { describing.withLock { $0 }.forEach(describeBriefly) }
+
+    private static func describeBriefly(_ pid: pid_t) {
+        guard describing.withLock({ $0.remove(pid) }) != nil else { return }
+        let root = AXUIElementCreateApplication(pid)
+        // An app that hangs doesn't hold up a quit.
+        AXUIElementSetMessagingTimeout(root, 0.3)
         for name in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
             AXUIElementSetAttributeValue(root, name as CFString, kCFBooleanFalse)
         }

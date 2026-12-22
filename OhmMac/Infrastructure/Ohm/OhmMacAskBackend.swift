@@ -1394,8 +1394,8 @@ final class OhmAskApprovalRouter {
         }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
         return BrowserAskApproval(
-            id: request.requestID, summary: request.actionSummary, site: request.domain, toolName: request.toolName,
-            detail: request.detail,
+            id: request.requestID, summary: request.actionSummary, site: request.domain,
+            toolName: request.appName ?? request.toolName, detail: request.detail,
             actionVerb: signsIn
                 ? String(localized: "I’ve Signed In") : request.kind == .pay ? String(localized: "Pay") : nil,
             isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible

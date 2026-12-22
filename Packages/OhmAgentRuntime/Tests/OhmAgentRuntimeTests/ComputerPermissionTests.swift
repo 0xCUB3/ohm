@@ -97,6 +97,7 @@ struct ComputerPermissionTests {
             AgentPolicyContext(
                 computerUseEnabled: true,
                 approvalHandler: { [self] request in
+                    if request.computer == nil { #expect(request.appName == "Notes") }
                     if let question = request.computer {
                         switch grants.decision(for: question, hasFullAccess: hasFullAccess) {
                         case .allow: return true

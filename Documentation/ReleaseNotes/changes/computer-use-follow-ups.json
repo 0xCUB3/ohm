@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "id": "computer-use-quit-restores-browsers",
+      "category": "fixed",
+      "message": "Quitting Ohm right after Ask used Chrome or another app built on it no longer leaves that app doing extra work.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "permission-guide-keeps-answer",
+      "category": "fixed",
+      "message": "Asking for a permission again no longer clears the one you just gave Ohm.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "computer-use-card-names-app",
+      "category": "improved",
+      "message": "When Ask wants to pay or run a command in another app, the card names that app.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

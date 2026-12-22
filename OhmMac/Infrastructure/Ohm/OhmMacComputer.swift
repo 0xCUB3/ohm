@@ -185,7 +185,7 @@ actor OhmMacComputer {
 
     private func tidy() {
         for (pid, kept) in hands where kept.lastUse + Self.refLifetime <= .now {
-            if kept.hand.isDescribedFully { kept.hand.screen.describeBriefly() }
+            kept.hand.screen.describeBriefly()
             hands[pid] = nil
         }
         if !hands.isEmpty { tidyLater() }
