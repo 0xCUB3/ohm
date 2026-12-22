@@ -251,36 +251,49 @@ struct OrbitSettingsTable<Rows: View, Footer: View>: View {
     }
 }
 
+/// The system search field. An Escape with nothing in it leaves, where there is somewhere to go.
 struct OrbitSettingsSearchField: NSViewRepresentable {
     // MARK: - Types
 
     final class Coordinator: NSObject, NSSearchFieldDelegate {
-        var text: Binding<String>
+        var parent: OrbitSettingsSearchField
 
-        init(text: Binding<String>) { self.text = text }
+        init(parent: OrbitSettingsSearchField) { self.parent = parent }
 
         func controlTextDidChange(_ notification: Notification) {
             guard let field = notification.object as? NSSearchField else { return }
-            text.wrappedValue = field.stringValue
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            guard selector == #selector(NSResponder.cancelOperation(_:)), parent.text.isEmpty,
+                let onExit = parent.onExit
+            else { return false }
+            onExit()
+            return true
         }
     }
 
     // MARK: - Variables
 
     @Binding var text: String
+    var accessibilityLabel: String?
+    var onExit: (() -> Void)?
 
     // MARK: - Actions - Representing
 
-    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeNSView(context: Context) -> NSSearchField {
         let field = NSSearchField()
         field.delegate = context.coordinator
+        if let accessibilityLabel { field.setAccessibilityLabel(accessibilityLabel) }
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field
     }
 
     func updateNSView(_ field: NSSearchField, context: Context) {
-        context.coordinator.text = $text
+        context.coordinator.parent = self
         if field.stringValue != text { field.stringValue = text }
     }
 }

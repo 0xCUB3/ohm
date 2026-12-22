@@ -18,22 +18,16 @@ final class BrowserMacWindows {
 
     @MainActor
     private final class QuickWindowEntry {
-        let id: UUID
         let pageID: UUID
         let lease: BrowserTransientPageLease
         let sourcePool: BrowserPagePool
         weak var controller: BrowserMacWindowController?
         var isClosing = false
 
-        init(id: UUID, pageID: UUID, lease: BrowserTransientPageLease, sourcePool: BrowserPagePool) {
-            self.id = id
+        init(pageID: UUID, lease: BrowserTransientPageLease, sourcePool: BrowserPagePool) {
             self.pageID = pageID
             self.lease = lease
             self.sourcePool = sourcePool
-        }
-
-        func closePage() {
-            lease.release()
         }
     }
 
@@ -96,7 +90,7 @@ final class BrowserMacWindows {
 
     func window(for id: UUID?) -> NSWindow? {
         guard let id else { return controllers.first(where: \.kind.hasWindowModel)?.window }
-        return controllers.first { $0.windowID == id && $0.kind.identifier == nil }?.window
+        return controllers.first { $0.windowID == id }?.window
     }
 
     func browserWindowID(of window: NSWindow) -> UUID? {
@@ -197,18 +191,14 @@ final class BrowserMacWindows {
         open(plan, activation: activation)
     }
 
-    private func open(
-        _ plan: LaunchWindowPlan, activation: BrowserMacWindowActivation = .key,
-        placing place: ((BrowserMacWindow) -> Void)? = nil, onStartupChoice: Bool = true
-    ) {
-        application.startupWindowID = onStartupChoice ? plan.startupWindowID : nil
+    private func open(_ plan: LaunchWindowPlan, activation: BrowserMacWindowActivation) {
+        application.startupWindowID = plan.startupWindowID
         if plan.quitWhileReopening, !Self.reopensPagesAfterQuit() {
             application.startPageWindowIDs = Set(plan.windowIDs)
         }
         beginReopeningPages()
         for id in plan.windowIDs {
-            let isStartup = id == plan.startupWindowID
-            open(.reopening(id), activation: isStartup ? activation : .background, placing: isStartup ? place : nil)
+            open(.reopening(id), activation: id == plan.startupWindowID ? activation : .background)
         }
         application.startPageWindowIDs = []
     }
@@ -241,10 +231,7 @@ final class BrowserMacWindows {
 
     // MARK: - Browser & Private Windows
 
-    func open(
-        _ request: BrowserMacWindowRequest, activation: BrowserMacWindowActivation,
-        placing place: ((BrowserMacWindow) -> Void)? = nil
-    ) {
+    func open(_ request: BrowserMacWindowRequest, activation: BrowserMacWindowActivation) {
         let kind = BrowserMacWindowKind.browsing(request)
         if let existing = controllers.first(where: { $0.kind.hasWindowModel && $0.windowID == request.id }) {
             existing.present(activation)
@@ -253,7 +240,7 @@ final class BrowserMacWindows {
         guard let model = application.windowCoordinator.model(for: request) else { return }
         show(
             kind, id: request.id, closeGate: model.closeGate,
-            cascadingFrom: NSApp.keyWindow.flatMap { browserWindowID(of: $0) == nil ? nil : $0 }, placing: place,
+            cascadingFrom: NSApp.keyWindow.flatMap { browserWindowID(of: $0) == nil ? nil : $0 },
             activation: activation, content: { _ in application.browserWindowContent(model) },
             closed: { [weak self] controller in
                 self?.forget(controller)
@@ -325,13 +312,8 @@ final class BrowserMacWindows {
     /// navigation), or opening a fresh transient page in the requested Space
     /// otherwise.
     func openQuickWindow(_ request: BrowserQuickWindowRequest, from sourcePages: BrowserPagePool) {
-        guard !sourcePages.browser.isClosed else {
-            if let openedPageID = request.openedPageID {
-                sourcePages.host.takePopupWindowPage(openedPageID)?.release(keepingState: false)
-            }
-            return
-        }
-        guard let space = sourcePages.browser.spaceModel(matching: request.assignment),
+        guard !sourcePages.browser.isClosed,
+            let space = sourcePages.browser.spaceModel(matching: request.assignment),
             !application.spaceAccess.isLocked(space)
         else {
             if let openedPageID = request.openedPageID {
@@ -349,8 +331,7 @@ final class BrowserMacWindows {
         guard let lease, let page = lease.page else { return }
 
         let shellWindowID = UUID()
-        let entry = QuickWindowEntry(
-            id: shellWindowID, pageID: page.corePage.id, lease: lease, sourcePool: sourcePages)
+        let entry = QuickWindowEntry(pageID: page.corePage.id, lease: lease, sourcePool: sourcePages)
         quickWindows[shellWindowID] = entry
 
         show(
@@ -406,7 +387,7 @@ final class BrowserMacWindows {
     private func quickWindowClosed(_ controller: BrowserMacWindowController) {
         forget(controller)
         guard let entry = quickWindows.removeValue(forKey: controller.windowID) else { return }
-        entry.closePage()
+        entry.lease.release()
     }
 
     /// Computes a clamped AppKit frame for a popup window from DOM

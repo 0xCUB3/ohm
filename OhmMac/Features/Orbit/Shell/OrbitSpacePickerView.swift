@@ -21,12 +21,8 @@ struct OrbitSpacePickerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
-    private var spaces: [SpaceModel] {
-        model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
-    }
-
     private var activeSpace: SpaceModel? {
-        displayedSpace ?? model.browser.shownSpace ?? spaces.first
+        OrbitSpacePickerMenu(model: model, displayedSpace: displayedSpace).activeSpace
     }
 
     private var activeSpaceLocked: Bool {
@@ -131,7 +127,7 @@ struct OrbitSpacePickerMenu: View {
         model.browser.spaceModels.filter { !model.browser.isDeleting($0.id) }
     }
 
-    private var activeSpace: SpaceModel? {
+    var activeSpace: SpaceModel? {
         displayedSpace ?? model.browser.shownSpace ?? spaces.first
     }
 
@@ -160,25 +156,18 @@ struct OrbitSpacePickerMenu: View {
 
             Divider()
 
-            Button {
+            Button("New Space", systemImage: "plus") {
                 do {
                     try model.browser.addSpace()
                 } catch {
                     model.chrome.showNotice(.failure(error.localizedDescription))
                 }
-            } label: {
-                Label("New Space", systemImage: "plus")
             }
 
-            Button {
+            Button("Manage Spaces…", systemImage: "gearshape") {
                 guard let space = activeSpace else { return }
                 windows?.openSettings(
-                    .spaces,
-                    for: BrowserSpaceRuntimeAssignment(space: space),
-                    in: model.windowID
-                )
-            } label: {
-                Label("Manage Spaces…", systemImage: "gearshape")
+                    .spaces, for: BrowserSpaceRuntimeAssignment(space: space), in: model.windowID)
             }
         }
         .labelStyle(.titleAndIcon)
