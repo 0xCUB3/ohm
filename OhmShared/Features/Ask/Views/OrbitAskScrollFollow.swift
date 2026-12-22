@@ -36,6 +36,15 @@ enum OrbitAskScrollFollow {
 /// the bottom, stays pinned across streaming deltas, math layout growth, and approval
 /// cards, and shows a minimal circular jump-to-bottom button while scrolled up.
 struct OrbitAskTranscriptScrollView<Content: View>: View {
+    // MARK: - Types
+
+    /// Where the person reads: with the latest line, or above it with or without something new there.
+    private enum Place {
+        case latest
+        case above
+        case aboveUpdates
+    }
+
     // MARK: - Static Variables
 
     private static var bottomSentinelID: String { "ask-transcript-bottom" }
@@ -49,10 +58,10 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isFollowing = true
-    @State private var hasUnseenUpdates = false
+    @State private var place = Place.latest
     @State private var scrollPhase: ScrollPhase = .idle
-    @State private var jumpToBottomRequest = 0
+
+    private var isFollowing: Bool { place == .latest }
 
     // MARK: - Body
 
@@ -81,31 +90,23 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 )
             } action: { oldMetrics, newMetrics in
                 let grew = newMetrics.contentHeight > oldMetrics.contentHeight + 0.5
-                isFollowing = OrbitAskScrollFollow.follows(
-                    isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase)
-                if isFollowing {
-                    hasUnseenUpdates = false
+                if OrbitAskScrollFollow.follows(isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase) {
+                    place = .latest
                     // The scroll view keeps its end in view as it grows. This catches what it misses.
                     if newMetrics.distanceFromBottom > 1, scrollPhase == .idle {
-                        scrollToBottom(proxy: proxy, animated: false)
+                        goToLatest(proxy, animated: false)
                     }
                 } else if grew, isRunning {
-                    hasUnseenUpdates = true
+                    place = .aboveUpdates
+                } else if isFollowing {
+                    place = .above
                 }
             }
-            .onChange(of: scrollIdentity) { _, _ in
-                isFollowing = true
-                hasUnseenUpdates = false
-                scrollToBottom(proxy: proxy, animated: false)
-            }
-            .onChange(of: [scrollToBottomTrigger, jumpToBottomRequest]) { _, _ in
-                isFollowing = true
-                hasUnseenUpdates = false
-                scrollToBottom(proxy: proxy, animated: !reduceMotion)
-            }
+            .onChange(of: scrollIdentity) { goToLatest(proxy, animated: false) }
+            .onChange(of: scrollToBottomTrigger) { goToLatest(proxy, animated: !reduceMotion) }
             .overlay(alignment: .bottomTrailing) {
                 if !isFollowing {
-                    jumpToBottomButton
+                    jumpToBottomButton { goToLatest(proxy, animated: !reduceMotion) }
                         .padding(.trailing, 14)
                         .padding(.bottom, bottomInset + 10)
                         .transition(
@@ -122,13 +123,13 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     // MARK: - Subviews
 
     @ViewBuilder
-    private var jumpToBottomButton: some View {
+    private func jumpToBottomButton(action: @escaping () -> Void) -> some View {
         let icon = ZStack(alignment: .topTrailing) {
             Image(systemName: "arrow.down")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.primary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if hasUnseenUpdates {
+            if place == .aboveUpdates {
                 Circle()
                     .fill(Color.accentColor)
                     .frame(width: 6, height: 6)
@@ -136,9 +137,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
             }
         }
 
-        let button = Button {
-            jumpToBottomRequest += 1
-        } label: {
+        let button = Button(action: action) {
             #if os(iOS)
                 icon.frame(width: 34, height: 34)
             #else
@@ -158,13 +157,9 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
 
     // MARK: - Actions
 
-    private func scrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
-        if animated {
-            withAnimation(.easeOut(duration: 0.2)) {
-                proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom)
-            }
-        } else {
-            proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom)
-        }
+    private func goToLatest(_ proxy: ScrollViewProxy, animated: Bool) {
+        place = .latest
+        let scroll = { proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom) }
+        if animated { withAnimation(.easeOut(duration: 0.2), scroll) } else { scroll() }
     }
 }
