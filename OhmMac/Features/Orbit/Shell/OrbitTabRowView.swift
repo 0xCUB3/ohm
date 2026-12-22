@@ -804,10 +804,11 @@ private struct OrbitSplitMemberCell: View {
             if isHovered {
                 Rectangle().fill(.quaternary)
             } else if isActive {
-                // In the strip the raised tab is the lighter one, so the card in use is lighter still.
+                // In the strip the card in use goes further the way the selected tab does.
                 Rectangle().fill(
                     layoutMode == .topbar
-                        ? .white.opacity(colorScheme == .dark ? 0.12 : 0.5) : Color.primary.opacity(0.06))
+                        ? (colorScheme == .dark ? .black.opacity(0.16) : .white.opacity(0.5))
+                        : Color.primary.opacity(0.06))
             }
         }
         .onHover { hovering in

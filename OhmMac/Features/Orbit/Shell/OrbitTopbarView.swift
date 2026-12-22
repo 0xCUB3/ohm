@@ -149,9 +149,9 @@ struct OrbitTopbarView: View {
                     .animation(motion, value: compact ? selectedTabID : nil)
                     .animation(motion, value: heldCount)
             }
-            .frame(height: 36)
+            .frame(height: compact ? 36 : OrbitTabTrack.height)
             .padding(.horizontal, compact ? 0 : 8)
-            .padding(.bottom, compact ? 0 : 4)
+            .padding(.bottom, compact ? 0 : 6)
         }
     }
 
@@ -397,24 +397,24 @@ private struct OrbitTabTrack: ViewModifier {
     func body(content: Content) -> some View {
         if isShown {
             content
-                .background { colorScheme == .dark ? Color.white.opacity(0.1) : Color.black.opacity(0.125) }
+                .background { colorScheme == .dark ? Color.white.opacity(0.136) : Color.black.opacity(0.125) }
                 .clipShape(Capsule())
-                .frame(height: 36)
         } else {
             content
         }
     }
 }
 
-/// The selected tab in the track, a lighter pill with an outline.
+/// The selected tab in the track, an outlined pill nearer the toolbar's own color than the track is: lighter in
+/// the light, and darker in the dark.
 struct OrbitSelectedTabPill: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         let isDark = colorScheme == .dark
         Capsule()
-            .fill(.white.opacity(isDark ? 0.16 : 0.28))
-            .overlay { Capsule().strokeBorder(isDark ? .white.opacity(0.1) : .black.opacity(0.075), lineWidth: 1) }
+            .fill(isDark ? .black.opacity(0.11) : .white.opacity(0.28))
+            .overlay { Capsule().strokeBorder(.black.opacity(isDark ? 0.38 : 0.14), lineWidth: 0.5) }
     }
 }
 
