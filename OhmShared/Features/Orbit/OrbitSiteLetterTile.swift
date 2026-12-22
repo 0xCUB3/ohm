@@ -15,5 +15,7 @@ struct OrbitSiteLetterTile: View {
             .foregroundStyle(.white)
             .frame(width: size, height: size)
             .background(.gray, in: .rect(cornerRadius: size * 0.225, style: .continuous))
+            // The letter and its tile move as one with the tab they are on.
+            .geometryGroup()
     }
 }

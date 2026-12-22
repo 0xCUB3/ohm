@@ -204,6 +204,8 @@ private struct OrbitTabCellView: View {
                     .truncationMode(.tail)
                     .modifier(FadesBeforeCloseButton(isUsed: !centered, isFaded: isHovered && audioSession == nil))
             }
+            // The icon and title keep together as the tab changes width, which each would follow on its own.
+            .geometryGroup()
             .padding(.leading, centered ? 20 : OrbitSidebarMetrics.rowInset)
             .padding(.trailing, audioSession != nil ? 42 : (centered ? 22 : OrbitSidebarMetrics.rowInset))
             .frame(
@@ -783,6 +785,7 @@ private struct OrbitSplitMemberCell: View {
     let layoutMode: OrbitTabRowView.LayoutMode
     let isActive: Bool
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovered = false
 
     var body: some View {
@@ -801,7 +804,10 @@ private struct OrbitSplitMemberCell: View {
             if isHovered {
                 Rectangle().fill(.quaternary)
             } else if isActive {
-                Rectangle().fill(Color.primary.opacity(0.06))
+                // In the strip the raised tab is the lighter one, so the card in use is lighter still.
+                Rectangle().fill(
+                    layoutMode == .topbar
+                        ? .white.opacity(colorScheme == .dark ? 0.12 : 0.5) : Color.primary.opacity(0.06))
             }
         }
         .onHover { hovering in

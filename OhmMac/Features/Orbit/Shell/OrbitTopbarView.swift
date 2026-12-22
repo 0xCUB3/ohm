@@ -130,6 +130,7 @@ struct OrbitTopbarView: View {
                 let total = compact ? min(proxy.size.width, compactWidth) : proxy.size.width
                 strip(entries: entries, pins: pins, in: space, width: total)
                     .frame(width: total, height: compact ? 36 : OrbitTabTrack.height)
+                    .clipShape(Capsule())
                     .modifier(OrbitTabStripSurface(isShown: compact))
                     .modifier(OrbitTabTrack(isShown: !compact))
                     .frame(maxWidth: .infinity)
