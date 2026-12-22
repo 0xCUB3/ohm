@@ -1862,6 +1862,10 @@ final class BrowserAskArchiveTests: XCTestCase {
     @MainActor
     func testDeviceLinkHostShareableTabsFiltersPrivateLockedAndNonWebSchemes() {
         let fixture = makeDeviceLinkFixture()
+        let agentURL = URL(string: "https://agent.example/order")!
+        XCTAssertNotNil(
+            fixture.browser.openAgentTab(agentURL, for: UUID(), in: fixture.openSpaceID),
+            "An agent's own tab isn't one of the person's to share")
 
         let tabs = OhmMacDeviceLinkHost.shareableTabs(in: fixture.browser, spaceAccess: fixture.spaceAccess)
         XCTAssertEqual(tabs.map(\.id), [fixture.openWebTabID])
