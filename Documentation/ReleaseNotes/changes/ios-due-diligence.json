@@ -163,6 +163,14 @@
       "platforms": [
         "ios"
       ]
+    },
+    {
+      "id": "ios-search-tabs",
+      "category": "new",
+      "message": "Search your tabs by title or address in the tab view on iPhone.",
+      "platforms": [
+        "ios"
+      ]
     }
   ]
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Every tab of the Space at once: open tabs as pictures of their pages, saved
 /// tabs and folders under them, and the Spaces along the bottom.
@@ -9,6 +10,9 @@ struct OrbitMobileTabOverview: View {
     // MARK: - Static Variables
 
     private static let controlSize: CGFloat = 44
+    /// Where the bar begins: clear of the window's own buttons, which a narrow
+    /// iPad window has in that corner.
+    private static let leadingInset: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 104 : 16
 
     // MARK: - Variables
 
@@ -20,6 +24,9 @@ struct OrbitMobileTabOverview: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var slide = OrbitMobileSpaceSlide.Direction()
+    @State private var isSearching = false
+    @State private var query = ""
+    @FocusState private var isFieldFocused: Bool
 
     private var browser: BrowserStore { model.browser }
     /// A phone on its side has the overview's two bars in one row.
@@ -37,6 +44,7 @@ struct OrbitMobileTabOverview: View {
                     pinnedTabs: space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab),
                     favoritesColumns: 4,
                     cardFrames: frames,
+                    query: query,
                     onSelectTab: { id in
                         model.selectTab(id)
                         model.send(.close)
@@ -69,7 +77,7 @@ struct OrbitMobileTabOverview: View {
             if !barIsOnTop { Color.clear.frame(height: OrbitMobileOverviewBar.height) }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityAction(.escape) { model.send(.close) }
+        .accessibilityAction(.escape) { if isSearching { endSearch() } else { model.send(.close) } }
         .onAppear(perform: pictureShownPage)
         // A page still loading as the tabs came up has its picture once it has loaded.
         .onChange(of: model.selectedPage?.live.isLoading == true) { _, isLoading in
@@ -88,16 +96,27 @@ struct OrbitMobileTabOverview: View {
 
     private var topBar: some View {
         GlassEffectContainer {
-            HStack {
-                if barIsOnTop { moreMenu.glassEffect(.regular.interactive(), in: .circle) }
-                if hasDownloads {
-                    Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
-                        .frame(width: Self.controlSize, height: Self.controlSize)
-                        .contentShape(.circle)
-                        .glassEffect(.regular.interactive(), in: .circle)
+            if isSearching {
+                searchBar
+            } else {
+                HStack {
+                    if barIsOnTop { moreMenu.glassEffect(.regular.interactive(), in: .circle) }
+                    Button("Search Tabs", systemImage: "magnifyingglass") {
+                        isSearching = true
+                        isFieldFocused = true
+                    }
+                    .frame(width: Self.controlSize, height: Self.controlSize)
+                    .contentShape(.circle)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    if hasDownloads {
+                        Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
+                            .frame(width: Self.controlSize, height: Self.controlSize)
+                            .contentShape(.circle)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                    }
+                    Spacer()
+                    if !barIsOnTop { moreMenu.glassEffect(.regular.interactive(), in: .circle) }
                 }
-                Spacer()
-                if !barIsOnTop { moreMenu.glassEffect(.regular.interactive(), in: .circle) }
             }
         }
         .frame(height: barIsOnTop ? OrbitMobileOverviewBar.height - 8 : nil)
@@ -105,9 +124,45 @@ struct OrbitMobileTabOverview: View {
         .buttonStyle(.plain)
         .font(.title3)
         .dynamicTypeSize(OrbitMobileTokens.barTextLimit)
-        .padding(.horizontal, 16)
+        .padding(.leading, Self.leadingInset)
+        // On its side a phone has New Tab and Done in this row.
+        .padding(.trailing, barIsOnTop && isSearching ? 136 : 16)
         .padding(.top, barIsOnTop ? 8 : 0)
         .padding(.bottom, 8)
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField("Search Tabs", text: $query)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($isFieldFocused)
+                if !query.isEmpty {
+                    Button("Clear", systemImage: "xmark.circle.fill") { query = "" }
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: Self.controlSize)
+                        .contentShape(.rect)
+                }
+            }
+            .font(.body)
+            .padding(.leading, 14)
+            .padding(.trailing, 6)
+            .frame(height: Self.controlSize)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            Button("Cancel", systemImage: "xmark", action: endSearch)
+                .frame(width: Self.controlSize, height: Self.controlSize)
+                .contentShape(.circle)
+                .glassEffect(.regular.interactive(), in: .circle)
+        }
+    }
+
+    private func endSearch() {
+        isFieldFocused = false
+        isSearching = false
+        query = ""
     }
 
     private var moreMenu: some View {

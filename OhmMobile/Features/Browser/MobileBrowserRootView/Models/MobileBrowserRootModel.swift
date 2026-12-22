@@ -206,6 +206,24 @@ extension MobileBrowserRootModel {
         navigation.selectTab()
     }
 
+    /// The shown Space's tabs, pinned and saved ones too, whose title or
+    /// address has every word of `query`. A locked Space's are never among
+    /// them, and other Spaces' neither.
+    func tabs(matching query: String) -> [TabStateModel] {
+        guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return [] }
+        let words = query.split(whereSeparator: \.isWhitespace)
+        guard !words.isEmpty else { return [] }
+        let tabs =
+            space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
+            + OrbitUnboxedTabListView.orderedTabs(in: space)
+        return tabs.filter { tab in
+            let title = OrbitMobileTokens.title(for: tab, chat: shownChat)
+            return words.allSatisfy {
+                title.localizedStandardContains($0) || tab.url?.localizedStandardContains($0) == true
+            }
+        }
+    }
+
     func openNewTab() {
         picturePage()
         guard !selectedSpaceIsLocked, browser.openNewTab() != nil else { return }

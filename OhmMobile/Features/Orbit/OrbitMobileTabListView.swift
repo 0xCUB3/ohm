@@ -338,6 +338,8 @@ struct OrbitUnboxedTabListView: View {
     var favoritesColumns: Int = 3
     /// Told where the cards are, for the page to shrink into its own.
     var cardFrames: OrbitMobileCardFrames? = nil
+    /// What the person looks for among the tabs, or nothing.
+    var query = ""
     let onSelectTab: (UUID) -> Void
     let onCloseTab: (UUID) -> Void
     let onNewTab: () -> Void
@@ -385,6 +387,14 @@ struct OrbitUnboxedTabListView: View {
             .listSectionSpacing(0)
             .scrollContentBackground(.hidden)
             .environment(\.defaultMinListRowHeight, 0)
+        } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
+            let matches = model.tabs(matching: query)
+            ScrollView {
+                cards(of: matches, lockedSpaceIDs: lockedSpaceIDs)
+                    .padding(EdgeInsets(top: 8, leading: 16, bottom: 24, trailing: 16))
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .overlay { if matches.isEmpty { ContentUnavailableView.search(text: query) } }
         } else {
             ScrollViewReader { scroll in
                 ScrollView {
@@ -394,7 +404,7 @@ struct OrbitUnboxedTabListView: View {
                                 .padding(.horizontal, Self.listHorizontalInset)
                                 .padding(.vertical, 5)
                         }
-                        openTabCards(lockedSpaceIDs: lockedSpaceIDs)
+                        cards(of: Self.openTabs(in: space), lockedSpaceIDs: lockedSpaceIDs)
                             .padding(EdgeInsets(top: 8, leading: 16, bottom: 24, trailing: 16))
                         if !savedEntries.isEmpty {
                             Text("Saved").font(.title3.bold())
@@ -532,8 +542,7 @@ struct OrbitUnboxedTabListView: View {
     /// Two pictures a row, or one larger picture for a lone tab, as Safari's
     /// tab overview shows them. It is one grid either way, so a card moves to
     /// its new place and size when the one beside it closes.
-    private func openTabCards(lockedSpaceIDs: Set<UUID>) -> some View {
-        let tabs = Self.openTabs(in: space)
+    private func cards(of tabs: [TabStateModel], lockedSpaceIDs: Set<UUID>) -> some View {
         // Cards on a phone on its side are as wide as its pages.
         let isSideways = verticalSizeClass == .compact
         let columns = [
