@@ -35,7 +35,7 @@ struct OrbitApprovalCard: View {
     @State private var typedPath = ""
 
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
-    private var isResolving: Bool { ask.resolvingApprovalIDs.contains(approval.id) }
+    private var isResolving: Bool { ask.answerDeliveries[approval.id] == .sending }
     private var opensSettings: Bool { approval.app?.opensSettings == true }
 
     private var folder: String? {
@@ -178,8 +178,8 @@ struct OrbitApprovalCard: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-            } else if let error = ask.approvalErrorsByID[approval.id] {
-                Label(error, systemImage: "exclamationmark.triangle")
+            } else if ask.answerDeliveries[approval.id] == .failed {
+                Label("Could not deliver decision. Try again.", systemImage: "exclamationmark.triangle")
                     .font(.subheadline)
                     .foregroundStyle(OhmStatusTone.danger.color)
             }

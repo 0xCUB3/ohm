@@ -1551,15 +1551,15 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         backend.takesAnswers = false
         store.answer(approval.id, allowed: true)
-        XCTAssertTrue(store.resolvingApprovalIDs.contains(approval.id))
-        await waitUntil { store.approvalErrorsByID[approval.id] != nil }
+        XCTAssertEqual(store.answerDeliveries[approval.id], .sending)
+        await waitUntil { store.answerDeliveries[approval.id] == .failed }
+        XCTAssertEqual(store.answerDeliveries[approval.id], .failed)
         XCTAssertEqual(store.thread(thread.id)?.turns.last?.pendingApprovals, [approval])
-        XCTAssertFalse(store.resolvingApprovalIDs.contains(approval.id))
 
         backend.takesAnswers = true
         store.answer(approval.id, allowed: true)
         await waitUntil { store.thread(thread.id)?.turns.last?.pendingApprovals.isEmpty == true }
-        XCTAssertNil(store.approvalErrorsByID[approval.id])
+        XCTAssertNil(store.answerDeliveries[approval.id])
         XCTAssertEqual(store.thread(thread.id)?.turns.last?.actionReceipts.map(\.outcome), [.allowed])
         backend.finishStream()
     }

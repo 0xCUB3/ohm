@@ -12,6 +12,12 @@ private struct AskMacModels: Codable, Sendable {
     let effortID: String?
 }
 
+/// How far an answer to a paired Mac got. One that arrived is forgotten.
+enum AskAnswerDelivery {
+    case sending
+    case failed
+}
+
 /// Which chats a window may show: the Spaces it can't, and the Space of each tab a chat names.
 struct AskScope {
     let isSpaceLocked: (UUID) -> Bool
@@ -204,10 +210,8 @@ final class AskSessionStore {
     @ObservationIgnored private var reservedDraftThreadID: UUID?
     @ObservationIgnored private var reservedDraftSpaceID: UUID?
     @ObservationIgnored private var prewarmTask: Task<Void, Never>?
-    /// Approval IDs currently awaiting remote host confirmation.
-    private(set) var resolvingApprovalIDs: Set<UUID> = []
-    /// Concise inline delivery error messages for failed remote approval responses, by approval ID.
-    private(set) var approvalErrorsByID: [UUID: String] = [:]
+    /// The answers still on their way to the paired Mac that asked, by approval ID.
+    private(set) var answerDeliveries: [UUID: AskAnswerDelivery] = [:]
 
     // MARK: - Initializers
 
@@ -1076,7 +1080,7 @@ final class AskSessionStore {
             }
             for turn in existing.turns {
                 for approval in turn.pendingApprovals {
-                    forgetAnswer(to: approval.id)
+                    answerDeliveries[approval.id] = nil
                 }
             }
         } else {
@@ -1611,7 +1615,7 @@ final class AskSessionStore {
     /// the host's confirmed `.workspaceBound` event so no false or duplicate
     /// receipt is recorded before the host validates and binds the folder.
     func answer(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String? = nil) {
-        guard !resolvingApprovalIDs.contains(approvalID), let context = approvalContext(for: approvalID) else { return }
+        guard answerDeliveries[approvalID] != .sending, let context = approvalContext(for: approvalID) else { return }
         let threadID = context.thread.id
         let hostDeviceID = context.thread.hostDeviceID
         let isWorkspaceApproval = context.approval.kind != .action
@@ -1641,14 +1645,12 @@ final class AskSessionStore {
 
         // Remote hosts keep the pending approval visible, to answer again when the answer couldn't be delivered,
         // without failing the running turn.
-        approvalErrorsByID.removeValue(forKey: approvalID)
-        resolvingApprovalIDs.insert(approvalID)
+        answerDeliveries[approvalID] = .sending
         Task {
             if await deliver() {
                 commitApprovalRemoval(approvalID, turnID: context.turn.id, threadID: threadID, receipt: receipt)
             } else {
-                resolvingApprovalIDs.remove(approvalID)
-                approvalErrorsByID[approvalID] = String(localized: "Could not deliver decision. Try again.")
+                answerDeliveries[approvalID] = .failed
             }
         }
     }
@@ -1703,7 +1705,7 @@ final class AskSessionStore {
         threadID: UUID,
         receipt: BrowserAskActionReceipt?
     ) {
-        forgetAnswer(to: approvalID)
+        answerDeliveries[approvalID] = nil
         setTurn(turnID, in: threadID) {
             $0.pendingApprovals.removeAll { $0.id == approvalID }
             if let receipt, !$0.actionReceipts.contains(where: { $0.id == receipt.id }) {
@@ -2033,7 +2035,7 @@ final class AskSessionStore {
                 }
             }
         case .approvalResolved(let approvalID):
-            forgetAnswer(to: approvalID)
+            answerDeliveries[approvalID] = nil
             setTurn(turnID, in: id) { turn in
                 turn.pendingApprovals.removeAll { $0.id == approvalID }
             }
@@ -2055,7 +2057,7 @@ final class AskSessionStore {
             let activeIDs = Set(approvals.map(\.id))
             setTurn(turnID, in: id) { turn in
                 for old in turn.pendingApprovals where !activeIDs.contains(old.id) {
-                    forgetAnswer(to: old.id)
+                    answerDeliveries[old.id] = nil
                 }
                 turn.pendingApprovals = approvals
             }
@@ -2174,15 +2176,10 @@ final class AskSessionStore {
         setTurn(turnID, in: id) {
             $0.state = state
             $0.finishedAt = finishedAt ?? $0.finishedAt
-            for approval in $0.pendingApprovals { forgetAnswer(to: approval.id) }
+            for approval in $0.pendingApprovals { answerDeliveries[approval.id] = nil }
             $0.approval = nil
             Self.settleUnfinishedSteps(of: &$0, as: outcome)
         }
-    }
-
-    private func forgetAnswer(to approvalID: UUID) {
-        resolvingApprovalIDs.remove(approvalID)
-        approvalErrorsByID.removeValue(forKey: approvalID)
     }
 
     @discardableResult
