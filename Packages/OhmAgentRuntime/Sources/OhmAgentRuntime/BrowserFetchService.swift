@@ -1504,7 +1504,7 @@ public enum BrowserFetchService {
     public struct SearchResponse: Sendable, Codable {
         public let query: String
         public let hits: [SearchHit]
-        public let fetched: [FetchedPage]?
+        public var fetched: [FetchedPage]?
         public let error: String?
     }
 

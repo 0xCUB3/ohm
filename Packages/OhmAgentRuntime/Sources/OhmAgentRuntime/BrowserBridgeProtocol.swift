@@ -366,8 +366,6 @@ public enum BrowserBridgeError: Error, Sendable, Equatable {
     case unsupportedAction(String)
     case navigationFailed(String)
     case scriptError(String)
-    /// No Ask thread with this id in the asking turn's Space.
-    case threadNotFound(UUID)
 }
 
 /// Any JSON value, for tool arguments whose shape varies by action.

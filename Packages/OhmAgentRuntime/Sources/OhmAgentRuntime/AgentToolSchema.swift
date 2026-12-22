@@ -105,8 +105,8 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let tabID: UUID?
     public let ref: String?
     public let detail: String?
-    public let scopeTaint: ScopeTaintGate?
-    public let sourceOrigin: String?
+    public private(set) var scopeTaint: ScopeTaintGate?
+    public private(set) var sourceOrigin: String?
     public let targetOrigin: String?
     /// What the action does, when its tool and reversibility don't say it.
     public let kind: ProposedBrowserAction.Kind?
@@ -114,7 +114,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let signedInTextSource: String?
     public let isSwitchedOff: Bool
     /// Why the person is asked, in one sentence.
-    public let reason: String?
+    public private(set) var reason: String?
     /// What the person is asked about another Mac app, for `computer`.
     public var computer: ComputerQuestion?
     /// The Mac app the action works in, for `computer`.
@@ -159,26 +159,10 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     func withScopeContext(taint: ScopeTaintGate, sourceOrigin: String?, reason: String? = nil)
         -> AgentApprovalRequest
     {
-        var request = AgentApprovalRequest(
-            requestID: requestID,
-            toolName: toolName,
-            domain: domain,
-            actionSummary: actionSummary,
-            reversibility: reversibility,
-            tabID: tabID,
-            ref: ref,
-            detail: detail,
-            scopeTaint: taint,
-            sourceOrigin: sourceOrigin,
-            targetOrigin: targetOrigin,
-            kind: kind,
-            opensNewSite: opensNewSite,
-            signedInTextSource: signedInTextSource,
-            isSwitchedOff: isSwitchedOff,
-            reason: reason ?? self.reason
-        )
-        request.computer = computer
-        request.appName = appName
+        var request = self
+        request.scopeTaint = taint
+        request.sourceOrigin = sourceOrigin
+        request.reason = reason ?? self.reason
         return request
     }
 
@@ -927,15 +911,13 @@ public actor AgentToolDispatcher {
             return try await executeOpen(args: args, context: context)
 
         case "browser_close":
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             let ok = await bridge.closeTab(id: tabID)
             if ok { forgetClosedTab(tabID) }
             return encodeJSON(["ok": ok, "tabID": tabID.uuidString])
 
         case "browser_focus":
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             guard mayShow() else {
                 throw AgentDispatchError.blockedByPolicy(
                     "The user didn't ask to see this tab, so it stays where it is. Go on in the background: clicks, typing, focus, timers and screenshots all work there."
@@ -946,13 +928,11 @@ public actor AgentToolDispatcher {
             return encodeJSON(["ok": ok, "tabID": tabID.uuidString])
 
         case "browser_wait_for_sign_in":
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             return try await waitForSignIn(tabID: tabID, bridge: bridge, context: context)
 
         case "browser_navigate":
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             let action = ((args["action"] as? String) ?? "goto").lowercased()
             if action == "reload",
                 let rawEngine = (args["engine"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -996,8 +976,7 @@ public actor AgentToolDispatcher {
             return try encodeCodable(result)
 
         case "browser_snapshot":
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let (bridge, tabID) = try await tabToUse(from: args)
             let snap = try await captureAndRecordSnapshot(
                 tabID: tabID,
                 interactiveOnly: (args["interactiveOnly"] as? Bool) ?? true,
@@ -1058,8 +1037,7 @@ public actor AgentToolDispatcher {
             return try await executeBatch(args: args, context: context)
 
         case "browser_screenshot":
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let (bridge, tabID) = try await tabToUse(from: args)
             let annotated = (args["annotated"] as? Bool) ?? false
             let requested =
                 ((args["format"] as? String)?.lowercased()).flatMap {
@@ -1135,8 +1113,7 @@ public actor AgentToolDispatcher {
             return encodeJSON(payload)
 
         case "browser_console":
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let (bridge, tabID) = try await tabToUse(from: args)
             let rawLevel = ((args["level"] as? String) ?? "all").lowercased()
             let level = rawLevel == "all" ? nil : AgentConsoleLevel(rawValue: rawLevel == "warning" ? "warn" : rawLevel)
             guard rawLevel == "all" || level != nil else {
@@ -1163,8 +1140,7 @@ public actor AgentToolDispatcher {
             ])
 
         case "browser_network":
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            let (bridge, tabID) = try await tabToUse(from: args)
             let statusMin = Self.intArg(args["statusMin"] ?? args["status"])
             let urlContains = (args["urlContains"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let limit = Self.listLimit(args["limit"])
@@ -1199,9 +1175,7 @@ public actor AgentToolDispatcher {
 
         case "browser_repl":
             guard let replEvaluator else { throw AgentDispatchError.replUnavailable }
-            guard let code = args["code"] as? String else {
-                throw AgentDispatchError.invalidArguments("Missing 'code'")
-            }
+            let code = try Self.string("code", in: args)
             return try await replEvaluator(code, context)
 
         case "computer":
@@ -1226,18 +1200,14 @@ public actor AgentToolDispatcher {
             return try encodeCodable(SkillsCatalog.list(in: pack))
 
         case "skills_show":
-            guard let skillName = args["name"] as? String else {
-                throw AgentDispatchError.invalidArguments("Missing 'name'")
-            }
+            let skillName = try Self.string("name", in: args)
             guard let skill = SkillsCatalog.show(name: skillName, in: pack) else {
                 throw AgentDispatchError.invalidArguments("Unknown skill: \(skillName)")
             }
             return try encodeCodable(skill)
 
         case "workspace_create":
-            guard let folderName = args["name"] as? String else {
-                throw AgentDispatchError.invalidArguments("Missing 'name'")
-            }
+            let folderName = try Self.string("name", in: args)
             return try encodeCodable(await workspaceService.create(name: folderName, context: context))
 
         case "workspace_locate":
@@ -1255,9 +1225,7 @@ public actor AgentToolDispatcher {
                     maxEntries: Self.intArg(args["maxEntries"])))
 
         case "workspace_read":
-            guard let path = args["path"] as? String else {
-                throw AgentDispatchError.invalidArguments("Missing 'path'")
-            }
+            let path = try Self.string("path", in: args)
             let file = try await workspaceService.read(
                 path: path, candidatePath: args["candidatePath"] as? String,
                 startLine: Self.intArg(args["startLine"]), endLine: Self.intArg(args["endLine"]))
@@ -1265,9 +1233,7 @@ public actor AgentToolDispatcher {
             return try encodeCodable(file)
 
         case "workspace_write":
-            guard let path = args["path"] as? String else {
-                throw AgentDispatchError.invalidArguments("Missing 'path'")
-            }
+            let path = try Self.string("path", in: args)
             return try encodeCodable(
                 try await workspaceService.write(
                     path: path, content: args["content"] as? String, oldText: args["oldText"] as? String,
@@ -1275,9 +1241,7 @@ public actor AgentToolDispatcher {
                     expectedSha256: args["expectedSha256"] as? String, context: context))
 
         case "workspace_run":
-            guard let command = args["command"] as? String else {
-                throw AgentDispatchError.invalidArguments("Missing 'command'")
-            }
+            let command = try Self.string("command", in: args)
             return try encodeCodable(
                 try await workspaceService.run(
                     command: command, candidatePath: args["candidatePath"] as? String,
@@ -1292,8 +1256,7 @@ public actor AgentToolDispatcher {
 
         case "vault_fill":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             let credentialID = try await vaultCredentialID(from: args, for: .password, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultFill(tabID: tabID, credentialID: credentialID)
             await finishVaultUse(
@@ -1302,8 +1265,7 @@ public actor AgentToolDispatcher {
 
         case "vault_totp":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             let credentialID = try await vaultCredentialID(from: args, for: .code, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultTOTP(tabID: tabID, credentialID: credentialID)
             await finishVaultUse(
@@ -1312,8 +1274,7 @@ public actor AgentToolDispatcher {
 
         case "vault_passkey":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             let credentialID = try await vaultCredentialID(from: args, for: .passkey, tabID: tabID, bridge: bridge)
             let result = try await bridge.vaultPasskey(tabID: tabID, credentialID: credentialID)
             await finishVaultUse(
@@ -1322,8 +1283,7 @@ public actor AgentToolDispatcher {
 
         case "vault_new_password":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             let result = try await bridge.vaultNewPassword(tabID: tabID, account: args["account"] as? String)
             await finishVaultUse(
                 .newPassword, site: result.site, account: result.account, tabID: tabID, bridge: bridge,
@@ -1379,39 +1339,15 @@ public actor AgentToolDispatcher {
         let maxChars = min(max(Self.intArg(args["maxChars"]) ?? (fetchTop > 1 ? 3_800 : 10_000), 1), 100_000)
         var responses = await BrowserFetchService.searchMany(
             queries: queries, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
-        if let bridge, !context.isPrivateSpace, await context.currentPermissions().mode != .look {
-            for rIdx in responses.indices {
-                guard var fetched = responses[rIdx].fetched else { continue }
-                let blocked = fetched.enumerated().compactMap { idx, page -> (Int, String)? in
-                    (page.needsBrowserFallback == true || [403, 429, 503].contains(page.status)) ? (idx, page.url) : nil
-                }
-                if !blocked.isEmpty {
-                    let recovered = await recoverBlockedPages(
-                        blocked, bridge: bridge, context: context, maxChars: maxChars, maxLinks: 12,
-                        allowedOrigins: await redirectOrigins(context: context))
-                    for (idx, fixed, isCredentialed) in recovered {
-                        if isCredentialed {
-                            markCredentialed(
-                                origin: fixed.flatMap { Self.strictCanonicalOrigin(forURLString: $0.finalURL) })
-                        }
-                        if let fixed { fetched[idx] = fixed }
-                    }
-                    let orig = responses[rIdx]
-                    responses[rIdx] = BrowserFetchService.SearchResponse(
-                        query: orig.query, hits: orig.hits, fetched: fetched, error: orig.error)
-                }
-            }
+        for index in responses.indices {
+            guard var fetched = responses[index].fetched else { continue }
+            await recoverBlockedPages(
+                in: &fetched, context: context, maxChars: maxChars, maxLinks: 12,
+                allowedOrigins: await redirectOrigins(context: context))
+            responses[index].fetched = fetched
         }
         scopeTaintGate.markReadUntrusted()
-        if !context.isPrivateSpace && !scopeTaintGate.readCredentialed {
-            for resp in responses {
-                for hit in resp.hits {
-                    if let u = URL(string: hit.url), let origin = Self.canonicalOrigin(for: u) {
-                        inScopeOrigins.insert(origin)
-                    }
-                }
-            }
-        }
+        bringIntoScope(responses.flatMap { $0.hits.map(\.url) }, context: context)
         return args["queries"] != nil ? try encodeCodable(responses) : try encodeCodable(responses[0])
     }
 
@@ -1437,98 +1373,63 @@ public actor AgentToolDispatcher {
         var pages = await BrowserFetchService.fetchMany(
             urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks, grep: grepPattern,
             allowedOrigins: allowedOrigins)
-        if let bridge, !context.isPrivateSpace, await context.currentPermissions().mode != .look {
-            let blocked = pages.enumerated().compactMap { idx, page -> (Int, String)? in
-                (page.needsBrowserFallback == true || [403, 429, 503].contains(page.status)) ? (idx, page.url) : nil
-            }
-            if !blocked.isEmpty {
-                let recovered = await recoverBlockedPages(
-                    blocked, bridge: bridge, context: context, maxChars: max(maxChars, 18_000), maxLinks: maxLinks,
-                    allowedOrigins: allowedOrigins)
-                for (idx, fixed, isCredentialed) in recovered {
-                    if isCredentialed {
-                        markCredentialed(
-                            origin: fixed.flatMap { Self.strictCanonicalOrigin(forURLString: $0.finalURL) })
-                    }
-                    if let fixed { pages[idx] = fixed }
-                }
-            }
-        }
+        await recoverBlockedPages(
+            in: &pages, context: context, maxChars: max(maxChars, 18_000), maxLinks: maxLinks,
+            allowedOrigins: allowedOrigins)
         scopeTaintGate.markReadUntrusted()
-        if !context.isPrivateSpace && !scopeTaintGate.readCredentialed {
-            for p in pages {
-                if let u = URL(string: p.finalURL), let origin = Self.canonicalOrigin(for: u) {
-                    inScopeOrigins.insert(origin)
-                }
-            }
-        }
+        bringIntoScope(pages.map(\.finalURL), context: context)
         return args["urls"] != nil ? try encodeCodable(pages) : try encodeCodable(pages[0])
     }
 
+    /// Puts the sites of `addresses` in the turn's scope, unless it already read a signed-in page.
+    private func bringIntoScope(_ addresses: [String], context: AgentPolicyContext) {
+        guard !context.isPrivateSpace, !scopeTaintGate.readCredentialed else { return }
+        inScopeOrigins.formUnion(addresses.compactMap { URL(string: $0).flatMap(Self.canonicalOrigin(for:)) })
+    }
+
+    /// Reads the pages that turned a plain fetch away in the browser, where the person's sign-ins may let them in.
     private func recoverBlockedPages(
-        _ blocked: [(Int, String)],
-        bridge: any OhmBrowserBridge,
-        context: AgentPolicyContext,
-        maxChars: Int,
-        maxLinks: Int,
+        in pages: inout [BrowserFetchService.FetchedPage], context: AgentPolicyContext, maxChars: Int, maxLinks: Int,
         allowedOrigins: Set<String>?
-    ) async -> [(Int, BrowserFetchService.FetchedPage?, Bool)] {
-        guard await context.currentPermissions().mode != .look, !context.isPrivateSpace else { return [] }
-        let normalizedAllowed = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
-        let allowed = blocked.filter { _, rawURL in
-            // Opened with the person's sign-ins, such an address would place an order.
-            guard let url = URL(string: rawURL), !AgentPaymentCheck.pays(opening: url) else { return false }
-            if let normalizedAllowed {
-                guard let origin = Self.canonicalOrigin(for: url)?.lowercased(),
-                    normalizedAllowed.contains(origin)
-                else {
-                    return false
-                }
-            }
-            return true
+    ) async {
+        guard let bridge, !context.isPrivateSpace, await context.currentPermissions().mode != .look else { return }
+        let allowedOrigins = allowedOrigins.map { Set($0.map { $0.lowercased() }) }
+        let isAllowed = { @Sendable (url: URL) in
+            allowedOrigins?.contains(Self.canonicalOrigin(for: url)?.lowercased() ?? "") ?? true
         }
-        guard !allowed.isEmpty else { return [] }
-        let safeMaxChars = max(0, maxChars)
-        let safeMaxLinks = max(0, maxLinks)
-        return await allowed.concurrentMap { item -> (Int, BrowserFetchService.FetchedPage?, Bool) in
-            let (idx, rawURL) = item
-            guard let url = URL(string: rawURL) else { return (idx, nil, false) }
-            do {
-                let tab = try await Self.openUnseen(url, bridge: bridge)
-                defer { Task { _ = await bridge.closeTab(id: tab.id) } }
-                let read = try await bridge.readPage(tabID: tab.id)
-                let finalURLString: String
-                if let normalizedAllowed {
-                    guard !read.url.isEmpty,
-                        let finalURL = URL(string: read.url),
-                        let finalOrigin = Self.canonicalOrigin(for: finalURL)?.lowercased(),
-                        normalizedAllowed.contains(finalOrigin)
-                    else {
-                        return (idx, nil, false)
-                    }
-                    finalURLString = read.url
-                } else {
-                    finalURLString = read.url.isEmpty ? rawURL : read.url
-                }
-                let joined = read.paragraphs.joined(separator: "\n")
-                let isCredentialed = Self.isCredentialedContent(
-                    urlString: finalURLString, title: read.title, body: joined)
-                let capped = joined.count > safeMaxChars ? String(joined.prefix(safeMaxChars)) + "…" : joined
-                if !capped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return (
-                        idx,
-                        BrowserFetchService.FetchedPage(
-                            url: rawURL, finalURL: finalURLString,
-                            status: 200, contentType: "text/html (browser-fallback)",
-                            title: read.title, text: capped,
-                            links: Array(read.links.prefix(safeMaxLinks)),
-                            truncated: joined.count > safeMaxChars, error: nil
-                        ),
-                        isCredentialed
-                    )
-                }
-            } catch {}
-            return (idx, nil, false)
+        let blocked = pages.enumerated().compactMap { index, page -> (Int, String, URL)? in
+            // Opened with the person's sign-ins, an address that pays would place an order.
+            guard page.needsBrowserFallback == true || [403, 429, 503].contains(page.status),
+                let url = URL(string: page.url), !AgentPaymentCheck.pays(opening: url), isAllowed(url)
+            else { return nil }
+            return (index, page.url, url)
+        }
+        let recovered = await blocked.concurrentMap {
+            index, address, url -> (Int, BrowserFetchService.FetchedPage, Bool)? in
+            guard let tab = try? await Self.openUnseen(url, bridge: bridge) else { return nil }
+            defer { Task { _ = await bridge.closeTab(id: tab.id) } }
+            guard let read = try? await bridge.readPage(tabID: tab.id),
+                allowedOrigins == nil || URL(string: read.url).map(isAllowed) == true
+            else { return nil }
+            let text = read.paragraphs.joined(separator: "\n")
+            guard !text.prefix(maxChars).allSatisfy(\.isWhitespace) else { return nil }
+            let finalURL = read.url.isEmpty ? address : read.url
+            return (
+                index,
+                BrowserFetchService.FetchedPage(
+                    url: address, finalURL: finalURL, status: 200,
+                    contentType: "text/html (browser-fallback)", title: read.title,
+                    text: text.count > maxChars ? String(text.prefix(maxChars)) + "…" : text,
+                    links: Array(read.links.prefix(maxLinks)), truncated: text.count > maxChars, error: nil),
+                // The whole text says whether someone is signed in, also where the agent gets less of it.
+                Self.isCredentialedContent(urlString: finalURL, title: read.title, body: text)
+            )
+        }
+        for (index, page, isCredentialed) in recovered.compactMap({ $0 }) {
+            if isCredentialed {
+                markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: page.finalURL))
+            }
+            pages[index] = page
         }
     }
 
@@ -1614,8 +1515,7 @@ public actor AgentToolDispatcher {
     }
 
     private func executeTranscript(args: [String: Any]) async throws -> String {
-        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+        let (bridge, tabID) = try await tabToUse(from: args)
         let language = (args["language"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(35)) }
         let transcript = try await bridge.transcript(
             tabID: tabID, language: language, offset: max(0, Self.intArg(args["offset"]) ?? 0),
@@ -1690,8 +1590,7 @@ public actor AgentToolDispatcher {
     }
 
     private func executeShow(args: [String: Any], context: AgentPolicyContext) async throws -> String {
-        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+        let (bridge, tabID) = try await tabToUse(from: args, uses: context)
         let target: AgentShowTarget
         if let raw = args["ref"] as? String, !raw.isEmpty {
             target = .ref(latestRefsByTabID[tabID]?.first { Self.refMatches($0, target: raw) }?.raw ?? raw)
@@ -1720,8 +1619,7 @@ public actor AgentToolDispatcher {
     }
 
     private func executeAct(args: [String: Any], context: AgentPolicyContext) async throws -> String {
-        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+        let (bridge, tabID) = try await tabToUse(from: args, uses: context)
         guard let ref = args["ref"] as? String, !ref.isEmpty,
             let rawAction = args["action"] as? String, !rawAction.isEmpty
         else {
@@ -1755,8 +1653,7 @@ public actor AgentToolDispatcher {
     }
 
     private func executeBatch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
-        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context)
+        let (bridge, tabID) = try await tabToUse(from: args, uses: context)
         guard let rawActions = args["actions"] as? [[String: Any]], !rawActions.isEmpty else {
             throw AgentDispatchError.invalidArguments("Missing or empty 'actions' array")
         }
@@ -1860,7 +1757,7 @@ public actor AgentToolDispatcher {
     private func executeMemorySearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess
         guard !access.isPrivateSpace, let memoryVault else { return "[]" }
-        guard let query = args["query"] as? String else { throw AgentDispatchError.invalidArguments("Missing 'query'") }
+        let query = try Self.string("query", in: args)
         let limit = max(1, Self.intArg(args["limit"]) ?? 10)
         let hits = try await memoryVault.searchWithLegacyFallback(query: query, context: access, limit: limit)
         return try encodeCodable(hits)
@@ -3038,6 +2935,14 @@ public actor AgentToolDispatcher {
         return result
     }
 
+    /// The browser, and the tab in it that `resolveAndAuthorizeTabID` finds for a call.
+    private func tabToUse(
+        from args: [String: Any], uses context: AgentPolicyContext? = nil
+    ) async throws -> (any OhmBrowserBridge, UUID) {
+        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+        return (bridge, try await resolveAndAuthorizeTabID(from: args, bridge: bridge, uses: context))
+    }
+
     /// The tab `args` name, or the one the turn works in. `uses` is the context of a call that acts in the tab, which
     /// only the agent's own tabs and the ones the person let it use take; reading asks for less.
     private func resolveAndAuthorizeTabID(
@@ -3307,6 +3212,11 @@ public actor AgentToolDispatcher {
         return url.pathComponents.contains { sensitive.contains($0.lowercased()) }
     }
 
+    private static func string(_ name: String, in args: [String: Any]) throws -> String {
+        guard let value = args[name] as? String else { throw AgentDispatchError.invalidArguments("Missing '\(name)'") }
+        return value
+    }
+
     static func rawTabID(_ args: [String: Any]) -> String? {
         (args["tabID"] ?? args["tabId"] ?? args["tab_id"]) as? String
     }
@@ -3349,105 +3259,21 @@ public actor AgentToolDispatcher {
         tabID: UUID,
         timeout: Duration
     ) async -> AgentPageReadResult? {
-        final class RaceState: Sendable {
-            private struct State {
-                var cancelled = false
-                var done = false
-                var continuation: CheckedContinuation<AgentPageReadResult?, Never>?
-                var reader: Task<Void, Never>?
-                var timer: Task<Void, Never>?
-            }
-
-            private let lock = Mutex(State())
-
-            func installContinuation(_ continuation: CheckedContinuation<AgentPageReadResult?, Never>) -> Bool {
-                let shouldResumeNil = lock.withLock { state -> Bool in
-                    if state.cancelled || state.done {
-                        state.done = true
-                        return true
-                    }
-                    state.continuation = continuation
-                    return false
-                }
-                if shouldResumeNil {
-                    continuation.resume(returning: nil)
-                    return false
-                }
-                return true
-            }
-
-            func installTasks(reader: Task<Void, Never>, timer: Task<Void, Never>) {
-                let cancelNow = lock.withLock { state -> Bool in
-                    if state.done || state.cancelled { return true }
-                    state.reader = reader
-                    state.timer = timer
-                    return false
-                }
-                if cancelNow {
-                    reader.cancel()
-                    timer.cancel()
-                }
-            }
-
-            func complete(with value: AgentPageReadResult?) {
-                let pending = lock.withLock {
-                    state -> (
-                        CheckedContinuation<AgentPageReadResult?, Never>?,
-                        Task<Void, Never>?,
-                        Task<Void, Never>?
-                    ) in
-                    guard !state.done else { return (nil, nil, nil) }
-                    state.done = true
-                    let out = (state.continuation, state.reader, state.timer)
-                    state.continuation = nil
-                    state.reader = nil
-                    state.timer = nil
-                    return out
-                }
-                pending.1?.cancel()
-                pending.2?.cancel()
-                pending.0?.resume(returning: value)
-            }
-
-            func cancel() {
-                let pending = lock.withLock {
-                    state -> (
-                        CheckedContinuation<AgentPageReadResult?, Never>?,
-                        Task<Void, Never>?,
-                        Task<Void, Never>?
-                    ) in
-                    state.cancelled = true
-                    guard state.continuation != nil, !state.done else { return (nil, nil, nil) }
-                    state.done = true
-                    let out = (state.continuation, state.reader, state.timer)
-                    state.continuation = nil
-                    state.reader = nil
-                    state.timer = nil
-                    return out
-                }
-                pending.1?.cancel()
-                pending.2?.cancel()
-                pending.0?.resume(returning: nil)
-            }
+        // Whichever comes first ends the stream, as cancelling the caller does. The read itself may not notice either.
+        let (pages, answer) = AsyncStream.makeStream(of: AgentPageReadResult.self)
+        let reader = Task {
+            if let page = try? await bridge.readPage(tabID: tabID) { answer.yield(page) }
+            answer.finish()
         }
-
-        let state = RaceState()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                guard state.installContinuation(continuation) else { return }
-                let reader = Task {
-                    let result = try? await bridge.readPage(tabID: tabID)
-                    state.complete(with: result)
-                }
-                let timer = Task {
-                    try? await Task.sleep(for: timeout)
-                    state.complete(with: nil)
-                }
-                state.installTasks(reader: reader, timer: timer)
-            }
-        } onCancel: {
-            state.cancel()
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            answer.finish()
         }
+        defer {
+            reader.cancel()
+            timer.cancel()
+        }
+        return await pages.first { _ in true }
     }
 
     static func compactSnapshotTree(
