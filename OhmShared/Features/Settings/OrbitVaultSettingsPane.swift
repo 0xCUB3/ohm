@@ -16,6 +16,7 @@ struct OrbitVaultSettingsPane: View {
     @State private var selectedSpaceID: UUID?
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var showsActivity = false
+    @State private var showsExcluded = false
     /// Changes when a policy does, which `UserDefaults` keeps where no view sees it.
     @State private var policyRevision = 0
 
@@ -55,6 +56,9 @@ struct OrbitVaultSettingsPane: View {
                         OrbitSettingsRow("Passwords") {
                             Button("Open Passwords…") { OrbitSettingsPlatform.openPasswords(space.id) }
                         }
+                        if !excludedSites(of: space).isEmpty {
+                            Button("Show Excluded Websites…") { showsExcluded = true }.buttonStyle(.link)
+                        }
                         OrbitSettingsRow("Import and export") {
                             OrbitVaultTransferControls(space: space, browser: browser, vault: vault)
                         }
@@ -74,6 +78,9 @@ struct OrbitVaultSettingsPane: View {
                             policySummary(of: space, in: vault))
                     }
                 }
+            }
+            .sheet(isPresented: $showsExcluded) {
+                if let space = selectedSpace { OrbitExcludedWebsitesSheet(space: space, browser: browser) }
             }
             .sheet(isPresented: $showsActivity) {
                 if let space = selectedSpace, let vault {
@@ -99,6 +106,21 @@ struct OrbitVaultSettingsPane: View {
                             Button("Open Passwords", systemImage: "key") {
                                 passwords = OrbitPasswordsModel(
                                     browser: browser, spaceAccess: spaceAccess, vault: vault, spaceID: space.id)
+                            }
+                        }
+                        let excluded = excludedSites(of: space)
+                        if !excluded.isEmpty {
+                            Section {
+                                ForEach(excluded, id: \.self) { Text(verbatim: $0.shortName) }
+                                    .onDelete { places in
+                                        for site in places.map({ excluded[$0] }) {
+                                            browser.allowSavingCredentials(for: site, in: space.id)
+                                        }
+                                    }
+                            } header: {
+                                Text("Excluded Websites")
+                            } footer: {
+                                Text("Ohm doesn’t offer to save passwords for these websites.")
                             }
                         }
                         Section("Import and export") {
@@ -127,6 +149,10 @@ struct OrbitVaultSettingsPane: View {
             }
         }
     #endif
+
+    private func excludedSites(of space: SpaceModel) -> [CredentialOrigin] {
+        space.settings.credentialPreferences.neverSavedSites
+    }
 
     private func lockedSection(_ space: SpaceModel) -> some View {
         OrbitSettingsLockedSpaceSection(
@@ -191,6 +217,42 @@ struct OrbitVaultSettingsPane: View {
         auditEntries = Array(entries.filter { $0.spaceID == space.id }.prefix(50))
     }
 }
+
+#if os(macOS)
+    /// The websites the person asked never to save passwords for, where they can take that back.
+    private struct OrbitExcludedWebsitesSheet: View {
+        // MARK: - Variables
+
+        let space: SpaceModel
+        let browser: BrowserStore
+
+        @State private var selection: Set<CredentialOrigin> = []
+
+        var body: some View {
+            let sites = space.settings.credentialPreferences.neverSavedSites
+            OrbitSettingsSheet {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Excluded Websites").font(.headline)
+                    Text("Ohm doesn’t offer to save passwords for these websites.").foregroundStyle(.secondary)
+                }
+                List(sites, id: \.self, selection: $selection) { Text(verbatim: $0.shortName) }
+                    .orbitSettingsList(empty: sites.isEmpty ? "No Excluded Websites" : nil)
+                    .onDeleteCommand(perform: remove)
+            } actions: {
+                Button("Remove", systemImage: "minus", action: remove)
+                    .orbitSettingsListButton()
+                    .disabled(selection.isEmpty)
+            }
+        }
+
+        // MARK: - Actions - Changing
+
+        private func remove() {
+            for site in selection { browser.allowSavingCredentials(for: site, in: space.id) }
+            selection = []
+        }
+    }
+#endif
 
 extension VaultAuditEntry.Action {
     fileprivate var title: String {

@@ -154,6 +154,25 @@ final class VaultSecretsTests: XCTestCase {
         XCTAssertTrue(left.isEmpty)
     }
 
+    /// "Never for This Website" holds for that site alone, and only until the person takes it back.
+    func testAnExcludedWebsiteCanBeTakenBack() throws {
+        let fixture = try Fixture()
+        let (browser, spaceID) = (fixture.browser, fixture.spaceID)
+        let excluded = try VaultSecrets.site("example.com")
+        let other = try VaultSecrets.site("example.org")
+        func offers(_ site: CredentialOrigin) -> Bool { browser.offersToSaveCredentials(for: site, in: spaceID) }
+        XCTAssertTrue(offers(excluded) && offers(other))
+
+        browser.neverSaveCredentials(for: excluded, in: spaceID)
+        XCTAssertFalse(offers(excluded))
+        XCTAssertTrue(offers(other))
+        XCTAssertEqual(browser.spaceModel(spaceID)?.settings.credentialPreferences.neverSavedSites, [excluded])
+
+        browser.allowSavingCredentials(for: excluded, in: spaceID)
+        XCTAssertTrue(offers(excluded))
+        XCTAssertEqual(browser.spaceModel(spaceID)?.settings.credentialPreferences.neverSavedSites, [])
+    }
+
     func testWebsitesAndSetupKeysAreReadAsPeopleTypeThem() throws {
         XCTAssertEqual(try VaultSecrets.site(" example.com/login ").description, "https://example.com")
         for text in ["", "example", "not a site"] { XCTAssertThrowsError(try VaultSecrets.site(text), text) }

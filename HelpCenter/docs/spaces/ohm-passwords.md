@@ -37,7 +37,7 @@ On Mac, choose **Ohm → Passwords…**, or **Open Passwords…** in **Settings 
 
 Click a sign-in field. Ohm shows a key at the end of the field and lists the passwords, passkeys and verification codes this Space keeps for the site, best match first. **Show More** lists the rest. Passkeys appear on websites that ask for one there. Choose one with a click, or with the arrow keys and Return. Escape closes the list. On a Mac with Touch ID, Ohm asks for your fingerprint before it fills.
 
-In a field for a new password, choose **Suggest New Password** to use a strong one, which Ohm saves for you. After you sign in with a password Ohm doesn’t have, it asks whether to save it or update the one it has.
+In a field for a new password, choose **Suggest New Password** to use a strong one, which Ohm saves for you. After you sign in with a password Ohm doesn’t have, it asks whether to save it or update the one it has. After **Never for This Website**, Ohm stops asking there. To take that back, choose **Show Excluded Websites…** in **Settings → Passwords** and remove the website.
 
 Ohm lists a password only on the websites it was saved for. Choose **Other Passwords…** to see the rest.
 
