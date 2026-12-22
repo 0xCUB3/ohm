@@ -63,9 +63,12 @@ final class BrowserSitePermissionAlert {
         window.beginSheet(sheet)
     }
 
-    /// The page went, so nobody waits on an answer.
+    /// The view that shows the page went, or the request did. The person
+    /// answered nothing, so a request that still waits goes on waiting.
     func close() {
-        close(answering: .denyOnce)
+        guard answer != nil else { return }
+        answer = nil
+        sheet.sheetParent?.endSheet(sheet)
     }
 
     private func close(answering response: BrowserSitePermissionPromptResponse) {

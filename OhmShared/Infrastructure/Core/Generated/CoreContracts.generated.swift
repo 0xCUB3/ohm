@@ -8140,6 +8140,10 @@ struct LayoutInspector: PageRequest, Equatable, Sendable {
     let height: Double
 }
 
+struct LeavePermission: Intent, PromptIntent, Equatable, Sendable {
+    let promptID: UUID
+}
+
 struct LeaveSplit: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID

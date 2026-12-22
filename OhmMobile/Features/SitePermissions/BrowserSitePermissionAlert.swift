@@ -1,14 +1,14 @@
 import UIKit
 
 /// One site's request, as Safari's alert on the window that shows its page.
-/// Like Safari's, it offers no choice to remember, so an answer covers this
-/// request alone and nothing is saved, in a private page or any other.
+/// Like Safari's, it offers no choice to remember, so an answer lasts until
+/// the page shows another document and nothing is saved.
 @MainActor
 final class BrowserSitePermissionAlert {
     // MARK: - Variables
 
     private let alert: UIAlertController
-    private var answer: (@MainActor (BrowserSitePermissionPromptResponse) -> Void)?
+    private var answer: (@MainActor (BrowserSitePermissionPromptResponse?) -> Void)?
 
     // MARK: - Initializers
 
@@ -31,22 +31,23 @@ final class BrowserSitePermissionAlert {
     // MARK: - Actions - Showing
 
     /// Shows the alert over whatever `window` shows, a sheet included. A
-    /// window that can show none answers as declined.
-    func show(on window: UIWindow, answer: @escaping @MainActor (BrowserSitePermissionPromptResponse) -> Void) {
+    /// window that can show none ends the request unanswered.
+    func show(on window: UIWindow, answer: @escaping @MainActor (BrowserSitePermissionPromptResponse?) -> Void) {
         self.answer = answer
-        guard var presenter = window.rootViewController else { return finish(.denyOnce) }
+        guard var presenter = window.rootViewController else { return finish(nil) }
         while let presented = presenter.presentedViewController, !presented.isBeingDismissed { presenter = presented }
         presenter.present(alert, animated: true)
     }
 
-    /// The page went, so nobody waits on an answer.
+    /// The view that shows the page went, or the request did. The person
+    /// answered nothing, so a request that still waits goes on waiting.
     func close() {
         guard answer != nil else { return }
+        answer = nil
         alert.presentingViewController?.dismiss(animated: true)
-        finish(.denyOnce)
     }
 
-    private func finish(_ response: BrowserSitePermissionPromptResponse) {
+    private func finish(_ response: BrowserSitePermissionPromptResponse?) {
         guard let answer else { return }
         self.answer = nil
         answer(response)

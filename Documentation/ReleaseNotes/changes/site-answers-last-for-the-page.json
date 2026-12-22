@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "site-answers-last-for-the-page",
+      "category": "improved",
+      "message": "On WebKit pages, when you answer a website’s permission question without saving it, your answer lasts until the page reloads or you leave it, instead of the site asking each time.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

@@ -21,9 +21,9 @@ public sealed class EngineKind {
     #region Static Variables
 
     public static readonly EngineKind Chromium = new(name: "chromium", title: "Chromium", mark: EngineMark.Globe,
-        pageDescription: "Runs in Chromium", supportsPagePerformanceSettings: false, runsInApp: false);
+        pageDescription: "Runs in Chromium", supportsPagePerformanceSettings: false, runsInApp: false, countsRefusals: true);
     public static readonly EngineKind WebKit = new(name: "webkit", title: "WebKit", mark: EngineMark.StackedTile,
-        pageDescription: "Runs in WebKit", supportsPagePerformanceSettings: true, runsInApp: true);
+        pageDescription: "Runs in WebKit", supportsPagePerformanceSettings: true, runsInApp: true, countsRefusals: false);
 
     public static IReadOnlyList<EngineKind> All { get; } = [Chromium, WebKit];
 
@@ -63,18 +63,25 @@ public sealed class EngineKind {
     /// rule, which no platform reads.
     internal bool RunsInApp { get; }
 
+    /// Whether the engine counts each refusal it isn't asked to remember and
+    /// saves a block of its own after a few, as Chromium does for a week after
+    /// three. The core never repeats a refusal to such an engine without the
+    /// person. The core's own rule, which no platform reads.
+    internal bool CountsRefusals { get; }
+
     #endregion
 
     #region Constructors
 
     private EngineKind(string name, string title, EngineMark? mark, string pageDescription,
-        bool supportsPagePerformanceSettings, bool runsInApp) {
+        bool supportsPagePerformanceSettings, bool runsInApp, bool countsRefusals) {
         Name = name;
         Title = title;
         Mark = mark;
         PageDescription = pageDescription;
         SupportsPagePerformanceSettings = supportsPagePerformanceSettings;
         RunsInApp = runsInApp;
+        CountsRefusals = countsRefusals;
     }
 
     #endregion

@@ -336,7 +336,7 @@
         /// core records an answer the person asks it to remember.
         func ask(_ asked: PermissionAsked, dismissal: BrowserPromptDismissal) {
             guard let promptPresenter else {
-                engine?.answer(AnswerPermission(promptID: asked.promptID, grants: false, remembers: false))
+                engine?.answer(LeavePermission(promptID: asked.promptID))
                 return
             }
             promptPresenter.ask(asked, dismissal: dismissal)

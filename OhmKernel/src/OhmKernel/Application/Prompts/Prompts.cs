@@ -22,6 +22,9 @@ internal sealed class Prompts(Device device, Pages pages) {
     internal sealed record Waiting(Engine Engine, Guid? PageId, PromptQuestion Question, PromptOwner? Owner, EngineCommand Declining,
         Func<PromptContext, PromptSurface> Describe, string? Address, bool AsksToLeavePage) {
         public long Arrival { get; } = NextArrival();
+
+        /// Which of its page's documents asked, or null when no page did.
+        public long? Document { get; init; }
     }
 
     #endregion
@@ -72,7 +75,7 @@ internal sealed class Prompts(Device device, Pages pages) {
         }
         waiting[promptId] = page is null
             ? new(engine, pageId, question, owner, declining, describe, Address: null, asksToLeavePage)
-            : new(engine, pageId, question, PromptOwner.Of(page), declining, describe, page.DocumentAddress ?? page.Live.Url, asksToLeavePage);
+            : new(engine, pageId, question, PromptOwner.Of(page), declining, describe, page.DocumentAddress ?? page.Live.Url, asksToLeavePage) { Document = page.Documents };
         return true;
     }
 
@@ -91,7 +94,8 @@ internal sealed class Prompts(Device device, Pages pages) {
     /// the engine, which still waits, hears the question's refusal; one whose
     /// engine's binding retired settles, since no engine waits. Elsewhere such
     /// a prompt goes on waiting as it always has, and belongs where its page
-    /// lives now.
+    /// lives now. A page of a Space that locked, or whose Space now has a
+    /// choice of its own for the question, lets go of the answer it held.
     public void Prune(ChangeFeed changes, Action<Engine, EngineCommand> issue) {
         ArgumentNullException.ThrowIfNull(changes);
         ArgumentNullException.ThrowIfNull(issue);
@@ -109,6 +113,8 @@ internal sealed class Prompts(Device device, Pages pages) {
             Settle(id, changes);
             issue(prompt.Engine, prompt.Declining);
         }
+        foreach (var page in pages.All)
+            page.ReleaseHeld(question => device.ChoiceScope(page.SpaceId).Locked || !Decision(page.SpaceId, question).Asks);
     }
 
     /// Whether `prompt`, which `owner` holds, can no longer be answered where

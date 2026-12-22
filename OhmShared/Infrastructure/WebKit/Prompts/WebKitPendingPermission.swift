@@ -14,6 +14,6 @@ struct WebKitPendingPermission: WebKitPendingPrompt {
     }
 
     func declining(_ promptID: UUID) -> any PromptIntent {
-        AnswerPermission(promptID: promptID, grants: false, remembers: false)
+        LeavePermission(promptID: promptID)
     }
 }

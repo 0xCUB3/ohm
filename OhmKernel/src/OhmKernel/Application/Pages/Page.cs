@@ -262,6 +262,11 @@ internal sealed class Page {
     /// either by preparing an engine fallback or by reporting it unplayable.
     private long? protectedMediaAttempt;
 
+    /// What the person answered the document `heldFor` names, in the Space it
+    /// names, without asking Ohm to remember it. Never saved or published.
+    private readonly Dictionary<PermissionQuestion, bool> heldAnswers = [];
+    private (long Document, Guid SpaceId) heldFor;
+
 
 
     #endregion
@@ -374,6 +379,24 @@ internal sealed class Page {
         if (protectedMediaAttempt == Documents) return false;
         protectedMediaAttempt = Documents;
         return true;
+    }
+
+    /// The person answered `question` for the document the page shows, which
+    /// holds for that document alone while the page stays in its Space.
+    internal void Hold(PermissionQuestion question, bool grants) {
+        if (heldFor != (Documents, SpaceId)) heldAnswers.Clear();
+        heldFor = (Documents, SpaceId);
+        heldAnswers[question] = grants;
+    }
+
+    /// What the person answered the document the page shows when it asked
+    /// `question` before, or null when they have not.
+    internal bool? Held(PermissionQuestion question) =>
+        heldFor == (Documents, SpaceId) && heldAnswers.TryGetValue(question, out var grants) ? grants : null;
+
+    /// Lets go of each answer the page holds that `ends` says no longer does.
+    internal void ReleaseHeld(Func<PermissionQuestion, bool> ends) {
+        foreach (var question in heldAnswers.Keys.Where(ends).ToArray()) heldAnswers.Remove(question);
     }
 
     /// Whether the page ever moved to another engine for `reason`.

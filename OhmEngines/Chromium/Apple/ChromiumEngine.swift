@@ -191,7 +191,7 @@
         func ask(_ asked: PermissionAsked) {
             guard let page = hosted[asked.pageID]?.page else {
                 guard !isAnotherEnginesPage(asked.pageID) else { return }
-                return answer(AnswerPermission(promptID: asked.promptID, grants: false, remembers: false))
+                return answer(LeavePermission(promptID: asked.promptID))
             }
             page.ask(asked, dismissal: dismissal(for: asked.promptID))
         }
