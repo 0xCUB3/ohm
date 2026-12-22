@@ -206,14 +206,15 @@ struct OrbitTopbarView: View {
                     ForEach(entries) { entry in
                         let isSelected = entry.id == selectedTabID
                         content(of: entry, in: space)
-                            .frame(width: width - 1 + (isSelected ? extra : 0))
+                            .modifier(OrbitTabWidth(width: width - 1 + (isSelected ? extra : 0)))
                             .overlay(alignment: .trailing) {
                                 if entry.id != entries.last?.id && !isSelected && entry.id != beforeSelection {
                                     Rectangle().fill(.separator).frame(width: 1, height: 16)
                                 }
                             }
                             .id(entry.id)
-                            .transition(.opacity)
+                            .transition(
+                                .modifier(active: OrbitTabGrowth(part: 0), identity: OrbitTabGrowth(part: 1)))
                     }
                 }
                 .overlay(alignment: .trailing) {
@@ -282,6 +283,33 @@ struct OrbitTopbarView: View {
                 Divider()
                 BrowserCustomizeToolbarButton()
             }
+    }
+}
+
+extension EnvironmentValues {
+    /// How much of its width a tab has while it opens or closes.
+    @Entry fileprivate var tabGrowth: CGFloat = 1
+}
+
+/// Opens a tab from nothing as the tabs beside it make room, and closes it the same way.
+private struct OrbitTabGrowth: ViewModifier, Animatable {
+    nonisolated var part: CGFloat
+    nonisolated var animatableData: CGFloat {
+        get { part }
+        set { part = newValue }
+    }
+
+    func body(content: Content) -> some View {
+        content.environment(\.tabGrowth, part).opacity(part)
+    }
+}
+
+private struct OrbitTabWidth: ViewModifier {
+    let width: CGFloat
+    @Environment(\.tabGrowth) private var growth
+
+    func body(content: Content) -> some View {
+        content.frame(width: max(0, width * growth)).clipShape(Rectangle().inset(by: growth < 1 ? 0 : -8))
     }
 }
 
