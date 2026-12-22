@@ -19,85 +19,6 @@ extension BrowserRootModel {
     }
 }
 
-/// Resolve each preview in this window on display and again on activation.
-/// The session keeps identifiers only. Pixels live for the lifetime of the view.
-private struct OrbitAskTabPreviews: View {
-    let model: BrowserRootModel
-    let ids: [UUID]
-    let running: Bool
-
-    var body: some View {
-        let sources = ids.compactMap { model.askSource($0) }
-        HStack(spacing: 4) {
-            ForEach(sources.prefix(3)) { source in
-                Button {
-                    select(source)
-                } label: {
-                    OrbitAskThumbnail(model: model, source: source, running: running)
-                        .id(source.address)
-                }
-                .buttonStyle(.plain)
-                .help(source.title)
-                .accessibilityLabel(source.title)
-            }
-            if sources.count > 3 {
-                Menu {
-                    ForEach(sources) { source in
-                        Button(source.title, systemImage: "globe") { select(source) }
-                    }
-                    .labelStyle(.titleAndIcon)
-                } label: {
-                    Text("+\(sources.count - 3)")
-                }
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .fixedSize()
-            }
-        }
-    }
-
-    private func select(_ source: BrowserAskPageContext.Source) {
-        guard model.askSource(source.id)?.address == source.address else { return }
-        model.browser.selectTab(source.id)
-        model.pages.select()
-    }
-}
-
-private struct OrbitAskThumbnail: View {
-    let model: BrowserRootModel
-    let source: BrowserAskPageContext.Source
-    let running: Bool
-    @State private var thumbnail: NSImage?
-
-    var body: some View {
-        ZStack {
-            if let thumbnail {
-                Image(nsImage: thumbnail).resizable().scaledToFill()
-            } else if let tab = model.browser.shownSpace?.shownTab(source.id) {
-                OrbitTabFaviconView(tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
-            }
-        }
-        .frame(width: 40, height: 26)
-        .clipShape(RoundedRectangle(cornerRadius: 5))
-        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.quaternary) }
-        .task(id: running) {
-            repeat {
-                guard let page = model.askPage(source.id), model.askSource(source.id)?.address == source.address else {
-                    return
-                }
-                let image = await withCheckedContinuation { continuation in
-                    page.captureViewport(width: 160) { continuation.resume(returning: $0) }
-                }
-                guard !Task.isCancelled, model.askPage(source.id) === page,
-                    model.askSource(source.id)?.address == source.address
-                else { return }
-                thumbnail = image
-                if running { try? await Task.sleep(for: .seconds(2)) }
-            } while running && !Task.isCancelled
-        }
-    }
-}
-
 extension BrowserAskPageContext {
     @MainActor
     init?(page: BrowserPage?) {
@@ -436,9 +357,6 @@ private struct OrbitAskTabContent: View {
                         Text(verbatim: thread.title).lineLimit(1).font(.body.weight(.medium))
                     }
                     Spacer(minLength: 8)
-                    if !isDrawer, let model, let thread, let ids = ask.previewTabIDs[thread.id] {
-                        OrbitAskTabPreviews(model: model, ids: ids, running: thread.isRunning)
-                    }
                     if !inlineHistory { newThreadButton }
                     if let onDockToSidebar, let thread {
                         Button("Open in Side", systemImage: "sidebar.right") { onDockToSidebar(thread.id) }
@@ -473,6 +391,16 @@ private struct OrbitAskTabContent: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                if let model, let thread {
+                    OrbitAskLiveView(
+                        model: model, thread: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [],
+                        isCompact: isDrawer
+                    )
+                    .id(thread.id)
+                    .padding(.horizontal, OrbitTokens.inset)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: isDrawer ? .infinity : width)
+                }
                 transcriptArea(contentWidth: width)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 approvalDock.frame(maxWidth: isDrawer ? .infinity : width)

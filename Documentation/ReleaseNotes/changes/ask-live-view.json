@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ask-live-view",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "While Ask browses, its chat shows a live picture of the page large enough to read, in the side panel too, with the chat's other tabs beneath. Click it to go to the tab."
+    }
+  ]
+}
