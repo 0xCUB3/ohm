@@ -9,7 +9,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
     private let flexible = NSToolbarItem.Identifier.flexibleSpace.rawValue
     private let divider = NSToolbarItem.Identifier.inspectorTrackingSeparator.rawValue
 
-    private func arrangement(order: [String]?, hidden: [String] = []) throws -> (
+    private func arrangement(order: [String]?, hidden: [String]? = []) throws -> (
         BrowserToolbarArrangement, UserDefaults
     ) {
         let name = "toolbar.\(UUID().uuidString)"
@@ -74,5 +74,75 @@ final class BrowserToolbarArrangementTests: XCTestCase {
             BrowserToolbarArrangement.items(in: open.dropLast(), keeping: order), order.filter { $0 != "ask" })
         XCTAssertEqual(
             BrowserToolbarArrangement.dividing(["location", "share"], room: false), ["location", "share", divider])
+    }
+
+    /// AppKit fills a new toolbar with the default items first, which must not replace what the person kept.
+    /// Neither a launch nor a new window writes anything; only the person does.
+    func testOnlyThePersonWritesTheArrangement() async throws {
+        let order = [
+            "blocking", flexible, "history", "spaces", "location", space, "newTab", "share", flexible, "ask",
+        ]
+        let hidden = ["activity", "askTab", "downloads", "sidebar", "spaces"]
+        let (kept, defaults) = try arrangement(order: order, hidden: hidden)
+        let first = try openWindow(following: kept)
+        try await settle()
+        let second = try openWindow(following: kept)
+        try await settle()
+
+        let shown = order.filter { $0 != "spaces" }
+        for window in [first, second] { XCTAssertEqual(window.names, shown) }
+        XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.order"), order)
+        XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.hiddenItems"), hidden)
+
+        first.window.toolbar?.removeItem(identifier: .init("share"))
+        try await settle()
+        let changed = shown.filter { $0 != "share" }
+        for window in [first, second] { XCTAssertEqual(window.names, changed) }
+        XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.order"), changed)
+        XCTAssertEqual(defaults.stringArray(forKey: "ohm.toolbar.hiddenItems"), (hidden + ["share"]).sorted())
+    }
+
+    func testANewInstallWritesNothing() async throws {
+        let (kept, defaults) = try arrangement(order: nil, hidden: nil)
+        let window = try openWindow(following: kept)
+        try await settle()
+        XCTAssertEqual(window.names, BrowserToolbarArrangement.initial)
+        XCTAssertNil(defaults.object(forKey: "ohm.toolbar.order"))
+        XCTAssertNil(defaults.object(forKey: "ohm.toolbar.hiddenItems"))
+    }
+
+    private struct OpenWindow {
+        let window: NSWindow
+        let toolbar: BrowserWindowToolbar
+        @MainActor var names: [String]? { window.toolbar?.itemIdentifiers.map(\.rawValue) }
+    }
+
+    private func openWindow(following arrangement: BrowserToolbarArrangement) throws -> OpenWindow {
+        let tab = TabState.Seed(title: "Tab", url: URL(string: "https://toolbar.ohm.test"), placement: .current)
+        let space = SpaceState.Seed(name: "Test", symbol: "circle", accent: .indigo, folders: [], tabs: [tab])
+        let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
+        let access = BrowserSpaceAccessController(authenticator: Authenticator())
+        browser.attachSpaceAccess(access)
+        let model = BrowserRootModel(
+            browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(),
+            spaceAccess: access, windowState: nil, startupBehavior: .lastActiveTab,
+            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth)
+        let state = BrowserToolbarState(
+            model: model, agentBeads: OrbitAgentBeadsController(), askHeader: OrbitAskHeader())
+        state.style = .items
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1200, height: 600),
+            styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let toolbar = BrowserWindowToolbar(state: state, arrangement: arrangement)
+        toolbar.attach(to: window)
+        return OpenWindow(window: window, toolbar: toolbar)
+    }
+
+    /// The toolbar keeps a change, and follows one, on the turns after it.
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(200)) }
+
+    private final class Authenticator: BrowserDeviceAuthenticating {
+        func authenticate(reason: String) async throws -> Bool { true }
     }
 }

@@ -35,7 +35,9 @@ final class BrowserWindowToolbar: NSObject {
     /// The split Ask opens in, which the divider follows.
     private weak var askSplit: NSSplitView?
     private var hasInlineTabs: Bool
-    private var isArranging = false
+    /// Whether what changes in the toolbar is Ohm's doing. AppKit puts the default items in a new toolbar
+    /// before anything else, which is never the person's.
+    private var isArranging = true
     /// Whether the person changed something the arrangement doesn't have yet.
     private var isUnkept = false
     private var isFollowing = false
@@ -95,6 +97,8 @@ final class BrowserWindowToolbar: NSObject {
 
     /// Shows what the state and the arrangement say now, touching only what is different.
     private func update() {
+        isArranging = true
+        defer { isArranging = false }
         let shown: NSToolbar? =
             switch state.style {
             case .items: toolbar
@@ -105,9 +109,7 @@ final class BrowserWindowToolbar: NSObject {
         if hasInlineTabs != state.layout.inline {
             // An item keeps the glass it came with.
             hasInlineTabs = state.layout.inline
-            isArranging = true
             toolbar.removeItem(identifier: .init(BrowserToolbarArrangement.location))
-            isArranging = false
         }
         let items = arrangement.items(showing: shownExtensions)
         if state.style == .items { arrange(items) }
@@ -136,9 +138,10 @@ final class BrowserWindowToolbar: NSObject {
             isDivided
             ? BrowserToolbarArrangement.dividing(items, room: width >= Self.askItemsWidth) : items
         guard toolbar.itemIdentifiers.map(\.rawValue) != shown else { return }
+        let wasArranging = isArranging
         isArranging = true
         toolbar.itemIdentifiers = shown.map { .init($0) }
-        isArranging = false
+        isArranging = wasArranging
         if isDivided { followAsk() }
     }
 
