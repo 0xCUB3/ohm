@@ -112,9 +112,6 @@ struct OrbitIPadShellView: View {
             .toolbar(layoutMode == .sidebar ? .hidden : .visible, for: .navigationBar)
         }
         .navigationSplitViewStyle(.balanced)
-        // The window takes back the keyboard's room at once as the field closes.
-        // Animated, everything in it would move.
-        .transaction(value: model.presentation.isComposing) { $0.animation = nil }
         .overlay {
             OrbitMobilePeekOverlay(
                 browser: browser,

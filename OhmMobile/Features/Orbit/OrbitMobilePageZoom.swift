@@ -35,9 +35,9 @@ final class OrbitMobileCardFrames {
 struct OrbitMobilePageZoom: ViewModifier, Animatable {
     // MARK: - Static Variables
 
-    /// Where the page starts to give way to the card's picture under it, by
-    /// when the card itself has all but faded in.
-    private static let handover: CGFloat = 0.97
+    /// Where the page gives way to the card's picture under it. The two look
+    /// the same there. A fade would dim the page's words over its own color.
+    private static let handover: CGFloat = 0.995
 
     // MARK: - Variables
 
@@ -56,8 +56,7 @@ struct OrbitMobilePageZoom: ViewModifier, Animatable {
 
     private var opacity: Double {
         guard card != nil, !reduceMotion else { return Double(1 - min(1, max(0, progress))) }
-        guard cardIsPictured else { return 1 }
-        return Double(1 - min(1, max(0, (progress - Self.handover) / (1 - Self.handover))))
+        return cardIsPictured && progress >= Self.handover ? 0 : 1
     }
 
     // MARK: - Body
@@ -126,8 +125,9 @@ struct OrbitMobilePageZoom: ViewModifier, Animatable {
     }
 }
 
-/// The tab overview coming into focus behind the page as it shrinks, and
-/// going out of it as the page grows back.
+/// The tab overview coming up behind the page as it shrinks, and going back as
+/// the page grows. It only changes how the overview is drawn: its scroll view
+/// would lay out again, and jump, for anything more.
 struct OrbitMobileOverviewReveal: Transition {
     static let properties = TransitionProperties(hasMotion: true)
 
@@ -135,8 +135,9 @@ struct OrbitMobileOverviewReveal: Transition {
 
     func body(content: Content, phase: TransitionPhase) -> some View {
         content
-            .scaleEffect(phase.isIdentity || reduceMotion ? 1 : 0.94)
-            .blur(radius: phase.isIdentity || reduceMotion ? 0 : 10)
+            .visualEffect { [reduceMotion] effect, _ in
+                effect.scaleEffect(phase.isIdentity || reduceMotion ? 1 : 0.94)
+            }
             .opacity(phase.isIdentity ? 1 : 0)
     }
 }

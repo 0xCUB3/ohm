@@ -411,8 +411,12 @@ struct OrbitIPhoneBar: View {
             predicted: predicted, along: swipeLength, shown: browser.shownTab,
             animation: reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
             show: showNeighbor,
-            // Picturing the page takes the main thread, so it waits for the end.
-            rested: { if let left, left !== model.selectedPage { model.tabPictures.capture(left) } })
+            // Picturing the page takes the main thread, so it waits for the end,
+            // by when its Space may have locked.
+            rested: {
+                guard let left, left !== model.selectedPage, !model.selectedSpaceIsLocked else { return }
+                model.tabPictures.capture(left)
+            })
     }
 
     private func neighbor(_ direction: Int) -> TabStateModel? {

@@ -25,6 +25,9 @@ final class MobileTabPictures {
     /// The tab whose picture is being taken, which its old one can't stand in
     /// for yet.
     private(set) var pendingTabID: UUID?
+    /// Counts the times pictures were dropped, so one still being taken then
+    /// is dropped too.
+    @ObservationIgnored private var generation = 0
     /// The tabs pictured, oldest first.
     @ObservationIgnored private var order: [UUID] = []
 
@@ -43,11 +46,14 @@ final class MobileTabPictures {
         configuration.afterScreenUpdates = false
         let tabID = page.tabID
         let spaceID = page.spaceID
+        let generation = generation
         pendingTabID = tabID
         webView.takeSnapshot(with: configuration) { [weak self] image, _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if let image { self.keep(Picture(image: image, spaceID: spaceID), for: tabID) }
+                if let image, generation == self.generation {
+                    self.keep(Picture(image: image, spaceID: spaceID), for: tabID)
+                }
                 if self.pendingTabID == tabID { self.pendingTabID = nil }
             }
         }
@@ -55,6 +61,7 @@ final class MobileTabPictures {
 
     /// Drops every picture of a Space in `spaceIDs`.
     func forget(spaces spaceIDs: Set<UUID>) {
+        generation += 1
         pictures = pictures.filter { !spaceIDs.contains($0.value.spaceID) }
         order.removeAll { pictures[$0] == nil }
     }

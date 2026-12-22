@@ -141,6 +141,17 @@ struct OrbitMobileAddressView: View {
     // MARK: - Actions - iPhone
 
     private var compactBody: some View {
+        ZStack(alignment: .bottom) {
+            compactStack
+            compactBar.onGeometryChange(for: CGFloat.self) {
+                $0.size.height
+            } action: {
+                compactBarHeight = $0
+            }
+        }
+    }
+
+    private var compactStack: some View {
         NavigationStack {
             compactContent
                 .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: compactBarHeight) }
@@ -167,13 +178,6 @@ struct OrbitMobileAddressView: View {
         // The stack makes room for the keyboard inside, where its lists scroll.
         // Were it resized instead, everything in it would move as it closes.
         .ignoresSafeArea()
-        .overlay(alignment: .bottom) {
-            compactBar.onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-            } action: {
-                compactBarHeight = $0
-            }
-        }
     }
 
     @ViewBuilder
