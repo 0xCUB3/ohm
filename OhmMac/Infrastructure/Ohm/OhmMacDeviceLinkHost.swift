@@ -99,11 +99,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         await server?.updateAllTrustDials(Self.currentTrustDial())
     }
 
-    func updateAllTrustDials(_ dial: TrustDialMode) async {
-        lastTrustDial = dial
-        await server?.updateAllTrustDials(dial)
-    }
-
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
         await server?.updatePeerScope(
             id: id, scope: OhmDeviceLinkBridge.scope(for: access), trustDial: Self.currentTrustDial())
@@ -357,10 +352,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let ownership = thread.spaceOwnership { core.state.spaceID(forTab: $0) }
         guard !ownership.hasUnresolvedReference else { return false }
         return ownership.spaceIDs.allSatisfy { isShareableSpace($0, in: core, spaceAccess: spaceAccess) }
-    }
-
-    private func isShareableSpace(_ spaceID: UUID) -> Bool {
-        Self.isShareableSpace(spaceID, in: application.browser.core, spaceAccess: application.spaceAccess)
     }
 
     private func isShareableThread(_ thread: BrowserAskThread) -> Bool {

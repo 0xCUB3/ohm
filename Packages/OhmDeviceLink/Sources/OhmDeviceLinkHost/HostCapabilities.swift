@@ -676,9 +676,10 @@ public actor DeviceLinkHostServer {
         let lookupPeerFn = self.lookupPeer
         do {
             // Resolve empty PSK for already-paired peers so they can reconnect even while a pairing invite is active.
-            let channel = try await Self.establishWithTimeout(
+            let channel = try await SecureChannel.establish(
                 over: pipe,
                 localIdentity: identity,
+                isInitiator: false,
                 preSharedSecret: pairingSecret,
                 timeout: Self.handshakeTimeout,
                 resolvePSK: { peerFingerprint in
@@ -889,67 +890,6 @@ public actor DeviceLinkHostServer {
         case .look: return .tabsOnly
         case .ask: return .approve
         case .handsFree: return .fullControl
-        }
-    }
-
-    private nonisolated static func establishWithTimeout(
-        over pipe: any LinkPipe,
-        localIdentity: DeviceIdentity,
-        preSharedSecret: Data?,
-        timeout: Duration,
-        resolvePSK: (@Sendable (_ peerFingerprint: String) async -> Data)? = nil
-    ) async throws -> SecureChannel {
-        let state = Mutex(false)
-        do {
-            return try await withThrowingTaskGroup(of: SecureChannel.self) { group in
-                group.addTask {
-                    let channel = try await SecureChannel.establish(
-                        over: pipe,
-                        localIdentity: localIdentity,
-                        isInitiator: false,
-                        expectedPeerFingerprint: nil,
-                        preSharedSecret: preSharedSecret,
-                        resolvePSK: resolvePSK
-                    )
-                    let won = state.withLock { finished -> Bool in
-                        if finished { return false }
-                        finished = true
-                        return true
-                    }
-                    if !won {
-                        await pipe.close()
-                        throw CancellationError()
-                    }
-                    return channel
-                }
-                group.addTask {
-                    try await Task.sleep(for: timeout)
-                    let shouldClose = state.withLock { finished -> Bool in
-                        if finished { return false }
-                        finished = true
-                        return true
-                    }
-                    if shouldClose {
-                        await pipe.close()
-                    }
-                    throw DeviceLinkError.timeout
-                }
-                guard let channel = try await group.next() else {
-                    throw DeviceLinkError.transportClosed
-                }
-                group.cancelAll()
-                return channel
-            }
-        } catch {
-            let shouldClose = state.withLock { finished -> Bool in
-                if finished { return false }
-                finished = true
-                return true
-            }
-            if shouldClose {
-                await pipe.close()
-            }
-            throw error
         }
     }
 

@@ -73,7 +73,6 @@ public actor PeerSyncEngine {
         self.onRemoteRecordsApplied = onRemoteRecordsApplied
     }
 
-    public var isSyncEnabled: Bool { syncEnabled }
     public var isApplyingRemoteChanges: Bool { activeRemoteApplies > 0 }
 
     public func setSyncEnabled(_ enabled: Bool) {
@@ -116,29 +115,13 @@ public actor PeerSyncEngine {
         return allowed
     }
 
-    /// Snapshots the current `PeerSyncGate` state for `peerID` (for diagnostics and tests).
-    public func gateSnapshot(for peerID: UUID) -> PeerSyncGate {
-        gateForPeer(peerID)
-    }
-
     // MARK: - Host-Side Capability Handlers
 
     public func serveManifest(
         _ request: PeerSyncManifestRequest = PeerSyncManifestRequest(),
         for peer: PeerContext
     ) async throws -> PeerSyncManifestResponse {
-        guard syncEnabled else { throw PeerSyncError.syncDisabled }
-        let granted = await isPeerSyncGranted(peer.peerID)
-        guard granted else { throw PeerSyncError.peerNotAuthorizedForSync }
-
-        let authenticated = !peer.publicKeyFingerprint.isEmpty
-        let pinned = !peer.publicKeyFingerprint.isEmpty
-        let epoch = beginAuthenticatedExchange(
-            for: peer.peerID,
-            syncGranted: granted,
-            authenticated: authenticated,
-            pinned: pinned
-        )
+        let epoch = try await beginServing(peer)
 
         let isolation = await fetchSpaceIsolation()
         let records = try await fetchLocalRecords()
@@ -169,18 +152,7 @@ public actor PeerSyncEngine {
     }
 
     public func servePull(_ request: PeerSyncPullRequest, for peer: PeerContext) async throws -> PeerSyncPullResponse {
-        guard syncEnabled else { throw PeerSyncError.syncDisabled }
-        let granted = await isPeerSyncGranted(peer.peerID)
-        guard granted else { throw PeerSyncError.peerNotAuthorizedForSync }
-
-        let authenticated = !peer.publicKeyFingerprint.isEmpty
-        let pinned = !peer.publicKeyFingerprint.isEmpty
-        let epoch = beginAuthenticatedExchange(
-            for: peer.peerID,
-            syncGranted: granted,
-            authenticated: authenticated,
-            pinned: pinned
-        )
+        let epoch = try await beginServing(peer)
         let wanted = Set(request.keys)
         guard !wanted.isEmpty else { return PeerSyncPullResponse(records: []) }
 
@@ -205,18 +177,7 @@ public actor PeerSyncEngine {
     }
 
     public func servePush(_ request: PeerSyncPushRequest, for peer: PeerContext) async throws -> PeerSyncPushResponse {
-        guard syncEnabled else { throw PeerSyncError.syncDisabled }
-        let granted = await isPeerSyncGranted(peer.peerID)
-        guard granted else { throw PeerSyncError.peerNotAuthorizedForSync }
-
-        let authenticated = !peer.publicKeyFingerprint.isEmpty
-        let pinned = !peer.publicKeyFingerprint.isEmpty
-        let epoch = beginAuthenticatedExchange(
-            for: peer.peerID,
-            syncGranted: granted,
-            authenticated: authenticated,
-            pinned: pinned
-        )
+        let epoch = try await beginServing(peer)
         guard !request.records.isEmpty else {
             return PeerSyncPushResponse(applied: 0, skippedLockedCount: 0, skippedUnreadableCount: 0)
         }
@@ -446,6 +407,15 @@ public actor PeerSyncEngine {
         gate.setSyncOptIn(enabled: syncEnabled)
         gatesByPeer[peerID] = gate
         return gate
+    }
+
+    /// The epoch of an exchange `peer` asked this host for, once sync is on and granted to it.
+    private func beginServing(_ peer: PeerContext) async throws -> Int {
+        guard syncEnabled else { throw PeerSyncError.syncDisabled }
+        guard await isPeerSyncGranted(peer.peerID) else { throw PeerSyncError.peerNotAuthorizedForSync }
+        let isPinned = !peer.publicKeyFingerprint.isEmpty
+        return beginAuthenticatedExchange(
+            for: peer.peerID, syncGranted: true, authenticated: isPinned, pinned: isPinned)
     }
 
     private func beginAuthenticatedExchange(

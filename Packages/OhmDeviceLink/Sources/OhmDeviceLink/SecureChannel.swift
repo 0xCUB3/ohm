@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import OhmCore
+import Synchronization
 
 // MARK: - Transport-Independent End-to-End Encrypted Channel (Noise-Style P-256 + X25519 + ChaChaPoly)
 
@@ -182,6 +183,37 @@ public actor SecureChannel {
     }
 
     // MARK: - Handshake
+
+    /// Runs `establish` within `timeout`, past which it throws `DeviceLinkError.timeout`. Closes `pipe` when it fails.
+    public static func establish(
+        over pipe: any LinkPipe,
+        localIdentity: DeviceIdentity,
+        isInitiator: Bool,
+        expectedPeerFingerprint: String? = nil,
+        preSharedSecret: Data?,
+        asksToLink: Bool = false,
+        timeout: Duration,
+        resolvePSK: (@Sendable (_ peerFingerprint: String) async -> Data)? = nil
+    ) async throws -> SecureChannel {
+        let wentSilent = Mutex(false)
+        let watchdog = Task {
+            try await Task.sleep(for: timeout)
+            wentSilent.withLock { $0 = true }
+            await pipe.close()
+        }
+        defer { watchdog.cancel() }
+        do {
+            let channel = try await establish(
+                over: pipe, localIdentity: localIdentity, isInitiator: isInitiator,
+                expectedPeerFingerprint: expectedPeerFingerprint, preSharedSecret: preSharedSecret,
+                asksToLink: asksToLink, resolvePSK: resolvePSK)
+            guard !wentSilent.withLock({ $0 }) else { throw DeviceLinkError.timeout }
+            return channel
+        } catch {
+            await pipe.close()
+            throw wentSilent.withLock { $0 } ? DeviceLinkError.timeout : error
+        }
+    }
 
     /// Performs the 3-message transcript-bound mutual handshake (`ohm-link-v2`) over `pipe`.
     /// - Parameters:

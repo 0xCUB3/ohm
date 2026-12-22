@@ -125,10 +125,6 @@ final class OhmDeviceLinkBridge {
         }
     }
 
-    func forget(_ id: UUID) async {
-        await detach(id)?.value
-    }
-
     /// Synchronously removes device `id` from paired state and disk, cancelling
     /// pending dials and returning the detached link-close task, if any.
     func detach(_ id: UUID) -> Task<Void, Never>? {
@@ -589,20 +585,6 @@ final class OhmDeviceLinkBridge {
         }
     }
 
-    /// Subscribes to live `RemoteAgentStreamEvent` frames pushed by `id` for `sessionID`.
-    func subscribeAgentEvents(_ id: UUID, sessionID: UUID) async -> AsyncStream<RemoteAgentStreamEvent>? {
-        guard let frames = await subscribeAgentFrames(id, sessionID: sessionID) else { return nil }
-        return AsyncStream { continuation in
-            let task = Task {
-                for await frame in frames {
-                    continuation.yield(frame.event)
-                }
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in task.cancel() }
-        }
-    }
-
     /// Subscribes to live `RemoteAgentStreamFrame` payloads (including `turnID` and `sequence`)
     /// pushed by `id` for `sessionID`.
     func subscribeAgentFrames(_ id: UUID, sessionID: UUID) async -> AsyncStream<RemoteAgentStreamFrame>? {
@@ -870,18 +852,6 @@ final class OhmDeviceLinkBridge {
         Self.logger.error(
             "Device Link failed to \(action, privacy: .public) paired devices: \(error.localizedDescription, privacy: .public)"
         )
-    }
-
-    private func transport(for kind: LinkRouteKind, deviceID: UUID) -> (any LinkTransport)? {
-        switch kind {
-        case .bonjourLAN, .tailscaleTCP:
-            if let lanTransport { return lanTransport }
-            let made = LANLinkTransport(localDeviceID: deviceID)
-            lanTransport = made
-            return made
-        case .tailscaleHTTPS, .directURL: return directTransport
-        case .cloudMailbox: return nil
-        }
     }
 
     /// Dead or unreachable links are worth one redial; errors the peer

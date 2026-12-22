@@ -12,22 +12,6 @@ public struct PeerSyncManifestEntry: Codable, Sendable, Equatable, Hashable {
     public let deviceID: UUID
     public let isTombstone: Bool
 
-    public init(
-        kind: String,
-        id: UUID,
-        spaceID: UUID,
-        clock: UInt64,
-        deviceID: UUID,
-        isTombstone: Bool
-    ) {
-        self.kind = kind
-        self.id = id
-        self.spaceID = spaceID
-        self.clock = clock
-        self.deviceID = deviceID
-        self.isTombstone = isTombstone
-    }
-
     public var recordKey: PeerSyncRecordKey {
         PeerSyncRecordKey(kind: kind, id: id)
     }

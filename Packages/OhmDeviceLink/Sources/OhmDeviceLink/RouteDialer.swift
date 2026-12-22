@@ -1,6 +1,5 @@
 import Foundation
 import OhmCore
-import Synchronization
 
 // MARK: - Happy-Eyeballs Multi-Route Dialer (Bonjour LAN + Tailscale TCP/HTTPS)
 
@@ -160,24 +159,14 @@ public enum DeviceLinkRouteDialer {
         timeout: Duration
     ) async throws -> any LinkPipe {
         try await withThrowingTaskGroup(of: (any LinkPipe).self) { group in
-            group.addTask {
-                try await transport.dial(route)
-            }
+            group.addTask { try await transport.dial(route) }
             group.addTask {
                 try await Task.sleep(for: timeout)
                 throw DeviceLinkError.timeout
             }
-            do {
-                guard let pipe = try await group.next() else {
-                    group.cancelAll()
-                    throw DeviceLinkError.transportClosed
-                }
-                group.cancelAll()
-                return pipe
-            } catch {
-                group.cancelAll()
-                throw error
-            }
+            defer { group.cancelAll() }
+            guard let pipe = try await group.next() else { throw DeviceLinkError.transportClosed }
+            return pipe
         }
     }
 
@@ -189,31 +178,18 @@ public enum DeviceLinkRouteDialer {
         asksToLink: Bool,
         timeout: Duration
     ) async throws -> SecureChannel {
-        let wentSilent = Mutex(false)
-        let watchdog = Task {
-            try await Task.sleep(for: timeout)
-            wentSilent.withLock { $0 = true }
-            await pipe.close()
-        }
-        defer { watchdog.cancel() }
         do {
             let channel = try await SecureChannel.establish(
-                over: pipe,
-                localIdentity: localIdentity,
-                isInitiator: true,
-                expectedPeerFingerprint: expectedPeerFingerprint,
-                preSharedSecret: preSharedSecret,
-                asksToLink: asksToLink
-            )
+                over: pipe, localIdentity: localIdentity, isInitiator: true,
+                expectedPeerFingerprint: expectedPeerFingerprint, preSharedSecret: preSharedSecret,
+                asksToLink: asksToLink, timeout: timeout)
             if Task.isCancelled {
                 await channel.close()
                 throw CancellationError()
             }
             return channel
-        } catch {
-            await pipe.close()
-            throw wentSilent.withLock { $0 } || error as? DeviceLinkError == .timeout
-                ? DeviceLinkError.notResponding : error
+        } catch DeviceLinkError.timeout {
+            throw DeviceLinkError.notResponding
         }
     }
 
