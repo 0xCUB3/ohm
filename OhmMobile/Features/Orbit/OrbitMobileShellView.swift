@@ -278,13 +278,6 @@ private struct OrbitMobileShellObservers: ViewModifier {
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
 
-    /// What the store holds for the chat on screen that this window has to
-    /// take back or let go of.
-    private var chatState: [String?] {
-        guard let id = model.presentation.threadID else { return [] }
-        return [id.uuidString, model.shownChat == nil ? nil : "", ohm?.intelligence?.ask.draft(for: id)]
-    }
-
     func body(content: Content) -> some View {
         content
             .onChange(
@@ -307,7 +300,9 @@ private struct OrbitMobileShellObservers: ViewModifier {
             .onChange(of: model.selectedPage?.find.isPresented == true) { _, isPresented in
                 model.send(.findChanged(isPresented: isPresented))
             }
-            .onChange(of: chatState) { model.reconcileChat() }
+            .onChange(of: model.askStore != nil && model.presentation.threadID != nil && model.shownChat == nil) {
+                model.reconcileChat()
+            }
             .onChange(of: scenePhase) { _, phase in if phase == .background { model.send(.sceneChanged) } }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 model.send(.keyboardChanged(isShown: true))

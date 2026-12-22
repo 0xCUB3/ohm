@@ -96,8 +96,6 @@ struct BrowserPresentation: Equatable, Sendable {
         case send(id: UUID, isReady: Bool, steers: Bool)
         case accepted(UUID, threadID: UUID)
         case refused(UUID)
-        /// A turn ended and gave back prompts it never ran.
-        case turnEnded(threadID: UUID, returning: String)
         case openThread(Chat)
         case newThread
         /// A new chat became thread `threadID` before anything was sent.
@@ -197,7 +195,6 @@ struct BrowserPresentation: Equatable, Sendable {
         case .send(let id, let isReady, let steers): return send(id: id, isReady: isReady, steers: steers)
         case .accepted(let id, let threadID): acceptPrompt(id, in: threadID)
         case .refused(let id): refusePrompt(id)
-        case .turnEnded(let threadID, let text): giveBack(text, to: threadID)
         case .openThread(let chat): openThread(chat)
         case .newThread: chooseTopic(.new)
         case .started(let threadID): place.spaceID.map { nameChat(threadID, in: $0) }
@@ -405,8 +402,7 @@ struct BrowserPresentation: Equatable, Sendable {
         return prompt
     }
 
-    /// A finished turn changes the words waiting in its chat at most. What is
-    /// on screen and who has the keyboard stay as they are.
+    /// Puts words back in the chat they were typed for, before any typed since.
     private mutating func giveBack(_ text: String, to threadID: UUID) {
         guard !text.isBlank else { return }
         threadDrafts[threadID] = text.following(threadDrafts[threadID] ?? "")

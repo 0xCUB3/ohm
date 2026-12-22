@@ -959,15 +959,12 @@ struct OrbitAskComposerView: View {
         let page =
             ask.attachedPage(for: active.id) ?? (isOwnTab ? nil : pageTab.flatMap { model?.askPageContext($0.id) })
         let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
-        let restoredQueued = steer && !ask.queuedFollowUps(in: active.id).isEmpty
         if ask.submit(
             prompt: prompt, steer: steer, in: active.id, page: page, attachments: files, boundTabID: boundTabID,
             spaceID: active.spaceID == nil ? page?.spaceID : nil)
         {
-            if !restoredQueued {
-                ask.setDraft("", for: active.id)
-                ask.setAttachments([], for: pendingID)
-            }
+            ask.setDraft("", for: active.id)
+            ask.setAttachments([], for: pendingID)
         }
     }
 }

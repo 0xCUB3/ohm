@@ -148,18 +148,9 @@ extension MobileBrowserRootModel {
         }
     }
 
-    /// Drops a chat that was deleted or moved out of this Space, and takes
-    /// back prompts the store gave up on.
+    /// Leaves a chat that was deleted or moved out of this Space.
     func reconcileChat() {
-        guard let threadID = presentation.threadID, let askStore else { return }
-        guard shownChat != nil else {
-            startNewChat()
-            return
-        }
-        let returned = askStore.draft(for: threadID)
-        guard !returned.isEmpty else { return }
-        askStore.setDraft("", for: threadID)
-        send(.turnEnded(threadID: threadID, returning: returned))
+        if presentation.threadID != nil, askStore != nil, shownChat == nil { startNewChat() }
     }
 
     // MARK: - Actions - Prompts
@@ -193,7 +184,6 @@ extension MobileBrowserRootModel {
     func stopReply() {
         guard let chat = shownChat, let turn = chat.runningTurn else { return }
         askStore?.stop(chat.id, turn: turn.id)
-        reconcileChat()
     }
 
     func chooseMac(_ id: UUID) {

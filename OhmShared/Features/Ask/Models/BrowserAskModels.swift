@@ -679,6 +679,14 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
     }
 }
 
+/// A message waiting for the chat's running turn to end, saved with the chat.
+struct QueuedAskFollowUp: Identifiable, Hashable, Sendable, Codable {
+    var id = UUID()
+    var prompt: String
+    var page: BrowserAskPageContext?
+    var attachments: [BrowserAskAttachment] = []
+}
+
 /// A conversation: the Mac that runs it, the project folder it works in, the
 /// model it asks, and its turns.
 struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
@@ -714,6 +722,10 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var awaitsTitle = false
     /// Whether the person took the page out of the chat, so its prompts say nothing about it.
     var omitsPage = false
+    /// The messages waiting for their turn, first to go first.
+    var queue: [QueuedAskFollowUp] = []
+    /// Whether the queue waits for the person. A chat that isn't running never has one that doesn't.
+    var isQueuePaused = false
 
     var isRunning: Bool { turns.last?.state.isRunning == true }
     var runningTurn: BrowserAskTurn? { turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
@@ -910,6 +922,8 @@ extension BrowserAskThread {
         leaseHeldByUser = try values.decodeIfPresent(Bool.self, forKey: .leaseHeldByUser) ?? false
         awaitsTitle = try values.decodeIfPresent(Bool.self, forKey: .awaitsTitle) ?? turns.isEmpty
         omitsPage = try values.decodeIfPresent(Bool.self, forKey: .omitsPage) ?? false
+        queue = try values.decodeIfPresent([QueuedAskFollowUp].self, forKey: .queue) ?? []
+        isQueuePaused = try values.decodeIfPresent(Bool.self, forKey: .isQueuePaused) ?? false
     }
 }
 

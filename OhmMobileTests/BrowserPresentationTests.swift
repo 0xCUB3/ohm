@@ -114,18 +114,6 @@ final class BrowserPresentationTests: XCTestCase {
         XCTAssertEqual(window.draft, "summarize\n\nand then")
     }
 
-    func testAFinishedReplyChangesNothingOnScreen() {
-        var window = asking(in: work, typing: "next")
-        run(&window, .openThread(.init(id: chat, spaceIDs: [])))
-        run(&window, .search(address: "https://example.com", inNewTab: false))
-        run(&window, .typedSearch("news"))
-        let before = window
-        run(&window, .turnEnded(threadID: chat, returning: "queued"))
-        XCTAssertEqual(window.surface, before.surface)
-        XCTAssertEqual(window.threadID, before.threadID)
-        XCTAssertEqual(window.draft, "queued")
-    }
-
     // MARK: - Sheets
 
     func testALateDismissalLeavesTheSheetThatReplacedItUp() {
@@ -166,12 +154,6 @@ final class BrowserPresentationTests: XCTestCase {
                 XCTAssertTrue(
                     window.threadID.map { owner(of: $0) == nil || owner(of: $0) == window.place.spaceID } ?? true)
                 XCTAssertTrue(!window.isFieldFocused || window.isComposing)
-                if case .turnEnded = event {
-                    XCTAssertEqual(window.surface, before.surface)
-                    XCTAssertEqual(window.threadID, before.threadID)
-                    XCTAssertTrue(
-                        before.draft.allSatisfy(\.isWhitespace) || window.draft.hasSuffix(before.draft))
-                }
             }
         }
     }
@@ -204,7 +186,6 @@ final class BrowserPresentationTests: XCTestCase {
             .send(id: UUID(fixed: 1000 + sent.count), isReady: true, steers: false),
             // A new chat is named by the store with an ID no Space has seen.
             .accepted(prompt, threadID: UUID(fixed: 12)), .refused(prompt), .started(threadID: UUID(fixed: 12)),
-            .turnEnded(threadID: thread, returning: words),
             .openThread(.init(id: thread, spaceIDs: owner(of: thread).map { [$0] } ?? [])), .newThread,
             .chooseMac(UUID(fixed: 30)), .attachPage(isOn), .focusChanged(isOn), .findChanged(isPresented: isOn),
             .showOverview, .present(isOn ? .threads : .history), .dismissed(isOn ? .threads : .history), .close,

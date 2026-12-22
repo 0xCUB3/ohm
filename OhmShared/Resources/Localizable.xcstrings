@@ -137,6 +137,9 @@
     "Detach Current Page" : {
 
     },
+    "Edit follow-up" : {
+
+    },
     "Embedded Content" : {
 
     },
@@ -222,6 +225,15 @@
     "Privacy Report" : {
 
     },
+    "Queue paused" : {
+
+    },
+    "Queued" : {
+
+    },
+    "Queued message actions" : {
+
+    },
     "Remove from Group" : {
 
     },
@@ -231,10 +243,19 @@
     "Requests" : {
 
     },
+    "Resume" : {
+
+    },
     "Section" : {
 
     },
     "Seen on websites" : {
+
+    },
+    "Send Now" : {
+
+    },
+    "Send Now and Redirect" : {
 
     },
     "Show %@" : {

@@ -586,8 +586,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(store.editQueuedFollowUp(id, in: thread.id, prompt: " "))
         XCTAssertTrue(store.editQueuedFollowUp(id, in: thread.id, prompt: " Revised "))
         XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Second", "Revised"])
-        XCTAssertTrue(store.steerWithQueuedFollowUp(id, in: thread.id))
-        XCTAssertFalse(store.steerWithQueuedFollowUp(id, in: thread.id))
+        XCTAssertTrue(store.sendQueuedFollowUp(id, in: thread.id))
+        XCTAssertFalse(store.sendQueuedFollowUp(id, in: thread.id))
         XCTAssertEqual(store.thread(thread.id)?.runningTurn?.prompt, "Revised")
         XCTAssertEqual(store.thread(thread.id)?.runningTurn?.attachedPage, page)
         XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Second"])
@@ -597,7 +597,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
-    func testEnqueueQueuesWhileRunningDrainsFIFOOnCompletedAndClearsOnStop() async throws {
+    func testEnqueueQueuesWhileRunningDrainsFIFOOnCompletedAndPausesOnStop() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let backend = Self.makeReadyEventStreamBackend()
@@ -638,12 +638,13 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         await backend.waitForRun()
         store.stop(thread.id)
-        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["Fourth"])
+        XCTAssertEqual(store.thread(thread.id)?.isQueuePaused, true)
         backend.finishStream()
     }
 
     @MainActor
-    func testQueueClearsOnFailedStoppedAndRedirect() async throws {
+    func testQueueWaitsForThePersonAfterAFailureOrAStopAndOutlastsARedirect() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let backend = Self.makeReadyEventStreamBackend()
@@ -654,49 +655,51 @@ final class BrowserAskArchiveTests: XCTestCase {
             archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
         )
         await store.refreshProviders()
+        let id = store.startThread().id
+        func finishTurn(with event: BrowserAskEvent) async throws {
+            let turnID = try XCTUnwrap(store.thread(id)?.turns.last?.id)
+            await backend.waitForRun()
+            backend.emit(event, for: turnID)
+            backend.finishStream(for: turnID)
+            await waitUntil { store.thread(id)?.turns.last?.id != turnID || store.thread(id)?.isRunning == false }
+        }
+        func lastPrompt() -> String? { store.thread(id)?.turns.last?.prompt }
 
-        let thread = store.startThread()
+        // A failure holds the queue back, and trying again lets it go on.
+        store.send("Fail me", in: id)
+        XCTAssertTrue(store.enqueue("After the failure", in: id))
+        store.setDraft("Unsent", for: id)
+        try await finishTurn(with: .failed("boom"))
+        XCTAssertEqual(store.thread(id)?.isQueuePaused, true)
+        XCTAssertEqual(store.draft(for: id), "Unsent")
+        store.retry(try XCTUnwrap(store.thread(id)?.turns.last?.id), in: id)
+        XCTAssertEqual(lastPrompt(), "Fail me")
+        try await finishTurn(with: .completed("ok"))
+        await waitUntil { lastPrompt() == "After the failure" }
 
-        // Backend-reported `.failed` clears queued follow-ups so a later `.done` turn never fires them.
-        store.send("Fail me", in: thread.id)
-        let failTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        // A stop holds it back too, and a new prompt doesn't let it go on.
+        XCTAssertTrue(store.enqueue("One", in: id))
+        XCTAssertTrue(store.enqueue("Two", in: id))
         await backend.waitForRun()
-        XCTAssertTrue(store.enqueue("Stale after fail", in: thread.id))
-        backend.emit(.failed("boom"), for: failTurnID)
-        backend.finishStream(for: failTurnID)
-        await waitUntil { store.thread(thread.id)?.isRunning == false }
-        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
-        store.send("Recover", in: thread.id)
-        let recoverTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
-        await backend.waitForRun()
-        backend.emit(.completed("ok"), for: recoverTurnID)
-        backend.finishStream(for: recoverTurnID)
-        await waitUntil { store.thread(thread.id)?.isRunning == false }
-        XCTAssertEqual(store.thread(thread.id)?.turns.count, 2)
+        store.stop(id)
+        store.send("Something else", in: id)
+        try await finishTurn(with: .completed("ok"))
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(lastPrompt(), "Something else")
+        XCTAssertEqual(store.queuedFollowUps(in: id).map(\.prompt), ["One", "Two"])
 
-        // Backend-reported `.stopped` clears queued follow-ups.
-        store.send("Stop me", in: thread.id)
-        let stopTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        // Resume sends the first, and a redirect leaves the rest waiting its turn.
+        store.resumeQueue(in: id)
+        XCTAssertEqual(lastPrompt(), "One")
         await backend.waitForRun()
-        XCTAssertTrue(store.enqueue("Stale after stop", in: thread.id))
-        backend.emit(.stopped, for: stopTurnID)
-        backend.finishStream(for: stopTurnID)
-        await waitUntil { store.thread(thread.id)?.isRunning == false }
-        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
-
-        // Redirect (`send` while running) clears queued follow-ups immediately.
-        store.send("Original", in: thread.id)
-        await backend.waitForRun()
-        XCTAssertTrue(store.enqueue("Stale after redirect", in: thread.id))
-        store.send("Redirect now", in: thread.id)
-        let redirectTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
-        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
-        await backend.waitForRun()
-        backend.emit(.completed("redirected done"), for: redirectTurnID)
-        backend.finishStream(for: redirectTurnID)
-        await waitUntil { store.thread(thread.id)?.isRunning == false }
-        XCTAssertEqual(store.thread(thread.id)?.turns.count, 5)
-        XCTAssertEqual(store.thread(thread.id)?.turns.last?.prompt, "Redirect now")
+        store.send("Redirect", in: id)
+        XCTAssertEqual(store.queuedFollowUps(in: id).map(\.prompt), ["Two"])
+        try await finishTurn(with: .completed("ok"))
+        await waitUntil { lastPrompt() == "Two" }
+        XCTAssertEqual(lastPrompt(), "Two")
+        XCTAssertEqual(store.queuedFollowUps(in: id), [])
+        store.stop(id)
+        XCTAssertEqual(store.thread(id)?.isQueuePaused, false, "Nothing waits, so nothing is paused.")
     }
 
     @MainActor
@@ -743,7 +746,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
-    func testQueueDrainRefusesAndClearsWhenThreadOrPageSpaceIsLocked() async throws {
+    func testQueueWaitsWhenThreadOrPageSpaceIsLocked() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let backend = Self.makeReadyEventStreamBackend()
@@ -772,9 +775,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         lockedSpaces.insert(lockedSpaceID)
         backend.emit(.completed("done"), for: firstTurnID)
         backend.finishStream(for: firstTurnID)
-        await waitUntil { store.queuedFollowUps(in: spaceThread.id).isEmpty }
+        await waitUntil { store.thread(spaceThread.id)?.isQueuePaused == true }
         XCTAssertEqual(store.thread(spaceThread.id)?.turns.count, 1)
-        XCTAssertTrue(store.queuedFollowUps(in: spaceThread.id).isEmpty)
+        XCTAssertEqual(store.queuedFollowUps(in: spaceThread.id).count, 1)
 
         // Queued page's Space becomes locked before turn completes.
         let globalThread = store.startThread()
@@ -786,16 +789,16 @@ final class BrowserAskArchiveTests: XCTestCase {
         let hiddenID = try XCTUnwrap(store.queuedFollowUps(in: globalThread.id).first?.id)
         lockedSpaces.insert(pageSpaceID)
         XCTAssertFalse(store.editQueuedFollowUp(hiddenID, in: globalThread.id, prompt: "Changed"))
-        XCTAssertFalse(store.steerWithQueuedFollowUp(hiddenID, in: globalThread.id))
+        XCTAssertFalse(store.sendQueuedFollowUp(hiddenID, in: globalThread.id))
         XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).first?.prompt, "Read vault")
         XCTAssertEqual(store.thread(globalThread.id)?.runningTurn?.id, secondTurnID)
         XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).count, 1)
         XCTAssertTrue(store.visibleQueuedFollowUps(in: globalThread.id).isEmpty)
         backend.emit(.completed("done"), for: secondTurnID)
         backend.finishStream(for: secondTurnID)
-        await waitUntil { store.queuedFollowUps(in: globalThread.id).isEmpty }
+        await waitUntil { store.thread(globalThread.id)?.isQueuePaused == true }
         XCTAssertEqual(store.thread(globalThread.id)?.turns.count, 1)
-        XCTAssertTrue(store.queuedFollowUps(in: globalThread.id).isEmpty)
+        XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).count, 1)
 
         // Queued page's tab (resolved via spaceIDForTab) and source Space are also blocked.
         let tabThread = store.startThread()
@@ -806,9 +809,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(store.enqueue("Read locked tab", in: tabThread.id, page: tabPage))
         backend.emit(.completed("done"), for: thirdTurnID)
         backend.finishStream(for: thirdTurnID)
-        await waitUntil { store.queuedFollowUps(in: tabThread.id).isEmpty }
+        await waitUntil { store.thread(tabThread.id)?.isQueuePaused == true }
         XCTAssertEqual(store.thread(tabThread.id)?.turns.count, 1)
-        XCTAssertTrue(store.queuedFollowUps(in: tabThread.id).isEmpty)
+        XCTAssertEqual(store.queuedFollowUps(in: tabThread.id).count, 1)
 
         // Unresolved queued tab/source reference fails closed even when lock hook returns unlocked.
         let unresolvedPage = BrowserAskPageContext(link: nil, title: "Closed Tab", tabID: UUID())
@@ -822,101 +825,45 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
-    func testQueuedFollowUpsRestoreOnStopFailSteerAndSkipLockedPage() async throws {
+    func testAQueueKeepsItsOrderPagesAndFilesAcrossAQuitAndWaitsForResume() async throws {
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
         let backend = Self.makeReadyEventStreamBackend()
-        let store = AskSessionStore(
-            local: backend,
-            remote: StubRemoteAskBackend(receipts: [:]),
-            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
-            archive: OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
-        )
-        await store.refreshProviders()
-
-        let openSpaceID = UUID()
-        let lockedSpaceID = UUID()
-        var lockedSpaces: Set<UUID> = []
-        store.isSpaceLocked = { lockedSpaces.contains($0) }
-
-        let fileA = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/a.txt"))
-        let fileB = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/b.txt"))
-        let unlockedPage = BrowserAskPageContext(link: nil, title: "Open Page", spaceID: openSpaceID)
-        let lockedPage = BrowserAskPageContext(link: nil, title: "Vault Page", spaceID: lockedSpaceID)
-
+        func makeStore() -> AskSessionStore {
+            AskSessionStore(
+                local: backend, remote: StubRemoteAskBackend(receipts: [:]),
+                deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil), archive: archive)
+        }
+        let store = makeStore()
+        let page = BrowserAskPageContext(link: nil, title: "Page")
+        let file = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/a.txt"))
         let thread = store.startThread()
-
-        // 1. Stopping restores queued prompts (prepended before draft), unlocked page, and unique attachments.
-        //    A stale turn ID leaves the queue untouched.
-        store.send("Turn 1", in: thread.id)
+        store.send("First", in: thread.id)
         await backend.waitForRun()
-        XCTAssertTrue(store.enqueue("Follow 1", in: thread.id, page: unlockedPage, attachments: [fileA]))
-        XCTAssertTrue(store.enqueue("Follow 2", in: thread.id, attachments: [fileA, fileB]))
-        store.setDraft("Existing draft", for: thread.id)
-        store.setAttachments([fileA], for: thread.id)
+        for prompt in ["A", "B"] { XCTAssertTrue(store.enqueue(prompt, in: thread.id)) }
+        XCTAssertTrue(store.enqueue("C", in: thread.id, page: page, attachments: [file]))
+        let ids = store.queuedFollowUps(in: thread.id).map(\.id)
+        store.moveQueuedFollowUp(ids[2], to: ids[0], in: thread.id)
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["C", "A", "B"])
+        store.moveQueuedFollowUp(ids[2], to: ids[0], in: thread.id)
+        XCTAssertEqual(store.queuedFollowUps(in: thread.id).map(\.prompt), ["A", "C", "B"])
+        store.moveQueuedFollowUp(ids[0], to: ids[1], in: thread.id)
 
-        store.stop(thread.id, turn: UUID())
-        XCTAssertEqual(store.queuedFollowUps(in: thread.id).count, 2)
-        XCTAssertEqual(store.draft(for: thread.id), "Existing draft")
-
+        // As after a crash: nothing told the first store to stop.
+        let reopened = makeStore()
+        await reopened.refreshProviders()
+        XCTAssertEqual(reopened.queuedFollowUps(in: thread.id).map(\.prompt), ["C", "B", "A"])
+        XCTAssertEqual(reopened.thread(thread.id)?.isQueuePaused, true)
+        XCTAssertEqual(reopened.thread(thread.id)?.turns.count, 1)
+        reopened.resumeQueue(in: thread.id)
+        let turn = try XCTUnwrap(reopened.thread(thread.id)?.turns.last)
+        XCTAssertEqual(turn.prompt, "C")
+        XCTAssertEqual(turn.attachedPage, page)
+        XCTAssertEqual(turn.attachments, [file])
+        await reopened.shutdown()
+        XCTAssertEqual(archive.read()?.first?.queue.map(\.prompt), ["B", "A"])
         store.stop(thread.id)
-        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
-        XCTAssertEqual(store.draft(for: thread.id), "Follow 1\n\nFollow 2\n\nExisting draft")
-        XCTAssertEqual(store.attachedPage(for: thread.id), unlockedPage)
-        XCTAssertEqual(store.attachments(for: thread.id), [fileA, fileB])
-        backend.finishStream()
-
-        // 2. Failing restores queued text/files, and refuses to restore a locked Space's attached page.
-        store.setDraft("", for: thread.id)
-        store.setAttachedPage(nil, for: thread.id)
-        store.setAttachments([], for: thread.id)
-        store.send("Turn 2", in: thread.id)
-        let failTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
-        await backend.waitForRun()
-        XCTAssertTrue(store.enqueue("After fail", in: thread.id, page: lockedPage, attachments: [fileB]))
-        lockedSpaces.insert(lockedSpaceID)
-        backend.emit(.failed("boom"), for: failTurnID)
-        backend.finishStream(for: failTurnID)
-        await waitUntil { store.thread(thread.id)?.isRunning == false }
-        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
-        XCTAssertEqual(store.draft(for: thread.id), "After fail")
-        XCTAssertNil(store.attachedPage(for: thread.id))
-        XCTAssertFalse(store.hasLockedAttachedPage(for: thread.id))
-        XCTAssertEqual(store.attachments(for: thread.id), [fileB])
-
-        // 3. Steering clears the matching steering draft before restoring queued follow-ups.
-        store.setDraft("", for: thread.id)
-        store.setAttachments([], for: thread.id)
-        store.send("Turn 3", in: thread.id)
-        await backend.waitForRun()
-        XCTAssertTrue(store.enqueue("Queued during steer", in: thread.id, page: unlockedPage, attachments: [fileA]))
-        store.setDraft("Redirect now", for: thread.id)
-        store.send("Redirect now", in: thread.id)
-        let steerTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
-        await backend.waitForRun()
-        XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
-        XCTAssertEqual(store.draft(for: thread.id), "Queued during steer")
-        XCTAssertEqual(store.attachedPage(for: thread.id), unlockedPage)
-        XCTAssertEqual(store.attachments(for: thread.id), [fileA])
-        backend.emit(.completed("done"), for: steerTurnID)
-        backend.finishStream(for: steerTurnID)
-        await waitUntil { store.thread(thread.id)?.isRunning == false }
-
-        // 4. Blocked auto-dispatch (locked page Space) empties the queue and does not restore the locked page.
-        store.setDraft("", for: thread.id)
-        store.setAttachedPage(nil, for: thread.id)
-        store.setAttachments([], for: thread.id)
-        store.send("Turn 4", in: thread.id)
-        let blockedTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
-        await backend.waitForRun()
-        XCTAssertTrue(store.enqueue("Blocked follow-up", in: thread.id, page: lockedPage, attachments: [fileB]))
-        backend.emit(.completed("done"), for: blockedTurnID)
-        backend.finishStream(for: blockedTurnID)
-        await waitUntil { store.queuedFollowUps(in: thread.id).isEmpty }
-        XCTAssertEqual(store.draft(for: thread.id), "Blocked follow-up")
-        XCTAssertNil(store.attachedPage(for: thread.id))
-        XCTAssertFalse(store.hasLockedAttachedPage(for: thread.id))
-        XCTAssertEqual(store.attachments(for: thread.id), [fileB])
     }
 
     @MainActor

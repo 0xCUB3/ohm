@@ -1246,34 +1246,132 @@ struct OrbitAskUserBubbleWidthLayout: Layout {
 
 // MARK: - Queued Follow-Ups Strip
 
-/// Right-aligned queued follow-up bubbles waiting behind the active turn, showing full
-/// message text, attached files, and a remove control.
+/// The messages waiting behind the running turn, first to go first. They drag into another order as reminders do,
+/// and wait dimmed for Resume once the person stops.
 struct OrbitAskQueuedFollowUpsStrip: View {
+    // MARK: - Static Variables
+
+    private static let spacing: CGFloat = 6
+
     // MARK: - Variables
 
     let ask: AskSessionStore
     let threadID: UUID
     let canInteract: () -> Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var heights: [UUID: CGFloat] = [:]
+    @State private var dragged: (id: UUID, offset: CGFloat)?
+
+    // MARK: - Body
+
     var body: some View {
         let items = ask.visibleQueuedFollowUps(in: threadID)
+        let isPaused = ask.thread(threadID)?.isQueuePaused == true
         if canInteract(), !items.isEmpty {
-            VStack(alignment: .trailing, spacing: 6) {
-                ForEach(items) { item in
-                    QueuedFollowUpRow(item: item, ask: ask, threadID: threadID, canInteract: canInteract)
+            VStack(alignment: .trailing, spacing: Self.spacing) {
+                if isPaused {
+                    HStack(spacing: 8) {
+                        Text("Queue paused").foregroundStyle(.secondary)
+                        Button("Resume", systemImage: "play.fill") {
+                            if canInteract() { ask.resumeQueue(in: threadID) }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(ask.sendBlocker(in: ask.thread(threadID)) != nil)
+                    }
+                    .font(.subheadline)
+                }
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    QueuedFollowUpRow(
+                        item: item, ask: ask, threadID: threadID, canInteract: canInteract,
+                        moveUp: index > 0 ? { move(item.id, to: items[index - 1].id) } : nil,
+                        moveDown: index < items.count - 1 ? { move(item.id, to: items[index + 1].id) } : nil
+                    )
+                    .opacity(isPaused ? 0.55 : 1)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        heights[item.id] = $0
+                    }
+                    .offset(y: offset(of: index, in: items))
+                    .zIndex(dragged?.id == item.id ? 1 : 0)
+                    .gesture(reorder(item.id, in: items), including: items.count > 1 ? .all : .subviews)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .id(threadID)
         }
     }
+
+    // MARK: - Actions - Reordering
+
+    private func reorder(_ id: UUID, in items: [QueuedAskFollowUp]) -> some Gesture {
+        let drag = DragGesture(minimumDistance: 4, coordinateSpace: .global)
+        #if os(iOS)
+            return LongPressGesture(minimumDuration: 0.25).sequenced(before: drag)
+                .onChanged { if case .second(_, let value?) = $0 { follow(value.translation.height, id) } }
+                .onEnded { _ in drop(in: items) }
+        #else
+            return drag.onChanged { follow($0.translation.height, id) }.onEnded { _ in drop(in: items) }
+        #endif
+    }
+
+    private func follow(_ offset: CGFloat, _ id: UUID) {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { dragged = (id, offset) }
+    }
+
+    private func drop(in items: [QueuedAskFollowUp]) {
+        guard let dragged, let place = landing(in: items) else {
+            self.dragged = nil
+            return
+        }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+            if canInteract() { ask.moveQueuedFollowUp(dragged.id, to: items[place.to].id, in: threadID) }
+            self.dragged = nil
+        }
+    }
+
+    private func move(_ id: UUID, to targetID: UUID) {
+        guard canInteract() else { return }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+            ask.moveQueuedFollowUp(id, to: targetID, in: threadID)
+        }
+    }
+
+    /// Where the dragged message comes from and lands: past every neighbor it covers half of.
+    private func landing(in items: [QueuedAskFollowUp]) -> (from: Int, to: Int)? {
+        guard let dragged, let from = items.firstIndex(where: { $0.id == dragged.id }) else { return nil }
+        var to = from
+        var left = abs(dragged.offset)
+        let step = dragged.offset < 0 ? -1 : 1
+        while items.indices.contains(to + step) {
+            let room = (heights[items[to + step].id] ?? 0) + Self.spacing
+            guard left > room / 2 else { break }
+            left -= room
+            to += step
+        }
+        return (from, to)
+    }
+
+    private func offset(of index: Int, in items: [QueuedAskFollowUp]) -> CGFloat {
+        guard let dragged, let place = landing(in: items) else { return 0 }
+        if index == place.from { return dragged.offset }
+        let room = (heights[dragged.id] ?? 0) + Self.spacing
+        if index > place.from, index <= place.to { return -room }
+        return index < place.from && index >= place.to ? room : 0
+    }
 }
 
 private struct QueuedFollowUpRow: View {
+    // MARK: - Variables
+
     let item: QueuedAskFollowUp
     let ask: AskSessionStore
     let threadID: UUID
     let canInteract: () -> Bool
+    let moveUp: (() -> Void)?
+    let moveDown: (() -> Void)?
     @State private var edit: String?
 
     // MARK: - Body
@@ -1282,33 +1380,12 @@ private struct QueuedFollowUpRow: View {
         OrbitAskUserBubbleWidthLayout(fraction: 0.8) {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.turn.down.right")
-                            .font(.orbitAsk(10, weight: .medium, iOS: .caption2))
-                        Text("Queued")
-                            .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
-                    }
-                    .foregroundStyle(.tertiary)
+                    Label("Queued", systemImage: "arrow.turn.down.right")
+                        .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
+                        .foregroundStyle(.tertiary)
 
-                    if !item.attachments.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            ForEach(item.attachments) { attachment in
-                                HStack(spacing: 5) {
-                                    Image(systemName: attachment.symbolName)
-                                        .font(.orbitAsk(11, iOS: .caption2))
-                                        .foregroundStyle(.tertiary)
-                                    Text(verbatim: attachment.filename)
-                                        .font(.orbitAsk(11.5, iOS: .caption))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(.quaternary, in: Capsule())
-                            }
-                        }
-                    }
+                    if let page = item.page { contextLabel(page.displayTitle, symbol: "doc.text") }
+                    ForEach(item.attachments) { contextLabel($0.filename, symbol: $0.symbolName) }
 
                     if let edit {
                         TextField(
@@ -1329,23 +1406,30 @@ private struct QueuedFollowUpRow: View {
                         Text(verbatim: item.prompt)
                             .font(.orbitAsk(14, iOS: .subheadline))
                             .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
 
                 if edit == nil {
                     Menu {
-                        Button("Send Now and Redirect", systemImage: "arrow.turn.up.right") {
-                            if canInteract() { ask.steerWithQueuedFollowUp(item.id, in: threadID) }
+                        Group {
+                            Button(
+                                ask.thread(threadID)?.isRunning == true ? "Send Now and Redirect" : "Send Now",
+                                systemImage: "arrow.turn.up.right"
+                            ) {
+                                if canInteract() { ask.sendQueuedFollowUp(item.id, in: threadID) }
+                            }
+                            .disabled(ask.sendBlocker(in: ask.thread(threadID)) != nil)
+                            Button("Edit", systemImage: "pencil") {
+                                if canInteract() { edit = item.prompt }
+                            }
+                            if let moveUp { Button("Move Up", systemImage: "arrow.up", action: moveUp) }
+                            if let moveDown { Button("Move Down", systemImage: "arrow.down", action: moveDown) }
+                            Button("Remove", systemImage: "trash", role: .destructive) {
+                                if canInteract() { ask.removeQueuedFollowUp(item.id, in: threadID) }
+                            }
                         }
-                        .disabled(ask.sendBlocker(in: ask.thread(threadID)) != nil)
-                        Button("Edit", systemImage: "pencil") {
-                            if canInteract() { edit = item.prompt }
-                        }
-                        Button("Remove", systemImage: "trash", role: .destructive) {
-                            if canInteract() { ask.removeQueuedFollowUp(item.id, in: threadID) }
-                        }
+                        .labelStyle(.titleAndIcon)
                     } label: {
                         Label("Queued message actions", systemImage: "ellipsis")
                             .labelStyle(.iconOnly)
@@ -1363,8 +1447,24 @@ private struct QueuedFollowUpRow: View {
                 .fill.quaternary,
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
+            .contentShape(Rectangle())
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    // MARK: - Subviews
+
+    private func contextLabel(_ title: String, symbol: String) -> some View {
+        Label {
+            Text(verbatim: title).lineLimit(1).truncationMode(.middle)
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(.tertiary)
+        }
+        .font(.orbitAsk(11.5, iOS: .caption))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(.quaternary, in: Capsule())
     }
 }
 
