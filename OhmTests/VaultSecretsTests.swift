@@ -10,21 +10,9 @@ import XCTest
 final class VaultSecretsTests: XCTestCase {
     // MARK: - Types
 
-    private final class Authenticator: BrowserDeviceAuthenticating {
-        var count = 0
-        var approves = true
-        var onAsk: () -> Void = {}
-
-        func authenticate(reason: String) async throws -> Bool {
-            count += 1
-            onAsk()
-            return approves
-        }
-    }
-
     @MainActor
     private final class Fixture {
-        let authenticator = Authenticator()
+        let authenticator = DeviceOwner()
         let browser: BrowserStore
         let spaceID: UUID
         var isLocked = false
@@ -69,20 +57,20 @@ final class VaultSecretsTests: XCTestCase {
         let fixture = try Fixture()
         let first = try await fixture.add()
         let second = try await fixture.add("example.org", password: "other")
-        XCTAssertEqual(fixture.authenticator.count, 0, "Adding a password shows none.")
+        XCTAssertEqual(fixture.authenticator.asked, 0, "Adding a password shows none.")
 
         let shown = try await fixture.reveal(first)
         XCTAssertEqual([shown.password, shown.notes, shown.username], ["secret", "pin", "alice"])
         XCTAssertEqual(shown.code?.digits, 6)
         let other = try await fixture.reveal(second)
         XCTAssertEqual(other.password, "other")
-        XCTAssertEqual(fixture.authenticator.count, 1)
+        XCTAssertEqual(fixture.authenticator.asked, 1)
 
         fixture.now += VaultSecrets.approvalLifetime + 1
         fixture.authenticator.approves = false
         let refused = await fixture.refuses(first)
         XCTAssertTrue(refused)
-        XCTAssertEqual(fixture.authenticator.count, 2)
+        XCTAssertEqual(fixture.authenticator.asked, 2)
     }
 
     /// The Passwords view stays open exactly as long as the approval it asked for.
@@ -96,7 +84,7 @@ final class VaultSecretsTests: XCTestCase {
         _ = try await fixture.reveal(id)
         let again = try await fixture.secrets.unlock(fixture.spaceID, browser: fixture.browser)
         XCTAssertEqual(again, until, "Looking again doesn't make an approval last longer.")
-        XCTAssertEqual(fixture.authenticator.count, 1)
+        XCTAssertEqual(fixture.authenticator.asked, 1)
 
         fixture.isLocked = true
         do {
@@ -113,13 +101,13 @@ final class VaultSecretsTests: XCTestCase {
         fixture.isLocked = true
         let refusedWhileLocked = await fixture.refuses(id)
         XCTAssertTrue(refusedWhileLocked)
-        XCTAssertEqual(fixture.authenticator.count, 1, "A locked Space isn't worth asking about.")
+        XCTAssertEqual(fixture.authenticator.asked, 1, "A locked Space isn't worth asking about.")
 
         fixture.isLocked = false
-        fixture.authenticator.onAsk = { fixture.isLocked = true }
+        fixture.authenticator.meanwhile = { fixture.isLocked = true }
         let refusedWhenItLocksMeanwhile = await fixture.refuses(id)
         XCTAssertTrue(refusedWhenItLocksMeanwhile)
-        XCTAssertEqual(fixture.authenticator.count, 2)
+        XCTAssertEqual(fixture.authenticator.asked, 2)
     }
 
     // MARK: - Actions - Changing

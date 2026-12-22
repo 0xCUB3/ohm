@@ -8,23 +8,9 @@ import XCTest
 /// once more, where nobody let it.
 @MainActor
 final class VaultFullAccessTests: XCTestCase {
-    // MARK: - Types
-
-    private final class Owner: BrowserDeviceAuthenticating {
-        var approves = true
-        var meanwhile: @MainActor () -> Void = {}
-        private(set) var asked = 0
-
-        func authenticate(reason: String) async throws -> Bool {
-            asked += 1
-            meanwhile()
-            return approves
-        }
-    }
-
     // MARK: - Variables
 
-    private let owner = Owner()
+    private let owner = DeviceOwner()
     private let store = InMemoryCredentialKeychainStore()
     private let spaceID = UUID()
     private let suite = "ohm.tests.full-access.\(UUID().uuidString)"

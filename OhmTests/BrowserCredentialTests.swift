@@ -140,7 +140,7 @@ final class BrowserCredentialTests: XCTestCase {
         let origin = try XCTUnwrap(
             CredentialOrigin(url: try XCTUnwrap(URL(string: "https://example.com")))
         )
-        let itemStore = RecordingCredentialKeychainStore()
+        let itemStore = WatchedKeychain()
         let vault = KeychainCredentialVault(store: itemStore, servicePrefix: "test.ohm")
         let workCredential = makeCredential(
             spaceID: work,
@@ -165,17 +165,17 @@ final class BrowserCredentialTests: XCTestCase {
         let personalService = CredentialKeychainNamespace.service(for: personal, prefix: "test.ohm")
         let requests = await itemStore.requests
 
-        XCTAssertTrue(requests.contains(.upsert(service: workService)))
-        XCTAssertTrue(requests.contains(.upsert(service: personalService)))
-        XCTAssertTrue(requests.contains(.descriptorItems(service: workService)))
+        XCTAssertTrue(requests.contains(.init(call: .upsert, service: workService)))
+        XCTAssertTrue(requests.contains(.init(call: .upsert, service: personalService)))
+        XCTAssertTrue(requests.contains(.init(call: .descriptorItems, service: workService)))
         XCTAssertFalse(
-            requests.contains(.items(service: workService)),
+            requests.contains(.init(call: .items, service: workService)),
             "Listing password metadata must not read every Keychain secret."
         )
         XCTAssertTrue(
             requests.contains(
-                .item(
-                    service: personalService,
+                .init(
+                    call: .item, service: personalService,
                     account: workCredential.descriptor.id.uuidString.lowercased()
                 )
             )
@@ -185,10 +185,8 @@ final class BrowserCredentialTests: XCTestCase {
                 request.service == CredentialKeychainNamespace.productionPrefix
             })
 
-        let storedWorkItemResult = await itemStore.storedItem(
-            service: workService,
-            account: workCredential.descriptor.id.uuidString.lowercased()
-        )
+        let storedWorkItemResult = await itemStore.item(
+            account: workCredential.descriptor.id.uuidString.lowercased(), in: workService)
         let storedWorkItem = try XCTUnwrap(storedWorkItemResult)
         XCTAssertTrue(storedWorkItem.isSynchronizable)
         XCTAssertEqual(String(data: storedWorkItem.secret, encoding: .utf8), "work-secret")
@@ -203,7 +201,7 @@ final class BrowserCredentialTests: XCTestCase {
         let origin = try XCTUnwrap(
             CredentialOrigin(url: try XCTUnwrap(URL(string: "https://example.com")))
         )
-        let itemStore = RecordingCredentialKeychainStore()
+        let itemStore = WatchedKeychain()
         let vault = KeychainCredentialVault(store: itemStore, servicePrefix: "test.ohm")
         let hostileDescriptor = makeCredential(
             spaceID: personal,
@@ -217,7 +215,7 @@ final class BrowserCredentialTests: XCTestCase {
             secret: Data("secret".utf8),
             isSynchronizable: false
         )
-        await itemStore.upsert(
+        try await itemStore.upsert(
             hostileItem,
             in: CredentialKeychainNamespace.service(for: work, prefix: "test.ohm")
         )
@@ -377,69 +375,5 @@ private final class GroupDeletionDeleter: BrowserSpaceDataDeleting {
             throw BrowserSpaceDeletionError.dataNotErased
         }
         try await core.eraseProfiles(of: deletion)
-    }
-}
-
-private actor RecordingCredentialKeychainStore: CredentialKeychainStoring {
-    enum Request: Equatable, Sendable {
-        case descriptorItems(service: String)
-        case items(service: String)
-        case item(service: String, account: String)
-        case upsert(service: String)
-        case delete(service: String, account: String)
-        case deleteAll(service: String)
-
-        var service: String {
-            switch self {
-            case .descriptorItems(let service), .items(let service),
-                .upsert(let service), .deleteAll(let service):
-                service
-            case .item(let service, _), .delete(let service, _):
-                service
-            }
-        }
-    }
-
-    private var storage: [String: [String: CredentialKeychainItem]] = [:]
-    private(set) var requests: [Request] = []
-
-    func descriptorItems(in service: String) -> [CredentialKeychainDescriptorItem] {
-        requests.append(.descriptorItems(service: service))
-        return storage[service, default: [:]].values.map {
-            CredentialKeychainDescriptorItem(
-                account: $0.account,
-                metadata: $0.metadata,
-                isSynchronizable: $0.isSynchronizable
-            )
-        }
-    }
-
-    func items(in service: String) -> [CredentialKeychainItem] {
-        requests.append(.items(service: service))
-        return Array(storage[service, default: [:]].values)
-    }
-
-    func item(account: String, in service: String) -> CredentialKeychainItem? {
-        requests.append(.item(service: service, account: account))
-        return storage[service]?[account]
-    }
-
-    func upsert(_ item: CredentialKeychainItem, in service: String) {
-        requests.append(.upsert(service: service))
-        storage[service, default: [:]][item.account] = item
-    }
-
-    func delete(account: String, in service: String) {
-        requests.append(.delete(service: service, account: account))
-        storage[service]?[account] = nil
-    }
-
-    func deleteAll(in service: String) {
-        requests.append(.deleteAll(service: service))
-        storage[service] = nil
-    }
-
-    func storedItem(service: String, account: String) -> CredentialKeychainItem? {
-        storage[service]?[account]
     }
 }

@@ -9,22 +9,12 @@ import XCTest
 
 @MainActor
 final class OhmAgentVaultControllerTests: XCTestCase {
-    private final class CountingDeviceAuthenticator: BrowserDeviceAuthenticating {
-        var callCount = 0
-        var shouldApprove = true
-
-        func authenticate(reason: String) async throws -> Bool {
-            callCount += 1
-            return shouldApprove
-        }
-    }
-
     /// A vault that keeps one passkey for `site`, and pages that ask for it.
     @MainActor
     private final class Fixture {
         let site: String
         let spaceID = UUID()
-        let owner = CountingDeviceAuthenticator()
+        let owner = DeviceOwner()
         let store: any VaultPasskeyStoring
         let controller: OhmAgentVaultController
         let metadata: VaultPasskeyMetadata
@@ -111,7 +101,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         for refused in [fixture, framed] {
             let count = try await refused.signCount()
             XCTAssertEqual(count, 2)
-            XCTAssertEqual(refused.owner.callCount, 0)
+            XCTAssertEqual(refused.owner.asked, 0)
         }
     }
 
@@ -122,7 +112,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         // Conditional mediation falls back when NOT armed, without prompting Touch ID.
         let conditional = await fixture.ask(in: tabID, ["mediation": "conditional"])
         XCTAssertEqual(conditional["fallback"] as? Bool, true)
-        XCTAssertEqual(auth.callCount, 0)
+        XCTAssertEqual(auth.asked, 0)
 
         // Simulate `vault_passkey`: authorize once (prompts Touch ID once, leaves signCount at 4) and arm.
         let context = VirtualAuthenticatorContext(
@@ -140,7 +130,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             context: context
         )
         XCTAssertEqual(authorized.signCount, 4)
-        XCTAssertEqual(auth.callCount, 1)
+        XCTAssertEqual(auth.asked, 1)
         XCTAssertTrue(fixture.arm(tabID, isVerified: true))
 
         // Now the real page `navigator.credentials.get` arrives: consumes pre-authorization,
@@ -148,7 +138,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         let answer = await fixture.ask(in: tabID, ["mediation": "optional"])
         XCTAssertNil(answer["fallback"])
         XCTAssertEqual(answer["credentialID"] as? String, fixture.metadata.credentialIDBase64URL)
-        XCTAssertEqual(auth.callCount, 1)
+        XCTAssertEqual(auth.asked, 1)
         let count = try await fixture.signCount()
         XCTAssertEqual(count, 5)
     }
@@ -167,7 +157,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         controller.setSpaceDefaultPolicy(.always, for: fixture.spaceID)
         let unarmed = await fixture.ask()
         XCTAssertEqual(unarmed["credentialID"] as? String, id)
-        XCTAssertEqual(fixture.owner.callCount, 1)
+        XCTAssertEqual(fixture.owner.asked, 1)
 
         //    - Agent-armed requests sign immediately without prompting.
         // 3. Pinning an explicit per-credential `.never` override blocks it even in YOLO Space.
@@ -179,7 +169,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             XCTAssertEqual(answer["credentialID"] as? String, policy == .never ? nil : id)
             XCTAssertEqual(answer["fallback"] as? Bool, policy == .never ? true : nil)
         }
-        XCTAssertEqual(fixture.owner.callCount, 1)
+        XCTAssertEqual(fixture.owner.asked, 1)
     }
 
     // MARK: - Actions - The person's own requests
@@ -217,14 +207,14 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             let signed = try part("authenticatorData") + Data(SHA256.hash(data: try part("clientDataJSON")))
             XCTAssertTrue(key.publicKey.isValidSignature(signature, for: signed))
         }
-        XCTAssertEqual(auth.callCount, 2)
+        XCTAssertEqual(auth.asked, 2)
 
         let unknown = await ask("preferred", naming: [Data([1])])
         XCTAssertEqual(unknown["fallback"] as? Bool, true, "Nothing in Ohm answers, which the person is told.")
         let agents = await ask("preferred", naming: [], isPersonsOwn: false)
         XCTAssertEqual(agents["refused"] as? String, "NotAllowedError")
-        XCTAssertEqual(auth.callCount, 2, "An agent the policy turns away doesn't get to ask.")
-        auth.shouldApprove = false
+        XCTAssertEqual(auth.asked, 2, "An agent the policy turns away doesn't get to ask.")
+        auth.approves = false
         let declined = await ask("required", naming: [])
         XCTAssertEqual(declined["refused"] as? String, "NotAllowedError")
     }
@@ -257,15 +247,15 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(agents["refused"] as? String, "NotAllowedError")
         let elsewhere = await create(["rpId": "other.test"])
         XCTAssertEqual(elsewhere["refused"] as? String, "NotAllowedError")
-        XCTAssertEqual(auth.callCount, 0)
+        XCTAssertEqual(auth.asked, 0)
 
-        auth.shouldApprove = false
+        auth.approves = false
         let declined = await create()
         XCTAssertEqual(declined["refused"] as? String, "NotAllowedError")
         let none = try await controller.passkeyStore.passkeys(in: spaceID)
         XCTAssertTrue(none.isEmpty)
 
-        auth.shouldApprove = true
+        auth.approves = true
         let made = await create()
         let id = try XCTUnwrap(made["credentialID"] as? String)
         let again = await create(["excludeCredentials": [id]])
@@ -274,8 +264,8 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(kept.map(\.credentialIDBase64URL), [id])
     }
 
-    private func passkeyFixture() -> (OhmAgentVaultController, CountingDeviceAuthenticator, UUID) {
-        let auth = CountingDeviceAuthenticator()
+    private func passkeyFixture() -> (OhmAgentVaultController, DeviceOwner, UUID) {
+        let auth = DeviceOwner()
         let controller = OhmAgentVaultController(isolated: true, deviceAuthenticator: auth)
         controller.spaceLockChecker = { _ in false }
         return (controller, auth, UUID())
@@ -355,7 +345,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
         let count = try await fixture.signCount()
         XCTAssertEqual(count, 6)
-        XCTAssertEqual(fixture.owner.callCount, 0)
+        XCTAssertEqual(fixture.owner.asked, 0)
         await assertDenied("Locked Space blocked", by: controller)
     }
 
@@ -541,12 +531,12 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
     func testUnarmedWebAuthnRequiresConfirmationEvenUnderAlwaysAndRefusesWhenDeclined() async throws {
         let fixture = try await Fixture(policy: .always, defaults: try preferences())
-        fixture.owner.shouldApprove = false
+        fixture.owner.approves = false
         fixture.controller.setSpaceDefaultPolicy(.always, for: fixture.spaceID)
 
         let answer = await fixture.ask()
         XCTAssertEqual(answer["fallback"] as? Bool, true)
-        XCTAssertEqual(fixture.owner.callCount, 1)
+        XCTAssertEqual(fixture.owner.asked, 1)
         let count = try await fixture.signCount()
         XCTAssertEqual(count, 2)
     }
@@ -562,11 +552,11 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertNil(controller.consumeArmedPasskey(tabID: tabID, rpId: "github.com", origin: "https://github.com"))
 
         // Same check through `handleWebAuthnMessage`: navigating to another origin sharing the RP ID cannot use pre-auth.
-        fixture.owner.shouldApprove = false
+        fixture.owner.approves = false
         fixture.arm(tabID)
         let answer = await fixture.ask(from: "https://gist.github.com/login", in: tabID)
         XCTAssertEqual(answer["fallback"] as? Bool, true)
-        XCTAssertEqual(fixture.owner.callCount, 1)
+        XCTAssertEqual(fixture.owner.asked, 1)
         let count = try await fixture.signCount()
         XCTAssertEqual(count, 2)
     }
@@ -619,21 +609,21 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             fixture.controller.consumeArmedPasskey(tabID: tabID, rpId: "example.com", origin: "https://example.com"))
 
         // Pre-authorized without UV must re-verify under `.ask` with `userVerification: "required"`.
-        fixture.owner.shouldApprove = false
+        fixture.owner.approves = false
         XCTAssertTrue(fixture.arm(tabID))
         let denied = await fixture.ask(in: tabID, ["userVerification": "required"])
         XCTAssertEqual(denied["fallback"] as? Bool, true)
-        XCTAssertEqual(fixture.owner.callCount, 1)
+        XCTAssertEqual(fixture.owner.asked, 1)
 
         // When user verification actually approves, UV bit (0x04) is set in authenticatorData flags (byte 32).
-        fixture.owner.shouldApprove = true
+        fixture.owner.approves = true
         XCTAssertTrue(fixture.arm(tabID))
         let allowed = await fixture.ask(in: tabID, ["userVerification": "required"])
         XCTAssertNil(allowed["fallback"])
         let authData = try XCTUnwrap(VaultBase64URL.decode(try XCTUnwrap(allowed["authenticatorData"] as? String)))
         XCTAssertGreaterThan(authData.count, 32)
         XCTAssertNotEqual(authData[32] & 0x04, 0)
-        XCTAssertEqual(fixture.owner.callCount, 2)
+        XCTAssertEqual(fixture.owner.asked, 2)
     }
 
     func testSpaceSuccessionCopiesLoginOverridesTOTPExtrasAndMatchesSecondaryOrigins() async throws {

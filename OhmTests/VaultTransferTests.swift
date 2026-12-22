@@ -12,16 +12,6 @@ import XCTest
 final class VaultTransferTests: XCTestCase {
     // MARK: - Types
 
-    private final class Authenticator: BrowserDeviceAuthenticating {
-        var count = 0
-        var approves = true
-
-        func authenticate(reason: String) async throws -> Bool {
-            count += 1
-            return approves
-        }
-    }
-
     private final class Exporter: VaultCredentialExporting {
         var sent: [CXFExportBatch] = []
         var requests = 0
@@ -35,48 +25,12 @@ final class VaultTransferTests: XCTestCase {
         func send(_ batch: CXFExportBatch) async throws { sent.append(batch) }
     }
 
-    /// Keychain items in memory, where one chosen write fails and each write can be watched.
-    private actor Keychain: CredentialKeychainStoring {
-        struct WriteFailed: Error {}
-
-        private let inner = InMemoryCredentialKeychainStore()
-        private var writes = 0
-        private var failingWrite: Int?
-        private var onWrite: (@Sendable (Int) async -> Void)?
-
-        func failWrite(_ number: Int) { failingWrite = writes + number }
-        func watch(_ watcher: (@Sendable (Int) async -> Void)?) { onWrite = watcher }
-
-        func descriptorItems(in service: String) async throws -> [CredentialKeychainDescriptorItem] {
-            await inner.descriptorItems(in: service)
-        }
-
-        func items(in service: String) async throws -> [CredentialKeychainItem] { await inner.items(in: service) }
-
-        func item(account: String, in service: String) async throws -> CredentialKeychainItem? {
-            await inner.item(account: account, in: service)
-        }
-
-        func upsert(_ item: CredentialKeychainItem, in service: String) async throws {
-            writes += 1
-            await onWrite?(writes)
-            if writes == failingWrite { throw WriteFailed() }
-            await inner.upsert(item, in: service)
-        }
-
-        func delete(account: String, in service: String) async throws {
-            await inner.delete(account: account, in: service)
-        }
-
-        func deleteAll(in service: String) async throws { await inner.deleteAll(in: service) }
-    }
-
     private struct NotDone: Error {}
 
     @MainActor
     private struct Fixture {
-        let keychain = Keychain()
-        let authenticator = Authenticator()
+        let keychain = WatchedKeychain()
+        let authenticator = DeviceOwner()
         let passkeys = InMemoryVaultPasskeyStore()
         let controller: OhmAgentVaultController
         let browser: BrowserStore
@@ -214,7 +168,7 @@ final class VaultTransferTests: XCTestCase {
         let items = [login("a.example", "a"), login("b.example", "b", notes: "pin"), login("c.example", "c")]
         await fixture.prepare(items)
         // The third write is the note of the second login, whose password is saved by then.
-        await fixture.keychain.failWrite(3)
+        await fixture.keychain.onWrite { if $0 == 3 { throw NotDone() } }
         await fixture.run()
         guard case .failed(_, canRetry: true) = fixture.controller.imports.state else {
             return XCTFail("Expected a failure that can be tried again")
@@ -234,7 +188,7 @@ final class VaultTransferTests: XCTestCase {
         let fixture = try Fixture()
         let imports = fixture.controller.imports
         await fixture.prepare((0..<10).map { login("site\($0).example", "p\($0)") })
-        await fixture.keychain.watch { write in
+        await fixture.keychain.onWrite { write in
             if write == 4 { await MainActor.run { imports.stop() } }
         }
         await fixture.run()
@@ -243,7 +197,7 @@ final class VaultTransferTests: XCTestCase {
         let partial = try await fixture.saved()
         XCTAssertEqual(partial.count, 4)
 
-        await fixture.keychain.watch(nil)
+        await fixture.keychain.onWrite(nil)
         await fixture.run()
         let report = try fixture.report()
         XCTAssertEqual(report.added, 10)
@@ -306,7 +260,7 @@ final class VaultTransferTests: XCTestCase {
         await fixture.run()
         let exporter = Exporter()
         await fixture.controller.exports.export(from: fixture.spaceID, browser: fixture.browser, through: exporter)
-        XCTAssertEqual(fixture.authenticator.count, 1)
+        XCTAssertEqual(fixture.authenticator.asked, 1)
         let batch = try XCTUnwrap(exporter.sent.first)
         XCTAssertEqual(batch.logins.map(\.password).sorted(), ["a", "c"])
         XCTAssertEqual(batch.logins.first { $0.password == "a" }?.origins, ["https://a.example", "https://b.example"])
@@ -316,7 +270,7 @@ final class VaultTransferTests: XCTestCase {
         let one = try XCTUnwrap(batch.logins.first)
         await fixture.controller.exports.export(
             from: fixture.spaceID, only: [one.id], browser: fixture.browser, through: exporter)
-        XCTAssertEqual(fixture.authenticator.count, 2, "Each export asks again.")
+        XCTAssertEqual(fixture.authenticator.asked, 2, "Each export asks again.")
         XCTAssertEqual(exporter.sent.last?.logins.map(\.id), [one.id])
         XCTAssertEqual(exporter.sent.last?.passkeys.count, 0)
 
@@ -373,7 +327,7 @@ final class VaultTransferTests: XCTestCase {
             fixture.authenticator.approves = false
         }
         await exports.export(from: fixture.spaceID, browser: fixture.browser, through: exporter)
-        XCTAssertEqual(fixture.authenticator.count, 2)
+        XCTAssertEqual(fixture.authenticator.asked, 2)
         XCTAssertTrue(exporter.sent.isEmpty)
     }
 }

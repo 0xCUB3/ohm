@@ -10,49 +10,6 @@ import XCTest
 /// a page would hold a password nobody chose to give it.
 @MainActor
 final class BrowserPageAutofillTests: XCTestCase {
-    // MARK: - Types
-
-    /// Stands in for Touch ID: answers `allows`, after doing what happens
-    /// while the person is asked.
-    private final class Asker: BrowserDeviceAuthenticating {
-        var allows = true
-        var meanwhile: @MainActor () -> Void = {}
-        private(set) var asked = 0
-
-        func authenticate(reason: String) async throws -> Bool {
-            asked += 1
-            meanwhile()
-            return allows
-        }
-    }
-
-    /// Keeps passwords in memory, after doing what happens while one is kept.
-    private actor Keychain: CredentialKeychainStoring {
-        private let items = InMemoryCredentialKeychainStore()
-        private var meanwhile: @MainActor () -> Void = {}
-
-        func whileSaving(_ change: @escaping @MainActor () -> Void) { meanwhile = change }
-
-        func upsert(_ item: CredentialKeychainItem, in service: String) async {
-            await meanwhile()
-            await items.upsert(item, in: service)
-        }
-
-        func descriptorItems(in service: String) async -> [CredentialKeychainDescriptorItem] {
-            await items.descriptorItems(in: service)
-        }
-
-        func items(in service: String) async -> [CredentialKeychainItem] { await items.items(in: service) }
-
-        func item(account: String, in service: String) async -> CredentialKeychainItem? {
-            await items.item(account: account, in: service)
-        }
-
-        func delete(account: String, in service: String) async { await items.delete(account: account, in: service) }
-
-        func deleteAll(in service: String) async { await items.deleteAll(in: service) }
-    }
-
     // MARK: - Static Variables
 
     private static let signInDocument = """
@@ -68,8 +25,8 @@ final class BrowserPageAutofillTests: XCTestCase {
 
     // MARK: - Variables
 
-    private let asker = Asker()
-    private let keychain = Keychain()
+    private let asker = DeviceOwner()
+    private let keychain = WatchedKeychain()
     private var browser: BrowserStore!
     private var pool: BrowserPagePool!
     private var page: BrowserPage!
@@ -181,12 +138,12 @@ final class BrowserPageAutofillTests: XCTestCase {
         var values = try await fieldValues()
         XCTAssertEqual(values, ["", ""])
 
-        asker.allows = false
+        asker.approves = false
         await autofill.take(try XCTUnwrap(autofill.choices.first))
         values = try await fieldValues()
         XCTAssertEqual(values, ["", ""])
 
-        asker.allows = true
+        asker.approves = true
         await autofill.take(try XCTUnwrap(autofill.choices.first))
         values = try await fieldValues()
         XCTAssertEqual(values, ["mine", "mine-secret"])
@@ -249,13 +206,7 @@ final class BrowserPageAutofillTests: XCTestCase {
     /// The password is kept before it fills, and takes the username the form
     /// is sent with, so none is lost and none is saved twice.
     func testAStrongPasswordIsSavedOnceUnderTheUsernameItsFormSends() async throws {
-        try await load(Self.site)
-        _ = try await page.webView.evaluateJavaScript(
-            "document.querySelector('#password').autocomplete = 'new-password'")
-        try await focus("#password")
-        try await waitUntil { self.autofill.choices.contains { $0.id == "strong" } }
-
-        await autofill.take(try XCTUnwrap(autofill.choices.first { $0.id == "strong" }))
+        await autofill.take(try await strongPasswordChoice())
 
         let made = try XCTUnwrap(autofill.strongPassword)
         let values = try await fieldValues()
@@ -275,13 +226,8 @@ final class BrowserPageAutofillTests: XCTestCase {
     /// The rules held when the save began. The password it kept is the one
     /// the next try replaces, so none is left over.
     func testAStrongPasswordFillsNothingOnceTheSpaceLocksWhileItIsSaved() async throws {
-        try await load(Self.site)
-        _ = try await page.webView.evaluateJavaScript(
-            "document.querySelector('#password').autocomplete = 'new-password'")
-        try await focus("#password")
-        try await waitUntil { self.autofill.choices.contains { $0.id == "strong" } }
-        let choice = try XCTUnwrap(autofill.choices.first { $0.id == "strong" })
-        await keychain.whileSaving { self.spaceAccess.lock(self.page.spaceID) }
+        let choice = try await strongPasswordChoice()
+        await keychain.onWrite { [spaceAccess, spaceID = page.spaceID] _ in await spaceAccess.lock(spaceID) }
 
         await autofill.take(choice)
 
@@ -289,7 +235,7 @@ final class BrowserPageAutofillTests: XCTestCase {
         XCTAssertEqual(values, ["", ""])
         let kept = try XCTUnwrap(autofill.strongPassword)
 
-        await keychain.whileSaving {}
+        await keychain.onWrite(nil)
         unlock()
         try await focus("#password")
         try await waitUntil { self.page.credentialState.fillRequest != nil }
@@ -316,12 +262,12 @@ final class BrowserPageAutofillTests: XCTestCase {
         let choice = try XCTUnwrap(autofill.choices.first)
         XCTAssertEqual(choice.title, "keyholder")
 
-        asker.allows = false
+        asker.approves = false
         await autofill.take(choice)
         var heard = try await page.webView.evaluateJavaScript("heard") as? String
         XCTAssertEqual(heard, "nothing")
 
-        asker.allows = true
+        asker.approves = true
         await autofill.take(choice)
         try await waitUntil {
             heard = try? await self.page.webView.evaluateJavaScript("heard") as? String
@@ -547,6 +493,16 @@ final class BrowserPageAutofillTests: XCTestCase {
         let completed = page.completedNavigationCount
         page.webView.loadSimulatedRequest(URLRequest(url: url), responseHTML: Self.signInDocument)
         try await waitUntil { self.page.completedNavigationCount > completed }
+    }
+
+    /// What a page that makes an account offers in its password field.
+    private func strongPasswordChoice() async throws -> AutofillChoice {
+        try await load(Self.site)
+        _ = try await page.webView.evaluateJavaScript(
+            "document.querySelector('#password').autocomplete = 'new-password'")
+        try await focus("#password")
+        try await waitUntil { self.autofill.choices.contains { $0.id == "strong" } }
+        return try XCTUnwrap(autofill.choices.first { $0.id == "strong" })
     }
 
     /// Focuses the field as the person's click would and waits for its rows.
