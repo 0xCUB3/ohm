@@ -160,16 +160,19 @@ public sealed partial class FilterLibraryTests {
         Assert.Equal(held, refused.UpdatedAt);
     }
 
-    /// Without the resources no scriptlet runs, so a server that was down for
-    /// long is asked again within the hour it comes back.
+    /// Without its lists nothing is blocked and without the resources no
+    /// scriptlet runs, so what the device never had is asked for again a
+    /// minute after its first failure, and within the hour after any other.
     [Fact]
-    public void ResourcesTheDeviceNeverHadAreAskedForAgainWithinTheHour() {
+    public void WhatTheDeviceNeverHadIsAskedForAgainAMinuteLaterThenWithinTheHour() {
         var library = new Library();
-        for (int failure = 0; failure < 8; failure++) {
-            Assert.Contains(library.Filters.Due(), fetch => fetch.Id == FilterLibrary.ResourcesId);
-            library.Filters.Failed(FilterLibrary.ResourcesId);
-            Assert.DoesNotContain(library.Filters.Due(), fetch => fetch.Id == FilterLibrary.ResourcesId);
-            library.Clock.Now += TimeSpan.FromHours(1);
+        Guid[] missing = [FilterLibrary.ResourcesId, FilterLibrary.IdOf(FilterList.EasyList)];
+        IEnumerable<Guid> Due() => library.Filters.Due().Select(fetch => fetch.Id).Intersect(missing);
+        for (int failure = 0; failure < 10; failure++) {
+            Assert.Equal(missing.Order(), Due().Order());
+            foreach (var id in missing) library.Filters.Failed(id);
+            Assert.Empty(Due());
+            library.Clock.Now += failure == 0 ? TimeSpan.FromMinutes(1) : TimeSpan.FromHours(1);
         }
     }
 
@@ -687,6 +690,30 @@ public sealed partial class FilterLibraryTests {
             filters.Stop();
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    /// A page open as a new device's first lists arrive hears that its first
+    /// ask is pending rather than what Ohm's own rules hide, so it asks again
+    /// and gets the lists' rules for its site without loading again.
+    [Fact]
+    public void AFirstAskBeforeTheFirstListsArriveIsPendingUntilTheyDo() {
+        var library = new Library();
+        const string page = "https://news.example/story";
+        CosmeticFilters Ask() => library.Filters.Cosmetics(page, first: true, [], [], []);
+        Ask();
+        CompiledEngine(library.Filters);
+        Assert.True(Ask().Pending);
+
+        library.Filters.Fetched(FilterLibrary.IdOf(FilterList.EasyList), "news.example##sponsored-post", null, null);
+        Assert.True(SpinWait.SpinUntil(() => !Ask().Pending, TimeSpan.FromSeconds(30)));
+        Assert.Equal("sponsored-post{display:none!important}\n", Ask().Style);
+
+        // A person who subscribes to no list waits for none.
+        var alone = new Library { CustomFilters = "news.example##.own-box" };
+        foreach (var list in FilterList.All) alone.Choices[list] = false;
+        alone.Filters.Cosmetics(page, first: true, [], [], []);
+        CompiledEngine(alone.Filters);
+        Assert.Equal(".own-box{display:none!important}\n", alone.Filters.Cosmetics(page, first: true, [], [], []).Style);
     }
 
     /// A copy on the device other than the one the lists' state names, as an

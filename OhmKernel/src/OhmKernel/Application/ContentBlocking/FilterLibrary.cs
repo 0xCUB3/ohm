@@ -145,7 +145,10 @@ internal sealed partial class FilterLibrary {
     private static readonly TimeSpan FirstRetry = TimeSpan.FromMinutes(30);
     private static readonly TimeSpan LongestRetry = TimeSpan.FromHours(12);
 
-    /// The longest wait before resources the device never had are asked for again.
+    /// The first and the longest wait before a download the device never had
+    /// is asked for again: without its lists nothing is blocked, and without
+    /// the resources no scriptlet runs.
+    private static readonly TimeSpan FirstMissingRetry = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan MissingRetry = TimeSpan.FromHours(1);
     /// The most times a failed download's retry wait doubles from the first.
     private const int MostRetryDoublings = 16;
@@ -370,8 +373,8 @@ internal sealed partial class FilterLibrary {
                     && copy.Failures == 0;
                 // Do not send validators for a catalog copy the interface could have written.
                 bool needsNative = native && IsCatalog(source) && copy is { Native: false, Digest: not null };
-                // Without the resources no scriptlet runs, so a long wait that failures left never applies to them.
-                bool missing = source == resourcesDownload && copy is { Digest: null } && copy.DueAt - now > MissingRetry;
+                // A long wait that failures left never applies to a download the device lacks.
+                bool missing = copy is { Digest: null, TooLarge: false } && copy.DueAt - now > MissingRetry;
                 if (copy is not null && copy.DueAt > now && !stale && !missing && !(needsNative && copy.Failures == 0)) continue;
                 if (leases.TryGetValue(source.Name, out var leased) && now - leased < FetchLease) continue;
                 leases[source.Name] = now;
@@ -494,9 +497,10 @@ internal sealed partial class FilterLibrary {
         lock (gate) {
             var copy = copies.GetValueOrDefault(source.Name) ?? new(null, null, null, null, now, UsualRefresh, 0);
             int failures = copy.Failures + 1;
-            var retry = TimeSpan.FromTicks(Math.Min(LongestRetry.Ticks, FirstRetry.Ticks << Math.Min(failures - 1, MostRetryDoublings)));
-            if (source == resourcesDownload && copy.Digest is null && retry > MissingRetry) retry = MissingRetry;
-            copies[source.Name] = copy with { DueAt = now + retry, Failures = failures, TooLarge = tooLarge || copy.TooLarge };
+            tooLarge |= copy.TooLarge;
+            var (first, longest) = copy.Digest is null && !tooLarge ? (FirstMissingRetry, MissingRetry) : (FirstRetry, LongestRetry);
+            var retry = TimeSpan.FromTicks(Math.Min(longest.Ticks, first.Ticks << Math.Min(failures - 1, MostRetryDoublings)));
+            copies[source.Name] = copy with { DueAt = now + retry, Failures = failures, TooLarge = tooLarge };
             leases.Remove(source.Name);
             SaveState();
         }

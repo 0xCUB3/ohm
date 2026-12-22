@@ -54,11 +54,15 @@ internal sealed partial class FilterLibrary {
     /// per selector so a selector the engine cannot read costs only itself, and
     /// the `resources` the filter blocks, whose elements collapse. Before the
     /// filter is compiled, nothing, marked `Pending` so the document asks
-    /// again rather than keeping an empty first answer; the ask never waits.
+    /// again rather than keeping an empty first answer; so too while a device
+    /// that subscribes to lists has a filter without any, as from its first
+    /// launch until they arrive. The ask never waits.
     public CosmeticFilters Cosmetics(string url, bool first, IReadOnlyList<string> classes, IReadOnlyList<string> ids,
         IReadOnlyList<PageResource> resources) {
         ArgumentNullException.ThrowIfNull(url);
-        return Reading((current, compiling) => CosmeticsWith(current, compiling, url, first, classes, ids, resources));
+        return Reading((current, compiling) => current is { HoldsLists: false } && Lists(preferences()).Any()
+            ? new(true, "", [], [], Pending: true)
+            : CosmeticsWith(current, compiling, url, first, classes, ids, resources));
     }
 
     private static CosmeticFilters CosmeticsWith(ContentFilter? current, bool compiling, string url, bool first,
@@ -197,7 +201,7 @@ internal sealed partial class FilterLibrary {
             if (load) {
                 try {
                     (loadedKey, _, var resources) = WithResources(key, inputs, writes);
-                    loaded = SavedEngine(loadedKey, resources);
+                    loaded = SavedEngine(loadedKey, inputs, resources);
                 } catch (Exception error) when (IsBuildFailure(error)) {
                 }
             }
@@ -266,7 +270,7 @@ internal sealed partial class FilterLibrary {
         bool stale = false, again;
         try {
             (key, inputs, var resources) = WithResources(key, inputs, writes);
-            built = SavedEngine(key, resources);
+            built = SavedEngine(key, inputs, resources);
             if (built is null) {
                 if (InputTexts(inputs, customFilters, writes) is { } texts) {
                     // Ohm's own baseline and the catalog's lists may run the
@@ -277,6 +281,7 @@ internal sealed partial class FilterLibrary {
                     foreach (var (name, text) in texts)
                         (FilterList.Named(name) is not null ? chosen : added).Add(new FilterListText(text).Resolved(engineConditions));
                     built = ContentFilter.Compile(chosen, added, resources);
+                    built.HoldsLists = HoldsLists(inputs);
                     if (folder is not null) compiled = built.Save();
                 } else {
                     stale = true;
@@ -364,11 +369,17 @@ internal sealed partial class FilterLibrary {
     /// The engine filter an earlier compile saved for `key`, with `resources`,
     /// or null. A filter this library cannot read, such as one a previous
     /// version saved, is compiled again.
-    private ContentFilter? SavedEngine(string key, string? resources) {
+    private ContentFilter? SavedEngine(string key, IReadOnlyList<(string Name, string Digest)> inputs, string? resources) {
         if (folder is null) return null;
         string path = Path.Combine(folder, "engine", key[..16] + ".dat");
-        return File.Exists(path) ? ContentFilter.Load(File.ReadAllBytes(path), resources) : null;
+        var saved = File.Exists(path) ? ContentFilter.Load(File.ReadAllBytes(path), resources) : null;
+        saved?.HoldsLists = HoldsLists(inputs);
+        return saved;
     }
+
+    /// Whether `inputs` name a list the device downloaded.
+    private static bool HoldsLists(IReadOnlyList<(string Name, string Digest)> inputs) =>
+        inputs.Any(input => input.Name is not (ResourcesName or CustomFiltersName));
 
     /// Saves the engine filter `compiled` for `key`, beside those saved
     /// before; answers whether it could.

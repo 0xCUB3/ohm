@@ -7,9 +7,11 @@ import Foundation
 /// not changed costs a conditional request. It first asks a minute after the
 /// app starts, so a launch opens no connection and converts no list while the
 /// first window settles, then every hour while it runs, and whenever the lists
-/// change, so a list the person adds or turns on arrives at once. It sends no cookies or stored credentials,
-/// follows redirects to https addresses alone, and stops a download that
-/// grows past what the core keeps.
+/// change, so a list the person adds or turns on arrives at once. While the
+/// device lacks a list it subscribes to, as on its first launch, it asks at
+/// once and every minute instead: nothing blocks what only that list names. It
+/// sends no cookies or stored credentials, follows redirects to https addresses
+/// alone, and stops a download that grows past what the core keeps.
 @MainActor
 final class BrowserFilterListUpdater {
     // MARK: - Types
@@ -31,10 +33,14 @@ final class BrowserFilterListUpdater {
     // MARK: - Static Variables
 
     private static let interval: Duration = .seconds(60 * 60)
+    /// How often it asks while a list is missing.
+    private static let missingInterval: Duration = .seconds(60)
     /// How long after launch the first check waits.
     private static let launchDelay: Duration = .seconds(60)
-    /// How long a list's server may go silent before the update gives up.
-    private static let requestTimeout: TimeInterval = 60
+    /// How long a list's server may go silent before the update gives up. The
+    /// lists convert once every download reports, so one silent server holds
+    /// the others back this long.
+    private static let requestTimeout: TimeInterval = 15
     /// The most a list may hold, as the core keeps it.
     nonisolated private static let maximumBytes = CapacityLimits.current.filterListBytes
 
@@ -46,6 +52,12 @@ final class BrowserFilterListUpdater {
     private var isChecking = false
     /// Whether a check came in while one ran.
     private var checksAgain = false
+
+    /// Whether the device lacks a list it subscribes to.
+    private var lacksList: Bool {
+        let lists = core.state.filterLists
+        return lists.level.blocksContent && lists.lists.contains { $0.isOn && $0.updatedAt == nil }
+    }
 
     // MARK: - Initializers
 
@@ -63,16 +75,17 @@ final class BrowserFilterListUpdater {
 
     // MARK: - Actions - Scheduling
 
-    /// Checks a minute from now, then every hour and whenever the lists or
-    /// Super Copy change, until the updater goes away.
+    /// Checks a minute from now, or at once while a list is missing, then as
+    /// often as that asks and whenever the lists or Super Copy change, until
+    /// the updater goes away.
     func start() {
         guard schedule == nil else { return }
         schedule = Task { [weak self] in
-            try? await Task.sleep(for: Self.launchDelay)
+            if self?.lacksList != true { try? await Task.sleep(for: Self.launchDelay) }
             self?.checkWhenListsChange()
             while !Task.isCancelled {
                 await self?.check()
-                try? await Task.sleep(for: Self.interval)
+                try? await Task.sleep(for: self?.lacksList == true ? Self.missingInterval : Self.interval)
             }
         }
     }
@@ -94,8 +107,8 @@ final class BrowserFilterListUpdater {
         }
     }
 
-    /// Downloads each list due now, one at a time, and asks again when a check
-    /// came in meanwhile.
+    /// Downloads the lists due now together, and asks again when a check came
+    /// in meanwhile.
     func check() async {
         guard !isChecking else {
             checksAgain = true
@@ -105,8 +118,10 @@ final class BrowserFilterListUpdater {
         defer { isChecking = false }
         repeat {
             checksAgain = false
-            for fetch in (try? core.query(DueFilterDownloads())) ?? [] {
-                await download(fetch)
+            await withTaskGroup { group in
+                for fetch in (try? core.query(DueFilterDownloads())) ?? [] {
+                    group.addTask { await self.download(fetch) }
+                }
             }
         } while checksAgain
     }

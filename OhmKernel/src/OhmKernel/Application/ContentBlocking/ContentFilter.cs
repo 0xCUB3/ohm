@@ -80,6 +80,10 @@ internal sealed class ContentFilter : IDisposable {
 
     internal FilterHandle Handle { get; }
 
+    /// Whether the filter holds a list the device downloaded, rather than
+    /// only Ohm's own rules.
+    public bool HoldsLists { get; set; }
+
     /// The resources of the pages asked about lately, most recent first, and
     /// each one's place among them by address, under `cacheGate`. The
     /// library is asked outside it, so pages never wait on each other's ask.

@@ -1,0 +1,13 @@
+{
+  "entries": [
+    {
+      "id": "block-on-a-new-device",
+      "category": "fixed",
+      "message": "Ads are blocked within seconds of opening Ohm for the first time, instead of showing for the first minute or longer, and pages already open lose theirs too.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

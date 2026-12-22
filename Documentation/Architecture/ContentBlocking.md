@@ -30,15 +30,17 @@ the copy it holds, and hands the result back (`FilterDownloadFetched`,
 alone, redirects included, reads each list as it arrives and stops one that
 grows past 15 MB (`FilterDownloadTooLarge`); the core refuses a list over that
 size or 300,000 rules, keeps the copy it held, and Settings says so under the
-list. It asks when the app starts, every hour, and whenever the lists change,
-so a list the person adds or turns on arrives at once. Settings' Update Now
+list. It asks a minute after the app starts, every hour, and whenever the lists
+change, so a list the person adds or turns on arrives at once. While a list is
+missing, as on a new device, it asks as the app opens and every minute. Settings' Update Now
 makes every list due (`RefreshFilterLists`) and asks at once. The core hashes, counts
 and writes a download before the turn that publishes it, never under the
 app's lock. The core keeps each copy as a file in a
 `ContentFilter` folder beside the session file, outside the session, its sync
 and its recovery checkpoint. A list is due again when its `Expires` header
 says, kept between twelve hours and a week and spread by a tenth so devices do
-not ask at once; a failed download is retried later each time.
+not ask at once; a failed download is retried later each time, from half an
+hour, or from a minute up to an hour for one the device never had.
 
 The resources that scriptlets and redirect filters name are downloaded the same
 way, from uBlock Origin's own release, which
@@ -57,7 +59,9 @@ before the engine sees them: Safari's conditions for WebKit, plus `env_mobile`
 on iPhone and iPad, and Chromium's for Chromium.
 
 Until the first list arrives, Ohm's own baseline rules block third-party
-loads from well-known advertising and analytics hosts. They stay beside the
+loads from well-known advertising and analytics hosts. A page open meanwhile
+hears that what it hides is pending, so it asks again and hides what the lists
+name once they arrive, without loading again. They stay beside the
 lists afterwards.
 
 YouTube needs a rule of Ohm's own. It holds the stream of a video back for

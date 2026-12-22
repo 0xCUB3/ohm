@@ -48,8 +48,9 @@
   // The first ask goes again if no answer comes, soon at first and then
   // less often, until the app answers or the document stops: the app
   // answers nothing while the filter still compiles, as on a cold start,
-  // and even a slow compile never leaves the document unfiltered.
-  const firstRetryDelays = [250, 500, 1000, 2000, 4000, 8000], maximumFirstRetries = 12;
+  // or while the device waits for its first lists, and neither a slow
+  // compile nor a slow download leaves the document unfiltered.
+  const firstRetryDelays = [250, 500, 1000, 2000, 4000, 8000];
   let firstRetry = 0, firstAsks = 0, pendingRetry = 0, pendingRetries = 0;
   // What the survey still has to look at: the observer's batches of
   // records, the subtrees that appeared, the elements of the current
@@ -375,12 +376,10 @@
     if (!first && names) fruitless++;
     if (first) {
       clearTimeout(firstRetry);
-      if (firstAsks < maximumFirstRetries) {
-        const delay = firstRetryDelays[Math.min(firstAsks, firstRetryDelays.length - 1)];
-        firstRetry = setTimeout(() => {
-          if (!blocking && !stopped) { firstAsks++; first = true; send(); }
-        }, delay);
-      }
+      const delay = firstRetryDelays[Math.min(firstAsks, firstRetryDelays.length - 1)];
+      firstRetry = setTimeout(() => {
+        if (!blocking && !stopped) { firstAsks++; first = true; send(); }
+      }, delay);
     }
     first = false;
     if (pending.classes.length || pending.ids.length || pending.resources.length) schedule();
