@@ -683,6 +683,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpNonce: mcpNonce,
             resumeSessionID: savedACP,
             server: host.server)
+        let readPage: BrowserAskReadPage? =
+            contextIsPrivate
+            ? nil
+            : browser.readPage(
+                address: request.page?.address, tabID: targetTabID, spaceID: request.page?.spaceID ?? origin.spaceID)
+        if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
         var sawOutput = false
         var reportedTabs = Set<UUID>()
         for await event in await active.transport.start(request: harnessRequest) {
@@ -690,7 +696,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             switch event {
             case .toolCallFinished, .completed:
                 if !origin.access.isPrivateSpace {
-                    let tabs = await host.dispatcher.attachedTabIDs
+                    let tabs = await host.dispatcher.attachedTabIDs.subtracting(host.dispatcher.hiddenCopyIDs)
                     guard turns.isActive(threadID: request.threadID, turnID: request.turnID) else { return }
                     let additions = tabs.subtracting(reportedTabs)
                     if !additions.isEmpty { continuation.yield(.previewTabs(additions)) }
@@ -737,6 +743,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
                         sessionID: active.sessionID,
                         isPrivateSpace: origin.access.isPrivateSpace)
                 }
+                // A video can load, or its length become known, while the agent works.
+                if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
                 continuation.yield(.completed(text))
             case .failed(let message):
                 sawTerminal = true
@@ -1130,6 +1138,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             Task { await host.server.cancelAllInFlightRequests() }
         }
         approvals.deny(turnID: turnID)
+        if let dispatcher = threadHosts[threadID]?.dispatcher { Task { await dispatcher.closeHiddenCopies() } }
         if !hasActiveTurns { browser.release() }
     }
 

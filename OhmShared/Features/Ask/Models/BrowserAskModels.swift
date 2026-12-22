@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import OhmCore
+import OhmPageProbe
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -383,6 +384,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var remoteMessageID: UUID?
     /// The page the prompt carried, which Retry sends again.
     var attachedPage: BrowserAskPageContext?
+    /// The page the reply's places are in, once its agent had it.
+    var readPage: BrowserAskReadPage?
     /// The Space the turn was asked in, which alone may recall it later; nil
     /// for a turn from before Ask kept it, or with no Space that may.
     var spaceID: UUID?
@@ -464,11 +467,27 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
             startedAt
         case host, finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered,
-            attachments
+            attachments, readPage
     }
 }
 
 extension BrowserAskTurn {
+    /// The page the reply's places are in: the one its agent read, or else the
+    /// one the prompt carried.
+    var citedPage: BrowserAskReadPage? {
+        readPage
+            ?? attachedPage.flatMap { page in
+                page.address.map { BrowserAskReadPage(address: $0, tabID: page.tabID, spaceID: page.spaceID) }
+            }
+    }
+
+    /// `text`, all or part of the reply, with each place in its page a whole
+    /// link: see `PagePlace.linking`.
+    func linkingPlaces(in text: String) -> String {
+        guard let page = citedPage, let address = URL(string: page.address) else { return text }
+        return PagePlace.linking(text, in: address, mediaSeconds: page.mediaSeconds)
+    }
+
     /// Reads a saved turn, one saved before a field existed included.
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -493,6 +512,7 @@ extension BrowserAskTurn {
         host = try values.decodeIfPresent(Host.self, forKey: .host)
         remoteMessageID = try values.decodeIfPresent(UUID.self, forKey: .remoteMessageID)
         attachedPage = try values.decodeIfPresent(BrowserAskPageContext.self, forKey: .attachedPage)
+        readPage = try values.decodeIfPresent(BrowserAskReadPage.self, forKey: .readPage)
         spaceID = try values.decodeIfPresent(UUID.self, forKey: .spaceID)
         memoryReceipts = try values.decodeIfPresent([BrowserAskMemoryReceipt].self, forKey: .memoryReceipts) ?? []
         actionReceipts = try values.decodeIfPresent([BrowserAskActionReceipt].self, forKey: .actionReceipts) ?? []
@@ -518,6 +538,7 @@ extension BrowserAskTurn {
         try container.encodeIfPresent(host, forKey: .host)
         try container.encodeIfPresent(remoteMessageID, forKey: .remoteMessageID)
         try container.encodeIfPresent(attachedPage, forKey: .attachedPage)
+        try container.encodeIfPresent(readPage, forKey: .readPage)
         try container.encodeIfPresent(spaceID, forKey: .spaceID)
         try container.encode(memoryReceipts, forKey: .memoryReceipts)
         try container.encode(actionReceipts, forKey: .actionReceipts)
@@ -950,6 +971,18 @@ struct BrowserAskAttachment: Identifiable, Hashable, Sendable, Codable {
 
 // MARK: - Backends
 
+/// The page a turn's reply is about, as its agent found it: what a place in
+/// the reply, such as a time or a passage, is a place in. Saved with the turn,
+/// so its links still lead there once the tab has closed.
+struct BrowserAskReadPage: Hashable, Sendable, Codable {
+    /// The address as Super Copy hands it out.
+    let address: String
+    let tabID: UUID?
+    let spaceID: UUID?
+    /// How long the page's longest video or audio runs, once known.
+    var mediaSeconds: Double?
+}
+
 /// What a backend needs to run one turn.
 struct BrowserAskTurnRequest: Sendable {
     let threadID: UUID
@@ -1010,6 +1043,8 @@ enum BrowserAskEvent: Sendable {
     /// The Space the turn runs in and the memory notes its agent received,
     /// as the backend hands the prompt over.
     case memoryUsed(spaceID: UUID?, receipts: [BrowserAskMemoryReceipt])
+    /// The page the reply's places are in.
+    case pageRead(BrowserAskReadPage)
     case remoteSession(UUID)
     case completed(String?)
     case failed(String)

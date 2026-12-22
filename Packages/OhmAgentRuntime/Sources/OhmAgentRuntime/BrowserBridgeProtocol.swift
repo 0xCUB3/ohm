@@ -21,6 +21,8 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
     public let customTitle: String?
     /// Opened by an agent (background agent tab or agent-attached tab).
     public let isAgentTab: Bool
+    /// A hidden copy an agent explores: in no window, tab list or history, silent, and gone when its work ends.
+    public let isHiddenCopy: Bool
     /// Core-prepared Super Copy URL for sharing outside Ohm; nil for Private Spaces.
     public let copiedURLString: String?
 
@@ -40,6 +42,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         isPlayingAudio: Bool = false,
         customTitle: String? = nil,
         isAgentTab: Bool = false,
+        isHiddenCopy: Bool = false,
         copiedURLString: String? = nil
     ) {
         self.id = id
@@ -57,13 +60,14 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         self.isPlayingAudio = isPlayingAudio
         self.customTitle = customTitle
         self.isAgentTab = isAgentTab
+        self.isHiddenCopy = isHiddenCopy
         self.copiedURLString = copiedURLString
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, urlString, isPrivate, isActive, isBackground, engine
         case spaceID, spaceName, splitSide, isPinned, isMuted, isPlayingAudio, customTitle, isAgentTab
-        case copiedURLString
+        case isHiddenCopy, copiedURLString
     }
 
     public init(from decoder: Decoder) throws {
@@ -83,6 +87,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         self.isPlayingAudio = try c.decodeIfPresent(Bool.self, forKey: .isPlayingAudio) ?? false
         self.customTitle = try c.decodeIfPresent(String.self, forKey: .customTitle)
         self.isAgentTab = try c.decodeIfPresent(Bool.self, forKey: .isAgentTab) ?? false
+        self.isHiddenCopy = try c.decodeIfPresent(Bool.self, forKey: .isHiddenCopy) ?? false
         self.copiedURLString = try c.decodeIfPresent(String.self, forKey: .copiedURLString)
     }
 
@@ -103,7 +108,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
         try c.encodeIfPresent(copiedURLString, forKey: .copiedURLString)
         for (flag, key) in [
             (isPinned, CodingKeys.isPinned), (isMuted, .isMuted), (isPlayingAudio, .isPlayingAudio),
-            (isAgentTab, .isAgentTab),
+            (isAgentTab, .isAgentTab), (isHiddenCopy, .isHiddenCopy),
         ] where flag {
             try c.encode(true, forKey: key)
         }
@@ -115,6 +120,7 @@ public struct AgentTabSummary: Sendable, Codable, Identifiable, Hashable {
             id: id, title: title, urlString: urlString, isPrivate: isPrivate, isActive: false, isBackground: true,
             engine: engine, spaceID: spaceID, spaceName: spaceName, splitSide: splitSide, isPinned: isPinned,
             isMuted: isMuted, isPlayingAudio: isPlayingAudio, customTitle: customTitle, isAgentTab: true,
+            isHiddenCopy: isHiddenCopy,
             copiedURLString: copiedURLString
         )
     }
@@ -234,13 +240,48 @@ public struct AgentPageReadResult: Sendable, Codable, Hashable {
     public let url: String
     public let paragraphs: [String]
     public let links: [AgentPageLink]
+    /// The `offset` that reads on, when the page is longer than this part.
+    public let nextOffset: Int?
+    /// Whether the read began at the address's `#fragment` rather than the top.
+    public let startsAtFragment: Bool?
+    /// The page's videos and audio as they are now, the main one first.
+    public let media: [PageMediaItem]?
+    /// What the page says about itself: description, author, dates.
+    public let metadata: [String: String]?
 
-    public init(title: String, url: String, paragraphs: [String], links: [AgentPageLink]) {
+    public init(
+        title: String, url: String, paragraphs: [String], links: [AgentPageLink], nextOffset: Int? = nil,
+        startsAtFragment: Bool = false, media: [PageMediaItem] = [], metadata: [String: String] = [:]
+    ) {
         self.title = title
         self.url = url
         self.paragraphs = paragraphs
         self.links = links
+        self.nextOffset = nextOffset
+        self.startsAtFragment = startsAtFragment ? true : nil
+        self.media = media.isEmpty ? nil : media
+        self.metadata = metadata.isEmpty ? nil : metadata
     }
+}
+
+/// Which part of a page a read asks for.
+public struct AgentPageReadOptions: Sendable, Hashable {
+    public var offset = 0
+    /// Nil for the usual length.
+    public var maxChars: Int?
+    /// Also what the page holds but keeps folded or hidden.
+    public var includesHidden = false
+    /// From the top even when the address has a `#fragment`.
+    public var fromTop = false
+
+    public init() {}
+}
+
+/// Where the person asked to be taken in a page.
+public enum AgentShowTarget: Sendable, Hashable {
+    case place(PagePlace)
+    case ref(String)
+    case top, bottom
 }
 
 public struct AgentActResult: Sendable, Codable, Hashable {
@@ -539,6 +580,15 @@ public protocol OhmBrowserBridge: Sendable {
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?)
         async throws -> AgentSnapshotResult
     func readPage(tabID: UUID) async throws -> AgentPageReadResult
+    /// Reads part of the page. Like every read here it never scrolls, focuses, selects, opens or clicks anything.
+    func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult
+    /// The captions of the page's main media, from the tracks it offers, without turning one on.
+    func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript
+    /// Takes the person to a place in a tab, smoothly and where they can see it, stopping if they touch the page.
+    func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome
+    /// Opens `url` where nobody sees or hears it, in the profile and Space of `source` or of the tab shown. Every other
+    /// call takes its ID; it closes with `closeTab` and otherwise with the work that opened it.
+    func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?)
@@ -648,6 +698,22 @@ extension OhmBrowserBridge {
         -> [AgentNetworkEntry]
     {
         throw BrowserBridgeError.unsupportedAction("networkEntries")
+    }
+
+    public func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
+        try await readPage(tabID: tabID)
+    }
+
+    public func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
+        throw BrowserBridgeError.unsupportedAction("transcript")
+    }
+
+    public func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome {
+        throw BrowserBridgeError.unsupportedAction("show")
+    }
+
+    public func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
+        throw BrowserBridgeError.unsupportedAction("openHiddenCopy")
     }
 
     public func openBackgroundTab(url: URL) async throws -> AgentTabSummary {

@@ -150,12 +150,12 @@ public enum OhmMCPProtocol {
 
     public static let instructions = """
         Ohm is the user's Mac browser. Verify live facts rather than answering from memory. Answer from \
-        `<active_page_excerpt>` when provided and sufficient; call `browser_read` only when truncated or needing more \
-        detail, and `browser_snapshot` only to inspect interactive elements or act (`browser_act`/`browser_batch`). \
-        Reload or navigate the current/attached tab in place with `browser_navigate` (`reload`/`goto`/`back`/`forward`; \
-        `tabID` defaults to the attached/active tab), bring a tab forward with `browser_focus`, and use `browser_open` \
-        only for a new tab. Public URLs/APIs: `browser_fetch`. JS- or cookie-heavy pages: \
-        `browser_open(returnRead: true)`. Multi-step JS: `browser_repl`. Localhost debug: \
+        `<active_page_excerpt>` when sufficient. `browser_read`, `browser_transcript`, `browser_snapshot` and \
+        `browser_screenshot` leave the user's tab exactly as it is. `browser_show`, `browser_act`, `browser_batch`, \
+        `browser_navigate` (`goto`/`back`/`forward`/`reload`) and `browser_focus` change what they are looking at, so use \
+        them there only when that is the result they want. When you need clicks, scrolling or another page just to find \
+        something out, work in a hidden `browser_copy`. `browser_open` leaves a new tab they keep. `tabID` defaults to the \
+        attached/active tab. Public URLs/APIs: `browser_fetch`. Multi-step JS: `browser_repl`. Localhost debug: \
         `browser_console`/`browser_network`. Private Space tabs are off-limits. On `kind: "stopped_by_user"`, stop \
         immediately.
         """

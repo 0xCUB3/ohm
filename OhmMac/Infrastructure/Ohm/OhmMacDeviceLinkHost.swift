@@ -368,7 +368,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 let continuation = self.eventContinuation,
                 let thread = self.ask()?.thread(threadID),
                 self.isShareableThread(thread),
-                let wire = Self.streamEvent(from: event)
+                let wire = Self.streamEvent(from: Self.linkingPlaces(in: event, of: turnID, thread))
             else { return }
             let sequence = self.nextSequence(for: threadID, turnID: turnID, event: wire)
             guard let frame = try? wire.toLinkEvent(sessionID: threadID, turnID: turnID.uuidString, sequence: sequence)
@@ -393,6 +393,17 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return next
     }
 
+    /// The whole reply with its places as whole links, since the paired device
+    /// has neither the page nor how long its media runs.
+    private static func linkingPlaces(in event: BrowserAskEvent, of turnID: UUID, _ thread: BrowserAskThread)
+        -> BrowserAskEvent
+    {
+        guard case .completed(let text?) = event, let turn = thread.turns.first(where: { $0.id == turnID }) else {
+            return event
+        }
+        return .completed(turn.linkingPlaces(in: text))
+    }
+
     private static func streamEvent(from event: BrowserAskEvent) -> RemoteAgentStreamEvent? {
         switch event {
         case .textDelta(let chunk): return .textDelta(chunk)
@@ -411,7 +422,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .failed(let message): return .failed(message: message)
         case .stopped: return .stopped
         case .reply, .approvalResolved, .approvalExpired, .approvalsSynced, .actionReceiptsSynced,
-            .workspacePathSynced, .workspaceBound, .memoryUsed, .remoteSession:
+            .workspacePathSynced, .workspaceBound, .memoryUsed, .pageRead, .remoteSession:
             return nil
         }
     }
@@ -528,7 +539,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 RemoteChatMessage(
                     id: Self.promptID(turn.id), role: "user", text: turn.prompt, timestamp: turn.startedAt),
                 RemoteChatMessage(
-                    id: turn.id, role: "assistant", text: turn.reply, timestamp: turn.startedAt,
+                    id: turn.id, role: "assistant", text: turn.linkingPlaces(in: turn.reply), timestamp: turn.startedAt,
                     isStreaming: turn.state.isRunning, routeLabel: turn.modelTitle,
                     errorMessage: turn.state.failureMessage, wasStopped: turn.state.endedEarly,
                     memoryReceipts: turn.memoryReceipts.isEmpty ? nil : turn.memoryReceipts.map(Self.receipt),

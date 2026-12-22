@@ -97,6 +97,7 @@ struct OrbitMobileAskConversation: View {
                             bodyFontSize: 16,
                             onEditAndResend: { model.send(.typedPrompt($0)) },
                             onOpenSettings: { model.openSettings(section: .devices) },
+                            onOpenLink: { model.openLink($0, from: $1) },
                             showsShareButton: true
                         )
                     }

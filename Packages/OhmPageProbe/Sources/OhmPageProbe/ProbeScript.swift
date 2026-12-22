@@ -1318,8 +1318,52 @@ public enum ProbeScript {
         return nil
     }
 
+    /// Whether an element's middle shows in the viewport, clear of the edges its scrollers clip and of a sticky or fixed
+    /// bar lying over it.
+    private static let inViewJSHelper = """
+          const inView = (el, chain) => {
+            const doc = el.ownerDocument || document;
+            const win = doc.defaultView || window;
+            const r = el.getBoundingClientRect();
+            const x = r.x + r.width / 2, y = r.y + r.height / 2;
+            if (x < 0 || y < 0 || x > win.innerWidth || y > win.innerHeight) return false;
+            if (r.height <= win.innerHeight && (r.top < -1 || r.bottom > win.innerHeight + 1)) return false;
+            const root = el.getRootNode();
+            const top = (typeof root.elementFromPoint === 'function' ? root : doc).elementFromPoint(x, y);
+            for (let n = top; n && n !== el && !n.contains(el) && !el.contains(n); n = n.parentElement) {
+              if (/^(fixed|sticky)$/.test(win.getComputedStyle(n).position)) return false;
+            }
+            for (let n = el.parentElement; n && n !== doc.body && n !== doc.documentElement; n = n.parentElement) {
+              if (!/(auto|scroll|hidden|clip)/.test(win.getComputedStyle(n).overflow)) continue;
+              const box = n.getBoundingClientRect();
+              if (x < box.left || x > box.right || y < box.top || y > box.bottom) return false;
+            }
+            const frames = (chain || []).filter(Boolean);
+            const frame = frames[frames.length - 1];
+            return !frame || inView(frame, frames.slice(0, -1));
+          };
+        """
+
+    /// Brings `ref` into view as the person watches, before an action on it: nothing moves when it already shows, and
+    /// the page glides rather than jumps. Answers a `PageShowOutcome`.
+    public static func revealScript(ref: String) -> String {
+        """
+        (async () => {
+          const REF = \(encodeJSONString(ref));
+        \(resolveProbeEntryJSHelper)
+        \(inViewJSHelper)
+        \(PageShowScript.glideJSHelper)
+          const entry = resolveProbeEntry(globalThis.__ohmProbeMap, REF);
+          // A ref that is gone is the action's to report, with what to do about it.
+          if (!entry?.el?.isConnected || inView(entry.el, entry.frameChain)) return { outcome: 'shown' };
+          for (const f of entry.frameChain || []) if (f && !(await glide(f, true))) return { outcome: 'interrupted' };
+          return { outcome: (await glide(entry.el, true)) ? 'shown' : 'interrupted' };
+        })()
+        """
+    }
+
     /// Generates an isolated-world script to validate and optionally execute an action on `ref`.
-    /// When `prepareOnly == true`, validates ref/fingerprint/origin, scrolls into view, and returns
+    /// When `prepareOnly == true`, validates ref/fingerprint/origin, brings it into view if it isn't, and returns
     /// live rect coordinates for native CDP event dispatch.
     public static func actOnRefScript(
         ref: String,
@@ -1398,15 +1442,11 @@ public enum ProbeScript {
                 return { succeeded: false, error: 'Element fingerprint mutated since snapshot' };
               }
 
-              if (Array.isArray(entry.frameChain)) {
-                for (const f of entry.frameChain) {
-                  if (f && typeof f.scrollIntoView === 'function') {
-                    f.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
-                  }
-                }
-              }
-              if (typeof el.scrollIntoView === 'function') {
-                el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+            \(inViewJSHelper)
+              // An element the person can already see is acted on where it is; the page moves only for one they can't.
+              if (!inView(el, entry.frameChain)) {
+                for (const f of entry.frameChain || []) f?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+                el.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' });
               }
 
               const r = el.getBoundingClientRect();
@@ -2095,13 +2135,20 @@ public enum ProbeScript {
     /// emits each text unit once (headings, paragraphs, `- ` list items, `|`-joined table rows, fenced `<pre>` code,
     /// `dt`/`dd`, and bare-text `<div>`s) without self-link, copy-button, or footnote noise, starts at the URL `#fragment`
     /// target when present, redacts sensitive inputs and `otpauth:` URIs, and enforces strict character and link budgets.
-    public static func readableContentScript(maxChars: Int = 14_000, maxLinks: Int = 45) -> String {
+    ///
+    /// It only reads: a long page continues from `offset`, the `nextOffset` of the part before, rather than by scrolling,
+    /// and `includesHidden` adds what the page already holds but keeps folded, rather than unfolding it. `fromTop`
+    /// ignores the `#fragment`.
+    public static func readableContentScript(
+        maxChars: Int = 14_000, maxLinks: Int = 45, offset: Int = 0, includesHidden: Bool = false, fromTop: Bool = false
+    ) -> String {
         let charBudget = max(1_000, min(maxChars, 40_000))
         let linkBudget = max(5, min(maxLinks, 120))
         return #"""
             (() => {
               const MAX_CHARS = __OHM_MAX_CHARS__;
               const MAX_LINKS = __OHM_MAX_LINKS__;
+              const OFFSET = __OHM_OFFSET__, WITH_HIDDEN = __OHM_WITH_HIDDEN__, FROM_TOP = __OHM_FROM_TOP__;
               const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
               const SKIP_CONTAINER = 'script, style, noscript, template, [aria-hidden="true"], [hidden]';
               const BOILERPLATE = 'nav, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"], .navbox, .reflist, .mw-editsection, .vector-sidebar, .vector-toc, .sidebar, .sphinxsidebar, .cookie-banner';
@@ -2112,7 +2159,8 @@ public enum ProbeScript {
               // XML/XHTML documents preserve lowercase tagName; localName normalized to uppercase works for both HTML and XML.
               const tagOf = (el) => (el.localName || el.tagName || '').toUpperCase();
             __OHM_VISIBILITY_HELPER__
-              const isVisible = (el) => Boolean(el) && !el.closest(SKIP_CONTAINER) && isRenderedVisible(el);
+            __OHM_MEDIA_HELPER__
+              const isVisible = (el) => Boolean(el) && (WITH_HIDDEN ? !el.closest('script, style, noscript, template') : !el.closest(SKIP_CONTAINER) && isRenderedVisible(el));
               const containsSensitiveInput = (el) => Boolean(
                 el.matches('input, textarea, select, [data-ohm-sensitive], [data-ohm-vault-filled]') ||
                 el.closest('[data-ohm-sensitive], [data-ohm-vault-filled]') ||
@@ -2173,11 +2221,15 @@ public enum ProbeScript {
               };
               const handledMedia = new WeakSet();
               // Bare-text divs (arXiv dateline, comment bodies) are units too, except inside table rows, which read per cell.
-              const isTextDiv = (el) => tagOf(el) === 'DIV' && !el.closest('tr') && (
+              const isTextDiv = (el) => (tagOf(el) === 'DIV' || tagOf(el).includes('-')) && !el.closest('tr') && (
                 Array.from(el.childNodes).some(n => n.nodeType === 3 && /\S/.test(n.data)) ||
                 (Array.from(el.children).every(c => PHRASING.test(tagOf(c))) && /\S/.test(el.textContent))
               );
-              const isUnit = (el) => el.matches(UNIT) || isTextDiv(el);
+              // Words in a span beside boxes, straight inside a site's own element (YouTube's transcript rows), belong to no
+              // unit, so the span is one, in its place among them.
+              const isLooseText = (el) => /^(SPAN|B|STRONG|EM|I|SMALL)$/.test(tagOf(el)) && Boolean(el.parentElement) && tagOf(el.parentElement).includes('-') &&
+                /\S/.test(el.textContent) && !isTextDiv(el.parentElement) && !el.closest(UNIT);
+              const isUnit = (el) => el.matches(UNIT) || isTextDiv(el) || isLooseText(el);
               // An <aside> inside the main content is a fact sidebar (npm's Version/License/Weekly Downloads) or a
               // callout unless most of its text is links (an "In this article" TOC).
               let mainRoot = null;
@@ -2214,9 +2266,9 @@ public enum ProbeScript {
                 const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, { acceptNode: (n) => {
                   if (n.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
                   const tag = tagOf(n);
-                  if (n.matches(NOISE) || n.matches(SKIP_CONTAINER) || isUnit(n)) return NodeFilter.FILTER_REJECT;
+                  if (n.matches(NOISE) || n.matches(WITH_HIDDEN ? 'script, style, noscript, template' : SKIP_CONTAINER) || isUnit(n)) return NodeFilter.FILTER_REJECT;
                   const st = styleOf(n, window);
-                  if (st.display === 'none' || st.visibility === 'hidden') return NodeFilter.FILTER_REJECT;
+                  if (!WITH_HIDDEN && (st.display === 'none' || st.visibility === 'hidden')) return NodeFilter.FILTER_REJECT;
                   if (tag === 'IMG' || tag === 'SVG') {
                     if (isVisible(n)) {
                       const label = meaningfulMediaLabel(n);
@@ -2271,17 +2323,20 @@ public enum ProbeScript {
                   }
                 }
                 const rawText = redactText((rootEl?.textContent || '').trim());
-                const capped = rawText.length > MAX_CHARS ? rawText.slice(0, MAX_CHARS - 1) + '…' : rawText;
+                const next = OFFSET + MAX_CHARS - 1;
+                const part = rawText.slice(OFFSET, next);
+                const more = next < rawText.length;
+                const capped = more ? part + '…' : part;
                 const xmlBlocks = rawLinks.length > 0
                   ? ['XML sitemap (' + rawLinks.length + ' entries):', ...rawLinks.map(l => l.url)]
                   : (capped ? [capped] : []);
-                return { title: clean(document.title) || location.pathname, blocks: xmlBlocks, links: rawLinks };
+                return { title: clean(document.title) || location.pathname, blocks: xmlBlocks, links: rawLinks, nextOffset: more && !rawLinks.length ? next : null };
               }
 
               // `page#section-15.5.19` reads from that section instead of the top of a long document.
               let start = null;
               try {
-                const id = decodeURIComponent(location.hash.slice(1));
+                const id = FROM_TOP ? '' : decodeURIComponent(location.hash.slice(1));
                 const target = id ? (document.getElementById(id) || document.getElementsByName(id)[0]) : null;
                 start = target ? (target.closest(UNIT) || target) : null;
               } catch (_) {}
@@ -2306,24 +2361,43 @@ public enum ProbeScript {
               const blocks = [];
               const seenText = new Set();
               let totalChars = 0;
-              const pushText = (raw, maxLen, keepLines = false) => {
-                if (totalChars >= MAX_CHARS || blocks.length >= 300) return;
+              // How far into the page's text this part has come, and where the next one starts once this one is full.
+              let position = 0;
+              let nextOffset = null;
+              const pushText = (raw, maxLen, keepLines = false, fenced = false) => {
+                const step = Math.min(maxLen, MAX_CHARS - 10) - 1;
+                if (nextOffset !== null) return;
                 const redacted = redactText(raw);
-                let txt = keepLines ? redacted.trim() : clean(redacted);
-                if (!txt || seenText.has(txt)) return;
-                if (txt.length > maxLen) txt = txt.slice(0, maxLen).trim() + '…';
-                const remaining = MAX_CHARS - totalChars;
-                if (remaining <= 24) return;
-                if (txt.length > remaining) txt = txt.slice(0, remaining).trim() + '…';
-                seenText.add(txt);
-                blocks.push(txt);
-                totalChars += txt.length + 1;
+                const whole = keepLines ? redacted.trim() : clean(redacted);
+                if (!whole || seenText.has(whole)) return;
+                seenText.add(whole);
+                // A long passage reads as several blocks rather than losing its end.
+                for (let from = 0; from < whole.length;) {
+                  let to = Math.min(whole.length, from + step);
+                  if (to < whole.length) { const space = whole.lastIndexOf(keepLines ? '\n' : ' ', to); if (space > from + step / 2) to = space; }
+                  const isRest = from > 0;
+                  const txt = whole.slice(from, to).trim();
+                  from = to;
+                  if (!txt) continue;
+                  const block = fenced ? '```\n' + txt + '\n```' : txt;
+                  // A block the last part ended inside is read again, never skipped.
+                  if (position + txt.length + 1 > OFFSET) {
+                    if (blocks.length >= 300 || totalChars + block.length > MAX_CHARS) {
+                      nextOffset = position;
+                      if (isRest && blocks.length && !blocks[blocks.length - 1].endsWith('```')) blocks[blocks.length - 1] += '…';
+                      return;
+                    }
+                    blocks.push(block);
+                    totalChars += block.length + 1;
+                  }
+                  position += txt.length + 1;
+                }
               };
 
               const collectFrom = (root, skipBoilerplate) => {
                 if (!root) return;
                 for (const el of elementsIn(root)) {
-                  if (totalChars >= MAX_CHARS || blocks.length >= 300) break;
+                  if (nextOffset !== null) break;
                   const tag = tagOf(el).toLowerCase();
                   if (tag === 'img' || tag === 'svg') {
                     if (handledMedia.has(el)) continue;
@@ -2356,7 +2430,7 @@ public enum ProbeScript {
                     // Code keeps its lines; a lone <pre> is a raw JSON/text document and may use the whole budget.
                     const code = codeText(el).replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
                     const whole = el.parentElement === document.body && document.body.childElementCount === 1;
-                    if (code) pushText(whole ? code : '```\n' + code + '\n```', whole ? MAX_CHARS : 2400, true);
+                    if (code) pushText(code, whole ? MAX_CHARS : 2400, true, !whole);
                     continue;
                   }
                   const prefix = /^h[1-6]$/.test(tag) ? ('#'.repeat(Number(tag[1])) + ' ') : (tag === 'li' ? '- ' : '');
@@ -2372,19 +2446,19 @@ public enum ProbeScript {
               if (mainRoot) {
                 collectFrom(mainRoot, true);
               }
-              if (start && totalChars === 0) {
+              if (start && position === 0) {
                 // The fragment pointed at chrome or a stub (e.g. `#References`): read the page from the top instead.
                 start = null;
                 if (mainRoot) collectFrom(mainRoot, true);
               }
-              if (totalChars < 240) {
+              if (position < 240) {
                 collectFrom(document.body || document.documentElement, false);
               }
-              if (totalChars < 600) {
+              if (position < 600) {
                 const leafRoot = mainRoot || document.body || document.documentElement;
                 if (leafRoot) {
                   for (const el of leafRoot.querySelectorAll('div, span, strong')) {
-                    if (totalChars >= MAX_CHARS || blocks.length >= 160) break;
+                    if (nextOffset !== null || blocks.length >= 160) break;
                     if (el.children.length !== 0 || el.closest('pre') || !fromStart(el) || !isVisible(el) || containsSensitiveInput(el)) continue;
                     pushText(el.innerText || el.textContent, 240);
                   }
@@ -2394,7 +2468,7 @@ public enum ProbeScript {
               const links = [];
               const seenURLs = new Set();
               const linkRoot = mainRoot || document.body || document.documentElement;
-              if (linkRoot) {
+              if (linkRoot && OFFSET === 0) {
                 for (const a of linkRoot.querySelectorAll('a[*|href]')) {
                   if (links.length >= MAX_LINKS) break;
                   if (!isVisible(a)) continue;
@@ -2411,16 +2485,31 @@ public enum ProbeScript {
                 }
               }
 
+              // What the page says about itself in its head, which no scrolling would show.
+              const said = (names) => { for (const name of names) { const text = clean(document.querySelector(`meta[name="${name}" i], meta[property="${name}" i], meta[itemprop="${name}" i]`)?.content); if (text) return redactText(text).slice(0, 500); } return null; };
+              const metadata = { description: said(['description', 'og:description']), author: said(['author', 'article:author']),
+                published: said(['article:published_time', 'datePublished', 'date']), modified: said(['article:modified_time', 'dateModified']), site: said(['og:site_name']) };
+
               return {
                 title: clean(document.title) || clean(document.querySelector('h1')?.textContent) || '',
                 blocks,
                 links,
+                nextOffset,
+                startsAtFragment: Boolean(start) && OFFSET === 0,
+                media: OFFSET === 0 ? describeMedia() : [],
+                metadata: OFFSET === 0 && Object.values(metadata).some(Boolean) ? metadata : null,
               };
             })()
             """#
             .replacingOccurrences(of: "__OHM_MAX_CHARS__", with: "\(charBudget)")
             .replacingOccurrences(of: "__OHM_MAX_LINKS__", with: "\(linkBudget)")
+            .replacingOccurrences(of: "__OHM_OFFSET__", with: "\(max(0, offset))")
+            .replacingOccurrences(of: "__OHM_WITH_HIDDEN__", with: includesHidden ? "true" : "false")
+            .replacingOccurrences(of: "__OHM_FROM_TOP__", with: fromTop ? "true" : "false")
             .replacingOccurrences(of: "__OHM_VISIBILITY_HELPER__", with: renderedVisibilityJSHelper)
+            .replacingOccurrences(
+                of: "__OHM_MEDIA_HELPER__",
+                with: PageMediaScript.mainMediaJSHelper + "\n" + PageMediaScript.summaryJSHelper)
     }
 
     private static func decodeRect(_ raw: Any?) -> CGRect? {

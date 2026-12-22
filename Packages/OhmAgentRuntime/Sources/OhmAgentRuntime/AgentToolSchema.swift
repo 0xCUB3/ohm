@@ -356,7 +356,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_open",
             description:
-                "Open one URL (`url`) or up to 8 parallel background URLs (`urls`), optionally returning snapshot or readable text.",
+                "Open new tabs the person keeps: one URL (`url`) or up to 8 at once in the background (`urls`), optionally returning snapshot or readable text. They stay in their tab list and history; to look something up without leaving tabs behind, use `browser_copy` or `browser_fetch`.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"background":{"type":"boolean","default":true},"returnSnapshot":{"type":"boolean","default":true},"returnRead":{"type":"boolean","default":false}}}"#
         ),
@@ -369,7 +369,7 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "browser_focus",
-            description: "Focus a non-private tab by `tabID` and bring it forward.",
+            description: "Switch the person's window to a tab by `tabID`. They see it happen.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"}},"required":["tabID"],"additionalProperties":false}"#,
             isIdempotent: true
@@ -377,41 +377,67 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_navigate",
             description:
-                "Reload or navigate a tab in place (`tabID` defaults to the attached/active tab): `action` is goto (requires `url`), back, forward, or reload (optional `engine`: compatibility or default). Use `browser_open` only for a new tab.",
+                "Reload or navigate a tab in place (`tabID` defaults to the attached/active tab), replacing what the person is looking at there; use it when they want that tab to go somewhere. `action` is goto (requires `url`), back, forward, or reload (optional `engine`: compatibility or default). Use `browser_open` only for a new tab.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"action":{"type":"string","enum":["goto","back","forward","reload"],"default":"goto"},"url":{"type":"string"},"engine":{"type":"string","enum":["compatibility","default"]}}}"#
         ),
         AgentToolDefinition(
             name: "browser_snapshot",
-            description: "Capture interactive accessibility refs (`e1`, `e2`, ...) and page structure for a tab.",
+            description:
+                "List a page's controls and structure with refs (`e1`, `e2`, ...), on screen or not. Reads only: nothing on the page moves.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"interactiveOnly":{"type":"boolean","default":true},"showHidden":{"type":"boolean","default":false},"selector":{"type":"string"},"ref":{"type":"string"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_read",
-            description: "Extract clean readable paragraphs and links from one tab (`tabID`) or several (`tabIDs`).",
+            description:
+                "Read the text, tables, links, media and details of one tab (`tabID`) or several (`tabIDs`), all of the page and not only what is on screen. Reads only: it never scrolls, clicks or opens anything, so the person's view stays as it is. Read on with `offset` from `nextOffset`; `hidden` adds text the page holds in closed sections, tabs and panels; `fromTop` ignores the address's #fragment. `cite` shows how to link a passage so the person can jump to it.",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"tabIDs":{"type":"array","items":{"type":"string"}}}}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"tabIDs":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":1000,"maximum":40000},"hidden":{"type":"boolean","default":false},"fromTop":{"type":"boolean","default":false}}}"#,
             isReadOnly: true, isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "browser_transcript",
+            description:
+                "Read what is said in a page's video or audio, with times, from the captions the page offers. Reads only: playback, captions and panels stay as they are. `language` is a code such as en; read on with `offset` from `nextOffset`. `cite` shows how to link a time so the person can jump to it.",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"language":{"type":"string"},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":1000,"maximum":60000}}}"#,
+            isReadOnly: true, isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "browser_copy",
+            description:
+                "Open a hidden, silent copy of a tab (`tabID`, default the attached tab) or of `url`, to find out what reading alone can't: click, expand, scroll or navigate in it with every other tool, passing its `id` as `tabID`, while the person's own tab stays as it is. It has their sign-ins but starts fresh, without what they typed, opened or scrolled to. What it does on a site is still real, so act there only as you would in their tab. It closes with `browser_close` or when you finish.",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"url":{"type":"string"},"returnSnapshot":{"type":"boolean","default":true},"returnRead":{"type":"boolean","default":false}}}"#
+        ),
+        AgentToolDefinition(
+            name: "browser_show",
+            description:
+                "Take the person to a place in their tab: the page scrolls there smoothly, or its video or audio jumps there, in front of them. For when they want to be taken somewhere. To point at a place in an answer, link it instead and let them choose. Give one of `place` (`#t=1501`, `#:~:text=first%20words` or `#element-id`), `ref` from a snapshot, or `to`.",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"place":{"type":"string"},"ref":{"type":"string"},"to":{"type":"string","enum":["top","bottom"]}}}"#,
+            isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_act",
             description:
-                "Act on a snapshot ref: click, fill, type, press, select, hover, focus, scroll, or upload. Returns updated diff/tree.",
+                "Operate a page by snapshot ref: click, fill, type, press, select, hover, focus, scroll, or upload. In the person's tab they watch it happen, and it waits or stops while they are using the page; in a `browser_copy` nobody sees it. Returns updated diff/tree.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"ref":{"type":"string"},"action":{"type":"string","enum":["click","fill","type","press","select","hover","focus","scroll","upload"]},"text":{"type":"string"},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"contentBase64":{"type":"string"},"path":{"type":"string"},"returnSnapshot":{"type":"boolean","default":true}},"required":["ref","action"]}"#
         ),
         AgentToolDefinition(
             name: "browser_batch",
             description:
-                "Run up to 24 sequential `browser_act` steps on one tab in a single call; returns final diff and snapshot.",
+                "Run up to 24 sequential `browser_act` steps on one tab in a single call, as visible there as `browser_act`; returns final diff and snapshot.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"actions":{"type":"array","items":{"type":"object","properties":{"ref":{"type":"string"},"action":{"type":"string"},"text":{"type":"string"},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"contentBase64":{"type":"string"},"path":{"type":"string"}},"required":["ref","action"]}}},"required":["actions"]}"#
         ),
         AgentToolDefinition(
             name: "browser_screenshot",
-            description: "Capture a tab screenshot (JPEG/PNG), optionally annotated with element ref boxes.",
+            description:
+                "Picture what a tab shows now (JPEG/PNG), optionally annotated with element ref boxes. Reads only: it never scrolls to show more.",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string"},"annotated":{"type":"boolean","default":false},"format":{"type":"string","enum":["jpeg","png"],"default":"jpeg"}}}"#,
             isReadOnly: true, isIdempotent: true
@@ -601,8 +627,9 @@ public enum AgentToolCatalog {
 
     public static let mcpToolNames: Set<String> = [
         "browser_tabs", "browser_open", "browser_close", "browser_focus", "browser_navigate",
-        "browser_snapshot", "browser_read", "browser_act", "browser_batch", "browser_screenshot",
-        "browser_evaluate", "browser_repl", "browser_fetch", "browser_search", "browser_console",
+        "browser_snapshot", "browser_read", "browser_transcript", "browser_copy", "browser_show", "browser_act",
+        "browser_batch", "browser_screenshot", "browser_evaluate", "browser_repl", "browser_fetch", "browser_search",
+        "browser_console",
         "browser_network", "browser_spaces", "computer",
         "vault_list", "vault_fill", "vault_totp", "vault_passkey",
         "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
@@ -649,6 +676,11 @@ public actor AgentToolDispatcher {
     public private(set) var allowedToolNames: Set<String>?
     public private(set) var attachedTabID: UUID?
     public private(set) var attachedTabIDs: Set<UUID> = []
+    /// The copies this dispatcher opened that no window shows.
+    public private(set) var hiddenCopyIDs: Set<UUID> = []
+    /// Copies still loading, which count against the limit, and which turn's work they belong to.
+    private var openingCopies = 0
+    private var copyGeneration = 0
     public private(set) var drivingSessionGeneration: UInt64 = 0
     public var replEvaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?
     public private(set) var drivingSession = DrivingSession()
@@ -768,7 +800,7 @@ public actor AgentToolDispatcher {
     // MARK: - Actions - Dispatch
 
     private static let loopBreakerExemptTools: Set<String> = [
-        "browser_snapshot", "browser_read", "browser_tabs", "browser_console", "browser_network",
+        "browser_snapshot", "browser_read", "browser_transcript", "browser_tabs", "browser_console", "browser_network",
         "browser_screenshot", "memory_read", "workspace_read", "vault_list",
     ]
 
@@ -926,6 +958,7 @@ public actor AgentToolDispatcher {
 
         case "browser_read":
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+            let options = Self.readOptions(args)
             if let rawIDs = args["tabIDs"] as? [String], !rawIDs.isEmpty {
                 let capped = Array(rawIDs.prefix(Self.maxConcurrentBackgroundTabs))
                 var outputs: [[String: Any]] = []
@@ -937,15 +970,12 @@ public actor AgentToolDispatcher {
                     do {
                         let authorized = try await resolveAndAuthorizeTabID(
                             from: ["tabID": parsed.uuidString], bridge: bridge)
-                        let page = try await bridge.readPage(tabID: authorized)
+                        let page = try await bridge.readPage(tabID: authorized, options: options)
                         recordPageRead(page)
-                        outputs.append([
-                            "tabID": authorized.uuidString,
-                            "url": page.url,
-                            "title": page.title,
-                            "paragraphs": page.paragraphs,
-                            "links": page.links.map { ["text": $0.text, "url": $0.url] },
-                        ])
+                        var output = OhmJSON.object(page) as? [String: Any] ?? [:]
+                        output["tabID"] = authorized.uuidString
+                        output["cite"] = citation(of: page.url, tabID: authorized, as: Self.passageCitation)
+                        outputs.append(output)
                     } catch {
                         outputs.append(["tabID": rawID, "error": "\(error)"])
                     }
@@ -953,9 +983,20 @@ public actor AgentToolDispatcher {
                 return encodeJSON(["pages": outputs])
             }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
-            let page = try await bridge.readPage(tabID: tabID)
+            let page = try await bridge.readPage(tabID: tabID, options: options)
             recordPageRead(page)
-            return try encodeCodable(page)
+            var output = OhmJSON.object(page) as? [String: Any] ?? [:]
+            output["cite"] = citation(of: page.url, tabID: tabID, as: Self.passageCitation)
+            return encodeJSON(output)
+
+        case "browser_transcript":
+            return try await executeTranscript(args: args)
+
+        case "browser_copy":
+            return try await executeCopy(args: args, context: context)
+
+        case "browser_show":
+            return try await executeShow(args: args)
 
         case "browser_act":
             return try await executeAct(args: args, context: context)
@@ -1373,7 +1414,7 @@ public actor AgentToolDispatcher {
             let (idx, rawURL) = item
             guard let url = URL(string: rawURL) else { return (idx, nil, false) }
             do {
-                let tab = try await bridge.openBackgroundTab(url: url)
+                let tab = try await Self.openUnseen(url, bridge: bridge)
                 defer { Task { _ = await bridge.closeTab(id: tab.id) } }
                 let read = try await bridge.readPage(tabID: tab.id)
                 let finalURLString: String
@@ -1408,6 +1449,15 @@ public actor AgentToolDispatcher {
                 }
             } catch {}
             return (idx, nil, false)
+        }
+    }
+
+    /// A page only the agent needs, out of the person's tab list where the browser can keep one there.
+    private static func openUnseen(_ url: URL, bridge: any OhmBrowserBridge) async throws -> AgentTabSummary {
+        do {
+            return try await bridge.openHiddenCopy(of: url, like: nil)
+        } catch BrowserBridgeError.unsupportedAction {
+            return try await bridge.openBackgroundTab(url: url)
         }
     }
 
@@ -1461,6 +1511,132 @@ public actor AgentToolDispatcher {
             ])
         }
         return "[" + results.joined(separator: ",") + "]"
+    }
+
+    // MARK: - Reading, Copies & Showing
+
+    private static let passageCitation = ":~:text=first%20few%20words"
+
+    private static func readOptions(_ args: [String: Any]) -> AgentPageReadOptions {
+        var options = AgentPageReadOptions()
+        options.offset = max(0, intArg(args["offset"]) ?? 0)
+        options.maxChars = intArg(args["maxChars"])
+        options.includesHidden = (args["hidden"] as? Bool) ?? false
+        options.fromTop = (args["fromTop"] as? Bool) ?? false
+        return options
+    }
+
+    /// How to link a place in a page this turn read, as a Markdown example: a bare `#…` for the turn's own tab, the
+    /// page's address for any other.
+    private func citation(of address: String, tabID: UUID, as place: String) -> String {
+        let page = tabID == attachedTabID ? "" : String(address.split(separator: "#").first ?? "")
+        return "[words](\(page)#\(place))"
+    }
+
+    private func executeTranscript(args: [String: Any]) async throws -> String {
+        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+        let language = (args["language"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(35)) }
+        let transcript = try await bridge.transcript(
+            tabID: tabID, language: language, offset: max(0, Self.intArg(args["offset"]) ?? 0),
+            maxChars: min(max(Self.intArg(args["maxChars"]) ?? 24_000, 1_000), 60_000))
+        recordPageRead(
+            AgentPageReadResult(
+                title: transcript.title, url: transcript.url, paragraphs: transcript.cues.map(\.text), links: []))
+        var output = OhmJSON.object(transcript) as? [String: Any] ?? [:]
+        output["cues"] = transcript.cues.map { ["at": Int($0.at), "text": SecretRedactor.redact($0.text)] }
+        output["cite"] = citation(of: transcript.url, tabID: tabID, as: "t=SECONDS")
+        if transcript.cues.isEmpty {
+            output["note"] =
+                transcript.duration == nil && transcript.tracks.isEmpty
+                ? "The page has no media with captions to read."
+                : "The page hands out no caption text here. If the site shows a transcript of its own, open it in a `browser_copy` and read it there, leaving the person's tab alone."
+        }
+        return encodeJSON(output)
+    }
+
+    private func executeCopy(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+        let source: UUID?
+        let address: String
+        if let raw = args["url"] as? String, !raw.isEmpty {
+            source = Self.rawTabID(args) == nil ? nil : try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            address = raw
+        } else {
+            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            source = tabID
+            address = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        }
+        guard let url = URL(string: address), let scheme = url.scheme?.lowercased(),
+            scheme == "http" || scheme == "https"
+        else { throw AgentDispatchError.invalidArguments("browser_copy needs an http or https page") }
+        // Loading such a page again can itself do something: pay twice, or use up a one-time sign-in.
+        guard !Self.isSensitiveURL(url) else {
+            throw AgentDispatchError.invalidArguments(
+                "This page isn't copied, because loading a payment or sign-in page again can have effects. Read the open tab instead."
+            )
+        }
+        try await authorizeOpening(url, toolName: "browser_copy", context: context)
+        // Calls run side by side, so a copy holds its place from before it loads.
+        guard hiddenCopyIDs.count + openingCopies < Self.maxConcurrentBackgroundTabs else {
+            throw AgentDispatchError.invalidArguments("Close a hidden copy with browser_close before opening another")
+        }
+        let generation = copyGeneration
+        openingCopies += 1
+        let copy: AgentTabSummary
+        do {
+            copy = try await bridge.openHiddenCopy(of: url, like: source ?? attachedTabID)
+            openingCopies -= 1
+        } catch {
+            openingCopies -= 1
+            throw error
+        }
+        // The work that asked for it ended while it loaded.
+        guard generation == copyGeneration else {
+            _ = await bridge.closeTab(id: copy.id)
+            throw AgentDispatchError.sessionStopped
+        }
+        hiddenCopyIDs.insert(copy.id)
+        // Only the turn's own tab stays the default; the copy answers to its ID.
+        if attachedTabID == nil, attachedTabIDs.isEmpty { attachedTabID = await bridge.activeTabID() }
+        if let attachedTabID { attachedTabIDs.insert(attachedTabID) }
+        attachedTabIDs.insert(copy.id)
+        if !scopeTaintGate.readCredentialed, let origin = Self.canonicalOrigin(for: url) {
+            inScopeOrigins.insert(origin)
+        }
+        return try await describeOpened(
+            copy, returnSnapshot: (args["returnSnapshot"] as? Bool) ?? true,
+            returnRead: (args["returnRead"] as? Bool) ?? false, bridge: bridge, context: context)
+    }
+
+    private func executeShow(args: [String: Any]) async throws -> String {
+        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+        let target: AgentShowTarget
+        if let raw = args["ref"] as? String, !raw.isEmpty {
+            target = .ref(latestRefsByTabID[tabID]?.first { Self.refMatches($0, target: raw) }?.raw ?? raw)
+        } else if let edge = args["to"] as? String {
+            guard edge == "top" || edge == "bottom" else {
+                throw AgentDispatchError.invalidArguments("`to` must be top or bottom")
+            }
+            target = edge == "top" ? .top : .bottom
+        } else if let raw = args["place"] as? String, !raw.isEmpty {
+            let page = URL(string: await resolveTabURLString(tabID: tabID, bridge: bridge))
+            guard let link = URL(string: raw), let reference = PageReference(link: link, in: page) else {
+                throw AgentDispatchError.invalidArguments(
+                    "`place` must look like #t=1501, #:~:text=first%20words or #element-id")
+            }
+            guard page.map(reference.isPage) == true else {
+                throw AgentDispatchError.invalidArguments(
+                    "`place` is on another page. browser_show moves within the tab's page; browser_navigate changes it."
+                )
+            }
+            target = .place(reference.place)
+        } else {
+            throw AgentDispatchError.invalidArguments("browser_show needs `place`, `ref` or `to`")
+        }
+        let outcome = try await bridge.show(target, tabID: tabID)
+        return encodeJSON(["ok": outcome == .shown, "outcome": outcome.rawValue, "tabID": tabID.uuidString])
     }
 
     private func executeAct(args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -1755,6 +1931,16 @@ public actor AgentToolDispatcher {
 
     // MARK: - Script-Owned Tabs & Resources
 
+    /// Closes every copy a turn opened, as it ends however it ends.
+    public func closeHiddenCopies() async {
+        copyGeneration += 1
+        guard let bridge else { return }
+        for id in hiddenCopyIDs {
+            _ = await bridge.closeTab(id: id)
+            forgetClosedTab(id)
+        }
+    }
+
     func waitForTabReady(_ id: UUID, timeoutMs: Int = 10_000) async {
         await bridge?.waitForNavigationSettle(tabID: id, timeoutMs: timeoutMs)
     }
@@ -1769,6 +1955,7 @@ public actor AgentToolDispatcher {
 
     private func forgetClosedTab(_ tabID: UUID) {
         attachedTabIDs.remove(tabID)
+        hiddenCopyIDs.remove(tabID)
         if attachedTabID == tabID { attachedTabID = attachedTabIDs.first }
         latestRefsByTabID.removeValue(forKey: tabID)
         latestGenerationByTabID.removeValue(forKey: tabID)
@@ -1849,7 +2036,7 @@ public actor AgentToolDispatcher {
 
     private func enforcePrivateSpaceReadGate(for toolName: String, context: AgentPolicyContext) throws {
         let pageReadTools: Set<String> = [
-            "browser_search", "browser_fetch", "browser_snapshot", "browser_read",
+            "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript", "browser_copy",
             "browser_evaluate", "browser_screenshot", "browser_console", "browser_network",
         ]
         if context.isPrivateSpace && pageReadTools.contains(toolName) && scopeTaintGate.readGrants == 0 {
@@ -1870,7 +2057,8 @@ public actor AgentToolDispatcher {
 
     private func enforceDrivingSession(for toolName: String, context: AgentPolicyContext) async throws {
         let mutatingTools: Set<String> = [
-            "browser_act", "browser_batch", "browser_open", "browser_close", "browser_focus",
+            "browser_act", "browser_batch", "browser_open", "browser_copy", "browser_show", "browser_close",
+            "browser_focus",
             "browser_navigate", Self.scriptEvaluationGate, Self.computerControlGate,
         ]
         guard mutatingTools.contains(toolName) else { return }
@@ -1880,7 +2068,8 @@ public actor AgentToolDispatcher {
             guard context.autoStartDriving && drivingSession.stopGeneration == 0 else {
                 throw AgentDispatchError.sessionStopped
             }
-            let needsNoTab = toolName == "browser_open" || toolName == Self.computerControlGate
+            let needsNoTab =
+                toolName == "browser_open" || toolName == "browser_copy" || toolName == Self.computerControlGate
             let tabCount: Int
             if let bridge {
                 let tabs = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
@@ -1904,7 +2093,7 @@ public actor AgentToolDispatcher {
     private func enforceTrustDial(toolName: String, mode: TrustDialMode) throws {
         guard mode == .look else { return }
         let readOnlyTools: Set<String> = [
-            "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read",
+            "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript",
             "browser_screenshot", "browser_spaces", "browser_repl", "browser_console", "browser_network",
             "memory_recall", "memory_search", "memory_read", "skills_list", "skills_show",
             "workspace_locate", "workspace_list", "workspace_read",
@@ -2111,6 +2300,15 @@ public actor AgentToolDispatcher {
         if !background || attachedTabID == nil { attachedTabID = tab.id }
         if !context.isPrivateSpace, !scopeTaintGate.readCredentialed { inScopeOrigins.insert(targetOrigin) }
         invalidatePendingGrantsOnMutation()
+        return try await describeOpened(
+            tab, returnSnapshot: returnSnapshot, returnRead: returnRead, bridge: bridge, context: context)
+    }
+
+    /// `tab` as its opener reads it, with its outline or text when asked for.
+    private func describeOpened(
+        _ tab: AgentTabSummary, returnSnapshot: Bool, returnRead: Bool, bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
+    ) async throws -> String {
         guard returnSnapshot || returnRead, !context.isPrivateSpace else { return try encodeCodable(tab) }
         let encodedTab = try JSONEncoder().encode(tab)
         var dict =

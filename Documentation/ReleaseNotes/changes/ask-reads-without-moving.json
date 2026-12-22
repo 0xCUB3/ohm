@@ -1,0 +1,38 @@
+{
+  "entries": [
+    {
+      "id": "ask-reads-without-moving-the-page",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Ask reads the whole page you're on, and a video's captions, without scrolling it or opening anything. When it needs to look around, it does so out of sight and leaves your tab as it was."
+    },
+    {
+      "id": "ask-moves-your-page-only-when-asked",
+      "category": "improved",
+      "platforms": [
+        "mac"
+      ],
+      "message": "When you ask Ask to do something in your tab, it scrolls there smoothly, tells you it's using the page, and stops as soon as you touch it."
+    },
+    {
+      "id": "ask-replies-link-to-places",
+      "category": "new",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Times, headings and passages in Ask's replies are links. Click one to jump to that moment of the video or see the words highlighted, in the same tab."
+    },
+    {
+      "id": "ask-reply-links-open-in-ohm",
+      "category": "fixed",
+      "platforms": [
+        "mac",
+        "ios"
+      ],
+      "message": "Links in Ask's replies open in Ohm, in a new tab next to the one you're on. On the Mac, Command-click opens one in the background."
+    }
+  ]
+}

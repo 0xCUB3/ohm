@@ -47,14 +47,60 @@ struct OhmPageProbeExecutor {
                     ref: ref, action: action, expectedOrigin: expectedOrigin, prepareOnly: prepareOnly)))
     }
 
-    /// The page's readable text: its title, blocks and links.
-    func read() async throws -> (title: String, blocks: [String], links: [(text: String, url: String)]) {
-        let answer = try await run(ProbeScript.readableContentScript()) as? [String: Any]
+    /// What one part of a page reads as.
+    struct ReadPart {
+        let title: String
+        let blocks: [String]
+        let links: [(text: String, url: String)]
+        let nextOffset: Int?
+        let startsAtFragment: Bool
+        let media: [PageMediaItem]
+        let metadata: [String: String]
+    }
+
+    /// The page's readable text from `offset` on, with its links and media,
+    /// read without moving it.
+    func read(offset: Int = 0, maxChars: Int? = nil, includesHidden: Bool = false, fromTop: Bool = false) async throws
+        -> ReadPart
+    {
+        let script =
+            maxChars.map {
+                ProbeScript.readableContentScript(
+                    maxChars: $0, offset: offset, includesHidden: includesHidden, fromTop: fromTop)
+            } ?? ProbeScript.readableContentScript(offset: offset, includesHidden: includesHidden, fromTop: fromTop)
+        let answer = try await run(script) as? [String: Any]
         let links = (answer?["links"] as? [[String: Any]] ?? []).compactMap { link -> (String, String)? in
             guard let text = link["text"] as? String, let url = link["url"] as? String, !url.isEmpty else { return nil }
             return (text, url.lowercased().contains("otpauth") ? ProbeScript.redactedPlaceholder : url)
         }
-        return (answer?["title"] as? String ?? "", answer?["blocks"] as? [String] ?? [], links)
+        let media = (answer?["media"] as? [Any])
+            .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            .flatMap { try? JSONDecoder().decode([PageMediaItem].self, from: $0) }
+        return ReadPart(
+            title: answer?["title"] as? String ?? "", blocks: answer?["blocks"] as? [String] ?? [], links: links,
+            nextOffset: answer?["nextOffset"] as? Int, startsAtFragment: answer?["startsAtFragment"] as? Bool ?? false,
+            media: media ?? [],
+            metadata: (answer?["metadata"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String })
+    }
+
+    /// The captions of the page's main media, from the tracks it offers.
+    func transcript(language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
+        let answer = try await run(
+            PageMediaScript.transcriptScript(language: language, offset: offset, maxChars: maxChars))
+        guard let transcript = PageTranscript(decoding: answer) else {
+            throw OhmPageScriptFailure(message: "The page gave no transcript.")
+        }
+        return transcript
+    }
+
+    /// Glides the element `ref` names into view when it isn't there already.
+    func reveal(_ ref: String) async throws -> PageShowOutcome {
+        PageShowOutcome(decoding: try await run(ProbeScript.revealScript(ref: ref)))
+    }
+
+    /// Takes the person to `place` in the page.
+    func show(_ place: PagePlace) async throws -> PageShowOutcome {
+        PageShowOutcome(decoding: try await run(PageShowScript.script(for: place)))
     }
 
     func waitForSelector(_ selector: String, timeoutMs: Int) async throws -> Bool {

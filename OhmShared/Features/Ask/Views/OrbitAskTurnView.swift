@@ -26,6 +26,9 @@ struct OrbitAskTurnView: View {
     var onRevealMemoryPath: ((String) -> Void)? = nil
     var onForgetMemory: ((String) -> Void)? = nil
     var onOpenSettings: (() -> Void)? = nil
+    /// Opens a link in the reply, given the page the reply is about; false for
+    /// one only the system opens, such as a mail address.
+    var onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)? = nil
     var remoteHostName: String? = nil
     var isRequestingRemoteAccess: Bool = false
     var hostAccessCommand: String? = nil
@@ -57,6 +60,10 @@ struct OrbitAskTurnView: View {
         #else
             return isHoveringReply || isActionCopied
         #endif
+    }
+
+    private func openLink(_ url: URL) -> OpenURLAction.Result {
+        onOpenLink?(url, turn.citedPage) == true ? .handled : .systemAction
     }
 
     private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
@@ -113,7 +120,7 @@ struct OrbitAskTurnView: View {
             if !turn.reply.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     OrbitAskMarkdownView(
-                        text: turn.reply,
+                        text: turn.linkingPlaces(in: turn.reply),
                         fontSize: bodyFontSize
                     )
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -147,6 +154,7 @@ struct OrbitAskTurnView: View {
             statusAndFootnotes
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.openURL, OpenURLAction(handler: openLink))
     }
 
     // MARK: - Subviews - User Message
@@ -726,6 +734,7 @@ extension OrbitAskTurnView {
         onRevealMemoryPath: ((String) -> Void)? = nil,
         onForgetMemory: ((String) -> Void)? = nil,
         onOpenSettings: (() -> Void)? = nil,
+        onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)? = nil,
         showsShareButton: Bool = false
     ) {
         let isRemoteHost = thread.hostDeviceID != nil
@@ -757,6 +766,7 @@ extension OrbitAskTurnView {
             onRevealMemoryPath: isRemoteTurn ? nil : onRevealMemoryPath,
             onForgetMemory: turn.remoteMessageID == nil ? onForgetMemory : nil,
             onOpenSettings: onOpenSettings,
+            onOpenLink: onOpenLink ?? ask.openLink,
             remoteHostName: remoteHostName,
             isRequestingRemoteAccess: remoteHostID.map { ask.requestingAccessHostIDs.contains($0) } ?? false,
             hostAccessCommand: isRemoteHost ? ask.hostAccessGrantCommand : nil,

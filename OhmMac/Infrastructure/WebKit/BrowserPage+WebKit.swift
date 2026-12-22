@@ -28,6 +28,16 @@ extension BrowserPage {
         webKitView.takeSnapshot(with: configuration) { image, _ in MainActor.assumeIsolated { completion(image) } }
     }
 
+    /// Runs `script` in the agents' world of every document the page starts from now on. An engine that takes no such
+    /// script leaves its caller to run it once a document is there.
+    func runAtDocumentStart(_ script: String) {
+        guard let webKitView, webKitAdapter?.ownsUserContentController == true else { return }
+        webKitView.configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false,
+                in: WebKitPageAgents.agentWorld))
+    }
+
     /// Where the page's own content starts in its view.
     var contentOrigin: CGPoint {
         guard #available(macOS 26.0, *), let insets = webKitView?.obscuredContentInsets else { return .zero }

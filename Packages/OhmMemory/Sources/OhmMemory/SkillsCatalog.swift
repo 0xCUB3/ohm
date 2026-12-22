@@ -101,8 +101,8 @@ public enum SkillsCatalog {
             summary: "Read video titles, chapters, transcripts, and clean watch URLs.",
             markdown: """
                 # Skill: YouTube (`youtube.com`)
-                - `browser_read` a watch page for title, channel, description links, and chapters.
-                - Transcript: click the description's `...more`, then `Show transcript`, then `browser_read` the transcript panel.
+                - `browser_read` a watch page for title, channel, description links, and chapters; `hidden: true` includes the folded description.
+                - What is said: `browser_transcript` first. If it hands out no text, open a `browser_copy` of the video, and in the copy click the description's `...more`, then `Show transcript`, then `browser_read` it there. The person's own tab keeps playing untouched.
                 - Keep `v` and `t` query parameters; strip `si`, `pp`, and `feature`.
                 - Never Subscribe, Like, or comment without user intent.
                 """
@@ -127,8 +127,8 @@ public enum SkillsCatalog {
             summary: "Triage threads, read messages, and guard Send/Delete behind approval.",
             markdown: """
                 # Skill: Gmail (`mail.google.com`)
-                - Search by URL: `#search/<encoded query>` with operators (`from:`, `is:unread`, `newer_than:2d`, `has:attachment`).
-                - Inbox rows are `role="row"` refs; click one, then `browser_read` for sender, time, and body.
+                - Search by URL in a `browser_copy`: `#search/<encoded query>` with operators (`from:`, `is:unread`, `newer_than:2d`, `has:attachment`).
+                - Inbox rows are `role="row"` refs; to read a message, open its row in a `browser_copy`, then `browser_read` for sender, time, and body. Opening one marks it read.
                 - Never Send, Archive All, or Delete Permanently without explicit approval.
                 - Never store email addresses or message contents in memory automatically.
                 """
@@ -140,7 +140,7 @@ public enum SkillsCatalog {
             markdown: """
                 # Skill: Slack (`app.slack.com`)
                 - Channels and DMs are `treeitem` refs in the sidebar; `browser_read` gives clean message text from the virtualized list.
-                - Search with modifiers (`in:#channel`, `from:@name`, `after:2026-01-01`, `has:link`) before scrolling history.
+                - Search older messages in a `browser_copy`, with modifiers (`in:#channel`, `from:@name`, `after:2026-01-01`, `has:link`).
                 - Require explicit approval before posting or sending DMs.
                 """
         ),
@@ -151,8 +151,8 @@ public enum SkillsCatalog {
             markdown: """
                 # Skill: Notion (`notion.so`, `notion.site`)
                 - Blocks hydrate after load: snapshot or retry `browser_read` if content is still loading.
-                - Collapsed toggles hide their children; expand the needed toggle refs first.
-                - Databases are virtualized: switch to Table view and use filters instead of scrolling for rows.
+                - Collapsed toggles load their children when expanded; expand the needed toggle refs in a `browser_copy`.
+                - Databases are virtualized: in a `browser_copy`, use a view's filters rather than scrolling for rows. Changing a shared view changes it for everyone, so don't save it.
                 - Gate edits, sharing, and comments behind user intent.
                 """
         ),
@@ -164,7 +164,7 @@ public enum SkillsCatalog {
                 # Skill: Linear (`linear.app`)
                 - Open issues directly at `linear.app/<workspace>/issue/<TEAM-123>` instead of scrolling boards.
                 - `browser_read` an issue for identifier, title, status, assignee, description, and comments.
-                - Filter lists with the Filter menu refs; `Cmd+K` opens the command palette.
+                - Filter lists with the Filter menu refs in a `browser_copy`.
                 - Gate status, assignee, and comment changes behind user intent.
                 """
         ),
@@ -174,7 +174,7 @@ public enum SkillsCatalog {
             summary: "Read Docs text via the HTML view; gate sharing and edits.",
             markdown: """
                 # Skill: Google Docs (`docs.google.com`)
-                - The editor body is canvas-rendered; for text, open `/document/d/<id>/mobilebasic` and `browser_read` it.
+                - The editor body is canvas-rendered; for text, `browser_copy` the URL `/document/d/<id>/mobilebasic` and `browser_read` it.
                 - Comments and the outline are refs in `browser_snapshot`; spreadsheets under `/spreadsheets/` follow the google-sheets skill.
                 - Gate Share, Resolve, and document edits behind explicit approval.
                 """
@@ -185,8 +185,8 @@ public enum SkillsCatalog {
             summary: "Read ranges via the HTML view, Name Box, and formula bar.",
             markdown: """
                 # Skill: Google Sheets (`docs.google.com/spreadsheets`)
-                - Cells are canvas-rendered; for values try `/spreadsheets/d/<id>/htmlview` and `browser_read` the table.
-                - In the editor, type a range in the Name Box and read the formula bar instead of scraping cells.
+                - Cells are canvas-rendered; for values, `browser_copy` the URL `/spreadsheets/d/<id>/htmlview` and `browser_read` the table.
+                - For a formula, type its cell in the Name Box of a `browser_copy` and read the formula bar.
                 - Require explicit approval before bulk edits, imports, or sharing changes.
                 """
         ),
@@ -218,8 +218,8 @@ public enum SkillsCatalog {
             summary: "Inspect schedule views, event details, and attendee availability.",
             markdown: """
                 # Skill: Google Calendar (`calendar.google.com`)
-                - Jump by URL: `/calendar/r/day/2026/3/14` (or `week`, `month`) instead of clicking arrows.
-                - Click an event chip; the returned snapshot shows its dialog with time, location, and guests.
+                - Look up another date by URL in a `browser_copy`: `/calendar/r/day/2026/3/14` (or `week`, `month`).
+                - Click an event chip in a `browser_copy`; the returned snapshot shows its dialog with time, location, and guests.
                 - Require explicit approval before creating, changing, or canceling events or invites.
                 """
         ),
@@ -231,7 +231,7 @@ public enum SkillsCatalog {
                 # Skill: X / Twitter (`x.com`)
                 - Threads: `browser_read` the `/status/<id>` page; the author's consecutive self-replies under the focal post are the thread.
                 - Posts are `article[data-testid="tweet"]`, text `[data-testid="tweetText"]`, time `time[datetime]`.
-                - Timelines are virtualized: scroll in steps and dedupe by status ID.
+                - Timelines are virtualized: scroll a `browser_copy` in steps and dedupe by status ID.
                 - Strip `s`, `t`, and `ref_src`. Logged-out views truncate replies; say so instead of guessing.
                 - Never Post, Reply, Repost, Like, Follow, or DM without explicit user intent.
                 """
@@ -244,7 +244,7 @@ public enum SkillsCatalog {
                 # Skill: Reddit (`reddit.com`)
                 - Prefer `old.reddit.com` (same path) for static HTML and full comment trees.
                 - Append `.json` to a post or listing URL for structured title, score, and comments.
-                - New Reddit nests `shreddit-comment` elements by `depth`; expand `more replies` refs before reading whole threads.
+                - New Reddit nests `shreddit-comment` elements by `depth`; expand `more replies` refs in a `browser_copy` before reading whole threads.
                 - Sort by URL (`?sort=top&t=week`) instead of menus.
                 - Never vote, post, comment, join, or message without explicit user intent.
                 """
@@ -340,7 +340,7 @@ public enum SkillsCatalog {
             summary: "Jump to RFC sections by number instead of reading whole specs.",
             markdown: """
                 # Skill: IETF RFCs (`datatracker.ietf.org`, `rfc-editor.org`)
-                - RFCs exceed one read, which starts at the URL fragment: `browser_navigate` to `<rfc url>#section-15.5.19`, then `browser_read`.
+                - RFCs exceed one read: read on with `offset`, or `browser_copy` the URL `<rfc url>#section-15.5.19`, whose read starts at that section.
                 - Section numbers and titles: `browser_snapshot(selector: "#toc")`.
                 - Quote section number and title verbatim; check `Obsoletes` / `Updated by` before calling text current.
                 """
@@ -425,7 +425,7 @@ public enum SkillsCatalog {
                 # Skill: Wolfram Alpha (`wolframalpha.com`)
                 - Open queries directly via `https://www.wolframalpha.com/input?i=<url-encoded-query>` instead of typing in the homepage search box.
                 - Wait for result pods to render, then call `browser_read` — pod answers render in `<img alt>` values that `browser_read` extracts directly.
-                - Use `browser_snapshot` only if you need to click pod buttons (`More`, `Exact form`, `Approximate form`).
+                - Pod buttons (`More`, `Exact form`, `Approximate form`) change the page, so click them in a `browser_copy`.
                 """
         ),
         SiteSkill(

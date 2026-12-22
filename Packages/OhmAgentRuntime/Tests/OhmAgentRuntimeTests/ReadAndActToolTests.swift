@@ -1,0 +1,185 @@
+import Foundation
+import OhmCore
+import OhmPageProbe
+import Testing
+
+@testable import OhmAgentRuntime
+
+/// One tab the person has open, and what tools did to it.
+private actor PersonsTabBridge: OhmBrowserBridge {
+    // MARK: - Variables
+
+    let tabID = UUID()
+    private let address: String
+    private(set) var copies: [AgentTabSummary] = []
+    private(set) var copiedLike: [UUID?] = []
+    private(set) var shown: [AgentShowTarget] = []
+    /// Everything that could change what the person sees.
+    private(set) var visible: [String] = []
+
+    // MARK: - Initializers
+
+    init(address: String = "https://video.test/watch?v=abc") {
+        self.address = address
+    }
+
+    // MARK: - Actions
+
+    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
+        [AgentTabSummary(id: tabID, title: "Talk", urlString: address, isActive: true)] + copies
+    }
+    func activeTabID() async -> UUID? { tabID }
+    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
+        visible.append("open")
+        return AgentTabSummary(id: UUID(), title: "", urlString: url.absoluteString)
+    }
+    func openHiddenCopy(of url: URL, like source: UUID?) async throws -> AgentTabSummary {
+        try await Task.sleep(for: .milliseconds(30))
+        let copy = AgentTabSummary(
+            id: UUID(), title: "Talk", urlString: url.absoluteString, isBackground: true, isHiddenCopy: true)
+        copies.append(copy)
+        copiedLike.append(source)
+        return copy
+    }
+    func closeTab(id: UUID) async -> Bool {
+        if id == tabID { visible.append("close") }
+        copies.removeAll { $0.id == id }
+        return true
+    }
+    func focusTab(id: UUID) async -> Bool {
+        visible.append("focus")
+        return true
+    }
+    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
+    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
+        -> AgentSnapshotResult
+    {
+        AgentSnapshotResult(tree: "", diff: "", generation: 1, url: address, title: "Talk", refsCount: 0)
+    }
+    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
+        AgentPageReadResult(title: "Talk", url: address, paragraphs: ["Hello"], links: [])
+    }
+    func transcript(tabID: UUID, language: String?, offset: Int, maxChars: Int) async throws -> PageTranscript {
+        PageTranscript(
+            url: address, title: "Talk", duration: 1800, language: "en", tracks: [],
+            cues: [.init(at: 1501, text: "the point")], nextOffset: nil)
+    }
+    func show(_ target: AgentShowTarget, tabID: UUID) async throws -> PageShowOutcome {
+        shown.append(target)
+        return .shown
+    }
+    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
+        if tabID == self.tabID { visible.append("act") }
+        return AgentActResult(ok: true, ref: ref, action: action)
+    }
+    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
+    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
+}
+
+/// Reading tools never reach a call that changes the person's tab, and a hidden copy obeys the same limits as a tab.
+@Suite("Reading and acting are different tools")
+struct ReadAndActToolTests {
+    private func run(
+        _ name: String, _ arguments: [String: Any] = [:], on bridge: PersonsTabBridge,
+        dispatcher: AgentToolDispatcher? = nil, context: AgentPolicyContext = AgentPolicyContext()
+    ) async -> (isError: Bool, json: [String: Any]) {
+        let target: AgentToolDispatcher
+        if let dispatcher { target = dispatcher } else { target = AgentToolDispatcher(bridge: bridge) }
+        let result = await target.dispatch(
+            AgentToolCall(name: name, argumentsJSON: OhmJSON.string(arguments)), context: context)
+        return (result.isError, OhmJSON.parseObject(result.contentJSON) ?? [:])
+    }
+
+    @Test("Every tool that says it only reads leaves the person's tab alone")
+    func readsReachNothingVisible() async {
+        let bridge = PersonsTabBridge()
+        for tool in AgentToolCatalog.mcpTools where tool.isReadOnly && tool.name.hasPrefix("browser_") {
+            guard !["browser_search", "browser_fetch"].contains(tool.name) else { continue }
+            _ = await run(tool.name, on: bridge)
+        }
+        #expect(await bridge.visible.isEmpty)
+        #expect(await bridge.shown.isEmpty)
+    }
+
+    @Test("A copy opens like its tab, takes the other tools by ID, and leaves the tab the default")
+    func copyKeepsTheTabTheDefault() async throws {
+        let bridge = PersonsTabBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let copy = await run("browser_copy", on: bridge, dispatcher: dispatcher)
+        let id = try #require(copy.json["id"] as? String)
+        #expect(copy.json["isHiddenCopy"] as? Bool == true)
+        #expect(await bridge.copiedLike == [bridge.tabID])
+        let acted = await run(
+            "browser_act", ["tabID": id, "ref": "e1", "action": "scroll"], on: bridge, dispatcher: dispatcher)
+        #expect(!acted.isError)
+        #expect(await bridge.visible.isEmpty)
+        let shown = await run("browser_show", ["place": "#t=1501"], on: bridge, dispatcher: dispatcher)
+        #expect(shown.json["tabID"] as? String == bridge.tabID.uuidString)
+        _ = await run("browser_close", ["tabID": id], on: bridge, dispatcher: dispatcher)
+        #expect(await bridge.copies.isEmpty)
+        #expect(await dispatcher.attachedTabID == bridge.tabID)
+    }
+
+    @Test("No copy is made in a private Space, in Look mode, or of a page whose loading can pay or sign in")
+    func copiesObeyTheLimits() async {
+        let bridge = PersonsTabBridge()
+        #expect(await run("browser_copy", on: bridge, context: AgentPolicyContext(isPrivateSpace: true)).isError)
+        #expect(await run("browser_copy", on: bridge, context: AgentPolicyContext(trustDialMode: .look)).isError)
+        #expect(
+            await run("browser_show", ["to": "top"], on: bridge, context: AgentPolicyContext(trustDialMode: .look))
+                .isError)
+        #expect(await run("browser_copy", ["url": "file:///etc/hosts"], on: bridge).isError)
+        let paying = PersonsTabBridge(address: "https://shop.test/checkout/confirm")
+        #expect(await run("browser_copy", on: paying).isError)
+        #expect(await bridge.copies.isEmpty)
+        #expect(await paying.copies.isEmpty)
+    }
+
+    @Test("Copies opened side by side stay within the limit, and one still loading as the work ends is closed")
+    func copiesStayWithinTheLimit() async {
+        let bridge = PersonsTabBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await withTaskGroup(of: Void.self) { group in
+            for index in 0..<14 {
+                group.addTask {
+                    _ = await run(
+                        "browser_copy", ["url": "https://a.test/\(index)", "returnSnapshot": false], on: bridge,
+                        dispatcher: dispatcher)
+                }
+            }
+        }
+        #expect(await bridge.copies.count == AgentToolDispatcher.maxConcurrentBackgroundTabs)
+        await dispatcher.closeHiddenCopies()
+        #expect(await bridge.copies.isEmpty)
+        async let late = run("browser_copy", ["url": "https://a.test/late"], on: bridge, dispatcher: dispatcher)
+        try? await Task.sleep(for: .milliseconds(10))
+        await dispatcher.closeHiddenCopies()
+        #expect(await late.isError)
+        #expect(await bridge.copies.isEmpty)
+    }
+
+    @Test("Showing takes a place in the tab's own page only")
+    func showStaysOnThePage() async {
+        let bridge = PersonsTabBridge()
+        for place in ["https://other.test/#t=5", "javascript:alert(1)", "https://video.test/watch?v=abc", ""] {
+            #expect(await run("browser_show", ["place": place], on: bridge).isError)
+        }
+        #expect(await bridge.shown.isEmpty)
+        #expect(await !run("browser_show", ["place": "https://video.test/watch?v=abc#t=25:01"], on: bridge).isError)
+        #expect(await bridge.shown == [.place(.moment(seconds: 1501))])
+    }
+
+    @Test("A read says how to link its places: bare for the turn's tab, whole for another page")
+    func citations() async throws {
+        let bridge = PersonsTabBridge()
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        await dispatcher.replaceAttachedTab(bridge.tabID)
+        let transcript = await run("browser_transcript", on: bridge, dispatcher: dispatcher)
+        #expect(transcript.json["cite"] as? String == "[words](#t=SECONDS)")
+        let id = try #require(await run("browser_copy", on: bridge, dispatcher: dispatcher).json["id"] as? String)
+        let read = await run("browser_read", ["tabID": id], on: bridge, dispatcher: dispatcher)
+        #expect(
+            read.json["cite"] as? String
+                == "[words](https://video.test/watch?v=abc#:~:text=first%20few%20words)")
+    }
+}

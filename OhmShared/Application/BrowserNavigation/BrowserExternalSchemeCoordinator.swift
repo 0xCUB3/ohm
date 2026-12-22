@@ -17,6 +17,8 @@ final class BrowserExternalSchemeCoordinator {
     private let permissionCenter: BrowserSitePermissionCenter
     private let prompt: Prompt
     private let opensExternalURL: (URL) -> Void
+    /// Whether the page may ask at all; a page nobody sees may not.
+    var isAllowed = true
 
     init(
         spaceID: UUID,
@@ -57,7 +59,7 @@ final class BrowserExternalSchemeCoordinator {
     ) async {
         // Without an origin there is nothing to attribute or remember a choice
         // against, so the safe answer is to do nothing at all.
-        guard let origin,
+        guard isAllowed, let origin,
             let scheme = destinationURL.scheme?.lowercased(),
             !scheme.isEmpty
         else { return }

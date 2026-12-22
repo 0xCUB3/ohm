@@ -58,6 +58,9 @@ final class AskSessionStore {
     /// Optional Space lock-state hooks consulted before auto-dispatching queued follow-ups.
     @ObservationIgnored var isSpaceLocked: ((UUID) -> Bool)?
     @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
+    /// Opens a link in a reply about the page given, where every window shares
+    /// one way to; false for one only the system opens.
+    @ObservationIgnored var openLink: ((URL, BrowserAskReadPage?) -> Bool)?
 
     /// Every thread, most recently used first.
     private(set) var threads: [BrowserAskThread]
@@ -2047,6 +2050,8 @@ final class AskSessionStore {
                 $0.spaceID = spaceID
                 $0.memoryReceipts = receipts
             }
+        case .pageRead(let page):
+            setTurn(turnID, in: id) { $0.readPage = page }
         case .remoteSession(let sessionID):
             update(id) { $0.remoteSessionID = sessionID }
         case .completed(let text):
