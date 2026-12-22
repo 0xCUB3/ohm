@@ -395,13 +395,8 @@ struct OrbitWebContentSurface: View {
             let space = activeSpace,
             let groupID = model.browser.shownSplitGroupID(in: space)
         else { return }
-        model.commitSplitColumnFractions(
-            BrowserSplitWidthTransaction.Resize(
-                groupID: groupID,
-                expectedMembers: shownCards.map(\.id),
-                fractions: fractions.map { Double($0) }
-            )
-        )
+        model.windowState?.captureSplitLayout(
+            fractions: fractions.map(Double.init), for: groupID, expectedMembers: shownCards.map(\.id))
     }
 
     private func equalizeSplitFractions(count: Int) {

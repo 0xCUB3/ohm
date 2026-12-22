@@ -9,9 +9,7 @@ struct OrbitMobileShellView: View {
     let model: MobileBrowserRootModel
     let dataDeleter: any BrowserSpaceDataDeleting
     let transientBrowsing: BrowserTransientBrowsingCoordinator
-    let holdsStartup: Bool
     let togglePrivateBrowsing: () -> Void
-    let closePrivateBrowsing: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -19,77 +17,34 @@ struct OrbitMobileShellView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mobileOpenInPrivateBrowsing) private var openInPrivateBrowsing
 
-    @State private var storedSidebarWidth: Double = Double(OrbitMobileTokens.ipadSidebarWidth)
-    @State private var availableRootSize = CGSize.zero
-    @State private var ipadLayoutMode: OrbitMobileTokens.IPadLayoutMode
-    @State private var hasSyncedInitialIPadLayout = false
-
-    init(
-        model: MobileBrowserRootModel,
-        dataDeleter: any BrowserSpaceDataDeleting,
-        transientBrowsing: BrowserTransientBrowsingCoordinator,
-        holdsStartup: Bool,
-        togglePrivateBrowsing: @escaping () -> Void,
-        closePrivateBrowsing: @escaping () -> Void
-    ) {
-        self.model = model
-        self.dataDeleter = dataDeleter
-        self.transientBrowsing = transientBrowsing
-        self.holdsStartup = holdsStartup
-        self.togglePrivateBrowsing = togglePrivateBrowsing
-        self.closePrivateBrowsing = closePrivateBrowsing
-        _ipadLayoutMode = State(
-            initialValue: model.windowState?.sidebarIsPresented == true ? .sidebar : .topbar
-        )
-    }
+    @State private var windowWidth: CGFloat = 0
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
 
-    private var isCompact: Bool {
-        horizontalSizeClass != .regular
-    }
-
-    private var presentation: MobileBrowserPresentation {
-        MobileBrowserPresentation.fitting(availableWidth: availableRootSize.width)
-    }
-
-    private var hasActiveOrRecentDownloads: Bool {
-        !model.selectedUtilityDownloads.isEmpty
-    }
+    private var isCompact: Bool { horizontalSizeClass != .regular }
+    private var hasDownloads: Bool { !model.selectedUtilityDownloads.isEmpty }
 
     var body: some View {
-        let commandContext = buildCommandContext()
         shellStack
-            .focusedSceneValue(\.mobileBrowserCommandContext, commandContext)
-            .environment(\.mobileBrowserCommandContext, commandContext)
+            .focusedSceneValue(
+                \.mobileBrowserCommandContext,
+                MobileBrowserCommandContext(
+                    model: model, transientBrowsing: transientBrowsing, layoutDirection: layoutDirection,
+                    toggleSidebar: { if !isCompact { model.toggleSidebar() } },
+                    togglePrivateBrowsing: togglePrivateBrowsing, openInPrivateBrowsing: openInPrivateBrowsing)
+            )
             .sheet(item: sheet) { sheetContent(for: $0) }
-            .onAppear {
-                guard !hasSyncedInitialIPadLayout else { return }
-                hasSyncedInitialIPadLayout = true
-                if ipadLayoutMode == .sidebar {
-                    model.navigation.dockRegularSidebar()
-                } else {
-                    model.navigation.hideRegularSidebar()
-                }
-            }
             .modifier(
                 MobileDownloadRiskConfirmationModifier(
                     confirmation: pages.downloadRiskConfirmation,
-                    profileIDs: Set(browser.spaceModels.map(\.profileID))
-                )
+                    profileIDs: Set(browser.spaceModels.map(\.profileID)))
             )
+            .modifier(MobileBrowserRootLifecycleModifier(model: model))
             .modifier(
-                MobileBrowserRootLifecycleModifier(
-                    model: model,
-                    presentation: presentation,
-                    openNewTab: model.openNewTabAndSearch,
-                    holdsStartup: holdsStartup,
-                    storedSidebarWidth: $storedSidebarWidth
-                )
-            )
-            .modifier(shellObservers)
+                OrbitMobileShellObservers(
+                    model: model, transientBrowsing: transientBrowsing, windowWidth: $windowWidth))
     }
 
     private var shellStack: some View {
@@ -99,16 +54,14 @@ struct OrbitMobileShellView: View {
                     OrbitIPhoneShellView(
                         model: model,
                         transientBrowsing: transientBrowsing,
-                        hasActiveDownloads: hasActiveOrRecentDownloads,
+                        hasActiveDownloads: hasDownloads,
                         onTogglePrivateBrowsing: togglePrivateBrowsing
                     )
                 } else {
                     OrbitIPadShellView(
                         model: model,
                         transientBrowsing: transientBrowsing,
-                        hasActiveDownloads: hasActiveOrRecentDownloads,
-                        layoutMode: ipadLayoutMode,
-                        onToggleLayout: toggleIPadLayout,
+                        hasActiveDownloads: hasDownloads,
                         onTogglePrivateBrowsing: togglePrivateBrowsing
                     )
                 }
@@ -131,9 +84,9 @@ struct OrbitMobileShellView: View {
                     model: model,
                     isOpen: isOpen,
                     isCompact: isCompact && verticalSizeClass != .compact,
-                    floatsOverPage: !isCompact && ipadLayoutMode == .sidebar,
-                    windowWidth: availableRootSize.width,
-                    toggleLayout: isCompact ? nil : { toggleIPadLayout() },
+                    floatsOverPage: !isCompact && model.showsSidebar,
+                    windowWidth: windowWidth,
+                    toggleLayout: isCompact ? nil : { model.toggleSidebar() },
                     togglePrivateBrowsing: togglePrivateBrowsing,
                     promoteToSplit: promoteAskToSplit
                 )
@@ -146,7 +99,7 @@ struct OrbitMobileShellView: View {
                         .padding(.horizontal, 16)
                         .padding(
                             .top,
-                            isCompact ? 10 : (ipadLayoutMode == .topbar ? OrbitMobileTokens.ipadTopbarHeight + 8 : 12)
+                            isCompact ? 10 : (model.showsSidebar ? 12 : OrbitMobileTokens.ipadTopbarHeight + 8)
                         )
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .allowsHitTesting(notice.action != nil)
@@ -156,16 +109,6 @@ struct OrbitMobileShellView: View {
             }
             .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: pages.notices.shown)
         }
-    }
-
-    private var shellObservers: some ViewModifier {
-        OrbitMobileShellObservers(
-            model: model,
-            browser: browser,
-            pages: pages,
-            transientBrowsing: transientBrowsing,
-            availableRootSize: $availableRootSize
-        )
     }
 
     // MARK: - Actions - Sheets
@@ -217,19 +160,6 @@ struct OrbitMobileShellView: View {
 
     // MARK: - Actions
 
-    private func toggleIPadLayout() {
-        let next = ipadLayoutMode.toggled
-        withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
-            ipadLayoutMode = next
-        }
-        if next == .sidebar {
-            model.navigation.dockRegularSidebar()
-        } else {
-            model.navigation.hideRegularSidebar()
-        }
-        model.windowState?.captureSidebar(isPresented: next == .sidebar)
-    }
-
     private func promoteAskToSplit() {
         guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
         guard let space = browser.shownSpace else {
@@ -249,35 +179,18 @@ struct OrbitMobileShellView: View {
         }
         pages.select()
     }
-
-    private func buildCommandContext() -> MobileBrowserCommandContext {
-        model.commandContext(
-            transientBrowsing: transientBrowsing,
-            layoutDirection: layoutDirection,
-            togglePrivateBrowsing: togglePrivateBrowsing,
-            openInPrivateBrowsing: { url in openInPrivateBrowsing?(url) },
-            openNewTab: model.openNewTabAndSearch,
-            openLocation: model.editAddress,
-            prepareForSelectionSynchronization: {},
-            toggleSidebar: {
-                if !isCompact { toggleIPadLayout() }
-            },
-            presentHistory: { model.send(.present(.history)) },
-            presentArchive: { model.send(.present(.archive)) },
-            presentDownloads: model.presentDownloads
-        )
-    }
 }
 
 private struct OrbitMobileShellObservers: ViewModifier {
     let model: MobileBrowserRootModel
-    let browser: BrowserStore
-    let pages: MobileBrowserPageStore
     let transientBrowsing: BrowserTransientBrowsingCoordinator
-    @Binding var availableRootSize: CGSize
+    @Binding var windowWidth: CGFloat
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.scenePhase) private var scenePhase
+
+    private var browser: BrowserStore { model.browser }
+    private var pages: MobileBrowserPageStore { model.pages }
 
     func body(content: Content) -> some View {
         content
@@ -290,7 +203,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
                 Task { await model.prepareContentBlockingIfNeeded() }
             }
             .onAppear { model.ohm = ohm }
-            .onChange(of: model.selectionSnapshot, initial: true) { model.followSelection() }
+            .onChange(of: model.selection, initial: true) { model.followSelection() }
             .onChange(of: model.lockedSpaceIDs, initial: true) { _, locked in
                 model.tabPictures.forget(spaces: locked)
                 model.followSelection()
@@ -323,10 +236,8 @@ private struct OrbitMobileShellObservers: ViewModifier {
             .onGeometryChange(for: CGSize.self) { proxy in
                 proxy.size
             } action: { size in
-                availableRootSize = size
-                guard size.width > 0 else { return }
-                model.send(.sceneChanged)
-                model.presentationChanged(to: MobileBrowserPresentation.fitting(availableWidth: size.width))
+                windowWidth = size.width
+                if size.width > 0 { model.send(.sceneChanged) }
             }
     }
 }

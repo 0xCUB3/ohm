@@ -14,7 +14,7 @@ extension MobileBrowserRootModel {
             return true
         }
         guard link.webScheme != nil, !selectedSpaceIsLocked, browser.openNewTab(url: link) != nil else { return false }
-        activateSelectedTab()
+        pages.select()
         return true
     }
 
@@ -38,7 +38,7 @@ extension MobileBrowserRootModel {
             guard page.flatMap({ URL(string: $0.address) }).map(reference.isPage) == true,
                 browser.openNewTab(url: reference.page) != nil
             else { return false }
-            activateSelectedTab()
+            pages.select()
         }
         Task { await showPlace(reference) }
         return true

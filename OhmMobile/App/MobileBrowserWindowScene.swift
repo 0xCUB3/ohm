@@ -77,8 +77,8 @@ struct MobileBrowserWindowScene: View {
                 guard scenePhase == .active else { return }
                 await model.sweepExpiredTabsWhileActive()
             }
-            .onAppear(perform: activateWindow)
-            .onDisappear(perform: closeWindowRuntime)
+            .onAppear { model.activateWindow() }
+            .onDisappear { model.closeWindowRuntime() }
             .onOpenURL(perform: openExternalURL)
             .alert(
                 String(localized: "Link with this Mac?"),
@@ -115,7 +115,7 @@ struct MobileBrowserWindowScene: View {
             .onChange(of: scenePhase, initial: true) { _, phase in
                 switch phase {
                 case .active:
-                    activateWindow()
+                    model.activateWindow()
                 case .inactive:
                     model.prepareForInactiveScene()
                 case .background:
@@ -127,14 +127,6 @@ struct MobileBrowserWindowScene: View {
             }
     }
 
-    private func activateWindow() {
-        model.activateWindow()
-    }
-
-    private func closeWindowRuntime() {
-        model.closeWindowRuntime()
-    }
-
     @ViewBuilder
     private var browserSurface: some View {
         if workspaceKind.isPrivate {
@@ -142,28 +134,22 @@ struct MobileBrowserWindowScene: View {
                 browser: model.privateBrowser,
                 pages: model.privatePages,
                 dataDeleter: model.privatePages,
-                navigation: model.privateNavigation,
                 transientBrowsing: model.privateTransientBrowsing,
                 spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
                 startupBehavior: .lastActiveTab,
-                togglePrivateBrowsing: togglePrivateBrowsing,
-                closePrivateBrowsing: closePrivateBrowsing
+                togglePrivateBrowsing: togglePrivateBrowsing
             )
         } else {
             MobileBrowserRootView(
                 browser: model.browser,
                 pages: model.pages,
                 dataDeleter: model.pageStoreRegistry,
-                navigation: model.navigation,
                 transientBrowsing: model.transientBrowsing,
                 spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
-                holdsStartup: false,
-                presentsPageOverSetup: false,
                 startupBehavior: model.startupBehavior,
-                togglePrivateBrowsing: togglePrivateBrowsing,
-                closePrivateBrowsing: closePrivateBrowsing
+                togglePrivateBrowsing: togglePrivateBrowsing
             )
             .environment(\.mobileOpenInPrivateBrowsing) { url in openInPrivateBrowsing(url) }
         }
@@ -178,13 +164,6 @@ struct MobileBrowserWindowScene: View {
 
     private func openInPrivateBrowsing(_ url: URL) {
         let destinationMode = model.openInPrivateBrowsing(url, from: workspaceKind)
-        withAnimation(modeAnimation) {
-            workspaceKind = destinationMode
-        }
-    }
-
-    private func closePrivateBrowsing() {
-        let destinationMode = model.closePrivateBrowsing()
         withAnimation(modeAnimation) {
             workspaceKind = destinationMode
         }

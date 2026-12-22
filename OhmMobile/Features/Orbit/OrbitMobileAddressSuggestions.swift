@@ -12,7 +12,6 @@ struct OrbitMobileAddressSuggestions {
         let symbol: String
         let title: String
         var subtitle: String? = nil
-        var tab: TabStateModel? = nil
         var faviconData: Data? = nil
         let action: @MainActor () -> Void
     }
@@ -268,7 +267,6 @@ struct OrbitMobileAddressSuggestions {
         model.send(.opened)
         guard (try? browser.core.send(commit)) != nil else { return }
         pages.select()
-        model.activateSelectedTab()
     }
 
     private func isLocked(_ spaceID: UUID) -> Bool {

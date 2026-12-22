@@ -1,16 +1,10 @@
 import SwiftUI
 
+/// One window's browser, whose model lives as long as the window shows it.
 struct MobileBrowserRootView: View {
     private let dataDeleter: any BrowserSpaceDataDeleting
     private let transientBrowsing: BrowserTransientBrowsingCoordinator
-    /// Whether the browser holds back its launch, opening nothing, as it does
-    /// while it comes up behind a first launch's setup.
-    private let holdsStartup: Bool
-    /// Whether the page the browser opens on rises over setup as setup hands
-    /// over to it.
-    private let presentsPageOverSetup: Bool
     private let togglePrivateBrowsing: () -> Void
-    private let closePrivateBrowsing: () -> Void
 
     @State private var model: MobileBrowserRootModel
     @Environment(\.scenePhase) private var scenePhase
@@ -19,51 +13,25 @@ struct MobileBrowserRootView: View {
         browser: BrowserStore,
         pages: MobileBrowserPageStore,
         dataDeleter: any BrowserSpaceDataDeleting,
-        navigation: MobileBrowserNavigationState,
         transientBrowsing: BrowserTransientBrowsingCoordinator,
         spaceAccess: BrowserSpaceAccessController,
-        windowState: BrowserWindowStateStore? = nil,
-        holdsStartup: Bool = false,
-        presentsPageOverSetup: Bool = false,
-        startupBehavior: StartupBehavior = .showStartPage,
-        togglePrivateBrowsing: @escaping () -> Void,
-        closePrivateBrowsing: @escaping () -> Void
+        windowState: BrowserWindowStateStore,
+        startupBehavior: StartupBehavior,
+        togglePrivateBrowsing: @escaping () -> Void
     ) {
         self.dataDeleter = dataDeleter
         self.transientBrowsing = transientBrowsing
-        self.holdsStartup = holdsStartup
-        self.presentsPageOverSetup = presentsPageOverSetup
         self.togglePrivateBrowsing = togglePrivateBrowsing
-        self.closePrivateBrowsing = closePrivateBrowsing
-        let fallbackWidth =
-            windowState?.sidebarWidth.map { CGFloat($0) }
-            ?? BrowserSidebarWidthPreference.value(
-                forKey: MobileBrowserRootPreferences.adaptiveSidebarWidthKey,
-                default: MobileBrowserRootLayout.defaultRegularSidebarWidth
-            )
         _model = State(
             initialValue: MobileBrowserRootModel(
-                browser: browser,
-                pages: pages,
-                navigation: navigation,
-                spaceAccess: spaceAccess,
-                windowState: windowState,
-                startupBehavior: startupBehavior,
-                persistedSidebarWidth:
-                    windowState?.sidebarWidth.map { CGFloat($0) }
-                    ?? fallbackWidth
-            )
-        )
+                browser: browser, pages: pages, spaceAccess: spaceAccess, windowState: windowState,
+                startupBehavior: startupBehavior))
     }
 
     var body: some View {
         OrbitMobileShellView(
-            model: model,
-            dataDeleter: dataDeleter,
-            transientBrowsing: transientBrowsing,
-            holdsStartup: holdsStartup,
-            togglePrivateBrowsing: togglePrivateBrowsing,
-            closePrivateBrowsing: closePrivateBrowsing
+            model: model, dataDeleter: dataDeleter, transientBrowsing: transientBrowsing,
+            togglePrivateBrowsing: togglePrivateBrowsing
         )
         .onChange(of: scenePhase, initial: true) { _, phase in model.sceneDidChange(to: phase) }
     }

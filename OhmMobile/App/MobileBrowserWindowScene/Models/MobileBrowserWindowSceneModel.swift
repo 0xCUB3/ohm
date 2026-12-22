@@ -11,7 +11,6 @@ final class MobileBrowserWindowSceneModel {
     struct PrivateBrowsingRuntime {
         let browser: BrowserStore
         let pages: MobileBrowserPageStore
-        let navigation: MobileBrowserNavigationState
         let transientBrowsing: BrowserTransientBrowsingCoordinator
     }
 
@@ -19,7 +18,6 @@ final class MobileBrowserWindowSceneModel {
 
     let browser: BrowserStore
     let pages: MobileBrowserPageStore
-    let navigation: MobileBrowserNavigationState
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     /// This window's private browsing. A window shown again after it closed
     /// browses in a new private workspace, never in the one that closed.
@@ -35,7 +33,6 @@ final class MobileBrowserWindowSceneModel {
 
     var privateBrowser: BrowserStore { privateRuntime.browser }
     var privatePages: MobileBrowserPageStore { privateRuntime.pages }
-    var privateNavigation: MobileBrowserNavigationState { privateRuntime.navigation }
     var privateTransientBrowsing: BrowserTransientBrowsingCoordinator { privateRuntime.transientBrowsing }
 
     // MARK: - Initializers
@@ -58,12 +55,6 @@ final class MobileBrowserWindowSceneModel {
         let browser = rootBrowser.makeWindowStore(
             BrowserWindowOpening(id: id, saved: true, restoresTabs: startupBehavior.activatesRestoredTab))
         let windowState = BrowserWindowStateStore(id: id, browser: browser, layouts: windowLayouts)
-        let sidebarIsPresented = windowState.sidebarIsPresented ?? true
-        let navigation = MobileBrowserNavigationState(
-            regularSidebarIsPresented: sidebarIsPresented,
-            initiallyShowsCompactPage: !sidebarIsPresented,
-            allowsCompactFloatingSidebar: BrowserDeviceAppearanceStore.shared.allowsFloatingSidebar
-        )
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let pages = MobileBrowserPageStore(
             browser: browser, usesEphemeralWebsiteDataStores: usesEphemeralWebsiteDataStores,
@@ -73,12 +64,10 @@ final class MobileBrowserWindowSceneModel {
             transientBrowsing: transientBrowsing)
         browser.tabCopying = pages
         self.browser = browser
-        self.navigation = navigation
         self.pages = pages
         self.transientBrowsing = transientBrowsing
         privateRuntime = Self.openPrivateBrowsing(
-            core: rootBrowser.core, sidebarIsPresented: sidebarIsPresented, spaceAccess: spaceAccess,
-            downloads: privateDownloads)
+            core: rootBrowser.core, spaceAccess: spaceAccess, downloads: privateDownloads)
         self.privateDownloads = privateDownloads
         self.windowState = windowState
         self.pageStoreRegistry = pageStoreRegistry
@@ -128,12 +117,8 @@ final class MobileBrowserWindowSceneModel {
     func togglePrivateBrowsing(from mode: WorkspaceKind) -> WorkspaceKind {
         if mode.isPrivate {
             cancelPrivateDownloadConfirmations()
-            synchronizeSidebarPresentation(navigation)
             return .persistent
         }
-
-        synchronizeSidebarPresentation(privateNavigation)
-        privateNavigation.selectTab()
         return .private
     }
 
@@ -144,20 +129,8 @@ final class MobileBrowserWindowSceneModel {
             privateBrowser.openNewTab(url: url, matching: BrowserSpaceRuntimeAssignment(space: space)) != nil
         {
             privatePages.selectAndNavigate(to: url.absoluteString)
-            privateNavigation.selectTab()
         }
         return destination
-    }
-
-    func closePrivateBrowsing() -> WorkspaceKind {
-        let closingSpaces = privateBrowser.spaceModels.map(BrowserSpaceRuntimeAssignment.init(space:))
-        cancelPrivateDownloadConfirmations()
-        privatePages.closePrivateBrowsingSession(closingSpaces)
-        privateBrowser.resetPrivateBrowsingSession()
-        privateNavigation.showTabViewer()
-        privateTransientBrowsing.dismissPeek()
-        synchronizeSidebarPresentation(navigation)
-        return .persistent
     }
 
     /// Opens a link another app handed this window where the core routes it,
@@ -179,7 +152,6 @@ final class MobileBrowserWindowSceneModel {
         }
         guard browser.openNewTab(url: url, matching: assignment) != nil else { return false }
         pages.selectAndNavigate(to: url.absoluteString)
-        navigation.selectTab()
         return true
     }
 
@@ -187,14 +159,9 @@ final class MobileBrowserWindowSceneModel {
 
     /// A new private workspace in `core` and what shows it in this window.
     private static func openPrivateBrowsing(
-        core: OhmKernel, sidebarIsPresented: Bool, spaceAccess: BrowserSpaceAccessController,
-        downloads: MobileBrowserDownloads?
+        core: OhmKernel, spaceAccess: BrowserSpaceAccessController, downloads: MobileBrowserDownloads?
     ) -> PrivateBrowsingRuntime {
         let privateBrowser = BrowserStore.privateBrowsing(core: core)
-        let privateNavigation = MobileBrowserNavigationState(
-            regularSidebarIsPresented: sidebarIsPresented,
-            allowsCompactFloatingSidebar: BrowserDeviceAppearanceStore.shared.allowsFloatingSidebar
-        )
         let privateTransientBrowsing = BrowserTransientBrowsingCoordinator()
         let privatePages = MobileBrowserPageStore(
             browser: privateBrowser,
@@ -206,8 +173,7 @@ final class MobileBrowserWindowSceneModel {
 
         privateBrowser.tabCopying = privatePages
         return PrivateBrowsingRuntime(
-            browser: privateBrowser, pages: privatePages, navigation: privateNavigation,
-            transientBrowsing: privateTransientBrowsing)
+            browser: privateBrowser, pages: privatePages, transientBrowsing: privateTransientBrowsing)
     }
 
     /// Closes this window's private workspace, once: its pages, downloads and
@@ -227,8 +193,7 @@ final class MobileBrowserWindowSceneModel {
         guard isClosed else { return }
         isClosed = false
         privateRuntime = Self.openPrivateBrowsing(
-            core: browser.core, sidebarIsPresented: windowState.sidebarIsPresented ?? true, spaceAccess: spaceAccess,
-            downloads: privateDownloads)
+            core: browser.core, spaceAccess: spaceAccess, downloads: privateDownloads)
     }
 
     /// Private downloads share one confirmation across windows; this window
@@ -252,15 +217,5 @@ final class MobileBrowserWindowSceneModel {
             }
             backgroundTask.end()
         }
-    }
-
-    private func synchronizeSidebarPresentation(
-        _ navigation: MobileBrowserNavigationState
-    ) {
-        if windowState.sidebarIsPresented ?? true {
-            navigation.dockRegularSidebar()
-            return
-        }
-        navigation.hideRegularSidebar()
     }
 }

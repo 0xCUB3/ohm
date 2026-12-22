@@ -12,10 +12,7 @@ protocol BrowserWindowRootModel: AnyObject {
     var browser: BrowserStore { get }
     var pages: Pages { get }
     var spaceAccess: BrowserSpaceAccessController { get }
-    var layoutPersistence: BrowserWindowLayoutPersistence { get }
     var isBrowserPrepared: Bool { get }
-    var address: String { get set }
-    var sidebarWidthTransaction: BrowserSidebarWidthTransaction { get set }
 }
 
 // MARK: - Actions - Reconciliation
@@ -64,22 +61,6 @@ extension BrowserWindowRootModel {
     var lockedSpaceIDs: Set<UUID> { spaceAccess.lockedSpaceIDs }
 }
 
-// MARK: - Actions - Sidebar Width
-
-extension BrowserWindowRootModel {
-    var sidebarWidth: CGFloat {
-        sidebarWidthTransaction.width
-    }
-
-    func restoreSidebarWidth(_ width: CGFloat) {
-        layoutPersistence.restoreSidebarWidth(width, transaction: &sidebarWidthTransaction)
-    }
-
-    func commitSidebarWidth(_ width: CGFloat) -> CGFloat? {
-        layoutPersistence.commitSidebarWidth(width, transaction: &sidebarWidthTransaction)
-    }
-}
-
 // MARK: - Actions - Split Layout
 
 extension BrowserWindowRootModel {
@@ -89,9 +70,6 @@ extension BrowserWindowRootModel {
         browser.shownCards
     }
 
-    func commitSplitColumnFractions(_ resize: BrowserSplitWidthTransaction.Resize) {
-        layoutPersistence.commitSplitLayout(resize)
-    }
 }
 
 // MARK: - Actions - Downloads

@@ -135,7 +135,7 @@ struct OrbitIPhoneShellView: View {
                 coordinator: transientBrowsing,
                 spaceAccess: spaceAccess,
                 supportsSplit: false,
-                onPromoted: { model.activateSelectedTab() }
+                onPromoted: { model.pages.select() }
             )
             .zIndex(20)
         }

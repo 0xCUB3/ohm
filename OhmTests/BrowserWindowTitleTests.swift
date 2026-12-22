@@ -120,8 +120,7 @@ final class BrowserWindowTitleTests: XCTestCase {
             pages: BrowserPagePool(browser: browser),
             chrome: BrowserChromeState(),
             spaceAccess: spaceAccess,
-            windowState: nil, startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+            windowState: nil, startupBehavior: .lastActiveTab
         )
     }
 

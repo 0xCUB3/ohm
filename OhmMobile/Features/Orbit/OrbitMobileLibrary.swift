@@ -126,7 +126,7 @@ struct OrbitMobileArchiveList: View {
         model.send(.close)
         guard model.browser.restoreArchivedTab(entry.tab.id, matching: BrowserSpaceRuntimeAssignment(space: space))
         else { return }
-        model.activateSelectedTab()
+        model.pages.select()
     }
 }
 

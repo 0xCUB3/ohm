@@ -207,9 +207,7 @@ struct OrbitMobileAddressView: View {
     private var libraryContent: some View {
         switch library {
         case .startPage:
-            OrbitMobileEmptyView(
-                space: model.browser.shownSpace, spaceAccess: model.spaceAccess, cornerRadius: 0,
-                onTap: { model.send(.close) })
+            OrbitMobileEmptyView(model: model) { model.send(.close) }
         case .history: OrbitMobileHistoryList(model: model)
         case .archive: OrbitMobileArchiveList(model: model)
         }

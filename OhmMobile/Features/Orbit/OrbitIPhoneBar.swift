@@ -198,11 +198,7 @@ struct OrbitIPhoneBar: View {
         .contextMenu {
             Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
                 .disabled(isSpaceLocked)
-            Button(
-                browser.isPrivateBrowsing ? "Exit Private Browsing" : "Private Browsing",
-                systemImage: browser.isPrivateBrowsing ? "xmark.circle" : "hand.raised",
-                action: onTogglePrivateBrowsing
-            )
+            OrbitMobilePrivateBrowsingButton(isPrivate: browser.isPrivateBrowsing, toggle: onTogglePrivateBrowsing)
             if !browser.spaceModels.isEmpty {
                 Section("Spaces") { OrbitSpacePicker(model: model) }
             }
@@ -430,7 +426,7 @@ struct OrbitIPhoneBar: View {
     @discardableResult
     private func showNeighbor(_ direction: Int) -> Bool {
         guard let target = neighbor(direction) else { return false }
-        model.showSwipedTab(target.id)
+        model.showInPlace(target.id)
         return browser.shownTab?.id == target.id
     }
 
@@ -488,12 +484,7 @@ struct OrbitIPhoneBar: View {
             }
         }
         if !isSpaceLocked, let tab = browser.shownTab {
-            OrbitMobileTabMenu(
-                tab: tab,
-                model: model,
-                onAskAboutPage: canAsk ? { model.startAsking() } : nil,
-                onFindOnPage: activePage == nil ? nil : { model.findOnPage() }
-            )
+            OrbitMobileTabMenu(tab: tab, model: model, onAskAboutPage: model.startAsking)
         }
         if !browser.spaceModels.isEmpty {
             Section("Spaces") { OrbitSpacePicker(model: model) }

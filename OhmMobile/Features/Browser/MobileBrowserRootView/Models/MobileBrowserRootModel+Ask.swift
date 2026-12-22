@@ -128,8 +128,6 @@ extension MobileBrowserRootModel {
         send(.close)
         guard browser.openAsk() != nil else { return }
         pages.select()
-        address = ""
-        navigation.selectTab()
         followSelection()
     }
 

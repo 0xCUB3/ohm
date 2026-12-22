@@ -1,182 +1,143 @@
 import SwiftUI
-import UIKit
 
-/// What one command does on iPhone and iPad, from the palette or a hardware
-/// keyboard: whether it can run now and what it runs. A command this list
-/// leaves out has no answer on the platform, such as another kind of window,
-/// the Web Inspector or the share and export sheets, and the palette never
-/// offers it.
+/// What one command does on iPhone and iPad from a hardware keyboard: whether
+/// it can run now and what it runs. A command this table leaves out has no
+/// answer on the platform, such as another kind of window or the Web Inspector.
 @MainActor
 struct MobileBrowserCommand {
+    typealias Context = MobileBrowserCommandContext
+
     // MARK: - Static Variables
 
-    static let closeTabOrWindow = MobileBrowserCommand(
-        .closeTabOrWindow, menuTitle: { _ in "Close Tab" }, isEnabled: { $0.canDismissSelectedTab },
-        run: { $0.dismissSelectedTab() })
-    static let back = MobileBrowserCommand(.back, isEnabled: { $0.canGoBack }, run: { $0.goBack() })
-    static let forward = MobileBrowserCommand(.forward, isEnabled: { $0.canGoForward }, run: { $0.goForward() })
-    static let reloadPage = MobileBrowserCommand(
-        .reloadPage, isEnabled: { $0.hasActivePage }, run: { $0.reloadOrStop() })
-    static let stopLoading = MobileBrowserCommand(.stopLoading, isEnabled: { $0.isLoading }, run: { $0.stopLoading() })
-    static let reloadFromOrigin = MobileBrowserCommand(
-        .reloadFromOrigin, isEnabled: { $0.hasActivePage }, run: { $0.reloadFromOrigin() })
-    static let toggleSelectedTabPinned = MobileBrowserCommand(
-        .toggleSelectedTabPinned, menuTitle: { $0?.isSelectedTabPinned == true ? "Unpin Tab" : "Pin Tab" },
-        isEnabled: { $0.hasSelectedTab }, run: { $0.toggleSelectedTabPinned() })
-    static let toggleSelectedTabSaved = MobileBrowserCommand(
-        .toggleSelectedTabSaved, menuTitle: { $0?.isSelectedTabSaved == true ? "Unsave Tab" : "Save Tab" },
-        isEnabled: { $0.canSaveSelectedTab }, run: { $0.toggleSelectedTabSaved() })
-    static let duplicateTab = MobileBrowserCommand(
-        .duplicateTab, isEnabled: { $0.canDuplicateSelectedTab }, run: { $0.duplicateSelectedTab() })
-    static let reopenClosedTab = MobileBrowserCommand(
-        .reopenClosedTab, isEnabled: { $0.canReopenClosedTab }, run: { $0.reopenClosedTab() })
-    static let clearOtherTabs = MobileBrowserCommand(.clearOtherTabs) { $0.clearOtherTabs() }
-    static let clearAllTabs = MobileBrowserCommand(.clearAllTabs) { $0.clearAllTabs() }
-    static let archiveTab = MobileBrowserCommand(
-        .archiveTab, isEnabled: { $0.canArchiveSelectedTab }, run: { $0.archiveSelectedTab() })
-    static let previousTab = MobileBrowserCommand(
-        .previousTab, isEnabled: { $0.tabCount > 1 }, run: { $0.selectPreviousTab() })
-    static let nextTab = MobileBrowserCommand(.nextTab, isEnabled: { $0.tabCount > 1 }, run: { $0.selectNextTab() })
-    static let mostRecentTab = MobileBrowserCommand(
-        .mostRecentTab, isEnabled: { $0.canJumpToRecentTab }, run: { $0.selectMostRecentTab() })
-    static let mostRecentTabBackward = MobileBrowserCommand(
-        .mostRecentTabBackward, isEnabled: { $0.canJumpToRecentTab }, run: { $0.selectLeastRecentTab() })
-    static let splitWithNextTab = MobileBrowserCommand(
-        .splitWithNextTab, isEnabled: { $0.canSplitWithNextTab }, run: { $0.splitWithNextTab() })
-    static let focusNextSplitCard = MobileBrowserCommand(
-        .focusNextSplitCard, isEnabled: { $0.isSelectedTabInSplit }, run: { $0.focusNextSplitCard() })
-    static let focusPreviousSplitCard = MobileBrowserCommand(
-        .focusPreviousSplitCard, isEnabled: { $0.isSelectedTabInSplit }, run: { $0.focusPreviousSplitCard() })
-    static let removeTabFromSplit = MobileBrowserCommand(
-        .removeTabFromSplit, isEnabled: { $0.isSelectedTabInSplit }, run: { $0.removeTabFromSplit() })
-    static let separateSplitTabs = MobileBrowserCommand(
-        .separateSplitTabs, isEnabled: { $0.isSelectedTabInSplit }, run: { $0.separateSplitTabs() })
-    static let moveSplitCardLeft = MobileBrowserCommand(
-        .moveSplitCardLeft, isEnabled: { $0.canMoveFocusedSplitCard(.left) }, run: { $0.moveFocusedSplitCard(.left) })
-    static let moveSplitCardRight = MobileBrowserCommand(
-        .moveSplitCardRight, isEnabled: { $0.canMoveFocusedSplitCard(.right) },
-        run: { $0.moveFocusedSplitCard(.right) })
-    static let previousSpace = MobileBrowserCommand(
-        .previousSpace, isEnabled: { $0.spaceCount > 1 }, run: { $0.selectPreviousSpace() })
-    static let nextSpace = MobileBrowserCommand(
-        .nextSpace, isEnabled: { $0.spaceCount > 1 }, run: { $0.selectNextSpace() })
-    static let toggleReaderMode = MobileBrowserCommand(
-        .toggleReaderMode, menuTitle: { $0?.readerModeActionTitle ?? "Show Reader" },
-        isEnabled: { $0.canToggleReaderMode }, run: { $0.toggleReaderMode() })
-    static let toggleContentBlocking = MobileBrowserCommand(
-        .toggleContentBlocking, menuTitle: { $0?.contentBlockingActionTitle ?? "Content Blocking" },
-        isEnabled: { $0.hasActivePage }, run: { $0.beginTogglingContentBlocking() })
-    static let blockElement = MobileBrowserCommand(
-        .blockElement, isEnabled: { $0.hasActivePage }, run: { $0.pickElementToBlock() })
-    static let showBlockedElements = MobileBrowserCommand(
-        .showBlockedElements, isEnabled: { $0.hasBlockedElements }, run: { $0.showBlockedElements() })
-    static let findInPage = MobileBrowserCommand(
-        .findInPage, isEnabled: { $0.hasActivePage }, run: { $0.presentFind() })
-    static let findNext = MobileBrowserCommand(
-        .findNext, isEnabled: { $0.hasActivePage && $0.canFindAgain }, run: { $0.findAgain(.forward) })
-    static let findPrevious = MobileBrowserCommand(
-        .findPrevious, isEnabled: { $0.hasActivePage && $0.canFindAgain }, run: { $0.findAgain(.backward) })
-    static let zoomIn = MobileBrowserCommand(.zoomIn, isEnabled: { $0.hasActivePage }, run: { $0.zoomIn() })
-    static let zoomOut = MobileBrowserCommand(.zoomOut, isEnabled: { $0.hasActivePage }, run: { $0.zoomOut() })
-    static let actualSize = MobileBrowserCommand(.actualSize, isEnabled: { $0.hasActivePage }, run: { $0.resetZoom() })
-    static let copyPageLink = MobileBrowserCommand(
-        .copyPageLink, isEnabled: { $0.hasActivePage }, run: { $0.copyPageLink() })
-    static let copyPageLinkAsMarkdown = MobileBrowserCommand(
-        .copyPageLinkAsMarkdown, isEnabled: { $0.hasActivePage }, run: { $0.copyPageLinkAsMarkdown() })
-    static let copyPageTitle = MobileBrowserCommand(
-        .copyPageTitle, isEnabled: { $0.hasActivePage }, run: { $0.copyPageTitle() })
-    static let openPageInPrivateWindow = MobileBrowserCommand(
-        .openPageInPrivateWindow, menuTitle: { _ in "Open in Private Browsing" },
-        isAvailable: { !$0.isPrivateBrowsing }, isEnabled: { $0.hasActivePage && !$0.isPrivateBrowsing },
-        run: { $0.openPageInPrivateBrowsing() })
-    static let printPage = MobileBrowserCommand(.printPage, isEnabled: { $0.hasActivePage }, run: { $0.printPage() })
-    static let clearSiteCookies = MobileBrowserCommand(
-        .clearSiteCookies, isEnabled: { $0.showsSite }, run: { $0.beginClearingSiteData(.siteData) })
-    static let clearSiteCache = MobileBrowserCommand(
-        .clearSiteCache, isEnabled: { $0.showsSite }, run: { $0.beginClearingSiteData(.cache) })
-    static let toggleSidebar = MobileBrowserCommand(
-        .toggleSidebar, menuTitle: { $0?.isSidebarShown == true ? "Hide Sidebar" : "Show Sidebar" },
-        run: { $0.toggleSidebar() })
-    static let collapseAllFolders = MobileBrowserCommand(
-        .collapseAllFolders, isEnabled: { $0.canCollapseAllFolders }, run: { $0.collapseAllFolders() })
-    static let toggleTranslationToolbar = MobileBrowserCommand(
-        .toggleTranslationToolbar, menuTitle: { $0?.translation?.actionTitle },
-        isAvailable: { $0.translation?.isOffered == true }, isEnabled: { $0.translation?.isOffered == true },
-        run: { $0.translation?.act() })
-    static let showHistory = MobileBrowserCommand(.showHistory) { $0.presentHistory() }
-    static let showArchive = MobileBrowserCommand(.showArchive) { $0.presentArchive() }
-    static let showDownloads = MobileBrowserCommand(.showDownloads) { $0.presentDownloads() }
-    // Ask sends what it reads to a paired Mac, so private browsing never
-    // offers it.
-    static let toggleAskPanel = MobileBrowserCommand(
-        .toggleAskPanel, isAvailable: { !$0.isPrivateBrowsing }, isEnabled: { !$0.isPrivateBrowsing },
-        run: { $0.toggleAsk() })
-    static let openAsk = MobileBrowserCommand(
-        .openAsk, isAvailable: { !$0.isPrivateBrowsing }, isEnabled: { !$0.isPrivateBrowsing },
-        run: { $0.openAsk() })
-    static let askAboutPage = MobileBrowserCommand(
-        .askAboutPage, isAvailable: { !$0.isPrivateBrowsing }, isEnabled: { $0.hasActivePage && !$0.isPrivateBrowsing },
-        run: { $0.askAboutPage() })
-
-    /// The commands the platform runs, in the order the palette offers them.
-    static let all = [
-        closeTabOrWindow, back, forward, reloadPage, stopLoading, reloadFromOrigin, toggleSelectedTabPinned,
-        toggleSelectedTabSaved, duplicateTab,
-        reopenClosedTab, clearOtherTabs, clearAllTabs, archiveTab, previousTab, nextTab, mostRecentTab,
-        mostRecentTabBackward,
-        splitWithNextTab, focusNextSplitCard,
-        focusPreviousSplitCard, removeTabFromSplit, separateSplitTabs, moveSplitCardLeft, moveSplitCardRight,
-        previousSpace,
-        nextSpace, toggleReaderMode, toggleContentBlocking, blockElement, showBlockedElements,
-        findInPage, findNext, findPrevious, zoomIn, zoomOut, actualSize,
-        copyPageLink,
-        copyPageLinkAsMarkdown, copyPageTitle, openPageInPrivateWindow, printPage, clearSiteCookies, clearSiteCache,
-        toggleSidebar, collapseAllFolders,
-        toggleTranslationToolbar,
-        showHistory, showArchive,
-        showDownloads,
-        toggleAskPanel, openAsk, askAboutPage,
+    /// What each of the core's commands does on the platform.
+    static let all: [ShortcutCommand: MobileBrowserCommand] = [
+        // Tabs
+        .newTab: .init(menuTitle: { _ in "New Tab" }, run: { $0.model.openNewTabAndSearch() }),
+        .closeTabOrWindow: .init(
+            menuTitle: { _ in "Close Tab" }, isEnabled: { $0.canCloseTab }, run: { $0.closeTab() }),
+        .toggleSelectedTabPinned: .init(
+            menuTitle: { $0?.browser.shownTab?.placement == .pinned ? "Unpin Tab" : "Pin Tab" },
+            isEnabled: { $0.browser.shownTab != nil }, run: { $0.togglePin() }),
+        .toggleSelectedTabSaved: .init(
+            menuTitle: { $0?.browser.shownTab?.placement == .saved ? "Unsave Tab" : "Save Tab" },
+            isEnabled: { $0.browser.shownTab.map { !$0.isStartPage } ?? false }, run: { $0.toggleSaved() }),
+        .duplicateTab: .init(
+            isEnabled: { $0.browser.allows(.duplicateTab) },
+            run: { $0.change { $0.duplicateSelectedTab() != nil } }),
+        .reopenClosedTab: .init(
+            isEnabled: { $0.browser.allows(.reopenClosedTab) }, run: { $0.change { $0.reopenClosedTab() } }),
+        .clearOtherTabs: .init { $0.clearTabs(keepingShownTab: true) },
+        .clearAllTabs: .init { $0.clearTabs(keepingShownTab: false) },
+        .archiveTab: .init(
+            isEnabled: { $0.canArchiveTab }, run: { $0.change { $0.archiveSelectedTab() != nil } }),
+        .previousTab: .init(
+            isEnabled: { $0.hasOtherTabs }, run: { $0.change { $0.selectAdjacentTab(.previous) != nil } }),
+        .nextTab: .init(isEnabled: { $0.hasOtherTabs }, run: { $0.change { $0.selectAdjacentTab(.next) != nil } }),
+        .mostRecentTab: .init(
+            isEnabled: { $0.canJumpToRecentTab }, run: { $0.change { $0.showMostRecentTab() } }),
+        .mostRecentTabBackward: .init(
+            isEnabled: { $0.canJumpToRecentTab }, run: { $0.change { $0.showLeastRecentTab() } }),
+        .splitWithNextTab: .init(
+            isEnabled: { $0.browser.allows(.splitWithNextTab) }, run: { $0.splitWithNextTab() }),
+        .focusNextSplitCard: .init(isEnabled: isInSplit, run: { $0.focusSplitCard(offset: 1) }),
+        .focusPreviousSplitCard: .init(isEnabled: isInSplit, run: { $0.focusSplitCard(offset: -1) }),
+        .removeTabFromSplit: .init(isEnabled: isInSplit, run: { $0.removeTabFromSplit() }),
+        .separateSplitTabs: .init(isEnabled: isInSplit, run: { $0.separateSplitTabs() }),
+        .moveSplitCardLeft: .init(isEnabled: { $0.canMoveSplitCard(.left) }, run: { $0.moveSplitCard(.left) }),
+        .moveSplitCardRight: .init(isEnabled: { $0.canMoveSplitCard(.right) }, run: { $0.moveSplitCard(.right) }),
+        // Spaces
+        .previousSpace: .init(
+            isEnabled: hasOtherSpaces, run: { $0.change { $0.selectAdjacentSpace(.previous) != nil } }),
+        .nextSpace: .init(isEnabled: hasOtherSpaces, run: { $0.change { $0.selectAdjacentSpace(.next) != nil } }),
+        .newPrivateWindow: .init(
+            menuTitle: { $0?.isPrivate == true ? "Leave Private Browsing" : "Private Browsing" },
+            run: { $0.togglePrivateBrowsing() }),
+        // The page
+        .openLocation: .init(menuTitle: { _ in "Open Location" }, run: { $0.model.editAddress() }),
+        .back: .init(isEnabled: { $0.page?.live.canGoBack == true }, run: { $0.page?.goBack() }),
+        .forward: .init(isEnabled: { $0.page?.live.canGoForward == true }, run: { $0.page?.goForward() }),
+        .reloadPage: .init(isEnabled: hasPage, run: { $0.page?.reloadOrStop() }),
+        .stopLoading: .init(isEnabled: { $0.page?.live.isLoading == true }, run: { $0.page?.stopLoading() }),
+        .reloadFromOrigin: .init(isEnabled: hasPage, run: { $0.page?.performReload(.fromOrigin) }),
+        .toggleReaderMode: .init(
+            menuTitle: { $0?.page?.readerModeState.actionTitle ?? "Show Reader" },
+            isEnabled: { $0.page?.readerModeState.canToggle == true }, run: { $0.page?.toggleReaderMode() }),
+        .toggleContentBlocking: .init(
+            menuTitle: { context in
+                context.map { $0.blockingSwitch?.title ?? "Turn Off Blocking on This Site" } ?? "Content Blocking"
+            }, isEnabled: hasPage, run: { $0.toggleContentBlocking() }),
+        .blockElement: .init(
+            isEnabled: hasPage, run: { context in Task { await context.page?.pickElementToBlock() } }),
+        .showBlockedElements: .init(
+            isEnabled: { $0.blockedElements?.exist == true }, run: { $0.showBlockedElements() }),
+        .findInPage: .init(isEnabled: hasPage, run: { $0.model.findOnPage() }),
+        .findNext: .init(isEnabled: canFindAgain, run: { $0.page?.find.findAgain(.forward) }),
+        .findPrevious: .init(isEnabled: canFindAgain, run: { $0.page?.find.findAgain(.backward) }),
+        .zoomIn: .init(isEnabled: hasPage, run: { $0.model.pages.zoomIn() }),
+        .zoomOut: .init(isEnabled: hasPage, run: { $0.model.pages.zoomOut() }),
+        .actualSize: .init(isEnabled: hasPage, run: { $0.model.pages.resetZoom() }),
+        .copyPageLink: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageLink() }),
+        .copyPageLinkAsMarkdown: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageLinkAsMarkdown() }),
+        .copyPageTitle: .init(isEnabled: hasPage, run: { $0.model.pages.copyPageTitle() }),
+        .openPageInPrivateWindow: .init(
+            menuTitle: { _ in "Open in Private Browsing" }, isAvailable: { !$0.isPrivate }, isEnabled: hasPage,
+            run: { $0.openPageInPrivateBrowsing() }),
+        .printPage: .init(isEnabled: hasPage, run: { $0.page?.printPage() }),
+        .clearSiteCookies: .init(isEnabled: showsSite, run: { $0.clearSiteData(.siteData) }),
+        .clearSiteCache: .init(isEnabled: showsSite, run: { $0.clearSiteData(.cache) }),
+        .toggleTranslationToolbar: .init(
+            menuTitle: { $0?.translation?.actionTitle }, isAvailable: { $0.translation?.isOffered == true },
+            run: { $0.translation?.act() }),
+        // The window
+        .toggleSidebar: .init(
+            menuTitle: { $0?.model.showsSidebar == true ? "Hide Sidebar" : "Show Sidebar" },
+            run: { $0.toggleSidebar() }),
+        .collapseAllFolders: .init(
+            isEnabled: { $0.browser.canCollapseShownSpaceFolders(accessController: $0.model.spaceAccess) },
+            run: { $0.collapseAllFolders() }),
+        .showHistory: .init { $0.model.send(.present(.history)) },
+        .showArchive: .init { $0.model.send(.present(.archive)) },
+        .showDownloads: .init { $0.model.presentDownloads() },
+        // Ask sends what it reads to a paired Mac, so private browsing never
+        // offers it.
+        .toggleAskPanel: .init(
+            isAvailable: { !$0.isPrivate },
+            run: { $0.model.send($0.model.presentation.isAsking ? .close : .ask(attachingPage: false)) }),
+        .openAsk: .init(isAvailable: { !$0.isPrivate }, run: { $0.model.openAskTab() }),
+        .askAboutPage: .init(
+            isAvailable: { !$0.isPrivate }, isEnabled: hasPage, run: { $0.model.send(.ask(attachingPage: true)) }),
     ]
+
+    private static let hasPage = { @MainActor (context: Context) in context.page != nil }
+    private static let showsSite = { @MainActor (context: Context) in
+        context.page?.live.displayURL?.host()?.isEmpty == false
+    }
+    private static let canFindAgain = { @MainActor (context: Context) in context.page?.find.canFindAgain == true }
+    private static let isInSplit = { @MainActor (context: Context) in context.browser.allows(.separateSplitTabs) }
+    private static let hasOtherSpaces = { @MainActor (context: Context) in context.browser.spaceModels.count > 1 }
 
     // MARK: - Variables
 
-    /// The core's command this runs.
-    let command: ShortcutCommand
-
-    /// What the hardware-keyboard menu calls it in a window, when that is not
-    /// the core's own title; the menu calls on it with no window as well.
-    let menuTitle: @MainActor (MobileBrowserCommandContext?) -> LocalizedStringResource?
-
-    /// Whether a window can run it now, beyond what the core allows, which
-    /// decides whether the palette lists it.
-    let isAvailable: @MainActor (MobileBrowserCommandContext) -> Bool
-
-    /// Whether the hardware-keyboard menu enables it in a window now.
-    let isEnabled: @MainActor (MobileBrowserCommandContext) -> Bool
-
-    /// Runs it in a window.
-    let run: @MainActor (MobileBrowserCommandContext) -> Void
+    /// What the menu calls it in a window, when that is not the core's own
+    /// title; the menu calls on it with no window as well.
+    let menuTitle: @MainActor (Context?) -> LocalizedStringResource?
+    /// Whether the menu lists it in a window now.
+    let isAvailable: @MainActor (Context) -> Bool
+    /// Whether it can run in a window it is available in.
+    let isEnabled: @MainActor (Context) -> Bool
+    let run: @MainActor (Context) -> Void
 
     // MARK: - Initializers
 
     private init(
-        _ command: ShortcutCommand,
-        menuTitle: @escaping @MainActor (MobileBrowserCommandContext?) -> LocalizedStringResource? = { _ in nil },
-        isAvailable: @escaping @MainActor (MobileBrowserCommandContext) -> Bool = { _ in true },
-        isEnabled: @escaping @MainActor (MobileBrowserCommandContext) -> Bool = { _ in true },
-        run: @escaping @MainActor (MobileBrowserCommandContext) -> Void
+        menuTitle: @escaping @MainActor (Context?) -> LocalizedStringResource? = { _ in nil },
+        isAvailable: @escaping @MainActor (Context) -> Bool = { _ in true },
+        isEnabled: @escaping @MainActor (Context) -> Bool = { _ in true },
+        run: @escaping @MainActor (Context) -> Void
     ) {
-        self.command = command
         self.menuTitle = menuTitle
         self.isAvailable = isAvailable
         self.isEnabled = isEnabled
         self.run = run
-    }
-
-    // MARK: - Actions - Lookup
-
-    /// What `command` does on the platform, or nil for one it has no answer for.
-    static func of(_ command: ShortcutCommand) -> MobileBrowserCommand? {
-        all.first { $0.command == command }
     }
 }

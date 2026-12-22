@@ -71,15 +71,12 @@ struct OrbitMobilePageStage: View {
 
             if isShown || page != nil || slot.tab?.surface != .webPage {
                 OrbitMobilePageCardView(
+                    model: model,
                     tab: slot.tab,
-                    space: browser.shownSpace,
                     page: page,
-                    spaceAccess: model.spaceAccess,
-                    cornerRadius: 0,
                     bottomOverlayInset: bottomInset,
                     systemSafeAreaTop: safeArea.top + topBarInset,
-                    systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0,
-                    model: model
+                    systemSafeAreaBottom: coversBottomSafeArea ? safeArea.bottom : 0
                 )
                 // The stage reaches the window's edges. A page takes what covers
                 // its top as an inset of its own, and everything else stays clear.

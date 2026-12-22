@@ -1,28 +1,13 @@
 import SwiftUI
 
+/// The Start Page of the Space the window shows, or that it browses privately.
 struct OrbitMobileEmptyView: View {
     // MARK: - Variables
 
-    let space: SpaceModel?
-    let spaceAccess: BrowserSpaceAccessController
-    let cornerRadius: CGFloat
-    var bottomCornerRadius: CGFloat? = nil
-    var bottomOverlayInset: CGFloat = 0
+    let model: MobileBrowserRootModel
     let onTap: () -> Void
 
-    @Environment(OhmKernel.self) private var core: OhmKernel?
-    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
-    @Environment(\.mobileBrowserCommandContext) private var commandContext
-    private var shape: UnevenRoundedRectangle {
-        let bottomRadius = bottomCornerRadius ?? cornerRadius
-        return UnevenRoundedRectangle(
-            topLeadingRadius: cornerRadius,
-            bottomLeadingRadius: bottomRadius,
-            bottomTrailingRadius: bottomRadius,
-            topTrailingRadius: cornerRadius,
-            style: .continuous
-        )
-    }
+    private var browser: BrowserStore { model.browser }
 
     // MARK: - Body
 
@@ -30,37 +15,26 @@ struct OrbitMobileEmptyView: View {
         Color(uiColor: .systemGroupedBackground)
             .onTapGesture(perform: onTap)
             .overlay {
-                let isLocked = space.map(spaceAccess.isLocked) ?? false
-                if let commandContext, !isLocked {
-                    if commandContext.isPrivateBrowsing {
-                        ContentUnavailableView("Private Browsing", systemImage: "eyeglasses")
-                            .safeAreaPadding(.bottom, bottomOverlayInset)
-                            .allowsHitTesting(false)
-                    } else if let space {
-                        BrowserStartPage(
-                            space: space, access: spaceAccess,
-                            spaceForTab: { core?.state.spaceID(forTab: $0) },
-                            reopen: { commandContext.reopenArchivedTab($0) },
-                            openAsk: { commandContext.openAsk() },
-                            bottomOverlayInset: bottomOverlayInset
-                        ) {
-                            let pins = Array(space.shownPins.prefix(8))
-                            if !pins.isEmpty { favoritesGrid(pins) }
-                        }
-                        .id(space.id)
+                if browser.isPrivateBrowsing {
+                    ContentUnavailableView("Private Browsing", systemImage: "eyeglasses").allowsHitTesting(false)
+                } else if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
+                    BrowserStartPage(
+                        space: space, access: model.spaceAccess,
+                        spaceForTab: { browser.core.state.spaceID(forTab: $0) },
+                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab
+                    ) {
+                        let pins = Array(space.shownPins.prefix(8))
+                        if !pins.isEmpty { favoritesGrid(pins) }
                     }
+                    .id(space.id)
                 }
             }
-            .clipShape(shape)
     }
 
     // MARK: - Actions - Subviews
 
     private func favoritesGrid(_ favorites: [TabStateModel]) -> some View {
-        let maxColumns = min(favorites.count, 4)
-        let columns = [GridItem(.adaptive(minimum: 68, maximum: 82), spacing: 10)]
-
-        return LazyVGrid(columns: columns, spacing: 10) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 68, maximum: 82), spacing: 10)], spacing: 10) {
             ForEach(favorites) { tab in
                 OrbitStartFavoriteTileView(
                     title: tab.displayTitle,
@@ -68,29 +42,13 @@ struct OrbitMobileEmptyView: View {
                     fill: Color(uiColor: .secondarySystemGroupedBackground),
                     borderColor: Color(uiColor: .separator).opacity(0.45),
                     titleColor: .secondary,
-                    action: { commandContext?.selectTab(tab.id) }
+                    action: { model.selectTab(tab.id) }
                 ) {
-                    favoriteIcon(for: tab)
+                    OrbitMobileTabFavicon(
+                        tab: tab, favicons: browser.core.state.favicons, size: 20, cornerRadius: 5)
                 }
             }
         }
-        .frame(maxWidth: min(368, CGFloat(maxColumns) * 84))
-    }
-
-    @ViewBuilder
-    private func favoriteIcon(for tab: TabStateModel) -> some View {
-        if let favicons = core?.state.favicons {
-            OrbitMobileTabFavicon(
-                tab: tab,
-                favicons: favicons,
-                size: 20,
-                cornerRadius: 5
-            )
-        } else {
-            Image(systemName: tab.symbol.isEmpty ? "globe" : tab.symbol)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(.secondary)
-                .frame(width: 20, height: 20)
-        }
+        .frame(maxWidth: min(368, CGFloat(min(favorites.count, 4)) * 84))
     }
 }

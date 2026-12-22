@@ -200,8 +200,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         let access = BrowserSpaceAccessController(core: browser.core, authenticator: Authenticator())
         let model = BrowserRootModel(
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(),
-            spaceAccess: access, windowState: nil, startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth)
+            spaceAccess: access, windowState: nil, startupBehavior: .lastActiveTab)
         let state = BrowserToolbarState(
             model: model, agentBeads: OrbitAgentBeadsController(), askHeader: OrbitAskHeader())
         state.style = .items

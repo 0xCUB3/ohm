@@ -311,8 +311,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
             chrome: BrowserChromeState(),
             spaceAccess: spaceAccess,
             windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+            startupBehavior: .lastActiveTab
         )
 
         guard let spaceID = browser.shownSpace?.id else {
@@ -354,8 +353,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
             chrome: chrome,
             spaceAccess: spaceAccess,
             windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+            startupBehavior: .lastActiveTab
         )
 
         browser.selectTab(activeTab.id)
@@ -613,8 +611,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
             chrome: BrowserChromeState(),
             spaceAccess: spaceAccess,
             windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+            startupBehavior: .lastActiveTab
         )
 
         guard let openSpaceID = browser.spaceModels.first(where: { $0.settings.name == "Work" })?.id,
@@ -763,8 +760,7 @@ final class OrbitCommandPaletteTests: XCTestCase {
             chrome: BrowserChromeState(),
             spaceAccess: spaceAccess,
             windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: BrowserChromeLayout.sidebarIdealWidth
+            startupBehavior: .lastActiveTab
         )
 
         let primaryModel = try XCTUnwrap(browser.spaceModel(primarySeed.id))

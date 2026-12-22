@@ -4,8 +4,6 @@ struct OrbitIPadShellView: View {
     let model: MobileBrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let hasActiveDownloads: Bool
-    let layoutMode: OrbitMobileTokens.IPadLayoutMode
-    let onToggleLayout: () -> Void
     let onTogglePrivateBrowsing: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -63,8 +61,8 @@ struct OrbitIPadShellView: View {
 
     private var columns: Binding<NavigationSplitViewVisibility> {
         Binding(
-            get: { layoutMode == .sidebar ? .all : .detailOnly },
-            set: { if ($0 != .detailOnly) != (layoutMode == .sidebar) { onToggleLayout() } }
+            get: { model.showsSidebar ? .all : .detailOnly },
+            set: { if ($0 != .detailOnly) != model.showsSidebar { model.toggleSidebar() } }
         )
     }
 
@@ -78,9 +76,7 @@ struct OrbitIPadShellView: View {
                     .padding(.vertical, 8)
                 sidebarView
                 HStack {
-                    OrbitSpacePickerButton(
-                        model: model, onOpenSettings: { model.openSettings() },
-                        onTogglePrivateBrowsing: onTogglePrivateBrowsing)
+                    OrbitSpacePickerButton(model: model, onTogglePrivateBrowsing: onTogglePrivateBrowsing)
                     Spacer()
                     pageActions
                 }
@@ -121,11 +117,11 @@ struct OrbitIPadShellView: View {
                     value: StripState(tabs: entries.map(\.id) + pins.map(\.id), shownID: browser.shownTab?.id))
             }
             // The sidebar keeps its own color, as Safari's does over any page.
-            .background { stage.color.ignoresSafeArea(edges: layoutMode == .sidebar ? .vertical : .all) }
+            .background { stage.color.ignoresSafeArea(edges: model.showsSidebar ? .vertical : .all) }
             .toolbarColorScheme(stage.scheme == colorScheme ? nil : stage.scheme, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { if layoutMode == .topbar { browserToolbar } }
-            .toolbar(layoutMode == .sidebar ? .hidden : .visible, for: .navigationBar)
+            .toolbar { if !model.showsSidebar { browserToolbar } }
+            .toolbar(model.showsSidebar ? .hidden : .visible, for: .navigationBar)
         }
         .navigationSplitViewStyle(.balanced)
         .overlay {
@@ -135,7 +131,7 @@ struct OrbitIPadShellView: View {
                 coordinator: transientBrowsing,
                 spaceAccess: spaceAccess,
                 supportsSplit: true,
-                onPromoted: { model.activateSelectedTab() }
+                onPromoted: { model.pages.select() }
             )
             .zIndex(20)
         }
@@ -157,9 +153,7 @@ struct OrbitIPadShellView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             pageActions
             Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch).disabled(isSpaceLocked)
-            OrbitSpacePickerButton(
-                model: model, onOpenSettings: { model.openSettings() },
-                onTogglePrivateBrowsing: onTogglePrivateBrowsing)
+            OrbitSpacePickerButton(model: model, onTogglePrivateBrowsing: onTogglePrivateBrowsing)
         }
     }
 
@@ -214,7 +208,7 @@ struct OrbitIPadShellView: View {
     }
 
     private var locationField: some View {
-        let inSidebar = layoutMode == .sidebar
+        let inSidebar = model.showsSidebar
         let shownTab = browser.shownTab
         let page = shownTab?.surface.showsPage == true ? activePage : nil
         let displayURL = URL(string: model.shownAddress)
@@ -222,7 +216,7 @@ struct OrbitIPadShellView: View {
         return HStack(spacing: 0) {
             if let shownTab, page != nil {
                 Menu {
-                    tabContextMenu(for: shownTab, isActive: true)
+                    tabContextMenu(for: shownTab)
                 } label: {
                     fieldIcon(page?.readerModeState.canToggle == true ? "line.3.horizontal" : "text.page")
                 }
@@ -296,12 +290,12 @@ struct OrbitIPadShellView: View {
 
     /// The tabs the strip shows, or none where there is no strip.
     private var stripEntries: [TopbarEntry] {
-        guard layoutMode == .topbar, let space = activeSpace, !isSpaceLocked else { return [] }
+        guard !model.showsSidebar, let space = activeSpace, !isSpaceLocked else { return [] }
         return topbarEntries(in: space)
     }
 
     private var stripPins: [TabStateModel] {
-        guard layoutMode == .topbar, let space = activeSpace, !isSpaceLocked else { return [] }
+        guard !model.showsSidebar, let space = activeSpace, !isSpaceLocked else { return [] }
         return space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab)
     }
 
@@ -378,7 +372,7 @@ struct OrbitIPadShellView: View {
         .hoverEffect(.highlight)
         .accessibilityLabel(Text(verbatim: tabTitle(for: tab)))
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .contextMenu { tabContextMenu(for: tab, isActive: isActive) }
+        .contextMenu { tabContextMenu(for: tab) }
     }
 
     private func topbarTab(_ tab: TabStateModel) -> some View {
@@ -411,45 +405,19 @@ struct OrbitIPadShellView: View {
                     .buttonStyle(.plain)
             }
         }
-        .contextMenu { tabContextMenu(for: tab, isActive: isActive) }
+        .contextMenu { tabContextMenu(for: tab) }
     }
 
-    private func tabContextMenu(for tab: TabStateModel, isActive: Bool) -> some View {
-        OrbitMobileTabMenu(
-            tab: tab,
-            model: model,
-            onAskAboutPage: browser.isPrivateBrowsing
-                ? nil
-                : {
-                    if !isActive { model.selectTab(tab.id) }
-                    model.send(.ask(attachingPage: true))
-                },
-            onFindOnPage: isActive && activePage != nil ? { model.findOnPage() } : nil,
-            onSplitWithTab: splitWithTab
-        )
+    private func tabContextMenu(for tab: TabStateModel) -> some View {
+        OrbitMobileTabMenu(tab: tab, model: model, offersSplit: true)
     }
 
+    @ViewBuilder
     private var sidebarView: some View {
-        Group {
-            if let space = activeSpace, !spaceAccess.isLocked(space) {
-                OrbitUnboxedTabListView(
-                    model: model, space: space, rowHeight: 44, isSidebar: true,
-                    pinnedTabs: space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab), favoritesColumns: 4,
-                    onSelectTab: model.selectTab, onCloseTab: model.closeTab,
-                    onNewTab: model.openNewTabAndSearch, onSplitWithTab: splitWithTab,
-                    onAskAboutPage: { tab in
-                        guard !browser.isPrivateBrowsing else { return }
-                        model.selectTab(tab.id)
-                        model.send(.ask(attachingPage: true))
-                    },
-                    onFindOnPage: { tab in
-                        model.selectTab(tab.id)
-                        model.findOnPage()
-                    }
-                )
-            } else {
-                OrbitSpacePicker(model: model)
-            }
+        if let space = activeSpace, !isSpaceLocked {
+            OrbitUnboxedTabListView(model: model, space: space, isSidebar: true, onSelectTab: model.selectTab)
+        } else {
+            OrbitSpacePicker(model: model)
         }
     }
 
@@ -463,14 +431,7 @@ struct OrbitIPadShellView: View {
                     in: space
                 )
             } else {
-                OrbitMobilePageCardView(
-                    tab: browser.shownTab,
-                    space: activeSpace,
-                    page: activePage,
-                    spaceAccess: spaceAccess,
-                    cornerRadius: 0,
-                    model: model
-                )
+                OrbitMobilePageCardView(model: model, tab: browser.shownTab, page: activePage)
             }
         }
     }
@@ -651,13 +612,11 @@ struct OrbitIPadShellView: View {
             )
         )
         return OrbitMobilePageCardView(
+            model: model,
             tab: member,
-            space: space,
             page: page,
-            spaceAccess: spaceAccess,
             cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius,
-            onFocusTap: isFocused ? nil : { model.focusSplitCard(member.id) },
-            model: model
+            onFocusTap: isFocused ? nil : { model.focusSplitCard(member.id) }
         )
     }
 
@@ -742,12 +701,6 @@ struct OrbitIPadShellView: View {
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-    }
-
-    private func splitWithTab(_ tabID: UUID) {
-        guard let space = activeSpace else { return }
-        _ = browser.splitTabWithSelectedTab(tabID, matching: BrowserSpaceRuntimeAssignment(space: space))
-        model.prepareSplitCardPages()
     }
 
     private func tabTitle(for tab: TabStateModel) -> String {

@@ -3,10 +3,8 @@ import SwiftUI
 struct BrowserRootView: View {
     private let transientBrowsing: BrowserTransientBrowsingCoordinator
     private let shortcuts: BrowserShortcutStore?
-    private let persistSidebarWidth: @MainActor (Double) -> Void
 
     @State private var model: BrowserRootModel
-    @State private var storedSidebarWidth: Double
 
     private var extensionSpace: SpaceModel? { WebKitExtensionActions(model: model).space }
 
@@ -18,19 +16,10 @@ struct BrowserRootView: View {
         spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore? = nil,
         startupBehavior: StartupBehavior = .showStartPage,
-        shortcuts: BrowserShortcutStore? = nil,
-        initialSidebarWidth: Double? = nil,
-        persistSidebarWidth: @escaping @MainActor (Double) -> Void =
-            BrowserRootSidebarWidthPersistence.write
+        shortcuts: BrowserShortcutStore? = nil
     ) {
         self.transientBrowsing = transientBrowsing
         self.shortcuts = shortcuts
-        self.persistSidebarWidth = persistSidebarWidth
-        let fallbackWidth =
-            initialSidebarWidth.map { CGFloat($0) }
-            ?? BrowserRootSidebarWidthPersistence.read()
-        let resolvedWidth = windowState?.sidebarWidth ?? Double(fallbackWidth)
-        _storedSidebarWidth = State(initialValue: resolvedWidth)
         _model = State(
             initialValue: BrowserRootModel(
                 browser: browser,
@@ -38,8 +27,7 @@ struct BrowserRootView: View {
                 chrome: chrome,
                 spaceAccess: spaceAccess,
                 windowState: windowState,
-                startupBehavior: startupBehavior,
-                persistedSidebarWidth: CGFloat(resolvedWidth)
+                startupBehavior: startupBehavior
             )
         )
     }
@@ -51,13 +39,7 @@ struct BrowserRootView: View {
             shortcuts: shortcuts
         )
         .preferredColorScheme(BrowserDeviceAppearanceStore.shared.colorScheme)
-        .modifier(
-            BrowserRootLifecycleModifier(
-                model: model,
-                storedSidebarWidth: $storedSidebarWidth,
-                persistSidebarWidth: persistSidebarWidth
-            )
-        )
+        .modifier(BrowserRootLifecycleModifier(model: model))
         .environment(model.extensionSidePanel)
         .onChange(of: model.isPrepared && !model.pages.showsOnlyNativeContent) { _, showsWeb in
             if showsWeb { model.prepareDeferredContentBlocking() }

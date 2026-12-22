@@ -11,7 +11,6 @@ final class BrowserWindowStateStore {
     @ObservationIgnored private let browser: BrowserStore
 
     var id: UUID { state.id }
-    var sidebarWidth: Double? { state.sidebarWidth }
     var sidebarIsPresented: Bool? { state.sidebarIsPresented }
 
     init(id: UUID, browser: BrowserStore, layouts: BrowserWindowLayouts) {
@@ -20,10 +19,9 @@ final class BrowserWindowStateStore {
         state = layouts.layout(for: id) ?? BrowserWindowState(id: id)
     }
 
-    func captureSidebar(width: Double? = nil, isPresented: Bool? = nil) {
-        let previousState = state
-        state.captureSidebar(width: width, isPresented: isPresented)
-        guard state != previousState else { return }
+    func captureSidebar(isPresented: Bool) {
+        guard state.sidebarIsPresented != isPresented else { return }
+        state.sidebarIsPresented = isPresented
         layouts.save(state)
     }
 

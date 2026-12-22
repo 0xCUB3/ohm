@@ -117,14 +117,13 @@ extension MobileBrowserRootModel {
                 let url = resolved.url.flatMap(URL.init(string:)),
                 browser.openAddress(url, in: space.id, placesAsNewTab: true)
             else { return false }
-            pages.select()
         } else {
             if browser.shownTab?.surface.showsPage != true {
                 guard browser.navigateSelectedTab(to: input) else { return false }
             }
             guard pages.selectAndNavigate(to: input) else { return false }
         }
-        activateSelectedTab()
+        pages.select()
         return true
     }
 }

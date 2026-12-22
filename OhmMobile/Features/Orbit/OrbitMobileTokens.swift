@@ -7,7 +7,6 @@ enum OrbitMobileTokens {
     // MARK: - iPadOS Geometry
 
     static let ipadTopbarHeight: CGFloat = 40
-    static let ipadSidebarWidth: CGFloat = 260
     static let ipadWebViewCornerRadius: CGFloat = 10.5
     /// Safari's address field and the width it keeps in the middle of the bar.
     static let ipadFieldHeight: CGFloat = 44
@@ -57,15 +56,6 @@ enum OrbitMobileTokens {
     static let cardCornerRadius: CGFloat = 18
     /// The space between two pages sliding past each other.
     static let pageGap: CGFloat = 24
-
-    // MARK: - Layout Mode
-
-    enum IPadLayoutMode: String {
-        case topbar
-        case sidebar
-
-        var toggled: IPadLayoutMode { self == .topbar ? .sidebar : .topbar }
-    }
 
     // MARK: - Tab Filtering & Titles
 
@@ -179,115 +169,67 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
 struct OrbitMobilePageCardView: View {
     // MARK: - Variables
 
+    let model: MobileBrowserRootModel
     let tab: TabStateModel?
-    let space: SpaceModel?
     let page: MobileBrowserPage?
-    let spaceAccess: BrowserSpaceAccessController
-    let cornerRadius: CGFloat
-    var bottomCornerRadius: CGFloat? = nil
+    var cornerRadius: CGFloat = 0
     var bottomOverlayInset: CGFloat = 0
     var systemSafeAreaTop: CGFloat = 0
     var systemSafeAreaBottom: CGFloat = 0
     var onFocusTap: (() -> Void)? = nil
-    let model: MobileBrowserRootModel
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var effectiveBottomCornerRadius: CGFloat { bottomCornerRadius ?? cornerRadius }
-
-    private var cardShape: UnevenRoundedRectangle {
-        UnevenRoundedRectangle(
-            topLeadingRadius: cornerRadius,
-            bottomLeadingRadius: effectiveBottomCornerRadius,
-            bottomTrailingRadius: effectiveBottomCornerRadius,
-            topTrailingRadius: cornerRadius,
-            style: .continuous
-        )
-    }
 
     // MARK: - Body
 
     var body: some View {
         ZStack {
-            if let space, spaceAccess.isLocked(space) {
-                OrbitMobileLockedSpaceView(space: space, spaceAccess: spaceAccess, cornerRadius: cornerRadius)
-            } else if let tab {
-                if tab.surface == .startPage {
-                    focusable { emptyView(onTap: onFocusTap ?? model.editAddress) }
-                } else if tab.surface == .nativeView {
-                    focusable { nativeSurface(for: tab) }
-                } else {
-                    webSurface(for: page)
-                }
+            if let space = model.browser.shownSpace, model.selectedSpaceIsLocked {
+                OrbitMobileLockedSpaceView(space: space, spaceAccess: model.spaceAccess)
+            } else if tab?.surface == .webPage, let page {
+                webSurface(for: page)
             } else {
-                focusable { emptyView(onTap: onFocusTap ?? model.editAddress) }
+                Group {
+                    switch tab?.nativeView {
+                    case .ask?:
+                        OrbitMobileAskView(
+                            model: model, bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
+                            onComposerFocus: onFocusTap)
+                    case .settings?: OrbitMobileEmptyView(model: model, onTap: onFocusTap ?? { model.openSettings() })
+                    default: OrbitMobileEmptyView(model: model, onTap: onFocusTap ?? model.editAddress)
+                    }
+                }
+                .simultaneousGesture(focusTap)
             }
         }
-        .clipShape(cardShape)
+        .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
     }
 
     // MARK: - Subviews
 
-    private func focusable<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        content().simultaneousGesture(TapGesture().onEnded { onFocusTap?() })
-    }
-
-    private func emptyView(onTap: @escaping () -> Void) -> some View {
-        OrbitMobileEmptyView(
-            space: space,
-            spaceAccess: spaceAccess,
-            cornerRadius: cornerRadius,
-            bottomCornerRadius: effectiveBottomCornerRadius,
-            onTap: onTap
-        )
-    }
+    private var focusTap: some Gesture { TapGesture().onEnded { onFocusTap?() } }
 
     @ViewBuilder
-    private func nativeSurface(for tab: TabStateModel) -> some View {
-        switch tab.nativeView {
-        case .ask?:
-            OrbitMobileAskView(
-                model: model,
-                bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                onComposerFocus: onFocusTap
+    private func webSurface(for page: MobileBrowserPage) -> some View {
+        if let failure = page.live.failure, page.committedNavigationCount == 0 {
+            OrbitPageFailureCardView(
+                failure: failure,
+                onRetry: { page.retryAfterNavigationFailure() },
+                onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil
             )
-        case .settings?:
-            emptyView(onTap: onFocusTap ?? { model.openSettings() })
-        default:
-            emptyView(onTap: onFocusTap ?? model.editAddress)
-        }
-    }
-
-    @ViewBuilder
-    private func webSurface(for page: MobileBrowserPage?) -> some View {
-        if let page {
-            if let failure = page.live.failure, page.committedNavigationCount == 0 {
-                focusable {
-                    OrbitPageFailureCardView(
-                        failure: failure,
-                        onRetry: { page.retryAfterNavigationFailure() },
-                        onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil
-                    )
-                }
-            } else {
-                ZStack {
-                    Color(uiColor: page.underPageColor ?? .systemBackground)
-                    OrbitMobileWebHostRepresentable(
-                        page: page,
-                        bottomOverlayInset: bottomOverlayInset,
-                        systemSafeAreaTop: systemSafeAreaTop,
-                        systemSafeAreaBottom: systemSafeAreaBottom,
-                        onFocusTap: onFocusTap
-                    )
-                    .modifier(BrowserSitePermissionHost(page: page))
-                    .modifier(
-                        BrowserPageTranslationHost(translation: page.translation) { model.pages.notices.show($0) }
-                    )
-                    .id(page.tabID)
-                }
-            }
+            .simultaneousGesture(focusTap)
         } else {
-            focusable { emptyView(onTap: onFocusTap ?? model.editAddress) }
+            ZStack {
+                Color(uiColor: page.underPageColor ?? .systemBackground)
+                OrbitMobileWebHostRepresentable(
+                    page: page,
+                    bottomOverlayInset: bottomOverlayInset,
+                    systemSafeAreaTop: systemSafeAreaTop,
+                    systemSafeAreaBottom: systemSafeAreaBottom,
+                    onFocusTap: onFocusTap
+                )
+                .modifier(BrowserSitePermissionHost(page: page))
+                .modifier(BrowserPageTranslationHost(translation: page.translation) { model.pages.notices.show($0) })
+                .id(page.tabID)
+            }
         }
     }
 }
@@ -298,19 +240,14 @@ struct OrbitMobileLockedSpaceView: View {
 
     let space: SpaceModel
     let spaceAccess: BrowserSpaceAccessController
-    let cornerRadius: CGFloat
 
     // MARK: - Body
 
     var body: some View {
         ZStack {
-            OrbitMobileEmptyView(
-                space: space,
-                spaceAccess: spaceAccess,
-                cornerRadius: cornerRadius,
-                onTap: { Task { await spaceAccess.unlock(space) } }
-            )
-            .opacity(0.35)
+            Color(uiColor: .systemGroupedBackground)
+                .onTapGesture { Task { await spaceAccess.unlock(space) } }
+                .opacity(0.35)
 
             ContentUnavailableView {
                 Label(space.settings.name, systemImage: "lock.fill")

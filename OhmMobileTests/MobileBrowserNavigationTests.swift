@@ -20,24 +20,19 @@ final class MobileBrowserNavigationTests: XCTestCase {
         )
         let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
         let access = BrowserSpaceAccessController(core: browser.core)
-        let navigation = MobileBrowserNavigationState()
         let model = MobileBrowserRootModel(
             browser: browser,
             pages: pages,
-            navigation: navigation,
             spaceAccess: access,
             windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: MobileBrowserRootLayout.defaultRegularSidebarWidth
+            startupBehavior: .lastActiveTab
         )
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let shell = OrbitMobileShellView(
             model: model,
             dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
             transientBrowsing: transientBrowsing,
-            holdsStartup: false,
-            togglePrivateBrowsing: {},
-            closePrivateBrowsing: {}
+            togglePrivateBrowsing: {}
         )
         let window = mountBrowserSurface(safeAreaInsets: .zero, content: shell)
         defer {
@@ -75,10 +70,9 @@ final class MobileBrowserNavigationTests: XCTestCase {
         XCTAssertTrue(pages.containsResidentPage(for: tab.id))
     }
 
-    /// Unlocking a protected compact Space while `prepareBrowser()` is suspended
-    /// must clear deferred page activation immediately so the selected tab
-    /// activates once preparation finishes.
-    func testUnlockingLockedCompactSpaceWhileRulesCompileActivatesSelectedTab() async throws {
+    /// A launch into a locked Space shows none of its pages, whether or not
+    /// the content rules have compiled, and unlocking it shows the selected tab.
+    func testUnlockingASpaceWhileRulesCompileActivatesItsSelectedTab() async throws {
         var locked = makeSpace(index: 196)
         let tab = TabState.Seed(
             id: UUID(fixed: 1969),
@@ -98,35 +92,22 @@ final class MobileBrowserNavigationTests: XCTestCase {
         )
         let pages = MobileBrowserPageStore(browser: browser, usesEphemeralWebsiteDataStores: true)
         let access = BrowserSpaceAccessController(core: browser.core)
-        let navigation = MobileBrowserNavigationState()
         let model = MobileBrowserRootModel(
             browser: browser,
             pages: pages,
-            navigation: navigation,
             spaceAccess: access,
             windowState: nil,
-            startupBehavior: .lastActiveTab,
-            persistedSidebarWidth: MobileBrowserRootLayout.defaultRegularSidebarWidth
+            startupBehavior: .lastActiveTab
         )
 
-        model.presentationChanged(to: .compact)
-        let lockedSnapshot = model.lockSnapshot(presentation: .compact)
-        XCTAssertTrue(lockedSnapshot.isLocked)
-        model.synchronizeLockTransition(from: lockedSnapshot, to: lockedSnapshot)
-        XCTAssertTrue(navigation.defersPageActivation)
-
-        // The launch doesn't wait for the rules to compile, and shows no page of the locked Space.
-        _ = await model.prepareBrowser()
+        model.prepareBrowser()
         XCTAssertTrue(model.hasPreparedBrowser)
-        XCTAssertTrue(navigation.defersPageActivation)
         XCTAssertNil(pages.activePage)
 
         browser.unlockForTesting(locked)
-        let unlockedSnapshot = model.lockSnapshot(presentation: .compact)
-        XCTAssertFalse(unlockedSnapshot.isLocked)
-        model.synchronizeLockTransition(from: lockedSnapshot, to: unlockedSnapshot)
+        XCTAssertFalse(model.selectedSpaceIsLocked)
+        model.selectionChanged()
 
-        XCTAssertFalse(navigation.defersPageActivation)
         XCTAssertEqual(pages.activePage?.tabID, tab.id)
     }
 

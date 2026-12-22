@@ -3,18 +3,6 @@ import SwiftUI
 
 struct BrowserRootLifecycleModifier: ViewModifier {
     let model: BrowserRootModel
-    let persistSidebarWidth: @MainActor (Double) -> Void
-    @Binding var storedSidebarWidth: Double
-
-    init(
-        model: BrowserRootModel,
-        storedSidebarWidth: Binding<Double>,
-        persistSidebarWidth: @escaping @MainActor (Double) -> Void = { _ in }
-    ) {
-        self.model = model
-        self.persistSidebarWidth = persistSidebarWidth
-        _storedSidebarWidth = storedSidebarWidth
-    }
 
     func body(content: Content) -> some View {
         content
@@ -38,9 +26,6 @@ struct BrowserRootLifecycleModifier: ViewModifier {
             .onChange(of: model.pages.activePage?.live.displayURL) { model.synchronizePageMetadata() }
             .onChange(of: model.pages.peekPage?.live.displayURL) { model.synchronizePageMetadata() }
             .modifier(BrowserRootSessionFollower(model: model))
-            .onChange(of: storedSidebarWidth) { _, width in
-                persistSidebarWidth(width)
-            }
     }
 }
 

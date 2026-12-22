@@ -147,12 +147,12 @@ struct OrbitMobileAdBlockerSheet: View {
 
     /// Shows `selectors`, or everything hidden on the site when nil, again.
     private func show(_ selectors: [String]?, of hidden: BrowserBlockedElements) {
-        guard let actions = model.selectedPageActions, let page = actions.activePage else { return }
+        guard let page = model.selectedPage else { return }
         Task {
             page.elementPicker.finish()
             await hidden.show(
-                selectors, in: page.cosmeticFilters, refresh: { await actions.reloadContentBlocking() },
-                reload: { actions.reload() })
+                selectors, in: page.cosmeticFilters, refresh: { await model.pages.reloadContentBlocking() },
+                reload: { page.reload() })
         }
     }
 }

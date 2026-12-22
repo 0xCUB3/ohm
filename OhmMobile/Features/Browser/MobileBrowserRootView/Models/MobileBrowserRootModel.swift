@@ -9,14 +9,13 @@ final class MobileBrowserRootModel {
 
     let browser: BrowserStore
     let pages: MobileBrowserPageStore
-    let navigation: MobileBrowserNavigationState
     let spaceAccess: BrowserSpaceAccessController
     let windowState: BrowserWindowStateStore?
-    let layoutPersistence: BrowserWindowLayoutPersistence
     let startupBehavior: StartupBehavior
 
-    var address = ""
-    var hasPreparedBrowser = false
+    /// Whether a wide window has its tabs in a sidebar beside the page.
+    private(set) var showsSidebar: Bool
+    private(set) var hasPreparedBrowser = false
     /// Whether content blocking's rules are compiled, which waits for the
     /// first web page the window shows: a launch onto the Start Page or a
     /// native tab compiles nothing.
@@ -30,7 +29,6 @@ final class MobileBrowserRootModel {
     /// Where the app keeps Ohm's intelligence, which nothing here makes until
     /// the person asks something.
     @ObservationIgnored weak var ohm: OhmIntelligenceHost?
-    var sidebarWidthTransaction: BrowserSidebarWidthTransaction
     /// Whether the window's scene is active, where notices Ohm posts for
     /// the window the person looks at show.
     @ObservationIgnored private var isSceneActive = false
@@ -40,22 +38,16 @@ final class MobileBrowserRootModel {
     init(
         browser: BrowserStore,
         pages: MobileBrowserPageStore,
-        navigation: MobileBrowserNavigationState,
         spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore?,
-        startupBehavior: StartupBehavior,
-        persistedSidebarWidth: CGFloat
+        startupBehavior: StartupBehavior
     ) {
         self.browser = browser
         self.pages = pages
-        self.navigation = navigation
         self.spaceAccess = spaceAccess
         self.windowState = windowState
-        layoutPersistence = BrowserWindowLayoutPersistence(windowState: windowState)
         self.startupBehavior = startupBehavior
-        sidebarWidthTransaction = BrowserSidebarWidthTransaction(
-            persistedWidth: persistedSidebarWidth
-        )
+        showsSidebar = windowState?.sidebarIsPresented == true
     }
 }
 
@@ -91,22 +83,18 @@ extension MobileBrowserRootModel {
 // MARK: - Lifecycle
 
 extension MobileBrowserRootModel {
-    func presentationChanged(to presentation: MobileBrowserPresentation) {
-        navigation.adapt(to: presentation)
-        guard !presentation.presentsPageOverTabViewer else { return }
-        windowState?.captureSidebar(
-            width: Double(sidebarWidth),
-            isPresented: navigation.regularSidebarIsDocked
-        )
+    /// Moves a wide window's tabs between the sidebar and the strip on top.
+    func toggleSidebar() {
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : OrbitMobileTokens.tabMotion) {
+            showsSidebar.toggle()
+        }
+        windowState?.captureSidebar(isPresented: showsSidebar)
     }
 
     /// Prepares the window's pages once, then applies the launch's startup
-    /// choice. True when the launch starts on a new tab in the default Space,
-    /// which this shows first; the view opens the tab, since it owns the
-    /// address field the tab focuses.
-    @discardableResult
-    func prepareBrowser() async -> Bool {
-        guard !hasPreparedBrowser else { return false }
+    /// choice.
+    func prepareBrowser() {
+        guard !hasPreparedBrowser else { return }
         hasPreparedBrowser = true
         // A launch onto a web page compiles the rules now, and any other with
         // its first web page. A page waits for them itself, a moment at most,
@@ -115,13 +103,10 @@ extension MobileBrowserRootModel {
             Task { await prepareContentBlockingIfNeeded() }
         }
         if startupBehavior.opensNewTab {
-            return showDefaultSpaceForNewTab()
+            if showDefaultSpaceForNewTab() { openNewTabAndSearch() }
+        } else if startupBehavior.activatesRestoredTab {
+            synchronizeSelection()
         }
-        guard startupBehavior.activatesRestoredTab,
-            !navigation.defersPageActivation
-        else { return false }
-        synchronizeSelection()
-        return false
     }
 
     /// Compiles content blocking's rules the first time the window is about to
@@ -143,16 +128,6 @@ extension MobileBrowserRootModel {
         return browser.shownSpace != nil && !selectedSpaceIsLocked
     }
 
-    /// Releases moved pages and discards archived state for removed tabs.
-    func reconcileResidentPages() {
-        pages.reconcile()
-    }
-
-    func regularSidebarPresentationChanged(
-        _ presentation: BrowserSidebarPresentation
-    ) {
-        windowState?.captureSidebar(isPresented: presentation.reservesSidebarWidth)
-    }
 }
 
 // MARK: - Notices
@@ -166,26 +141,6 @@ extension MobileBrowserRootModel {
         guard isSceneActive else { return }
         BrowserNoticeCenter.shared.register(pages.notices) { [weak self] in self?.isSceneActive == true }
     }
-}
-
-// MARK: - Page Synchronization
-
-extension MobileBrowserRootModel {
-    /// Shows the address the selected page reads in the core, unless the Space
-    /// is locked.
-    func synchronizePageMetadata() {
-        guard selectedPage != nil else { return }
-        restoreAddress()
-    }
-
-    /// Gives the window the shown tab's address: the page's as the core reads
-    /// it, including one it is heading to, or the tab's own when it has no
-    /// page.
-    func restoreAddress() {
-        guard !selectedSpaceIsLocked else { return }
-        address = (selectedPage?.live.displayURL ?? browser.shownTab?.address)?.absoluteString ?? ""
-    }
-
 }
 
 // MARK: - Navigation
@@ -202,8 +157,6 @@ extension MobileBrowserRootModel {
         picturePage()
         browser.selectTab(id)
         pages.select()
-        address = browser.shownTab?.url ?? ""
-        navigation.selectTab()
     }
 
     /// The shown Space's tabs, pinned and saved ones too, whose title or
@@ -227,13 +180,7 @@ extension MobileBrowserRootModel {
     func openNewTab() {
         picturePage()
         guard !selectedSpaceIsLocked, browser.openNewTab() != nil else { return }
-        activateSelectedTab()
-    }
-
-    func activateSelectedTab() {
         pages.select()
-        address = browser.shownTab?.url ?? ""
-        navigation.selectTab()
     }
 
     /// Keeps a picture of the page about to leave the screen, which the tab
@@ -322,123 +269,33 @@ extension MobileBrowserRootModel {
 // MARK: - Selection
 
 extension MobileBrowserRootModel {
-    var selectionSnapshot: MobileBrowserRootSelectionSnapshot {
-        MobileBrowserRootSelectionSnapshot(
-            sessionRevision: browser.sessionRevision,
-            selectedSpaceID: browser.selectedSpaceID,
-            selectedProfileID: browser.shownSpace?.profileID,
-            assignment: browser.shownTabAssignment
-        )
-    }
-
-    func lockSnapshot(
-        presentation: MobileBrowserPresentation
-    ) -> MobileBrowserRootLockSnapshot {
-        MobileBrowserRootLockSnapshot(
-            sessionRevision: browser.sessionRevision,
-            selectedSpaceID: browser.selectedSpaceID,
-            selectedProfileID: browser.shownSpace?.profileID,
-            isLocked: selectedSpaceIsLocked,
-            presentation: presentation
-        )
-    }
-
-    var selectedPageActions: MobileSelectedPageActionPort? {
-        MobileSelectedPageActionPort(browser: browser, pages: pages, spaceAccess: spaceAccess)
-    }
-
+    /// The page the window shows, or nil in a locked Space.
     var selectedPage: MobileBrowserPage? {
-        selectedPageActions?.activePage
+        guard !selectedSpaceIsLocked, let assignment = browser.shownTabAssignment, let page = pages.activePage,
+            page.tabID == assignment.tabID, page.spaceID == assignment.spaceID,
+            page.profileID == assignment.profileID
+        else { return nil }
+        return page
     }
 
-    @discardableResult
-    func synchronizeSelection(
-        from previous: MobileBrowserRootSelectionSnapshot,
-        to current: MobileBrowserRootSelectionSnapshot
-    ) -> Bool {
-        let change = MobileBrowserRootSelectionChange.resolve(
-            from: previous,
-            to: current
-        )
-        guard change != .unchanged, hasPreparedBrowser else { return false }
-        guard !navigation.defersPageActivation else { return true }
-        synchronizeSelection()
-        return true
-    }
+    /// Which tab of which Space the window shows, for views to follow.
+    var selection: [UUID?] { [browser.selectedSpaceID, browser.shownSpace?.profileID, browser.shownTab?.id] }
 
-    func synchronizeLockTransition(
-        from previous: MobileBrowserRootLockSnapshot,
-        to current: MobileBrowserRootLockSnapshot
-    ) {
-        if current.isLocked {
-            navigation.prepareForLockedSpace()
-            pages.deactivatePagePresentation()
-            address = ""
-            return
-        }
-        guard previous.isLocked else { return }
-        navigation.finishLockedSpaceTransition()
-        if hasPreparedBrowser {
-            synchronizeSelection()
-        }
+    /// Follows the window to another tab or Space, or a Space locking. A lock
+    /// takes the page away even before the window is ready, since a link that
+    /// opened the app may already show one.
+    func selectionChanged() {
+        if hasPreparedBrowser || selectedSpaceIsLocked { synchronizeSelection() }
     }
 
     func synchronizeSelection() {
         browser.consumeMovedTabActivation()
         guard !selectedSpaceIsLocked else {
             pages.deactivatePagePresentation()
-            address = ""
             return
         }
         pages.select()
-        address = browser.shownTab?.url ?? ""
     }
-}
-
-// MARK: - Sidebar
-
-extension MobileBrowserRootModel {
-    func hideRegularSidebar(reduceMotion: Bool) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.9)) {
-            navigation.hideRegularSidebar()
-        }
-    }
-
-    func showRegularSidebar(reduceMotion: Bool) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.9)) {
-            navigation.showRegularSidebar()
-        }
-    }
-
-    func toggleSidebar(
-        presentation: MobileBrowserPresentation,
-        reduceMotion: Bool
-    ) {
-        if presentation.presentsPageOverTabViewer {
-            toggleCompactSidebar(reduceMotion: reduceMotion)
-        } else {
-            toggleRegularSidebar(reduceMotion: reduceMotion)
-        }
-    }
-
-    func toggleCompactSidebar(reduceMotion: Bool) {
-        let revealsPage =
-            navigation.compactSidebarPresentation == .docked
-        if revealsPage {
-            pages.select()
-            address = browser.shownTab?.url ?? ""
-        }
-        withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.9)) {
-            navigation.toggleCompactSidebar()
-        }
-    }
-
-    func toggleRegularSidebar(reduceMotion: Bool) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.9)) {
-            navigation.toggleRegularSidebar()
-        }
-    }
-
 }
 
 // MARK: - Split Layout
@@ -447,6 +304,13 @@ extension MobileBrowserRootModel {
     func focusSplitCard(_ tabID: UUID) {
         guard presentedSplitMembers.contains(where: { $0.id == tabID }) else { return }
         showInPlace(tabID)
+    }
+
+    /// Puts `tabID` beside the shown tab.
+    func splitWithShownTab(_ tabID: UUID) {
+        guard let space = browser.shownSpace else { return }
+        _ = browser.splitTabWithSelectedTab(tabID, matching: BrowserSpaceRuntimeAssignment(space: space))
+        prepareSplitCardPages()
     }
 
     @discardableResult
@@ -466,16 +330,10 @@ extension MobileBrowserRootModel {
         return true
     }
 
-    /// Shows the tab the address bar's swipe landed on, which the core chose
-    /// from the shown Space. The swipe pictures the page it leaves.
-    func showSwipedTab(_ tabID: UUID) {
-        showInPlace(tabID)
-    }
-
     /// Shows `tabID`, a tab of the shown Space, in place of the shown tab, as
     /// choosing it in the tab viewer would but without leaving the page. A
     /// Settings tab opens Settings instead, as a tap on it does.
-    private func showInPlace(_ tabID: UUID) {
+    func showInPlace(_ tabID: UUID) {
         guard tabID != browser.shownTab?.id, let space = browser.shownSpace, !spaceAccess.isLocked(space),
             let tab = space.shownTab(tabID)
         else { return }
@@ -485,7 +343,6 @@ extension MobileBrowserRootModel {
         }
         browser.selectTab(tabID)
         pages.select()
-        address = browser.shownTab?.url ?? ""
     }
 
     /// Builds and presents a page for every column of an iPad split.

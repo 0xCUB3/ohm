@@ -11,7 +11,6 @@ final class BrowserRootModel {
     let spaceAccess: BrowserSpaceAccessController
     let windowState: BrowserWindowStateStore?
     var windowID: UUID { windowState?.id ?? pages.windowID }
-    let layoutPersistence: BrowserWindowLayoutPersistence
     let startupBehavior: StartupBehavior
 
     var address = ""
@@ -40,7 +39,6 @@ final class BrowserRootModel {
         !isWindowFocused || isAddressEditing || chrome.isCommandPalettePresented
     }
 
-    var sidebarWidthTransaction: BrowserSidebarWidthTransaction
     let extensionSidePanel = BrowserExtensionSidePanelHost()
 
     init(
@@ -49,17 +47,14 @@ final class BrowserRootModel {
         chrome: BrowserChromeState,
         spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore?,
-        startupBehavior: StartupBehavior,
-        persistedSidebarWidth: CGFloat
+        startupBehavior: StartupBehavior
     ) {
         self.browser = browser
         self.pages = pages
         self.chrome = chrome
         self.spaceAccess = spaceAccess
         self.windowState = windowState
-        layoutPersistence = BrowserWindowLayoutPersistence(windowState: windowState)
         self.startupBehavior = startupBehavior
-        sidebarWidthTransaction = BrowserSidebarWidthTransaction(persistedWidth: persistedSidebarWidth)
         _ = isWindowFocusedBinding
         registerForNotices()
         browser.clearUndo = self
@@ -74,10 +69,7 @@ final class BrowserRootModel {
 
 extension BrowserRootModel {
     func prepareBrowser() async {
-        windowState?.captureSidebar(
-            width: Double(sidebarWidth),
-            isPresented: chrome.columnVisibility != .detailOnly
-        )
+        windowState?.captureSidebar(isPresented: chrome.columnVisibility != .detailOnly)
         guard !isPrepared, !isPreparingBrowser else { return }
         isPreparingBrowser = true
         defer { isPreparingBrowser = false }

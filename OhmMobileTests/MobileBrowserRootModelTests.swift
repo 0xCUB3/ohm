@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class MobileBrowserRootModelTests: XCTestCase {
-    func testLockImmediatelyRevokesRetainedPageActionsBeforeReconciliation() async throws {
+    func testLockingHidesTheRetainedPageFromCommandsBeforeReconciliation() async throws {
         var space = makeSpace(index: 52)
         space.settings.accessPolicy = .deviceOwnerAuthentication
         let fixture = makeFixture(
@@ -15,29 +15,45 @@ final class MobileBrowserRootModelTests: XCTestCase {
         let access = fixture.model.spaceAccess
         let unlocked = await access.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
         XCTAssertTrue(unlocked)
-        fixture.model.presentationChanged(to: .regular)
-        await fixture.model.prepareBrowser()
+        fixture.model.prepareBrowser()
         let page = try XCTUnwrap(fixture.model.selectedPage)
-        let actions = try XCTUnwrap(fixture.model.selectedPageActions)
-        XCTAssertTrue(actions.isAvailable)
         let session = fixture.browser.sessionSeed
+        let window = MobileBrowserCommandContext(
+            model: fixture.model, transientBrowsing: BrowserTransientBrowsingCoordinator(),
+            layoutDirection: .leftToRight, toggleSidebar: {}, togglePrivateBrowsing: {}, openInPrivateBrowsing: nil)
+        let find = try XCTUnwrap(MobileBrowserCommand.all[.findInPage])
+        XCTAssertTrue(find.isEnabled(window))
 
         access.lock(space.id)
-        actions.presentFind()
-        fixture.model.synchronizePageMetadata()
+        find.run(window)
 
         XCTAssertTrue(fixture.pages.activePage === page)
         XCTAssertNil(fixture.model.selectedPage)
-        XCTAssertFalse(actions.isAvailable)
-        XCTAssertNil(actions.pageAssignment)
-        XCTAssertNil(actions.activeURL)
+        XCTAssertFalse(find.isEnabled(window))
         XCTAssertFalse(page.find.isPresented)
         XCTAssertEqual(fixture.browser.sessionSeed, session)
 
         let unlockedAgain = await access.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
         XCTAssertTrue(unlockedAgain)
-        XCTAssertTrue(actions.isAvailable)
-        XCTAssertTrue(actions.activePage === page)
+        XCTAssertTrue(fixture.model.selectedPage === page)
+    }
+
+    func testLockingTakesAwayAPageShownBeforeTheWindowWasReady() async throws {
+        var space = makeSpace(index: 57)
+        space.settings.accessPolicy = .deviceOwnerAuthentication
+        let fixture = makeFixture(spaces: [space], selectedSpaceID: space.id, startupBehavior: .lastActiveTab)
+        let access = fixture.model.spaceAccess
+        let unlocked = await access.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))
+        XCTAssertTrue(unlocked)
+        // A link that opens the app shows its page before the window prepares.
+        fixture.pages.select()
+        XCTAssertNotNil(fixture.pages.activePage)
+        XCTAssertFalse(fixture.model.hasPreparedBrowser)
+
+        access.lock(space.id)
+        fixture.model.selectionChanged()
+
+        XCTAssertNil(fixture.pages.activePage)
     }
 
     func testSettingsNameNoSiteALockedSpacePaused() async throws {
@@ -119,22 +135,18 @@ final class MobileBrowserRootModelTests: XCTestCase {
             workspaceKind: workspaceKind,
             usesEphemeralWebsiteDataStores: true
         )
-        let navigation = MobileBrowserNavigationState()
         let spaceAccess = BrowserSpaceAccessController(
             core: browser.core, authenticator: MobileRootDeviceAuthenticator())
         let model = MobileBrowserRootModel(
             browser: browser,
             pages: pages,
-            navigation: navigation,
             spaceAccess: spaceAccess,
             windowState: nil,
-            startupBehavior: startupBehavior,
-            persistedSidebarWidth: MobileBrowserRootLayout.defaultRegularSidebarWidth
+            startupBehavior: startupBehavior
         )
         return MobileBrowserRootFixture(
             browser: browser,
             pages: pages,
-            navigation: navigation,
             model: model
         )
     }
@@ -161,7 +173,6 @@ final class MobileBrowserRootModelTests: XCTestCase {
 private struct MobileBrowserRootFixture {
     let browser: BrowserStore
     let pages: MobileBrowserPageStore
-    let navigation: MobileBrowserNavigationState
     let model: MobileBrowserRootModel
 }
 

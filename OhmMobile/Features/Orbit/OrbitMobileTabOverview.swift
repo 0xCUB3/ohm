@@ -37,29 +37,10 @@ struct OrbitMobileTabOverview: View {
     var body: some View {
         ZStack {
             if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
-                OrbitUnboxedTabListView(
-                    model: model,
-                    space: space,
-                    rowHeight: 44,
-                    pinnedTabs: space.shownPins.filter(OrbitMobileTokens.isVisibleMobileTab),
-                    favoritesColumns: 4,
-                    cardFrames: frames,
-                    query: query,
-                    onSelectTab: { id in
-                        model.selectTab(id)
-                        model.send(.close)
-                    },
-                    onCloseTab: model.closeTab,
-                    onNewTab: model.openNewTabAndSearch,
-                    onAskAboutPage: { tab in
-                        model.selectTab(tab.id)
-                        model.send(.ask(attachingPage: true))
-                    },
-                    onFindOnPage: { tab in
-                        model.selectTab(tab.id)
-                        model.findOnPage()
-                    }
-                )
+                OrbitUnboxedTabListView(model: model, space: space, cardFrames: frames, query: query) { id in
+                    model.selectTab(id)
+                    model.send(.close)
+                }
                 .id(space.id)
                 .transition(
                     OrbitMobileSpaceSlide(
@@ -171,10 +152,7 @@ struct OrbitMobileTabOverview: View {
             Button("Archive", systemImage: "archivebox") { model.send(.present(.archive)) }
             Button("Downloads", systemImage: "arrow.down.circle", action: model.presentDownloads)
             Divider()
-            Button(
-                browser.isPrivateBrowsing ? "Exit Private Browsing" : "Private Browsing",
-                systemImage: browser.isPrivateBrowsing ? "xmark.circle" : "hand.raised"
-            ) {
+            OrbitMobilePrivateBrowsingButton(isPrivate: browser.isPrivateBrowsing) {
                 model.send(.close)
                 togglePrivateBrowsing()
             }
