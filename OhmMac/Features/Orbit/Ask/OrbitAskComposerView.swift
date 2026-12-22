@@ -609,7 +609,7 @@ struct OrbitAskComposerView: View {
                 }
                 Text(verbatim: chip.title)
                     .truncationMode(chip.truncation)
-                    .foregroundStyle(chip.site.isEmpty || isSelected ? .secondary : .primary)
+                    .foregroundStyle(chip.site.isEmpty && !isSelected ? .secondary : .primary)
                 if !chip.site.isEmpty { Text(verbatim: chip.site).layoutPriority(1) }
             }
             .lineLimit(1)

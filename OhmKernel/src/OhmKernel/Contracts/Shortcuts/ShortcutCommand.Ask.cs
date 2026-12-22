@@ -28,7 +28,7 @@ public sealed partial class ShortcutCommand {
             new(DevicePlatform.Mobile, Character("j", Command), YieldsToOverrides: true)
         ],
         searchTerms: "Ask AI assistant summarize explain page", supportedOn: platform => platform.OffersAsk,
-        actsOnPage: true, availableWhen: (_, page) => page?.HasDocument ?? false,
+        actsOnPage: true, availableWhen: (_, page) => page?.HasDocument ?? true,
         perform: run => run.Request(new AskAboutPage()));
 
     #endregion
