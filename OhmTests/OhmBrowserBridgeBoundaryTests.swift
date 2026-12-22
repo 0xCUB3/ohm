@@ -121,6 +121,62 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertNotNil(bridge.memoryOrigin(for: turnWithPage).access.origin)
     }
 
+    /// An agent's setup makes a Space once, moves the person nowhere, never reaches a locked Space, and goes with Undo.
+    func testASetUpSpaceIsMadeOnceBehindThePersonAndUndoTakesItBack() async throws {
+        let app = try BrowserMacApplication()
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+        let window = NSWindow()
+        model.pages.bindNativeWindow(window)
+        let home = try XCTUnwrap(model.browser.shownSpace)
+        let mine = try Self.openTab("https://mine.ohm.test/", in: home, of: model.browser)
+        let file = FileManager.default.temporaryDirectory.appending(path: "Big O \(UUID().uuidString).pdf")
+        try Data("%PDF-1.4".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let dispatcher = AgentToolDispatcher(bridge: OhmOhmBrowserBridge(application: app))
+        func setUp(_ arguments: [String: Any]) async -> AgentToolResult {
+            await dispatcher.dispatch(
+                AgentToolCall(name: "browser_spaces", argumentsJSON: OhmJSON.string(arguments)),
+                context: AgentPolicyContext(trustDialMode: .handsFree))
+        }
+        let setup: [String: Any] = [
+            "space": "Interview Prep", "symbol": "book", "color": "rose",
+            "pages": [
+                ["url": "https://LeetCode.com"], ["url": file.path, "as": "saved"],
+                ["url": "https://neetcode.io/roadmap", "folder": "Reading"],
+            ],
+        ]
+        let first = await setUp(setup)
+        XCTAssertFalse(first.isError, first.contentJSON)
+        // Edit › Undo still has it once the notice is gone.
+        model.chrome.notices.dismiss(try XCTUnwrap(model.chrome.notices.shown))
+        let space = try XCTUnwrap(model.browser.spaceModels.first { $0.settings.name == "Interview Prep" })
+        let made = space.tabs.models.filter { !$0.isStartPage }
+        XCTAssertEqual(made.filter { $0.placement == .pinned }.count, 1)
+        XCTAssertEqual(made.filter { $0.placement == .saved }.count, 2)
+        XCTAssertEqual(space.folders.models.map(\.title), ["Reading"])
+        XCTAssertEqual(space.settings.accent, .rose)
+        XCTAssertEqual(space.settings.symbol, "book")
+
+        let second = await setUp(setup)
+        XCTAssertTrue(second.contentJSON.contains(#""changed":false"#), second.contentJSON)
+        XCTAssertEqual(space.tabs.models.filter { !$0.isStartPage }.map(\.id), made.map(\.id))
+        XCTAssertEqual(model.browser.shownSpace?.id, home.id)
+        XCTAssertEqual(model.browser.selectedTabID(in: home.id), mine)
+
+        app.browser.setSpaceLock(true, in: space.id)
+        let locked = await setUp(["space": "interview prep", "pages": [["url": "https://other.ohm.test"]]])
+        XCTAssertTrue(locked.isError)
+        XCTAssertEqual(model.browser.spaceModels.filter { $0.settings.name == "Interview Prep" }.count, 1)
+        app.browser.unlockForTesting(space.value.seed)
+
+        XCTAssertEqual(window.undoManager?.canUndo, true)
+        window.undoManager?.undo()
+        try await waitUntil("the Space to go") { model.browser.spaceModel(space.id) == nil }
+        XCTAssertEqual(model.browser.selectedTabID(in: home.id), mine)
+    }
+
     func testAChatsTabsAreItsOwnAndTakeNothingFromThePerson() async throws {
         let app = try BrowserMacApplication()
         let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)

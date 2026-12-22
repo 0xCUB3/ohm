@@ -545,7 +545,7 @@ public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
         "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync",
-        "service", "computer", "vault",
+        "service", "computer", "vault", "space",
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space",
@@ -642,6 +642,59 @@ public enum OhmCLIArgParser {
             throw AgentSessionRegistryError.invalidInput(
                 "Usage: ohm skills list | show <name> | install [--auto] | status [--json]")
         }
+    }
+
+    /// The `browser_spaces` arguments of `ohm space`: none to list, else one setup. Files and folders may be relative to
+    /// `directory`, where the command runs.
+    public static func parseSpace(
+        _ args: [String], in directory: String = FileManager.default.currentDirectoryPath
+    ) throws -> [String: Any] {
+        let args = args.filter { $0 != "--json" }
+        guard let space = args.first else { return [:] }
+        let usage = AgentSessionRegistryError.invalidInput("Run `ohm space --help` for usage.")
+        guard !space.hasPrefix("--") else { throw usage }
+        func path(_ raw: String) -> String {
+            URL(
+                filePath: (raw as NSString).expandingTildeInPath,
+                relativeTo: URL(filePath: directory, directoryHint: .isDirectory)
+            )
+            .standardizedFileURL
+            .path
+        }
+        var setup: [String: Any] = ["space": space]
+        var pages: [[String: Any]] = []
+        var chat: [String: Any]?
+        var folder: String?
+        var i = 1
+        while i < args.count {
+            let flag = args[i]
+            if flag == "--chat" {
+                chat = chat ?? [:]
+                i += 1
+                continue
+            }
+            guard i + 1 < args.count else { throw usage }
+            let value = args[i + 1]
+            i += 2
+            switch flag {
+            case "--name", "--symbol", "--color", "--note": setup[String(flag.dropFirst(2))] = value
+            case "--folder": folder = value
+            case "--pin", "--save", "--open":
+                let isFile =
+                    !value.contains("://")
+                    && ("./~".contains(value.first ?? " ") || FileManager.default.fileExists(atPath: path(value)))
+                var page: [String: Any] = ["url": isFile ? path(value) : value]
+                page["as"] = ["--pin": "pinned", "--save": "saved", "--open": "open"][flag]
+                if flag == "--save" { page["folder"] = folder }
+                pages.append(page)
+            case "--cwd": chat = (chat ?? [:]).merging(["folder": path(value)]) { $1 }
+            case "--message": chat = (chat ?? [:]).merging(["message": value]) { $1 }
+            default: throw usage
+            }
+        }
+        if !pages.isEmpty { setup["pages"] = pages }
+        if let chat { setup["chat"] = chat }
+        return setup
     }
 
     public static func parseBrowse(_ args: [String]) throws -> OhmCLIBrowseScript {

@@ -315,8 +315,10 @@ final class OhmMacExternalAgentHost {
                     ?? Set(OhmMacDeviceLinkHost.openPages(in: application.browser.core).map(\.id))
             }
         }
-        // The person's memory isn't isolated, so a test launch never opens it.
-        let isIsolated = BrowserLaunchEnvironment.current.requiresIsolation
+        // The person's memory isn't isolated, so a test launch never opens it, only that of a home of its own.
+        let isIsolated =
+            BrowserLaunchEnvironment.current.requiresIsolation
+            && ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] == nil
         let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
         clients[connectionID] = client
         await client.dispatcher.setOnComputerStopped { [weak self] in
@@ -357,7 +359,29 @@ final class OhmMacExternalAgentHost {
             trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
             computerUseEnabled: OhmMacComputer.isEnabledForCommandLine,
             approvalHandler: { [weak self] request in await self?.approves(request) ?? false },
+            workspaceApprovalHandler: { [weak self] request in
+                WorkspaceApprovalDecision(allowed: await self?.approves(request) ?? false)
+            },
             permissions: { await OhmAskTrust.commandLine.permissions })
+    }
+
+    /// Who asks. The server doesn't say which connection it is, so one is named only when it must be the one.
+    private var askingAgent: String {
+        let names = Set(server?.connectedClients.map(\.identity.displayName) ?? [])
+        return (names.count == 1 ? names.first : nil) ?? String(localized: "A command line agent")
+    }
+
+    /// Whether a new chat may work in the folder `request` names, where agents haven't worked before.
+    private func approves(_ request: WorkspaceApprovalRequest) async -> Bool {
+        let question = Question()
+        return await withTaskCancellationHandler {
+            await approvals.allows(
+                BrowserAgentAction(
+                    agentName: askingAgent, summary: request.actionSummary, site: "", isUndoable: false),
+                for: ObjectIdentifier(question))
+        } onCancel: {
+            Task { @MainActor [approvals] in approvals.withdraw(ObjectIdentifier(question)) }
+        }
     }
 
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
@@ -367,11 +391,8 @@ final class OhmMacExternalAgentHost {
         case .block: return false
         case .ask: break
         }
-        // The server doesn't say which connection asks, so one is named only when it must be the one.
-        let names = Set(server?.connectedClients.map(\.identity.displayName) ?? [])
-        let agent = names.count == 1 ? names.first : nil
         let action = BrowserAgentAction(
-            agentName: agent ?? String(localized: "A command line agent"),
+            agentName: askingAgent,
             summary: request.computer?.agentPrompt
                 ?? [request.actionSummary, request.reason].compactMap(\.self).joined(separator: "\n\n"),
             site: request.domain, isUndoable: request.proposedAction.tier < .tier2Irreversible)

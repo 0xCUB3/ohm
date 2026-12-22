@@ -489,7 +489,9 @@ final class BrowserDialogPresenter {
             let alert = NSAlert()
             alert.messageText = String(localized: "Let “\(Self.shown(action.agentName))” do this?")
             let site = Self.shown(address: action.site)
-            let summary = Self.printable(action.summary).prefix(400)
+            // A setup lists all it does, a line each.
+            let lines = action.summary.split(separator: "\n").map { Self.printable(String($0)) }
+            let summary = lines.joined(separator: "\n").prefix(2_200)
             alert.informativeText = [String(summary), site]
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
             alert.alertStyle = .warning

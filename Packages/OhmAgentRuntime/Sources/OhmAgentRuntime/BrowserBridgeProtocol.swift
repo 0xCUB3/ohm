@@ -615,6 +615,14 @@ public protocol OhmBrowserBridge: Sendable {
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String
     func listSpaces() async -> [AgentSpaceSummary]
+    /// The Space with this ID or name, or nil when there is none. Throws for one out of the agent's reach.
+    func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents?
+    /// Makes `changes` without moving the person to them, and offers to take them back. `remember` keeps the setup's note
+    /// in the Space and answers what forgets it.
+    func setUpSpace(
+        _ changes: SpaceSetupChanges,
+        remember: @Sendable (UUID) async throws -> (note: SpaceSetupReport.Item, forget: @Sendable () async -> Void)?
+    ) async throws -> SpaceSetupReport
     /// Free-form JavaScript for `browser_evaluate`; the dispatcher has already applied the origin and Private Space policy.
     func evaluateScript(tabID: UUID, expression: String) async throws -> String
     /// `inPageWorld` runs the script among the page's own scripts, which editors such as CodeMirror need, rather than
@@ -782,5 +790,16 @@ extension OhmBrowserBridge {
 
     public func listSpaces() async -> [AgentSpaceSummary] {
         []
+    }
+
+    public func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents? {
+        throw BrowserBridgeError.unsupportedAction("browser_spaces")
+    }
+
+    public func setUpSpace(
+        _ changes: SpaceSetupChanges,
+        remember: @Sendable (UUID) async throws -> (note: SpaceSetupReport.Item, forget: @Sendable () async -> Void)?
+    ) async throws -> SpaceSetupReport {
+        throw BrowserBridgeError.unsupportedAction("browser_spaces")
     }
 }

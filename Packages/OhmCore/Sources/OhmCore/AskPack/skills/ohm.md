@@ -1,8 +1,9 @@
-Drive live Ohm browser tabs, snapshots, actions, REPL, screenshots, linked Macs, and Mac apps from the `ohm` CLI.
+Set up Spaces and drive live Ohm browser tabs, snapshots, actions, REPL, screenshots, linked Macs, and Mac apps from the `ohm` CLI.
 
 # Skill: Ohm Browser (`ohm`)
 Drive live Ohm tabs (auto-discovers local socket; Private Spaces excluded):
 - Tabs: `ohm tabs [--json]`, `ohm open <url> [--background]`.
+- Set up a Space, its pinned sites and files, a project chat and a memory note (do it, don't describe it): `ohm space "Interview Prep" --pin <url|file> --folder Reading --save <url|file> --cwd <project> --message <text> --note <text>`. The person allows it once; running it again doubles nothing. `ohm space --help`.
 - Act: `ohm snapshot [--tab <id>]`, then `ohm act <ref> click|fill|type|press|select|hover|scroll [text]`.
 - Visual & JS: `ohm screenshot [--out <path>]`, `ohm repl <js>`, `ohm browse script -e 'await withTab(url, p => p.text())'`.
 - Devices & Mac apps: `ohm devices`, `ohm computer tree|click --app <App>`.

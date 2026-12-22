@@ -359,6 +359,22 @@ public actor OhmWorkspaceService {
         return canonical
     }
 
+    /// The folder a new chat is to work in, and whether the person let agents work there before.
+    func folderForChat(_ path: String) throws -> (path: String, isApproved: Bool) {
+        let canonical = try candidateDirectory(path)
+        return (canonical, approvalStore.isApproved(canonical))
+    }
+
+    /// Asks once, as before the first write in a folder, whether a new chat may work in `path`. Answers the folder the
+    /// person allowed, and leaves this thread's own as it is.
+    func askForChatFolder(_ path: String, context: AgentPolicyContext) async throws -> String {
+        let chosen = try await askForFolder(
+            known: path, toolName: "browser_spaces", summary: "Let a new chat work in \(abbreviateHome(path))?",
+            context: context)
+        approvalStore.approve(chosen)
+        return chosen
+    }
+
     // MARK: - Create
 
     public func create(name rawName: String, context: AgentPolicyContext) async throws -> WorkspaceCreateResult {
@@ -625,11 +641,23 @@ public actor OhmWorkspaceService {
     /// Asks the user to confirm `known` (or choose a folder when nil), then binds and approves the answer. A
     /// cancelled turn binds nothing, whatever the answer.
     private func requestFolder(known: String?, toolName: String, context: AgentPolicyContext) async throws -> String {
+        let root = try await askForFolder(
+            known: known, toolName: toolName,
+            summary: known.map { "Make these changes in \(abbreviateHome($0))?" }
+                ?? "Choose a folder for these changes",
+            context: context)
+        try bind(root)
+        approvalStore.approve(root)
+        return root
+    }
+
+    private func askForFolder(known: String?, toolName: String, summary: String, context: AgentPolicyContext)
+        async throws -> String
+    {
         let request = WorkspaceApprovalRequest(
             kind: known == nil ? .chooseFolder : .confirmCandidate,
             candidatePath: known,
-            actionSummary: known.map { "Make these changes in \(abbreviateHome($0))?" }
-                ?? "Choose a folder for these changes",
+            actionSummary: summary,
             toolName: toolName)
         guard let handler = context.workspaceApprovalHandler else { throw WorkspaceError.writeCancelled }
         let decision = await handler(request)
@@ -637,10 +665,7 @@ public actor OhmWorkspaceService {
         guard decision.allowed, let chosen = decision.chosenWorkspacePath.flatMap(Self.nonEmpty) ?? known else {
             throw WorkspaceError.writeCancelled
         }
-        let root = try candidateDirectory(chosen)
-        try bind(root)
-        approvalStore.approve(root)
-        return root
+        return try candidateDirectory(chosen)
     }
 
     private func bind(_ canonicalPath: String) throws {

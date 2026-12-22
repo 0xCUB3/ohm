@@ -533,8 +533,9 @@ public enum AgentToolCatalog {
         ),
         AgentToolDefinition(
             name: "browser_spaces",
-            inputSchemaJSON: #"{"type":"object","properties":{},"additionalProperties":false}"#,
-            isReadOnly: true, isIdempotent: true
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"space":{"type":"string","description":"ID or name; a new name makes one. Leave out to list."},"name":{"type":"string","description":"Rename it"},"symbol":{"type":"string","description":"SF Symbol"},"color":{"type":"string","enum":["indigo","orange","teal","rose"]},"pages":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Address or full file path"},"as":{"type":"string","enum":["pinned","saved","open"],"default":"pinned"},"folder":{"type":"string","description":"Saves it in this folder"},"title":{"type":"string"}},"required":["url"]}},"chat":{"type":"object","properties":{"folder":{"type":"string","description":"Project folder it works in"},"message":{"type":"string","description":"Sent right away"}}},"note":{"type":"string","description":"For memory, in the chat's project or else the Space"}},"additionalProperties":false}"#,
+            isIdempotent: true
         ),
         AgentToolDefinition(
             name: "computer",
@@ -694,6 +695,7 @@ public actor AgentToolDispatcher {
     static let maxEvaluateExpressionChars = 8_192
     private static let scriptEvaluationGate = "browser_evaluate_script"
     private static let computerControlGate = "computer_control"
+    private static let spaceSetupGate = "browser_spaces setup"
     private static let maxUploadBytes = 20_000_000
 
     private struct TextRoute: Hashable {
@@ -993,7 +995,10 @@ public actor AgentToolDispatcher {
 
         case "browser_spaces":
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            return try encodeCodable(await bridge.listSpaces())
+            guard args.contains(where: { $0.key != "intent" }) else {
+                return try encodeCodable(await bridge.listSpaces())
+            }
+            return try await executeSpaceSetup(args: args, bridge: bridge, context: context)
 
         case "browser_search":
             return try await executeSearch(args: args, context: context)
@@ -2032,6 +2037,103 @@ public actor AgentToolDispatcher {
             payload["undoTransactionID"] = transactionID.rawValue
         }
         return encodeJSON(payload)
+    }
+
+    // MARK: - Space Setup
+
+    /// Sets up one Space in one step the person answers once: what it still lacks is worked out, asked about whole and
+    /// then done, or nothing is.
+    private func executeSpaceSetup(args: [String: Any], bridge: any OhmBrowserBridge, context: AgentPolicyContext)
+        async throws -> String
+    {
+        try enforceTrustDial(toolName: Self.spaceSetupGate, mode: await context.currentPermissions().mode)
+        guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
+        var setup = try SpaceSetup(arguments: args)
+        guard setup.note == nil || memoryVault != nil else {
+            throw AgentDispatchError.invalidArguments("Memory vault unavailable")
+        }
+        var newFolder: String?
+        if let raw = setup.chat?.folder {
+            let folder = try await workspaceService.folderForChat(raw)
+            setup.chat?.folder = folder.path
+            newFolder = folder.isApproved ? nil : folder.path
+        }
+
+        var changes = try await missing(from: setup, bridge: bridge)
+        guard !changes.isEmpty else { return try encodeCodable(SpaceSetupReport(changes)) }
+        let isApproved = try await authorizeSpaceSetup(changes, context: context)
+        if let newFolder, changes.chat != nil {
+            if isApproved {
+                _ = await workspaceService.approveUserSelectedFolder(newFolder)
+            } else {
+                setup.chat?.folder = try await workspaceService.askForChatFolder(newFolder, context: context)
+                changes = try await missing(from: setup, bridge: bridge)
+            }
+        }
+        try await checkStillAllowed(Self.spaceSetupGate, context: context)
+        // Only what was asked about is done.
+        guard try await missing(from: setup, bridge: bridge) == changes else {
+            throw AgentDispatchError.blockedByPolicy("The Space changed before this could be done. Try again.")
+        }
+
+        let trustsNote = !scopeTaintGate.readUntrusted
+        return try encodeCodable(
+            await bridge.setUpSpace(changes) { [memoryVault, changes, setup] spaceID in
+                guard changes.note != nil, let memoryVault, let note = setup.memoryNote(in: spaceID) else { return nil }
+                _ =
+                    trustsNote
+                    ? try await memoryVault.rememberNote(
+                        note.text, kind: .note, scope: note.scope, context: note.access, id: note.id)
+                    : try await memoryVault.proposeNote(
+                        note.text, kind: .note, scope: note.scope, context: note.access, id: note.id)
+                return (
+                    SpaceSetupReport.Item(
+                        id: note.id, status: trustsNote ? "remembered" : "waits for the person's review"),
+                    { _ = try? await memoryVault.forget(blockID: note.id, context: note.access) }
+                )
+            })
+    }
+
+    /// What `setup` still changes, from how the Space is now.
+    private func missing(from setup: SpaceSetup, bridge: any OhmBrowserBridge) async throws -> SpaceSetupChanges {
+        let hasChat = setup.chat != nil
+        var space = try await bridge.spaceContents(of: setup.space, includingChats: hasChat)
+        // A Space this setup renamed before.
+        if space == nil, let name = setup.name {
+            space = try await bridge.spaceContents(of: name, includingChats: hasChat)
+        }
+        var noteID: String?
+        if let space, let note = setup.memoryNote(in: space.id) {
+            noteID = try await memoryVault?.readNote(blockID: note.id, context: note.access)?.metadata.id
+        }
+        return SpaceSetupChanges(setup, in: space, noteID: noteID)
+    }
+
+    /// Asks about all of `changes` at once, as the person's mode says. Answers whether they approved it themselves.
+    private func authorizeSpaceSetup(_ changes: SpaceSetupChanges, context: AgentPolicyContext) async throws -> Bool {
+        let question = changes.question
+        guard question.count <= SpaceSetup.maximumQuestion else {
+            throw AgentDispatchError.invalidArguments("Too much for one question to the person. Set it up in parts.")
+        }
+        var source: String?
+        var reason: String?
+        // A new chat takes its first message for the person's own words, so one written after a page was read is theirs to
+        // check in every mode.
+        if changes.chat?.message != nil, scopeTaintGate.readUntrusted {
+            source = lastReadOrigin ?? "a page"
+            reason = "The agent read a page before it wrote the chat's message."
+        }
+        for page in changes.added {
+            let origin = URL(string: page.url).flatMap(Self.canonicalOrigin) ?? page.url
+            guard let carried = signedInTextCarried(by: [page.url], to: origin, target: origin) else { continue }
+            (source, reason) = (carried.site, carried.reason(to: origin))
+            break
+        }
+        return try await authorize(
+            AgentApprovalRequest(
+                toolName: "browser_spaces", domain: "", actionSummary: question, reversibility: .ohmCanUndo,
+                signedInTextSource: source, reason: reason),
+            asksAlways: true, context: context)
     }
 
     // MARK: - Computer Use

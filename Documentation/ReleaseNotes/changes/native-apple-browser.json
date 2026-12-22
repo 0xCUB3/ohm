@@ -181,6 +181,12 @@
       "message": "Ask works only in tabs it opened and ones you attached, mentioned or let it use, and it never switches the tab you're on."
     },
     {
+      "id": "agents-set-up-spaces",
+      "category": "new",
+      "message": "Ask, and agents that use the ohm command, can set up a Space for you in one step you allow once: its look, pinned sites and local files, a chat in your project folder, and a note to remember. Undo takes it all back.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "ask-approval-picture",
       "category": "new",
       "platforms": ["mac"],

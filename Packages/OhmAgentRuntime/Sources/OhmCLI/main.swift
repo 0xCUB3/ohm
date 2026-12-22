@@ -36,6 +36,7 @@ struct OhmCLI {
             case "repl": await handleREPL(rest, target: target)
             case "status": handleStatus(rest, target: target)
             case "tabs": handleTabs(rest, target: target)
+            case "space": handleSpace(rest, target: target)
             case "open": handleOpenCommand(rest, target: target)
             case "snapshot": handleSnapshot(rest, target: target)
             case "act": handleAct(rest, target: target)
@@ -66,6 +67,9 @@ struct OhmCLI {
         USAGE:
           ohm tabs [--json]
           ohm open <url> [--background]
+          ohm space [<name|id> [--name <new>] [--symbol <sf-symbol>] [--color indigo|orange|teal|rose]
+                    [--pin <url|file>]... [--folder <name>] [--save <url|file>]... [--open <url|file>]...
+                    [--chat] [--cwd <folder>] [--message <text>] [--note <text>]]
           ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]
           ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text] [--tab <id>] [--json]
           ohm repl <js-code>
@@ -154,6 +158,7 @@ struct OhmCLI {
                 # Ohm CLI Guide (`ohm`)
                 - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
+                - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
                 - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`.
                 - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
                 - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
@@ -252,6 +257,21 @@ struct OhmCLI {
         for tab in tabs {
             let marker = tab.isActive ? "*" : " "
             print("\(marker) \(tab.id.uuidString)  \(tab.title.isEmpty ? "(untitled)" : tab.title)  \(tab.urlString)")
+        }
+    }
+
+    /// Prints the app's reply, which an agent checks its setup by.
+    private static func handleSpace(_ args: [String], target: OhmLiveTarget) {
+        let arguments: [String: Any]
+        do {
+            arguments = try OhmCLIArgParser.parseSpace(args)
+        } catch {
+            fail("ohm space: \(OhmSocketClient.plainMessage("\(error)"))", code: 2)
+        }
+        do {
+            print(try OhmSocketClient(target: target).callTool("browser_spaces", arguments: arguments))
+        } catch {
+            fail("ohm space: \(error)")
         }
     }
 

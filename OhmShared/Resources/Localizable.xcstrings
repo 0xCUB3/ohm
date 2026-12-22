@@ -19,6 +19,12 @@
     "The website “%@” would like to send you notifications in Notification Center." : {
 
     },
+    "“%@” Added" : {
+
+    },
+    "“%@” Changed" : {
+
+    },
     "“%@” would like to record this computer’s screen." : {
 
     },
@@ -655,6 +661,9 @@
 
     },
     "Send Now and Redirect" : {
+
+    },
+    "Set Up Space" : {
 
     },
     "Show %@" : {
