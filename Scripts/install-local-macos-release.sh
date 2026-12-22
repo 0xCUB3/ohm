@@ -223,7 +223,7 @@ ui_framework="$derived_data_path/Build/Products/Release/OhmChromiumUIProduct.fra
 [[ -d "$ui_framework" ]]
 # The engine and launcher resolve these by name; a Release build that drops
 # them from the export table builds cleanly and then cannot start.
-for entry in ohm_chromium_ui_start ohm_native_host_run; do
+for entry in ohm_chromium_ui_start ohm_native_host_run ohm_native_engine_framework; do
   if ! nm -gU "$ui_framework/OhmChromiumUIProduct" | grep -q "_${entry}\$"; then
     print -u2 "OhmChromiumUIProduct does not export $entry."
     exit 1
@@ -240,6 +240,7 @@ OHM_DEFAULT_UPDATE_CHANNEL=development python3 Scripts/control-plane/package-chr
   --entitlements "$exported_entitlements" \
   --provisioning-profile "$profile_path" \
   --signing-identity "$signing_identity_hash" \
+  --engine-apart "$release_root/engine" \
   --output "$built_application_path"
 
 codesign --verify --deep --strict --verbose=2 "$built_application_path"
@@ -270,6 +271,14 @@ if [[ -e "$application_path" ]]; then
 fi
 mv "$installation_staging_path" "$application_path"
 installation_complete=true
+
+# The app names the engine it was packaged with, and fetches a published one
+# when a page needs it. This build's is published nowhere, so put it in place.
+engine_archive=("$release_root"/engine/OhmChromium-*.tar.xz)
+engine_folder="$HOME/Library/Application Support/Ohm/Engines/${${engine_archive[1]:t}#OhmChromium-}"
+engine_folder="${engine_folder%.tar.xz}"
+mkdir -p "$engine_folder"
+tar -xJf "${engine_archive[1]}" -C "$engine_folder"
 
 codesign --verify --deep --strict --verbose=2 "$application_path"
 "$lsregister" -f "$application_path" >/dev/null 2>&1 || true
