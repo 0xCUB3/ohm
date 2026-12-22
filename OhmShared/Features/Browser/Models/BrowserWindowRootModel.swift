@@ -106,9 +106,4 @@ extension BrowserWindowRootModel {
         guard let profileID = browser.shownSpace?.profileID else { return [] }
         return pages.downloadCenter.items(for: profileID)
     }
-
-    var newUtilityDownloads: [DownloadState] {
-        guard let profileID = browser.shownSpace?.profileID else { return [] }
-        return pages.downloadCenter.unacknowledgedItems(for: profileID)
-    }
 }

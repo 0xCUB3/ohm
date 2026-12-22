@@ -243,6 +243,10 @@ struct OrbitTopbarView: View {
                 else { return }
                 withAnimation(motion) { scroll.scrollTo(entry.id) }
             }
+            .onChange(of: available) {
+                guard let entry = entries.first(where: { $0.tabs.contains { $0.id == selectedTabID } }) else { return }
+                scroll.scrollTo(entry.id)
+            }
         }
     }
 
@@ -394,9 +398,7 @@ struct OrbitDownloadsButton: View {
     /// Whether there is anything to show it for.
     var isShown: Bool {
         guard !isActiveSpaceLocked else { return false }
-        return hasLiveDownload
-            || !model.newUtilityDownloads.isEmpty
-            || model.chrome.isDownloadsPresented
+        return !downloads.isEmpty || model.chrome.isDownloadsPresented
     }
 
     private var popoverPresentationBinding: Binding<Bool> {
