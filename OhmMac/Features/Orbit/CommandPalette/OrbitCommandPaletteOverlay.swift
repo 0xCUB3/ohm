@@ -1168,40 +1168,32 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
 
     func updateNSView(_ view: AnchorView, context: Context) {}
 
-    final class AnchorView: NSView {
-        weak var controller: OrbitCommandPaletteController?
-        private var mouseMonitor: Any?
+    static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.stop() }
 
-        isolated deinit {
-            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+    final class AnchorView: OrbitEventMonitorView {
+        weak var controller: OrbitCommandPaletteController?
+
+        override var events: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown, .otherMouseDown] }
+
+        /// Leaves the field at a click outside it and its results, without keeping the click from the page, a Start
+        /// Page item or another tab.
+        override func handle(_ event: NSEvent) -> Bool {
+            guard let controller, controller.isPresented, let window, event.window === window,
+                !convert(bounds, to: nil).contains(event.locationInWindow)
+            else { return false }
+            if let panel = controller.resultsPanel, panel.window === window,
+                panel.convert(panel.bounds, to: nil).contains(event.locationInWindow)
+            {
+                return false
+            }
+            controller.dismiss(restoreFocus: false)
+            return false
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             NotificationCenter.default.removeObserver(self, name: NSWindow.didUpdateNotification, object: nil)
-            if let mouseMonitor {
-                NSEvent.removeMonitor(mouseMonitor)
-                self.mouseMonitor = nil
-            }
             guard let window else { return }
-            // Don't consume a click on the page, a Start Page item or another tab.
-            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [
-                .leftMouseDown, .rightMouseDown, .otherMouseDown,
-            ]) {
-                [weak self] event in
-                MainActor.assumeIsolated {
-                    guard let self, let controller = self.controller, controller.isPresented, let window = self.window,
-                        event.window === window, !self.convert(self.bounds, to: nil).contains(event.locationInWindow)
-                    else { return }
-                    if let panel = controller.resultsPanel, panel.window === window,
-                        panel.convert(panel.bounds, to: nil).contains(event.locationInWindow)
-                    {
-                        return
-                    }
-                    controller.dismiss(restoreFocus: false)
-                }
-                return event
-            }
             NotificationCenter.default.addObserver(
                 self, selector: #selector(measure), name: NSWindow.didUpdateNotification, object: window)
             DispatchQueue.main.async { [weak self] in self?.measure() }

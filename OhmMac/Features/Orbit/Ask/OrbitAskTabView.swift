@@ -499,7 +499,7 @@ private struct OrbitAskTabContent: View {
             onUndoSettle: undoSettle,
             onRequestDelete: { threadPendingDeletion = $0 },
             scope: scope,
-            onNewThread: inline ? newThread : nil,
+            onNewThread: inline ? { newThread() } : nil,
             onExitSearch: {
                 header.showsThreadList = false
                 requestComposerFocus()

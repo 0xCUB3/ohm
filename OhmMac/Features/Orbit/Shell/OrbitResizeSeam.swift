@@ -23,13 +23,12 @@ enum OrbitResizePhysics {
         return sign * (1 - (1 / ((abs(overshoot) * rubberBandCoefficient / limit) + 1))) * limit
     }
 
-    /// Evaluates a resize drag with rubber-band limits, magnetic default snap, and optional collapse arming.
+    /// Evaluates a resize drag with rubber-band limits and a magnetic default snap.
     static func evaluatePanelWidth(
         start: CGFloat,
         translation: CGFloat,
         range: ClosedRange<CGFloat>,
         defaultWidth: CGFloat,
-        collapseThreshold: CGFloat? = nil,
         rubberBandLimit: CGFloat = rubberBandLimit
     ) -> PanelEvaluation {
         let raw = start + translation
@@ -43,7 +42,7 @@ enum OrbitResizePhysics {
         if raw < minW {
             visualWidth = max(0, minW + rubberBand(overshoot: raw - minW, limit: rubberBandLimit))
             committedWidth = minW
-            zone = (collapseThreshold.map { raw <= minW - $0 } ?? false) ? .collapseArmed : .minLimit
+            zone = .minLimit
         } else if raw > maxW {
             visualWidth = maxW + rubberBand(overshoot: raw - maxW, limit: rubberBandLimit)
             committedWidth = maxW
@@ -70,7 +69,7 @@ enum OrbitResizePhysics {
     // MARK: - Types
 
     enum Zone: Equatable {
-        case interior, snapTarget, minLimit, maxLimit, collapseArmed
+        case interior, snapTarget, minLimit, maxLimit
     }
 
     struct PanelEvaluation: Equatable {
@@ -91,24 +90,18 @@ struct OrbitResizeSeam: View {
     // MARK: - Types
 
     struct DragEvaluation: Equatable {
-        let zone: OrbitResizePhysics.Zone
-        let isAtMinLimit: Bool
-        let isAtMaxLimit: Bool
+        let panel: OrbitResizePhysics.PanelEvaluation
         let accessibilityValue: String
     }
 
     private struct DragState: Equatable {
         var anchor: CGFloat
         var translation: CGFloat
-        var zone: OrbitResizePhysics.Zone
-        var isAtMinLimit: Bool
-        var isAtMaxLimit: Bool
-        var accessibilityValue: String
+        var evaluation: DragEvaluation
     }
 
     // MARK: - Variables
 
-    private let invertDirections: Bool
     private let minimumDistance: CGFloat
     private let accessibilityLabelText: String
     private let accessibilityIdentifierText: String?
@@ -130,21 +123,18 @@ struct OrbitResizeSeam: View {
     @State private var isHovered = false
 
     private var isDragging: Bool { dragState != nil }
-    private var isAtMinLimit: Bool { dragState?.isAtMinLimit ?? restingEvaluation.isAtMinLimit }
-    private var isAtMaxLimit: Bool { dragState?.isAtMaxLimit ?? restingEvaluation.isAtMaxLimit }
+    private var evaluation: DragEvaluation { dragState?.evaluation ?? restingEvaluation }
     private var showsHairline: Bool { isDragging || isHovered }
 
     private var cursorDirections: HorizontalDirection.Set {
-        if isAtMinLimit && !isAtMaxLimit { return invertDirections ? .leading : .trailing }
-        if isAtMaxLimit && !isAtMinLimit { return invertDirections ? .trailing : .leading }
+        let panel = evaluation.panel
+        if panel.isAtMinLimit && !panel.isAtMaxLimit { return .trailing }
+        if panel.isAtMaxLimit && !panel.isAtMinLimit { return .leading }
         return .all
     }
 
     private var hairlineColor: Color {
-        if dragState?.zone == .collapseArmed {
-            return .primary.opacity(0.42)
-        }
-        return Color(nsColor: .separatorColor).opacity(isDragging ? 1.0 : 0.85)
+        Color(nsColor: .separatorColor).opacity(isDragging ? 1.0 : 0.85)
     }
 
     // MARK: - Initializers
@@ -152,7 +142,6 @@ struct OrbitResizeSeam: View {
     /// Unified closure-based initializer for any vertical seam (sidebars, drawers, split dividers).
     init(
         restingEvaluation: DragEvaluation,
-        invertDirections: Bool = false,
         minimumDistance: CGFloat = 1,
         adjustStep: CGFloat = 0.05,
         accessibilityLabel: String,
@@ -169,7 +158,6 @@ struct OrbitResizeSeam: View {
         onDoubleClick: @escaping () -> Void
     ) {
         self.restingEvaluation = restingEvaluation
-        self.invertDirections = invertDirections
         self.minimumDistance = minimumDistance
         self.adjustStep = adjustStep
         self.accessibilityLabelText = accessibilityLabel
@@ -184,7 +172,7 @@ struct OrbitResizeSeam: View {
     }
 
     /// Panel-width convenience initializer owning rubber-band limits, magnetic default snap,
-    /// optional drag-to-collapse, and animated double-click reset.
+    /// and animated double-click reset.
     ///
     /// - Parameter currentWidth: Must be the resting/stored width, excluding any live drag override.
     init(
@@ -192,37 +180,26 @@ struct OrbitResizeSeam: View {
         currentWidth: CGFloat,
         range: ClosedRange<Double>,
         defaultWidth: Double,
-        invertDelta: Bool = false,
-        liveWidth: Binding<Double?>? = nil,
-        collapseThreshold: CGFloat? = nil,
-        onCollapse: (() -> Void)? = nil,
-        accessibilityLabel: String = "Resize Sidebar",
-        accessibilityIdentifier: String? = nil
+        liveWidth: Binding<Double?>,
+        accessibilityLabel: String,
+        accessibilityIdentifier: String
     ) {
         let clamped = min(range.upperBound, max(range.lowerBound, Double(currentWidth)))
         let cgRange = CGFloat(range.lowerBound)...CGFloat(range.upperBound)
-        let effectiveCollapse = onCollapse != nil ? collapseThreshold : nil
         let evalPanel: (CGFloat, CGFloat) -> OrbitResizePhysics.PanelEvaluation = { start, translation in
             OrbitResizePhysics.evaluatePanelWidth(
                 start: start,
                 translation: translation,
                 range: cgRange,
-                defaultWidth: CGFloat(defaultWidth),
-                collapseThreshold: effectiveCollapse
+                defaultWidth: CGFloat(defaultWidth)
             )
         }
         let makeEvaluation: (OrbitResizePhysics.PanelEvaluation) -> DragEvaluation = { panel in
-            DragEvaluation(
-                zone: panel.zone,
-                isAtMinLimit: panel.isAtMinLimit,
-                isAtMaxLimit: panel.isAtMaxLimit,
-                accessibilityValue: "\(Int(panel.committedWidth.rounded())) points"
-            )
+            DragEvaluation(panel: panel, accessibilityValue: "\(Int(panel.committedWidth.rounded())) points")
         }
 
         self.init(
             restingEvaluation: makeEvaluation(evalPanel(CGFloat(clamped), 0)),
-            invertDirections: invertDelta,
             minimumDistance: 1,
             adjustStep: 16,
             accessibilityLabel: accessibilityLabel,
@@ -233,17 +210,13 @@ struct OrbitResizeSeam: View {
             },
             onDragChanged: { anchor, translation in
                 let panel = evalPanel(anchor, translation)
-                liveWidth?.wrappedValue = Double(panel.visualWidth)
+                liveWidth.wrappedValue = Double(panel.visualWidth)
             },
-            onDragEnded: { anchor, translation, evaluation, reduceMotion in
+            onDragEnded: { anchor, translation, _, reduceMotion in
                 let panel = evalPanel(anchor, translation)
-                if evaluation.zone == .collapseArmed, let onCollapse {
-                    onCollapse()
-                    return
-                }
                 let committed = Double(panel.committedWidth)
                 let commit = {
-                    liveWidth?.wrappedValue = nil
+                    liveWidth.wrappedValue = nil
                     if width.wrappedValue != committed { width.wrappedValue = committed }
                 }
                 if panel.zone == .minLimit || panel.zone == .maxLimit {
@@ -253,9 +226,9 @@ struct OrbitResizeSeam: View {
                 }
             },
             onDragCancelled: { reduceMotion in
-                if liveWidth?.wrappedValue != nil {
+                if liveWidth.wrappedValue != nil {
                     withAnimation(reduceMotion ? nil : OrbitTokens.morphSpring) {
-                        liveWidth?.wrappedValue = nil
+                        liveWidth.wrappedValue = nil
                     }
                 }
             },
@@ -264,7 +237,7 @@ struct OrbitResizeSeam: View {
                 if width.wrappedValue != next { width.wrappedValue = next }
             },
             onDoubleClick: {
-                liveWidth?.wrappedValue = nil
+                liveWidth.wrappedValue = nil
                 width.wrappedValue = defaultWidth
             }
         )
@@ -313,7 +286,7 @@ struct OrbitResizeSeam: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabelText)
-        .accessibilityValue(dragState?.accessibilityValue ?? restingEvaluation.accessibilityValue)
+        .accessibilityValue(evaluation.accessibilityValue)
         .accessibilityIdentifier(accessibilityIdentifierText ?? "")
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -330,24 +303,17 @@ struct OrbitResizeSeam: View {
         DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
             .updating($dragState) { value, state, _ in
                 let captured = state?.anchor ?? currentAnchor()
-                let rawDelta = invertDirections ? -value.translation.width : value.translation.width
-                let previousZone = state?.zone ?? evaluateDrag(captured, 0).zone
+                let rawDelta = value.translation.width
+                let previousZone = (state?.evaluation ?? evaluateDrag(captured, 0)).panel.zone
                 let evaluation = evaluateDrag(captured, rawDelta)
-                if evaluation.zone != previousZone && evaluation.zone != .interior {
+                if evaluation.panel.zone != previousZone && evaluation.panel.zone != .interior {
                     MainActor.assumeIsolated { OrbitHaptics.alignment() }
                 }
-                state = DragState(
-                    anchor: captured,
-                    translation: rawDelta,
-                    zone: evaluation.zone,
-                    isAtMinLimit: evaluation.isAtMinLimit,
-                    isAtMaxLimit: evaluation.isAtMaxLimit,
-                    accessibilityValue: evaluation.accessibilityValue
-                )
+                state = DragState(anchor: captured, translation: rawDelta, evaluation: evaluation)
             }
             .onEnded { value in
                 let captured = dragState?.anchor ?? currentAnchor()
-                let rawDelta = invertDirections ? -value.translation.width : value.translation.width
+                let rawDelta = value.translation.width
                 let evaluation = evaluateDrag(captured, rawDelta)
                 onDragEnded(captured, rawDelta, evaluation, reduceMotion)
             }

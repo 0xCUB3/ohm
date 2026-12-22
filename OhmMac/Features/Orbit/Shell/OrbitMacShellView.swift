@@ -627,7 +627,7 @@ struct OrbitMacShellView: View {
                     onAskAboutSelection: canShowAskDrawer ? { askAboutSelection($0) } : nil,
                     onOpenCommandPalette: { model.chrome.openLocation() },
                     onOpenSettings: openSettingsDestination,
-                    onDockAskToSidebar: eligibleDockWebTab != nil ? dockAskTabToSidebar : nil
+                    onDockAskToSidebar: eligibleDockWebTab != nil ? { dockAskTabToSidebar($0) } : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

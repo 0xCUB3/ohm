@@ -193,7 +193,7 @@ final class OrbitCommandPaletteController {
 private struct OrbitOptionDoubleTapHost: NSViewRepresentable {
     // MARK: - Types
 
-    final class AnchorView: NSView {
+    final class AnchorView: OrbitEventMonitorView {
         // MARK: - Static Variables
 
         private static let maximumHoldDuration: TimeInterval = 0.35
@@ -203,34 +203,20 @@ private struct OrbitOptionDoubleTapHost: NSViewRepresentable {
         // MARK: - Variables
 
         var onDoubleTap: @MainActor () -> Void = {}
-        private var monitor: Any?
         private var optionDownTimestamp: TimeInterval?
         private var lastCleanReleaseTimestamp: TimeInterval?
         private var interruptedByKey = false
 
-        // MARK: - Initializers
-
-        isolated deinit { stop() }
+        override var events: NSEvent.EventTypeMask { [.flagsChanged, .keyDown] }
 
         // MARK: - Actions
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
-                MainActor.assumeIsolated { self?.handle(event) }
-                return event
-            }
+        override func handle(_ event: NSEvent) -> Bool {
+            hear(event)
+            return false
         }
 
-        func stop() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-            reset()
-        }
-
-        private func handle(_ event: NSEvent) {
+        private func hear(_ event: NSEvent) {
             guard let window, window.isKeyWindow, event.window === window else {
                 reset()
                 return

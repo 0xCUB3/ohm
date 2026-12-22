@@ -83,12 +83,7 @@ struct OrbitSplitDropPreviewOverlay: View {
                     reduceMotion
                         ? .opacity
                         : .orbitFluidPop(
-                            anchor: edge == .leading ? .leading : .trailing,
-                            appearScale: CGFloat(DesignMotion.entranceScale),
-                            dismissScale: CGFloat(DesignMotion.entranceScale),
-                            appearBlur: 3,
-                            dismissBlur: 4
-                        )
+                            anchor: edge == .leading ? .leading : .trailing, appearBlur: 3, dismissBlur: 4)
                 )
 
                 if edge == .leading { Spacer(minLength: 0) }
@@ -139,7 +134,7 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
             onDropTab(item, capturedContext, edge)
         }
         if wasEnabled && !isEnabled {
-            view.clearHoverState()
+            view.resetHover()
         }
     }
 
@@ -236,11 +231,7 @@ struct OrbitSplitEdgeDropOverlay: NSViewRepresentable {
             OrbitTabDragTracker.shared.endDrag()
         }
 
-        func clearHoverState() {
-            resetHover()
-        }
-
-        private func resetHover() {
+        func resetHover() {
             let hadState = capturedItem != nil || capturedContext != nil || lastHoveredEdge != nil
             capturedItem = nil
             capturedContext = nil

@@ -100,142 +100,70 @@ struct OrbitShellKeyMonitor: NSViewRepresentable {
     let recentItems: () -> [RecentTabItem]
     let onCommitRecent: (RecentTabItem) -> Void
 
-    func makeNSView(context: Context) -> MonitorView {
-        let view = MonitorView()
-        update(view)
-        return view
-    }
+    func makeNSView(context: Context) -> MonitorView { MonitorView(monitor: self) }
 
-    func updateNSView(_ nsView: MonitorView, context: Context) {
-        update(nsView)
-    }
+    func updateNSView(_ view: MonitorView, context: Context) { view.monitor = self }
 
-    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
-        nsView.stop()
-    }
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
 
-    private func update(_ view: MonitorView) {
-        view.isPalettePresented = isPalettePresented
-        view.allowsTabSwitcher = allowsTabSwitcher
-        view.switcher = switcher
-        view.recentItems = recentItems
-        view.onCommitRecent = onCommitRecent
-    }
-
-    @MainActor
-    final class MonitorView: NSView {
+    final class MonitorView: OrbitEventMonitorView {
         private static let tabKeyCode: UInt16 = 48
         private static let escapeKeyCode: UInt16 = 53
 
-        var isPalettePresented = false
-        var allowsTabSwitcher = false
-        weak var switcher: OrbitQuickTabSwitcherController?
-        var recentItems: (() -> [RecentTabItem])?
-        var onCommitRecent: ((RecentTabItem) -> Void)?
+        var monitor: OrbitShellKeyMonitor
 
-        private var monitors: [Any] = []
-        private var observers: [NSObjectProtocol] = []
+        override var events: NSEvent.EventTypeMask { [.keyDown, .flagsChanged] }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        init(monitor: OrbitShellKeyMonitor) {
+            self.monitor = monitor
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            stop()
-            guard let window else { return }
-
-            if let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-                let keyCode = event.keyCode
-                let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-                let windowNumber = event.windowNumber
-                let isARepeat = event.isARepeat
-                let handled = MainActor.assumeIsolated {
-                    guard let self else { return false }
-                    return self.handleKeyDown(
-                        keyCode: keyCode,
-                        modifiers: modifiers,
-                        windowNumber: windowNumber,
-                        isARepeat: isARepeat
-                    )
-                }
-                return handled ? nil : event
-            } {
-                monitors.append(keyMonitor)
-            }
-
-            if let flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { [weak self] event in
-                let windowNumber = event.windowNumber
-                let hasControl = event.modifierFlags.contains(.control)
-                MainActor.assumeIsolated {
-                    guard let self, let win = self.window, win.windowNumber == windowNumber else { return }
-                    if !hasControl { self.commitSwitcher() }
-                }
-                return event
-            } {
-                monitors.append(flagsMonitor)
-            }
-
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
             // Losing key (Mission Control, another app) ends a held switch without switching.
-            observers.append(
-                NotificationCenter.default.addObserver(
-                    forName: NSWindow.didResignKeyNotification, object: window, queue: .main
-                ) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        guard let switcher = self?.switcher else { return }
-                        switcher.cancel()
-                    }
-                })
-        }
-
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil { stop() }
-            super.viewWillMove(toWindow: newWindow)
-        }
-
-        func stop() {
-            for monitor in monitors { NSEvent.removeMonitor(monitor) }
-            monitors.removeAll()
-            for observer in observers { NotificationCenter.default.removeObserver(observer) }
-            observers.removeAll()
+            guard let window else { return }
+            center.addObserver(
+                self, selector: #selector(resignKey), name: NSWindow.didResignKeyNotification, object: window)
         }
 
         // MARK: - Actions - Keys
 
-        private func handleKeyDown(
-            keyCode: UInt16,
-            modifiers: NSEvent.ModifierFlags,
-            windowNumber: Int,
-            isARepeat: Bool
-        ) -> Bool {
-            guard let win = window, win.windowNumber == windowNumber, win.isKeyWindow else { return false }
-            let isSwitching = switcher?.isActive == true
+        @objc private func resignKey() { monitor.switcher.cancel() }
+
+        override func handle(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window else { return false }
+            let switcher = monitor.switcher
+            guard event.type == .keyDown else {
+                if !event.modifierFlags.contains(.control), switcher.isActive, let item = switcher.commit() {
+                    monitor.onCommitRecent(item)
+                }
+                return false
+            }
+            guard window.isKeyWindow else { return false }
+            let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
 
             // While a switch is held, Tab cycles, Escape cancels, and any other key ends it.
-            if isSwitching {
-                if keyCode == Self.tabKeyCode, modifiers.contains(.control) {
-                    switcher?.advance(backward: modifiers.contains(.shift))
+            if switcher.isActive {
+                if event.keyCode == Self.tabKeyCode, modifiers.contains(.control) {
+                    switcher.advance(backward: modifiers.contains(.shift))
                     return true
                 }
-                switcher?.cancel()
-                return keyCode == Self.escapeKeyCode
+                switcher.cancel()
+                return event.keyCode == Self.escapeKeyCode
             }
 
-            guard OrbitKeyMonitorRepresentable.canHandleKeyEvent(in: win, windowNumber: windowNumber),
-                !isPalettePresented
-            else { return false }
-
-            if keyCode == Self.tabKeyCode, modifiers == .control || modifiers == [.control, .shift] {
-                guard allowsTabSwitcher, !isARepeat, let switcher,
-                    switcher.begin(with: recentItems?() ?? [], backward: modifiers.contains(.shift))
-                else { return false }
-                return true
-            }
-
-            return false
-        }
-
-        private func commitSwitcher() {
-            guard let switcher, switcher.isActive else { return }
-            if let item = switcher.commit() { onCommitRecent?(item) }
+            let isTab =
+                event.keyCode == Self.tabKeyCode && (modifiers == .control || modifiers == [.control, .shift])
+            return isTab
+                && OrbitKeyMonitorRepresentable.canHandleKeyEvent(event, in: window) && !monitor.isPalettePresented
+                && monitor.allowsTabSwitcher && !event.isARepeat
+                && switcher.begin(with: monitor.recentItems(), backward: modifiers.contains(.shift))
         }
     }
 }

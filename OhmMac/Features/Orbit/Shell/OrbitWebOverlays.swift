@@ -224,7 +224,8 @@ struct OrbitPeekOverlayView: View {
                     }
                     .background {
                         peekCard.fill(Color(nsColor: .windowBackgroundColor))
-                            .orbitElevatedShadow(colorScheme: colorScheme, prominence: .commandBar)
+                            .shadow(color: .black.opacity(colorScheme == .dark ? 0.52 : 0.22), radius: 54, y: 20)
+                            .shadow(color: .black.opacity(colorScheme == .dark ? 0.40 : 0.14), radius: 16, y: 6)
                     }
 
                     // 3 floating circular glass buttons flanking outside top-right: ×, ⤢, ▯
@@ -252,14 +253,7 @@ struct OrbitPeekOverlayView: View {
         }
         .orbitKeyMonitor(
             isActive: allowsExpandShortcut,
-            keyCode: 36,
-            modifiers: [.command],
-            shouldHandle: { !(NSApp.keyWindow?.firstResponder is NSTextView) },
-            perform: expandToTab
-        )
-        .orbitKeyMonitor(
-            isActive: allowsExpandShortcut,
-            keyCode: 76,
+            keyCodes: [36, 76],
             modifiers: [.command],
             shouldHandle: { !(NSApp.keyWindow?.firstResponder is NSTextView) },
             perform: expandToTab

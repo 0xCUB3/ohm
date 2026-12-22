@@ -12,10 +12,7 @@ enum OrbitTokens {
     static let bezel: CGFloat = 5
     /// Exact Topbar header band height (`5 pt` top + `30 pt` controls + `5 pt` bottom).
     static let topbarHeight: CGFloat = 40
-    static let sidebarWidth: CGFloat = 236
-    static let askDrawerWidth: CGFloat = 352
     static let inset: CGFloat = 16
-    static let prose: CGFloat = 13
     /// Uniform height for Topbar & Sidebar controls and tab pills.
     static let controlHeight: CGFloat = 30
     /// Continuous corner radius for active/hovered tab pills.
@@ -89,26 +86,19 @@ private struct OrbitFluidPopModifier: ViewModifier {
 
 extension AnyTransition {
     static func orbitFluidPop(
-        anchor: UnitPoint = .center,
-        appearScale: CGFloat = CGFloat(DesignMotion.entranceScale),
-        dismissScale: CGFloat = CGFloat(DesignMotion.entranceScale),
-        appearBlur: CGFloat = 4,
-        dismissBlur: CGFloat = 5
+        anchor: UnitPoint = .center, appearBlur: CGFloat = 4, dismissBlur: CGFloat = 5
     ) -> AnyTransition {
-        .asymmetric(
-            insertion: .modifier(
-                active: OrbitFluidPopModifier(scale: appearScale, blur: appearBlur, opacity: 0, anchor: anchor),
-                identity: OrbitFluidPopModifier(scale: 1, blur: 0, opacity: 1, anchor: anchor)
-            ),
-            removal: .modifier(
-                active: OrbitFluidPopModifier(scale: dismissScale, blur: dismissBlur, opacity: 0, anchor: anchor),
-                identity: OrbitFluidPopModifier(scale: 1, blur: 0, opacity: 1, anchor: anchor)
-            )
-        )
+        func away(_ blur: CGFloat) -> AnyTransition {
+            .modifier(
+                active: OrbitFluidPopModifier(
+                    scale: CGFloat(DesignMotion.entranceScale), blur: blur, opacity: 0, anchor: anchor),
+                identity: OrbitFluidPopModifier(scale: 1, blur: 0, opacity: 1, anchor: anchor))
+        }
+        return .asymmetric(insertion: away(appearBlur), removal: away(dismissBlur))
     }
 }
 
-/// Two-stage elevation shadow pairing a wide ambient halo with a crisp contact shadow.
+/// How far a floating surface stands off the page: a two-stage shadow pairing a wide ambient halo with a crisp contact shadow.
 enum OrbitElevationProminence {
     case commandBar
     case popover
@@ -116,24 +106,6 @@ enum OrbitElevationProminence {
 }
 
 extension View {
-    func orbitElevatedShadow(colorScheme: ColorScheme, prominence: OrbitElevationProminence) -> some View {
-        let isDark = (colorScheme == .dark)
-        let (outerOpacity, outerRadius, outerY, innerOpacity, innerRadius, innerY):
-            (Double, CGFloat, CGFloat, Double, CGFloat, CGFloat) =
-                switch prominence {
-                case .commandBar:
-                    (isDark ? 0.52 : 0.22, 54, 20, isDark ? 0.40 : 0.14, 16, 6)
-                case .popover:
-                    (isDark ? 0.44 : 0.16, 34, 12, isDark ? 0.30 : 0.10, 10, 3)
-                case .pill:
-                    (isDark ? 0.36 : 0.12, 20, 7, isDark ? 0.24 : 0.08, 6, 2)
-                }
-        return
-            self
-            .shadow(color: Color.black.opacity(outerOpacity), radius: outerRadius, x: 0, y: outerY)
-            .shadow(color: Color.black.opacity(innerOpacity), radius: innerRadius, x: 0, y: innerY)
-    }
-
     /// Soft vertical progressive edge fade for scrollable chrome lists so items dissolve
     /// naturally beneath headers and footers instead of hard-clipping.
     func orbitScrollEdgeFade(top: CGFloat = 10, bottom: CGFloat = 14) -> some View {
@@ -161,7 +133,7 @@ extension View {
     ) -> some View {
         orbitKeyMonitor(
             isActive: isActive,
-            keyCode: 53,
+            keyCodes: [53],
             modifiers: [],
             shouldHandle: shouldHandle,
             perform: perform
@@ -172,7 +144,7 @@ extension View {
     /// non-key windows, and unrelated modifier combinations.
     func orbitKeyMonitor(
         isActive: Bool,
-        keyCode: UInt16,
+        keyCodes: Set<UInt16>,
         modifiers: NSEvent.ModifierFlags,
         shouldHandle: @escaping @MainActor () -> Bool = { true },
         perform: @escaping @MainActor () -> Void
@@ -180,7 +152,7 @@ extension View {
         background {
             OrbitKeyMonitorRepresentable(
                 isActive: isActive,
-                keyCode: keyCode,
+                keyCodes: keyCodes,
                 modifiers: modifiers,
                 shouldHandle: shouldHandle,
                 perform: perform
@@ -199,17 +171,41 @@ extension View {
                 .allowsHitTesting(false)
         }
     }
+}
 
-    /// Consistent subtle hairline rim around continuous rounded floating surfaces.
-    func orbitHairlineRim(cornerRadius: CGFloat) -> some View {
-        orbitHairlineRim(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+/// Hears the events of the window it is in for as long as it is in one, and takes no clicks itself.
+@MainActor
+class OrbitEventMonitorView: NSView {
+    private var eventMonitor: Any?
+
+    var events: NSEvent.EventTypeMask { [] }
+
+    isolated deinit { stop() }
+
+    /// Hears `event`, and answers whether it goes no further.
+    func handle(_ event: NSEvent) -> Bool { false }
+
+    func stop() {
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+        eventMonitor = nil
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stop()
+        guard window != nil else { return }
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: events) { [weak self] event in
+            MainActor.assumeIsolated { self?.handle(event) == true } ? nil : event
+        }
     }
 }
 
 struct OrbitKeyMonitorRepresentable: NSViewRepresentable {
     @MainActor
-    static func canHandleKeyEvent(in window: NSWindow, windowNumber: Int) -> Bool {
-        window.windowNumber == windowNumber
+    static func canHandleKeyEvent(_ event: NSEvent, in window: NSWindow) -> Bool {
+        event.window === window
             && window.isKeyWindow
             && window.attachedSheet == nil
             && NSApp.modalWindow == nil
@@ -217,91 +213,37 @@ struct OrbitKeyMonitorRepresentable: NSViewRepresentable {
     }
 
     let isActive: Bool
-    let keyCode: UInt16
+    let keyCodes: Set<UInt16>
     let modifiers: NSEvent.ModifierFlags
     let shouldHandle: @MainActor () -> Bool
     let perform: @MainActor () -> Void
 
-    func makeNSView(context: Context) -> MonitorView {
-        let view = MonitorView()
-        update(view)
-        return view
-    }
+    func makeNSView(context: Context) -> MonitorView { MonitorView(monitor: self) }
 
-    func updateNSView(_ nsView: MonitorView, context: Context) {
-        update(nsView)
-    }
+    func updateNSView(_ view: MonitorView, context: Context) { view.monitor = self }
 
-    static func dismantleNSView(_ nsView: MonitorView, coordinator: ()) {
-        nsView.stop()
-    }
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
 
-    private func update(_ view: MonitorView) {
-        view.isActive = isActive
-        view.keyCode = keyCode
-        view.modifiers = modifiers
-        view.shouldHandle = shouldHandle
-        view.perform = perform
-        view.syncMonitor()
-    }
+    final class MonitorView: OrbitEventMonitorView {
+        var monitor: OrbitKeyMonitorRepresentable
 
-    @MainActor
-    final class MonitorView: NSView {
-        var isActive = false
-        var keyCode: UInt16 = 53
-        var modifiers: NSEvent.ModifierFlags = []
-        var shouldHandle: () -> Bool = { true }
-        var perform: () -> Void = {}
-        private var monitor: Any?
+        override var events: NSEvent.EventTypeMask { .keyDown }
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            syncMonitor()
+        init(monitor: OrbitKeyMonitorRepresentable) {
+            self.monitor = monitor
+            super.init(frame: .zero)
         }
 
-        override func viewWillMove(toWindow newWindow: NSWindow?) {
-            if newWindow == nil { stop() }
-            super.viewWillMove(toWindow: newWindow)
-        }
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
 
-        func syncMonitor() {
-            guard window != nil, isActive else {
-                stop()
-                return
-            }
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-                let eventKeyCode = event.keyCode
-                let eventModifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                    .subtracting([.capsLock, .numericPad, .function])
-                let windowNumber = event.windowNumber
-                let handled = MainActor.assumeIsolated {
-                    guard let self,
-                        eventKeyCode == self.keyCode,
-                        eventModifiers == self.modifiers
-                    else { return false }
-                    return self.handleKey(windowNumber: windowNumber)
-                }
-                return handled ? nil : event
-            }
-        }
-
-        func stop() {
-            if let monitor {
-                NSEvent.removeMonitor(monitor)
-                self.monitor = nil
-            }
-        }
-
-        private func handleKey(windowNumber: Int) -> Bool {
-            guard isActive,
-                let win = window,
-                OrbitKeyMonitorRepresentable.canHandleKeyEvent(in: win, windowNumber: windowNumber),
-                shouldHandle()
+        override func handle(_ event: NSEvent) -> Bool {
+            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                .subtracting([.capsLock, .numericPad, .function])
+            guard monitor.isActive, monitor.keyCodes.contains(event.keyCode), modifiers == monitor.modifiers,
+                let window, OrbitKeyMonitorRepresentable.canHandleKeyEvent(event, in: window), monitor.shouldHandle()
             else { return false }
-            perform()
+            monitor.perform()
             return true
         }
     }

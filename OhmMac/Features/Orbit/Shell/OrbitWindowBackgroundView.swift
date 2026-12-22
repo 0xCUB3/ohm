@@ -4,15 +4,13 @@ import SwiftUI
 struct OrbitVisualEffectRepresentable: NSViewRepresentable {
     var material: NSVisualEffectView.Material
     var blendingMode: NSVisualEffectView.BlendingMode
-    var state: NSVisualEffectView.State = .active
-    var isEmphasized: Bool = true
 
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
-        view.state = state
-        view.isEmphasized = isEmphasized
+        view.state = .active
+        view.isEmphasized = true
         view.wantsLayer = true
         return view
     }
@@ -20,10 +18,9 @@ struct OrbitVisualEffectRepresentable: NSViewRepresentable {
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
         if view.material != material { view.material = material }
         if view.blendingMode != blendingMode { view.blendingMode = blendingMode }
-        if view.state != state { view.state = state }
-        if view.isEmphasized != isEmphasized { view.isEmphasized = isEmphasized }
     }
 }
+
 extension View {
     /// Applies native macOS 26+ Liquid Glass (`.glassEffect`) to any floating Orbit control,
     /// pill, card, or overlay, falling back to AppKit `.popover` vibrancy on macOS 15.
@@ -67,13 +64,8 @@ extension View {
         isPresented: Binding<Bool>, arrowEdge: Edge, @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         popover(isPresented: isPresented, arrowEdge: arrowEdge) {
-            content().orbitPopoverSurface()
+            content().presentationBackground(Color(nsColor: .windowBackgroundColor))
         }
-    }
-
-    /// Shared native popover chrome using the window background surface.
-    func orbitPopoverSurface(colorScheme _: ColorScheme = .light) -> some View {
-        presentationBackground(Color(nsColor: .windowBackgroundColor))
     }
 }
 

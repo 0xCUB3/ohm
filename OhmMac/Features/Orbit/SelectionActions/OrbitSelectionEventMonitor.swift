@@ -30,7 +30,7 @@ struct OrbitSelectionEventMonitor: NSViewRepresentable {
 
     // MARK: - Monitor View
 
-    final class MonitorView: NSView {
+    final class MonitorView: OrbitEventMonitorView {
         // MARK: - Static Variables
 
         private static let selectionKeys: Set<NSEvent.SpecialKey> = [
@@ -42,12 +42,12 @@ struct OrbitSelectionEventMonitor: NSViewRepresentable {
         // MARK: - Variables
 
         var monitor: OrbitSelectionEventMonitor
-        private var eventMonitor: Any?
         /// Where a press on the page began, until the button comes up.
         private var pressOrigin: CGPoint?
         private var reportedPageFrame = CGRect.null
 
         override var isFlipped: Bool { true }
+        override var events: NSEvent.EventTypeMask { [.leftMouseDown, .leftMouseUp, .keyDown] }
 
         // MARK: - Initializers
 
@@ -61,17 +61,9 @@ struct OrbitSelectionEventMonitor: NSViewRepresentable {
 
         // MARK: - Actions - Events
 
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown]) {
-                [weak self] event in
-                MainActor.assumeIsolated { self?.observe(event) }
-                return event
-            }
+        override func handle(_ event: NSEvent) -> Bool {
+            observe(event)
+            return false
         }
 
         override func layout() {
@@ -79,9 +71,8 @@ struct OrbitSelectionEventMonitor: NSViewRepresentable {
             reportPageFrame()
         }
 
-        func stop() {
-            if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
-            eventMonitor = nil
+        override func stop() {
+            super.stop()
             pressOrigin = nil
         }
 
