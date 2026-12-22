@@ -107,6 +107,8 @@ public struct AskPack: Sendable {
     private static let programFolder = (Bundle.main.executableURL ?? Bundle.main.bundleURL)
         .resolvingSymlinksInPath().deletingLastPathComponent()
 
+    private static let programName = Bundle.main.executableURL?.lastPathComponent ?? "ohm"
+
     private static let appVersion: Version? = {
         let info = programFolder.deletingLastPathComponent().appending(path: "Info.plist")
         let version =
@@ -143,6 +145,17 @@ public struct AskPack: Sendable {
                 return pack
             }
         }
+        #if os(macOS)
+            // `ohm` and `ohmd` are plain programs that may have been copied out of the app, which is no fault of theirs.
+            if Bundle.main.object(forInfoDictionaryKey: "CFBundlePackageType") as? String != "APPL" {
+                let name = programName
+                FileHandle.standardError.write(
+                    Data(
+                        "\(name): this copy is missing files that come with Ohm. Use the \(name) inside Ohm.app.\n".utf8
+                    ))
+                exit(1)
+            }
+        #endif
         preconditionFailure("Ohm ships an Ask pack.")
     }()
 

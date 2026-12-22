@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ohm-command-says-what-is-missing",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "A copy of the `ohm` command taken out of the app says what it is missing instead of crashing."
+    }
+  ]
+}
