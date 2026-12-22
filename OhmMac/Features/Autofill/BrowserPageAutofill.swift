@@ -25,6 +25,21 @@ struct AutofillField: Equatable {
 /// list, when every rule is checked again.
 @MainActor
 final class BrowserPageAutofill: PageAutofilling {
+    // MARK: - Types
+
+    /// When the list opens next.
+    private enum Opening {
+        /// As the field's choices load, if one of them opens it.
+        case byItself
+        /// As they load, whatever they are: the person pressed the key button.
+        case byButton
+        /// Not for this request, whose list opened already: one the person
+        /// closed stays closed.
+        case opened
+        /// Not while a choice is on its way into the page.
+        case choosing
+    }
+
     // MARK: - Static Variables
 
     /// Opens Ohm's Passwords window on a page's Space.
@@ -122,14 +137,7 @@ final class BrowserPageAutofill: PageAutofilling {
     private var field: AutofillField?
     private var keyPressID: UUID?
     private var candidateID: UUID?
-    /// Whether a choice is on its way into the page, while no list opens.
-    private var isChoosing = false
-    /// Whether the next request comes from the key button, which opens the
-    /// list whatever it holds.
-    private var opensNextRequest = false
-    /// Whether the request's list opened by itself already, so one the person
-    /// closed stays closed.
-    private var hasOpened = false
+    private var opening = Opening.byItself
     /// Whether the page remembers the request's field, which is the one to
     /// look at again.
     private var isMarked = false
@@ -184,7 +192,7 @@ final class BrowserPageAutofill: PageAutofilling {
     private func requestChanged(to request: BrowserCredentialFillRequest?) {
         loading?.cancel()
         closeMenu()
-        hasOpened = false
+        if case .opened = opening { opening = .byItself }
         isMarked = false
         guard let page, let request, store(offering: request) != nil,
             let target = page.credentialState.fillTarget(for: request.id)
@@ -196,9 +204,7 @@ final class BrowserPageAutofill: PageAutofilling {
             return
         }
         frame = target.frame
-        let opens = opensNextRequest
-        opensNextRequest = false
-        load(for: request, opens: opens)
+        load(for: request)
     }
 
     /// Reads what the focused field offers again, once the page asked for a
@@ -206,10 +212,10 @@ final class BrowserPageAutofill: PageAutofilling {
     private func refreshChoices() {
         guard let request = page?.credentialState.fillRequest, request.id == requestID else { return }
         loading?.cancel()
-        load(for: request, opens: false)
+        load(for: request)
     }
 
-    private func load(for request: BrowserCredentialFillRequest, opens: Bool) {
+    private func load(for request: BrowserCredentialFillRequest) {
         guard let browser = store(offering: request) else { return }
         loading = Task { [weak self] in
             guard let self else { return }
@@ -219,13 +225,20 @@ final class BrowserPageAutofill: PageAutofilling {
             let found = await loadChoices(for: request, from: browser)
             guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
             choices = found
-            guard let measured, !found.isEmpty else { return hide() }
+            guard let measured, !found.isEmpty else {
+                if case .byButton = opening { opening = .byItself }
+                return hide()
+            }
             show(measured)
             if menu.isShown {
                 menu.update(found)
-            } else if !isChoosing, !hasOpened, opens || found.contains(where: \.opensMenu) {
-                // Return takes an account at once, but never a command.
-                openMenu(selectsFirst: !opens && found[0].isAccount)
+                return
+            }
+            switch opening {
+            case .byButton: openMenu(selectsFirst: false)
+            // Return takes an account at once, but never a command.
+            case .byItself where found.contains(where: \.opensMenu): openMenu(selectsFirst: found[0].isAccount)
+            case .byItself, .opened, .choosing: break
             }
         }
     }
@@ -364,16 +377,16 @@ final class BrowserPageAutofill: PageAutofilling {
 
     private func toggleMenu() {
         if menu.isShown { return closeMenu() }
-        guard !isChoosing else { return }
+        if case .choosing = opening { return }
         if page?.credentialState.fillRequest != nil, !choices.isEmpty { return openMenu(selectsFirst: false) }
         guard let frame, let evaluate = page?.credentialEvaluator else { return }
-        opensNextRequest = true
+        opening = .byButton
         Task { _ = try? await evaluate(Self.refocusScript, [:], frame) }
     }
 
     private func openMenu(selectsFirst: Bool) {
         guard field != nil, let page, let requestID, page.nativeView.window?.isVisible == true else { return }
-        hasOpened = true
+        opening = .opened
         menu.show(choices, selectsFirst: selectsFirst)
         placeMenu()
         Task { await page.holdCredentialKeys(true, for: requestID) }
@@ -417,9 +430,10 @@ final class BrowserPageAutofill: PageAutofilling {
     /// Does what the person's choice stands for. A failed fill leaves the
     /// page as it was.
     func take(_ choice: AutofillChoice) async {
-        guard !isChoosing, let page, let request = page.credentialState.fillRequest else { return }
-        isChoosing = true
-        defer { isChoosing = false }
+        guard let page, let request = page.credentialState.fillRequest else { return }
+        if case .choosing = opening { return }
+        opening = .choosing
+        defer { opening = .opened }
         closeMenu()
         do {
             try await choice.take(request)
