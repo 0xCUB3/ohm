@@ -1161,7 +1161,7 @@ private struct OrbitAskModelMenu<Title: View>: View {
                 Divider()
                 Button("Refresh Agents", systemImage: "arrow.clockwise", action: onRefresh).disabled(isRefreshing)
                 if let onOpenSettings {
-                    Button("Providers Settings…", systemImage: "gearshape") { onOpenSettings(nil) }
+                    Button("Ask Settings…", systemImage: "gearshape") { onOpenSettings(nil) }
                 }
             }
             .labelStyle(.titleAndIcon)

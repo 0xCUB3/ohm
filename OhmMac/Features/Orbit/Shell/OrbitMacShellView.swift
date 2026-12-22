@@ -787,7 +787,7 @@ struct OrbitMacShellView: View {
             let lockedIDs = model.lockedSpaceIDs
             let isSpaceLocked: (UUID) -> Bool = { lockedIDs.contains($0) }
             // Reopen the conversation previously associated with this web tab,
-            // or open a clean draft (`nil`) without inserting a phantom "New Thread" into the sidebar.
+            // or open a clean draft (`nil`) without inserting a phantom "New Chat" into the sidebar.
             if let tabID = model.browser.shownTab?.id {
                 if let remembered = lastDrawerThreadByTabID[tabID],
                     ask?.visibleThread(

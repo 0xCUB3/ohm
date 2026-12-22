@@ -62,21 +62,26 @@ struct OrbitApprovalPresentation: Equatable, Sendable {
         case .action:
             self.prompt = approval.summary
             let details = [
-                approval.site.isEmpty ? approval.toolName : approval.site,
+                Self.place(of: approval),
                 approval.isUndoable ? String(localized: "Can be undone") : "",
             ].filter { !$0.isEmpty }
             self.subtitle = details.isEmpty ? nil : details.joined(separator: " • ")
-            if !approval.fieldDiffs.isEmpty {
-                self.primaryTitle = String(localized: "Commit")
-            } else if let verb = approval.actionVerb?.trimmingCharacters(in: .whitespacesAndNewlines), !verb.isEmpty {
+            if let verb = approval.actionVerb?.trimmingCharacters(in: .whitespacesAndNewlines), !verb.isEmpty {
                 self.primaryTitle = verb
             } else {
-                self.primaryTitle = String(localized: "Allow")
+                self.primaryTitle =
+                    approval.fieldDiffs.isEmpty ? String(localized: "Allow") : String(localized: "Confirm")
             }
             self.folderPath = nil
             self.canAlwaysAllow = !isRemoteHost && approval.isUndoable && !approval.site.isEmpty
             self.canTakeOver = thread?.boundTabID != nil
         }
+    }
+
+    /// The site or Mac app the action works in. A tool's own name, such as `browser_click`, tells a person nothing.
+    private static func place(of approval: BrowserAskApproval) -> String {
+        guard approval.site.isEmpty else { return approval.site }
+        return approval.toolName.contains { !$0.isLowercase && $0 != "_" } ? approval.toolName : ""
     }
 }
 
@@ -90,7 +95,7 @@ struct OrbitApprovalSecondaryAction: Identifiable {
 /// The one approval view Orbit shows wherever an agent waits on you: the macOS
 /// "Needs you" popover, the Agents card row, and inline Ask transcripts across Mac and iOS.
 /// - Tier 1 (staged dry-run, `fieldDiffs` non-empty): up to four `field → value` rows (any
-///   remaining fields expand inside Details) and **Commit**.
+///   remaining fields expand inside Details) and **Confirm**.
 /// - Tier 2 (irreversible): the action's own verb (`Send`, `Pay`) or **Allow**.
 /// Click-first native controls only; no window-wide key equivalents can grant an action.
 struct OrbitApprovalCard<Accessory: View>: View {
@@ -173,7 +178,6 @@ struct OrbitApprovalCard<Accessory: View>: View {
                 Text(verbatim: prompt ?? approval.summary)
                     .font(.body)
                     .fixedSize(horizontal: false, vertical: true)
-                    .help(approval.toolName)
                 if let subtitle, !subtitle.isEmpty {
                     Text(verbatim: subtitle)
                         .font(.subheadline)

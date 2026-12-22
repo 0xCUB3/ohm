@@ -399,6 +399,8 @@ struct OrbitProviderSettingsPane: View {
 
         if supportsInAppAuth {
             providerAuthRows(provider)
+        } else if provider.authStatus == "unauthenticated", let command = provider.signInHint {
+            Text("To sign in, run “\(command)” in Terminal.").foregroundStyle(.secondary)
         }
 
         fieldRow(.displayName, title: "Display name", placeholder: provider.title, provider: provider)

@@ -81,13 +81,13 @@ struct BrowserToolbarItem {
         "newTab", String(localized: "New Tab"), symbol: "plus", isEnabled: { !$0.isLocked },
         perform: { $0.model.openNewTab() })
     static let askHistory = BrowserToolbarItem(
-        BrowserToolbarArrangement.askItems[0], String(localized: "Conversation History"),
+        BrowserToolbarArrangement.askItems[0], String(localized: "Recent Chats"),
         symbol: "clock.arrow.circlepath", isShown: { $0.canShowAsk },
         view: { $0.askHeader.content?.history() ?? NSView() },
         popover: Popover { state, _ in state.askHeader.content?.threads() ?? NSViewController() })
     static let askNew = BrowserToolbarItem(
-        BrowserToolbarArrangement.askItems[1], String(localized: "New Thread"), symbol: "square.and.pencil",
-        help: String(localized: "New Thread"), perform: { $0.askHeader.content?.newThread() })
+        BrowserToolbarArrangement.askItems[1], String(localized: "New Chat"), symbol: "square.and.pencil",
+        help: String(localized: "New Chat"), perform: { $0.askHeader.content?.newThread() })
     static let askMore = BrowserToolbarItem(
         BrowserToolbarArrangement.askItems[2], String(localized: "More actions"), symbol: "ellipsis",
         help: String(localized: "More actions"), isEnabled: { $0.askHeader.threadID != nil },

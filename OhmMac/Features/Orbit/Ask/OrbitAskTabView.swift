@@ -323,7 +323,7 @@ private struct OrbitAskTabContent: View {
             }
         }
         .confirmationDialog(
-            "Delete Thread?",
+            "Delete Chat?",
             isPresented: Binding(
                 get: { threadPendingDeletion != nil },
                 set: { if !$0 { threadPendingDeletion = nil } }
@@ -406,8 +406,8 @@ private struct OrbitAskTabContent: View {
                     Spacer(minLength: 8)
                     if !inlineHistory { newThreadButton }
                     if let onDockToSidebar, let thread {
-                        Button("Open in Side", systemImage: "sidebar.right") { onDockToSidebar(thread.id) }
-                            .help("Open in Side")
+                        Button("Open in Sidebar", systemImage: "sidebar.right") { onDockToSidebar(thread.id) }
+                            .help("Open in Sidebar")
                             .accessibilityIdentifier("orbit-ask-dock-sidebar")
                     } else if let onExpandToFullTab {
                         Button(
@@ -517,16 +517,16 @@ private struct OrbitAskTabContent: View {
     }
 
     private var newThreadButton: some View {
-        Button("New Thread", systemImage: "square.and.pencil", action: newThread)
-            .help("New Thread")
+        Button("New Chat", systemImage: "square.and.pencil", action: newThread)
+            .help("New Chat")
             .accessibilityIdentifier("orbit-ask-new-thread")
     }
 
     private var historyButton: some View {
-        Button("Conversation History", systemImage: "clock.arrow.circlepath") {
+        Button("Recent Chats", systemImage: "clock.arrow.circlepath") {
             header.showsThreadList.toggle()
         }
-        .help("Conversation History")
+        .help("Recent Chats")
         .accessibilityIdentifier("orbit-ask-drawer-threads")
         .popover(isPresented: Bindable(header).showsThreadList, arrowEdge: .bottom) {
             threadPopover
@@ -641,7 +641,7 @@ private struct OrbitAskTabContent: View {
                 Button(role: .destructive) {
                     threadPendingDeletion = thread
                 } label: {
-                    Label("Delete Thread", systemImage: "trash")
+                    Label("Delete Chat", systemImage: "trash")
                 }
             } else {
                 Button {
@@ -649,7 +649,7 @@ private struct OrbitAskTabContent: View {
                     selectThread(created.id)
                     requestComposerFocus()
                 } label: {
-                    Label("New Thread", systemImage: "square.and.pencil")
+                    Label("New Chat", systemImage: "square.and.pencil")
                 }
             }
         }

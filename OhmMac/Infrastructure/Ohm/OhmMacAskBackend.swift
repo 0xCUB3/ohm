@@ -219,8 +219,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 let title = harness.displayNameOverride ?? descriptor?.displayName ?? harness.name
                 return BrowserAskProvider(
                     id: harness.providerID, title: title,
-                    symbol: descriptor?.symbolName ?? "terminal", models: models, isReady: isReady,
-                    status: isReady ? nil : descriptor?.signInHint.map { String(localized: "Sign in with \($0)") })
+                    symbol: descriptor?.symbolName ?? "terminal", models: models, isReady: isReady)
             }
         }
         inFlightProvidersScan = scan

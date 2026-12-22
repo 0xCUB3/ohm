@@ -712,7 +712,7 @@ final class AskSessionStore {
         let resolvedHostID = runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id
         let defaults = defaultSelection(for: resolvedHostID)
         var thread = BrowserAskThread(
-            id: threadID, title: String(localized: "New Thread"),
+            id: threadID, title: String(localized: "New Chat"),
             hostDeviceID: resolvedHostID,
             workspacePath: workspacePath, providerID: defaults.providerID, modelID: defaults.modelID,
             effortID: defaults.effortID, awaitsTitle: true)

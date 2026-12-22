@@ -44,10 +44,10 @@ struct OrbitAskThreadSidebar: View {
             HStack(spacing: 8) {
                 OrbitAskSearchField(text: $searchText, onExit: onExitSearch)
                 if let onNewThread {
-                    Button("New Thread", systemImage: "square.and.pencil", action: onNewThread)
+                    Button("New Chat", systemImage: "square.and.pencil", action: onNewThread)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
-                        .help("New Thread")
+                        .help("New Chat")
                         .accessibilityIdentifier("orbit-ask-new-thread")
                 }
             }
@@ -55,7 +55,7 @@ struct OrbitAskThreadSidebar: View {
             .padding(.vertical, 8)
 
             if currentBuckets.isEmpty {
-                Text(searchText.isEmpty ? "No Threads" : "No Results")
+                Text(searchText.isEmpty ? "No Chats" : "No Results")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !searchText.isEmpty {
@@ -154,7 +154,7 @@ struct OrbitAskThreadSidebar: View {
     @ViewBuilder
     private func threadRow(_ item: BrowserAskThread) -> some View {
         if renamingThreadID == item.id {
-            TextField("Thread title", text: $renameDraft)
+            TextField("Chat title", text: $renameDraft)
                 .focused($renamingFieldFocused)
                 .onAppear { renamingFieldFocused = true }
                 .onSubmit { commitRename(for: item) }
@@ -268,7 +268,7 @@ private struct OrbitAskSearchField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSSearchField {
         let field = NSSearchField()
         field.placeholderString = String(localized: "Search")
-        field.setAccessibilityLabel(String(localized: "Search Threads"))
+        field.setAccessibilityLabel(String(localized: "Search Chats"))
         field.delegate = context.coordinator
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         return field

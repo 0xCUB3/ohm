@@ -50,9 +50,9 @@ struct OrbitAskHandoffRow: View {
 
     private var handoffLabel: LocalizedStringKey {
         if isDeviceMove {
-            return isPending ? "Thread moving" : "Thread moved"
+            return isPending ? "Moving chat" : "Chat moved"
         }
-        return isPending ? "Context handoff pending" : "Context handoff"
+        return isPending ? "Switching agents" : "Switched agents"
     }
 
     // MARK: - Actions - Transitions

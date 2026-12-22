@@ -474,7 +474,7 @@ struct RemoteChatRelayTests {
         #expect(codexInitial.gcpProject == nil)
         #expect(codexInitial.gcpLocation == nil)
         #expect(codexInitial.customArguments == nil)
-        #expect(codexInitial.compactStatusLine == "Authenticated")
+        #expect(codexInitial.compactStatusLine == "Signed in")
 
         await #expect(throws: (any Error).self) {
             try await client.updateProviderSettings(RemoteProviderSettingsPatch(providerID: "codex", isEnabled: false))
@@ -588,7 +588,7 @@ struct RemoteChatRelayTests {
         #expect(item.gcpProject == nil)
         #expect(item.gcpLocation == nil)
         #expect(item.customArguments == nil)
-        #expect(item.compactStatusLine == "Authenticated")
+        #expect(item.compactStatusLine == "Signed in")
     }
 
     @Test("LinkStreamEvent carries optional turnID and sequence with backwards-compatible Codable")

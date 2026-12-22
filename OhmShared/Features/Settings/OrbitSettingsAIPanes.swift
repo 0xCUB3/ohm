@@ -189,7 +189,7 @@ struct OrbitAIMemorySettingsPane: View {
         /// the person's own yes here turns them on.
         @ViewBuilder
         private func dangerRows(_ ask: AskSessionStore) -> some View {
-            OrbitSettingsRow("Danger Zone") {
+            OrbitSettingsRow("Payments") {
                 Toggle(
                     "Allow payments without asking",
                     isOn: Binding(
@@ -410,7 +410,7 @@ struct OrbitAIMemorySettingsPane: View {
                 Toggle("Attach Current Page by Default", isOn: $attachesPageByDefault)
                 Toggle(isOn: $workingShelfEnabled) {
                     Text("Working section")
-                    Text("Group background running threads into a collapsible Working section.")
+                    Text("Group chats running in the background into a collapsible Working section.")
                 }
 
                 if deviceLink.pairedMacs.isEmpty {

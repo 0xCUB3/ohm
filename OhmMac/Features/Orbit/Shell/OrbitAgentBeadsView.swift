@@ -347,7 +347,7 @@ private struct OrbitAgentBeadsPopover<ApprovalCard: View>: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .help("Open in Side")
+                .help("Open in Sidebar")
 
                 if thread.canSettle {
                     trailingButton("Settle", symbol: "checkmark.circle.fill") { onSettle(thread.id) }
@@ -367,7 +367,7 @@ private struct OrbitAgentBeadsPopover<ApprovalCard: View>: View {
         .padding(.horizontal, 16)
         .contextMenu {
             Group {
-                Button("Open in Side", systemImage: "sidebar.right") { onOpenInDrawer(thread.id) }
+                Button("Open in Sidebar", systemImage: "sidebar.right") { onOpenInDrawer(thread.id) }
                 Button("Open in Tab", systemImage: "arrow.up.left.and.arrow.down.right") { onOpenInTab(thread.id) }
                 Divider()
                 if thread.canSettle {

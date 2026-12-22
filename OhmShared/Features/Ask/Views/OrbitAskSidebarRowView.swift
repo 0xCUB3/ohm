@@ -80,7 +80,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         }
         return OrbitAskSidebarRowSnapshot(
             id: thread.id.uuidString,
-            title: title.isEmpty ? String(localized: "New Thread") : title,
+            title: title.isEmpty ? String(localized: "New Chat") : title,
             hostName: host.flatMap { $0.isLocal ? nil : $0.name },
             hostSymbol: host.flatMap { $0.isLocal ? nil : $0.symbol },
             providerID: providerID,

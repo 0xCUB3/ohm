@@ -37,7 +37,7 @@ struct OrbitTabsSettingsPane: View {
                 Text("Hold Shift as you open a link to do the opposite."), underCheckbox: true)
 
             OrbitSettingsRow("Ask") {
-                Toggle("Group background threads in Working", isOn: $workingShelfEnabled)
+                Toggle("Group background chats in Working", isOn: $workingShelfEnabled)
             }
             .orbitSettingsGroup()
         }

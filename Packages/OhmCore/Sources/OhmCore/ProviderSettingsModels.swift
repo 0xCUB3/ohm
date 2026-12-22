@@ -318,18 +318,15 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
         switch authStatus {
         case "authenticated":
             if let authDetail, !authDetail.isEmpty {
-                return "Authenticated · \(authDetail)"
+                return "Signed in · \(authDetail)"
             }
-            return "Authenticated"
+            return "Signed in"
         case "configured":
             if let authDetail, !authDetail.isEmpty {
                 return "Configured · \(authDetail)"
             }
             return "Configured"
         case "unauthenticated":
-            if let signInHint, !signInHint.isEmpty {
-                return "Not signed in · \(signInHint)"
-            }
             return "Not signed in"
         default:
             if baseKindID == "antigravity" {

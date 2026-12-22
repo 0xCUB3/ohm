@@ -137,6 +137,9 @@
     "Ask can see this page" : {
 
     },
+    "Ask Settings…" : {
+
+    },
     "Attach Current Page" : {
 
     },
@@ -150,6 +153,12 @@
 
     },
     "Capturing screenshot" : {
+
+    },
+    "Chat moved" : {
+
+    },
+    "Chat title" : {
 
     },
     "Checked console" : {
@@ -197,6 +206,9 @@
     "Closing tab" : {
 
     },
+    "Confirm" : {
+
+    },
     "Convert to Folder" : {
 
     },
@@ -213,6 +225,12 @@
 
     },
     "Creating project" : {
+
+    },
+    "Delete Chat" : {
+
+    },
+    "Delete Chat?" : {
 
     },
     "Detach Current Page" : {
@@ -267,6 +285,12 @@
 
     },
     "Group actions" : {
+
+    },
+    "Group background chats in Working" : {
+
+    },
+    "Group chats running in the background into a collapsible Working section." : {
 
     },
     "Group Color" : {
@@ -332,10 +356,19 @@
     "more" : {
 
     },
+    "Moving chat" : {
+
+    },
     "Navigated" : {
 
     },
     "Navigating" : {
+
+    },
+    "New Chat" : {
+
+    },
+    "No Chats" : {
 
     },
     "Ohm asks once for each app. Password managers and password fields are never included." : {
@@ -393,6 +426,9 @@
     "Ohm prevents trackers from following you across websites." : {
 
     },
+    "Open in Sidebar" : {
+
+    },
     "Opened hidden copy" : {
 
     },
@@ -406,6 +442,9 @@
 
     },
     "Pasted Text" : {
+
+    },
+    "Payments" : {
 
     },
     "Privacy Report" : {
@@ -477,6 +516,9 @@
     "Reading skill" : {
 
     },
+    "Recent Chats" : {
+
+    },
     "Reconnecting…" : {
 
     },
@@ -502,6 +544,9 @@
 
     },
     "Saving memory" : {
+
+    },
+    "Search Chats" : {
 
     },
     "Searched code" : {
@@ -573,6 +618,12 @@
     "Showing place" : {
 
     },
+    "Switched agents" : {
+
+    },
+    "Switching agents" : {
+
+    },
     "Tap to hide. Hold and drag to select more." : {
 
     },
@@ -583,6 +634,9 @@
 
     },
     "Tint Group Name" : {
+
+    },
+    "To sign in, run “%@” in Terminal." : {
 
     },
     "took %lld steps" : {
