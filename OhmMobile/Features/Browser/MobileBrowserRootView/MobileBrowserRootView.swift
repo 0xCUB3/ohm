@@ -3,7 +3,6 @@ import SwiftUI
 struct MobileBrowserRootView: View {
     private let dataDeleter: any BrowserSpaceDataDeleting
     private let transientBrowsing: BrowserTransientBrowsingCoordinator
-    private let suspendsCompactPagePresentation: Bool
     /// Whether the browser holds back its launch, opening nothing, as it does
     /// while it comes up behind a first launch's setup.
     private let holdsStartup: Bool
@@ -24,7 +23,6 @@ struct MobileBrowserRootView: View {
         transientBrowsing: BrowserTransientBrowsingCoordinator,
         spaceAccess: BrowserSpaceAccessController,
         windowState: BrowserWindowStateStore? = nil,
-        suspendsCompactPagePresentation: Bool = false,
         holdsStartup: Bool = false,
         presentsPageOverSetup: Bool = false,
         startupBehavior: StartupBehavior = .showStartPage,
@@ -33,7 +31,6 @@ struct MobileBrowserRootView: View {
     ) {
         self.dataDeleter = dataDeleter
         self.transientBrowsing = transientBrowsing
-        self.suspendsCompactPagePresentation = suspendsCompactPagePresentation
         self.holdsStartup = holdsStartup
         self.presentsPageOverSetup = presentsPageOverSetup
         self.togglePrivateBrowsing = togglePrivateBrowsing
@@ -64,7 +61,6 @@ struct MobileBrowserRootView: View {
             model: model,
             dataDeleter: dataDeleter,
             transientBrowsing: transientBrowsing,
-            suspendsCompactPagePresentation: suspendsCompactPagePresentation,
             holdsStartup: holdsStartup,
             togglePrivateBrowsing: togglePrivateBrowsing,
             closePrivateBrowsing: closePrivateBrowsing

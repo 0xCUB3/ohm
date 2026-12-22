@@ -4,19 +4,6 @@ import SwiftUI
 
 @Observable
 @MainActor
-final class MobileAskPresentation {
-    var isPresented = false
-    var attachesPage = false
-    @ObservationIgnored var page: (@MainActor () -> BrowserAskPageContext?)?
-
-    func open(attachingPage: Bool = false) {
-        self.attachesPage = attachingPage
-        self.isPresented = true
-    }
-}
-
-@Observable
-@MainActor
 final class MobileBrowserRootModel {
     // MARK: - Variables
 
@@ -37,14 +24,13 @@ final class MobileBrowserRootModel {
     @ObservationIgnored private var isPreparingContentBlocking = false
     /// Whether the window reconciles its pages' content blocking yet.
     var isBrowserPrepared: Bool { hasPreparedBrowser && hasPreparedContentBlocking }
-    let settings: MobileBrowserSettingsPresentation
-    /// Where the window shows Ask, which makes nothing of Ohm's until it opens.
-    let ask = MobileAskPresentation()
-
-    var showsSettings: Bool {
-        get { settings.showsSheet }
-        set { if !newValue { settings.dismissSheet() } }
-    }
+    /// What the window shows over its page, which only `send` changes.
+    private(set) var presentation = BrowserPresentation()
+    /// The pages the tab overview pictures.
+    let tabPictures = MobileTabPictures()
+    /// Where the app keeps Ohm's intelligence, which nothing here makes until
+    /// the person asks something.
+    @ObservationIgnored weak var ohm: OhmIntelligenceHost?
     var sidebarWidthTransaction: BrowserSidebarWidthTransaction
     /// Live widths stay local until the divider drag commits.
     var splitWidthTransaction = BrowserSplitWidthTransaction(
@@ -68,8 +54,6 @@ final class MobileBrowserRootModel {
         self.browser = browser
         self.pages = pages
         self.navigation = navigation
-        settings = MobileBrowserSettingsPresentation(
-            browser: browser, pages: pages, navigation: navigation, spaceAccess: spaceAccess)
         self.spaceAccess = spaceAccess
         self.windowState = windowState
         layoutPersistence = BrowserWindowLayoutPersistence(windowState: windowState)
@@ -77,7 +61,35 @@ final class MobileBrowserRootModel {
         sidebarWidthTransaction = BrowserSidebarWidthTransaction(
             persistedWidth: persistedSidebarWidth
         )
-        ask.page = { [weak self] in self?.askPageContext }
+    }
+}
+
+// MARK: - Presentation
+
+extension MobileBrowserRootModel {
+    /// Applies `event` to what the window shows, once it knows the tab and
+    /// Space on screen, and carries out what follows from it.
+    func send(_ event: BrowserPresentation.Event) {
+        followSelection()
+        apply(event)
+    }
+
+    /// Tells the presentation which tab and Space the window shows now.
+    func followSelection() {
+        apply(
+            .moved(
+                to: .init(
+                    spaceID: browser.shownSpace?.id ?? browser.selectedSpaceID,
+                    tabID: browser.shownTab?.id,
+                    isLocked: selectedSpaceIsLocked,
+                    canAsk: !browser.isPrivateBrowsing)))
+    }
+
+    private func apply(_ event: BrowserPresentation.Event) {
+        var next = presentation
+        let effects = next.apply(event)
+        if next != presentation { presentation = next }
+        for effect in effects { perform(effect) }
     }
 }
 
@@ -86,7 +98,6 @@ final class MobileBrowserRootModel {
 extension MobileBrowserRootModel {
     func presentationChanged(to presentation: MobileBrowserPresentation) {
         navigation.adapt(to: presentation)
-        settings.adapt(to: presentation)
         guard !presentation.presentsPageOverTabViewer else { return }
         windowState?.captureSidebar(
             width: Double(sidebarWidth),
@@ -172,17 +183,16 @@ extension MobileBrowserRootModel {
 // MARK: - Page Synchronization
 
 extension MobileBrowserRootModel {
-    /// Shows the address the selected page reads in the core in the address
-    /// field, unless the person is editing it or the Space is locked.
-    func synchronizePageMetadata(isAddressEditing: Bool) {
-        guard !isAddressEditing, selectedPage != nil else { return }
+    /// Shows the address the selected page reads in the core, unless the Space
+    /// is locked.
+    func synchronizePageMetadata() {
+        guard selectedPage != nil else { return }
         restoreAddress()
     }
 
-    /// Gives the address field back to the shown tab once the person stops
-    /// editing it, so an address typed and then dismissed never stays: the
-    /// page's address as the core reads it, including one it is heading to,
-    /// or the tab's own when it has no page.
+    /// Gives the window the shown tab's address: the page's as the core reads
+    /// it, including one it is heading to, or the tab's own when it has no
+    /// page.
     func restoreAddress() {
         guard !selectedSpaceIsLocked else { return }
         address = (selectedPage?.live.displayURL ?? browser.shownTab?.address)?.absoluteString ?? ""
@@ -198,74 +208,39 @@ extension MobileBrowserRootModel {
             return
         }
         if tab.nativeTabContent == .settings {
-            presentSettings(
-                matching: BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID))
+            openSettings()
             return
         }
+        picturePage()
         browser.selectTab(id)
         pages.select()
         address = browser.shownTab?.url ?? ""
         navigation.selectTab()
     }
 
-    /// Loads what the person typed, which the core resolves by the Space's
-    /// address rules. A native Settings or Getting Started tab takes the
-    /// address first, so a page can open for it. False when a rule refused it.
-    @discardableResult
-    func submitAddress() -> Bool {
-        let input = address
-        browser.navigateSelectedTab(to: input)
-        guard pages.selectAndNavigate(to: input) else { return false }
-        address = (selectedPage?.live.displayURL ?? browser.shownTab?.address)?.absoluteString ?? input
-        navigation.selectTab()
-        return true
-    }
-
     func openNewTab() {
+        picturePage()
         guard !selectedSpaceIsLocked, browser.openNewTab() != nil else { return }
         activateSelectedTab()
     }
 
     func activateSelectedTab() {
-        if routeSelectedSettingsAction() { return }
         pages.select()
         address = browser.shownTab?.url ?? ""
         navigation.selectTab()
     }
 
+    /// Keeps a picture of the page about to leave the screen.
+    private func picturePage() {
+        if let page = selectedPage { tabPictures.capture(page) }
+    }
+
     func openSettings(section: OrbitSettingsView.SectionID = .general) {
-        settings.open(section: section)
-    }
-
-    /// Opens the Ask workbench tab in the shown Space and shows it.
-    func openAskTab() {
-        ask.isPresented = false
-        guard !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
-        guard browser.openAsk() != nil else { return }
-        pages.select()
-        address = ""
-        navigation.selectTab()
-    }
-
-    /// The page the window shows, as an Ask prompt carries it: the address
-    /// Super Copy hands out, and the title.
-    var askPageContext: BrowserAskPageContext? {
-        guard !browser.isPrivateBrowsing, let page = selectedPage, let link = page.linkToCopy else { return nil }
-        return BrowserAskPageContext(
-            link: link, title: page.live.title, tabID: browser.shownTab?.id, spaceID: browser.shownSpace?.id)
-    }
-
-    @discardableResult
-    func presentSettings(matching assignment: BrowserTabRuntimeAssignment) -> Bool {
-        settings.present(matching: assignment)
-    }
-
-    @discardableResult
-    func routeSelectedSettingsAction() -> Bool {
-        settings.routeSelectedSettingsAction()
+        send(.present(.settings(section)))
     }
 
     func selectSpace(_ id: UUID) {
+        picturePage()
         browser.selectSpace(id)
         synchronizeSelection()
     }
@@ -497,10 +472,10 @@ extension MobileBrowserRootModel {
             let tab = space.shownTab(tabID)
         else { return }
         if tab.nativeTabContent == .settings {
-            presentSettings(
-                matching: BrowserTabRuntimeAssignment(tabID: tabID, spaceID: space.id, profileID: space.profileID))
+            openSettings()
             return
         }
+        picturePage()
         browser.selectTab(tabID)
         pages.select()
         address = browser.shownTab?.url ?? ""

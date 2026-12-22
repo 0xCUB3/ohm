@@ -24,14 +24,14 @@ final class MobileBrowserRootModelTests: XCTestCase {
 
         access.lock(space.id)
         actions.presentFind()
-        fixture.model.synchronizePageMetadata(isAddressEditing: false)
+        fixture.model.synchronizePageMetadata()
 
         XCTAssertTrue(fixture.pages.activePage === page)
         XCTAssertNil(fixture.model.selectedPage)
         XCTAssertFalse(actions.isAvailable)
         XCTAssertNil(actions.pageAssignment)
         XCTAssertNil(actions.activeURL)
-        XCTAssertFalse(page.isFindPresented)
+        XCTAssertFalse(page.find.isPresented)
         XCTAssertEqual(fixture.browser.sessionSeed, session)
 
         let unlockedAgain = await access.unlock(try XCTUnwrap(fixture.browser.spaceModel(space.id)))

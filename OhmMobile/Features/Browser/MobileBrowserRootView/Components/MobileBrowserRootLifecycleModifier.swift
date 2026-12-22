@@ -12,7 +12,6 @@ struct MobileBrowserRootLifecycleModifier: ViewModifier {
     /// the setup it comes up behind finishes.
     let holdsStartup: Bool
 
-    @Binding var isAddressEditing: Bool
     @Binding var storedSidebarWidth: Double
     @State private var runtimeSessionProjection: BrowserRuntimeSessionProjection
     /// Which tab belongs to which Space and profile. Page residency is what this
@@ -25,14 +24,12 @@ struct MobileBrowserRootLifecycleModifier: ViewModifier {
         presentation: MobileBrowserPresentation,
         openNewTab: @escaping () -> Void,
         holdsStartup: Bool = false,
-        isAddressEditing: Binding<Bool>,
         storedSidebarWidth: Binding<Double>
     ) {
         self.model = model
         self.presentation = presentation
         self.openNewTab = openNewTab
         self.holdsStartup = holdsStartup
-        _isAddressEditing = isAddressEditing
         _storedSidebarWidth = storedSidebarWidth
         _runtimeSessionProjection = State(
             initialValue: model.pages.runtimeProjection
@@ -61,11 +58,7 @@ struct MobileBrowserRootLifecycleModifier: ViewModifier {
         let pageObservedContent =
             preparedContent
             .onChange(of: model.selectedPage?.live.displayURL) {
-                synchronizePageMetadata()
-            }
-            .onChange(of: isAddressEditing) { _, isEditing in
-                guard !isEditing else { return }
-                model.restoreAddress()
+                model.synchronizePageMetadata()
             }
 
         let runtimeObservedContent =
@@ -128,14 +121,9 @@ struct MobileBrowserRootLifecycleModifier: ViewModifier {
         _ previous: MobileBrowserRootSelectionSnapshot,
         _ current: MobileBrowserRootSelectionSnapshot
     ) {
-        guard model.synchronizeSelection(from: previous, to: current) else {
+        guard model.synchronizeSelection(from: previous, to: current), !model.presentation.isComposing else {
             return
         }
-        isAddressEditing = false
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-
-    private func synchronizePageMetadata() {
-        model.synchronizePageMetadata(isAddressEditing: isAddressEditing)
     }
 }

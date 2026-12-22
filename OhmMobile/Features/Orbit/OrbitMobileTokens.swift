@@ -9,13 +9,17 @@ enum OrbitMobileTokens {
     static let ipadTopbarHeight: CGFloat = 40
     static let ipadSidebarWidth: CGFloat = 260
     static let ipadWebViewCornerRadius: CGFloat = 10.5
-    static let ipadTabHeight: CGFloat = 36
-    static let ipadTopbarTabMinWidth: CGFloat = 112
+    /// Safari's address field and the width it keeps in the middle of the bar.
+    static let ipadFieldHeight: CGFloat = 44
+    static let ipadFieldWidth: CGFloat = 360
+    /// One tab, and the track the tabs share, with the space under it.
+    static let ipadTabHeight: CGFloat = 32
+    static let ipadTabTrackHeight: CGFloat = 36
+    static let ipadTabStripHeight: CGFloat = 46
+    static let ipadTopbarTabMinWidth: CGFloat = 120
     static let ipadFavoriteTileHeight: CGFloat = 42
     static let ipadFavoriteTileRadius: CGFloat = 10
     static let ipadSplitGap: CGFloat = 5
-    static let ipadCommandPaletteWidth: CGFloat = 456
-    static let ipadCommandPaletteAskWidth: CGFloat = 540
     static let ipadPeekButtonSize: CGFloat = 32
     static let grabberFill = Color.secondary.opacity(0.45)
 
@@ -25,6 +29,12 @@ enum OrbitMobileTokens {
     static let iphoneCapsuleHeight: CGFloat = 48
     /// Compact scroll-tucked bottom pill height.
     static let iphoneTuckedHeight: CGFloat = 32
+    /// How far the tucked pill sits below where the bar rests.
+    static let iphoneTuckedDrop: CGFloat = 20
+    /// The bar along the top of a phone on its side.
+    static let landscapeBarHeight: CGFloat = 64
+    /// Back, the address and Tabs together.
+    static let iphoneBarWidth: CGFloat = 334
 
     // MARK: - Motion
 
@@ -58,18 +68,13 @@ enum OrbitMobileTokens {
     @MainActor
     static func title(
         for tab: TabStateModel,
-        ohm: OhmIntelligenceHost?,
-        core: OhmKernel,
-        lockedSpaceIDs: Set<UUID>
+        chat: BrowserAskThread?
     ) -> String {
         if isStartSurface(tab) {
             return String(localized: "Start Page")
         }
         if tab.nativeView == .ask {
-            return ohm?.intelligence?.ask.visibleSelectedThread(
-                isSpaceLocked: { lockedSpaceIDs.contains($0) },
-                spaceIDForTab: { core.state.spaceID(forTab: $0) }
-            )?.title ?? String(localized: "Ask")
+            return chat?.title ?? String(localized: "Ask")
         }
         if tab.nativeView == .settings {
             return String(localized: "Settings")
@@ -94,6 +99,7 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
 
     let page: MobileBrowserPage
     var bottomOverlayInset: CGFloat = 0
+    var systemSafeAreaTop: CGFloat = 0
     var systemSafeAreaBottom: CGFloat = 0
     var onFocusTap: (() -> Void)? = nil
 
@@ -117,10 +123,11 @@ struct OrbitMobileWebHostRepresentable: UIViewRepresentable {
 
     private func update(_ host: MobileBrowserWebHostView, coordinator: Coordinator) {
         let viewport: MobileBrowserPageViewport =
-            bottomOverlayInset > 0 || systemSafeAreaBottom > 0
+            bottomOverlayInset > 0 || systemSafeAreaBottom > 0 || systemSafeAreaTop > 0
             ? MobileBrowserPageViewport(
                 obscuresSystemSafeAreas: true,
-                systemSafeAreaInsets: UIEdgeInsets(top: 0, left: 0, bottom: systemSafeAreaBottom, right: 0),
+                systemSafeAreaInsets: UIEdgeInsets(
+                    top: systemSafeAreaTop, left: 0, bottom: systemSafeAreaBottom, right: 0),
                 bottomChromeHeight: bottomOverlayInset
             )
             : .inline
@@ -162,16 +169,13 @@ struct OrbitMobilePageCardView: View {
     let space: SpaceModel?
     let page: MobileBrowserPage?
     let spaceAccess: BrowserSpaceAccessController
-    let isPrivateBrowsing: Bool
     let cornerRadius: CGFloat
     var bottomCornerRadius: CGFloat? = nil
     var bottomOverlayInset: CGFloat = 0
+    var systemSafeAreaTop: CGFloat = 0
     var systemSafeAreaBottom: CGFloat = 0
-    var askPageContext: BrowserAskPageContext? = nil
     var onFocusTap: (() -> Void)? = nil
-    let onOpenPalette: () -> Void
-    let onOpenSettings: () -> Void
-    var onOpenDevicesSettings: (() -> Void)? = nil
+    let model: MobileBrowserRootModel
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -195,14 +199,14 @@ struct OrbitMobilePageCardView: View {
                 OrbitMobileLockedSpaceView(space: space, spaceAccess: spaceAccess, cornerRadius: cornerRadius)
             } else if let tab {
                 if tab.surface == .startPage {
-                    focusable { emptyView(onTap: onFocusTap ?? onOpenPalette) }
+                    focusable { emptyView(onTap: onFocusTap ?? model.editAddress) }
                 } else if tab.surface == .nativeView {
                     focusable { nativeSurface(for: tab) }
                 } else {
                     webSurface(for: page)
                 }
             } else {
-                focusable { emptyView(onTap: onFocusTap ?? onOpenPalette) }
+                focusable { emptyView(onTap: onFocusTap ?? model.editAddress) }
             }
         }
         .clipShape(cardShape)
@@ -229,17 +233,14 @@ struct OrbitMobilePageCardView: View {
         switch tab.nativeView {
         case .ask?:
             OrbitMobileAskView(
-                spaceAccess: spaceAccess,
-                isPrivateBrowsing: isPrivateBrowsing,
-                pageContext: isPrivateBrowsing ? nil : askPageContext,
+                model: model,
                 bottomOverlayInset: bottomOverlayInset + systemSafeAreaBottom,
-                onComposerFocus: onFocusTap,
-                onOpenDevicesSettings: onOpenDevicesSettings ?? onOpenSettings
+                onComposerFocus: onFocusTap
             )
         case .settings?:
-            emptyView(onTap: onFocusTap ?? onOpenSettings)
+            emptyView(onTap: onFocusTap ?? { model.openSettings() })
         default:
-            emptyView(onTap: onFocusTap ?? onOpenPalette)
+            emptyView(onTap: onFocusTap ?? model.editAddress)
         }
     }
 
@@ -260,6 +261,7 @@ struct OrbitMobilePageCardView: View {
                     OrbitMobileWebHostRepresentable(
                         page: page,
                         bottomOverlayInset: bottomOverlayInset,
+                        systemSafeAreaTop: systemSafeAreaTop,
                         systemSafeAreaBottom: systemSafeAreaBottom,
                         onFocusTap: onFocusTap
                     )
@@ -267,7 +269,7 @@ struct OrbitMobilePageCardView: View {
                 }
             }
         } else {
-            focusable { emptyView(onTap: onFocusTap ?? onOpenPalette) }
+            focusable { emptyView(onTap: onFocusTap ?? model.editAddress) }
         }
     }
 }
@@ -309,80 +311,6 @@ struct OrbitMobileLockedSpaceView: View {
     private func unlock() {
         guard !isAuthenticating else { return }
         Task { _ = await spaceAccess.unlock(space) }
-    }
-}
-
-/// Floating Liquid Glass Find-in-Page pill.
-struct OrbitMobileFindPill: View {
-    // MARK: - Variables
-
-    let page: MobileBrowserPage
-    var isObscuredByOverlay: Bool = false
-
-    @State private var query = ""
-    @FocusState private var isFocused: Bool
-
-    // MARK: - Body
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 13))
-                .foregroundStyle(.secondary)
-
-            TextField("Find in page", text: $query)
-                .font(.subheadline)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .focused($isFocused)
-                .onSubmit { page.find(query, direction: .forward) }
-                .onChange(of: query) { _, value in
-                    if value != page.findQuery { page.find(value, direction: .forward) }
-                }
-                .frame(minWidth: 120, maxWidth: 190)
-
-            if !query.isEmpty, let label = page.findMatchState.label {
-                Text(label)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(
-                        page.findMatchState.readsAsFailure ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary)
-                    )
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-
-            findButton("chevron.up", label: "Previous Match") { page.find(query, direction: .backward) }
-            findButton("chevron.down", label: "Next Match") { page.find(query, direction: .forward) }
-            findButton("xmark", label: "Close Find") { page.dismissFind() }
-                .keyboardShortcut(isObscuredByOverlay ? nil : .cancelAction)
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 40)
-        .glassEffect(.regular, in: .capsule)
-        .onAppear { query = page.findQuery }
-        .onChange(of: page.findQuery) { _, newValue in
-            if newValue != query { query = newValue }
-        }
-        .task(id: page.findFocusRequest) {
-            guard page.findFocusesQueryField else { return }
-            await Task.yield()
-            guard !Task.isCancelled else { return }
-            isFocused = true
-        }
-    }
-
-    private func findButton(
-        _ systemImage: String, label: LocalizedStringKey, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .frame(width: 26, height: 26)
-                .contentShape(Rectangle().inset(by: -9))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(label))
     }
 }
 

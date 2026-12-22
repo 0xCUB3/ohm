@@ -64,12 +64,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         get { pageEngine.history }
         set { pageEngine.history = newValue }
     }
-    var isFindPresented: Bool { findSession.isPresented }
-    var findQuery: String { findSession.query }
-    var findMatchState: FindBarStatus { findSession.matchState }
-    var findFocusRequest: Int { findSession.focusRequest }
-    var findFocusesQueryField: Bool { findSession.focusesQueryField }
-    var canFindAgain: Bool { findSession.canFindAgain }
     var pageZoom: CGFloat { zoomSession.factor }
     /// The page's zoom: its site's in the page's profile, or the default.
     let zoomSession: BrowserPageZoomSession
@@ -112,7 +106,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored var navigationContext: BrowserPageNavigationContext?
     @ObservationIgnored var activeNavigation: WKNavigation?
     @ObservationIgnored let spaceName: String
-    @ObservationIgnored private let findSession = BrowserFindSession()
+    @ObservationIgnored private(set) lazy var find = MobilePageFind(webView: webView)
     @ObservationIgnored lazy var readerModeSession = BrowserReaderModeSession(
         document: BrowserContentReaderModeDocument(webView: webView, translation: translation)
     )
@@ -684,23 +678,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     // MARK: - Actions - Find & Reader Mode
 
     func presentFind() {
-        findSession.present(hasLoadedPage: webView.url != nil)
-    }
-
-    func invalidateFindDocument() {
-        findSession.invalidateDocument()
-    }
-
-    func dismissFind() {
-        findSession.dismiss(using: enginePage)
-    }
-
-    func find(_ query: String, direction: BrowserFindDirection = .forward) {
-        findSession.find(query, direction: direction, using: enginePage)
-    }
-
-    func findAgain(_ direction: BrowserFindDirection) {
-        findSession.findAgain(direction, hasLoadedPage: webView.url != nil, using: enginePage)
+        find.present()
     }
 
     func refreshReaderModeAvailability() async {

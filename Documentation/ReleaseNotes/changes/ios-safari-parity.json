@@ -1,0 +1,76 @@
+{
+  "entries": [
+    {
+      "id": "ios-safari-address-editing",
+      "category": "improved",
+      "message": "Tap the address to see your Start Page, history and archive, then type for suggestions in a plain list. On iPad and on iPhone in landscape, the field and its results share one card.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-tab-overview",
+      "category": "new",
+      "message": "The tab overview fills the screen with pictures of your open tabs. Saved tabs and folders are below them, and your Spaces are along the bottom.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ipad-safari-toolbar",
+      "category": "improved",
+      "message": "The iPad address field stays in the middle of the toolbar, and tabs share one row with the open tab raised.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-landscape-toolbar",
+      "category": "improved",
+      "message": "Turn iPhone on its side to get the address and tab buttons along the top.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-find-on-page",
+      "category": "improved",
+      "message": "Find on Page uses the system find bar, which highlights every match and counts them.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-page-menu-order",
+      "category": "improved",
+      "message": "The page menu follows Safari’s order and adds Reader and Page Zoom.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-pages-under-status-bar",
+      "category": "improved",
+      "message": "On iPhone, pages scroll under the status bar.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-ask-one-chat",
+      "category": "improved",
+      "message": "Ask in the address field and in its own tab show the same chat, model, Mac and unsent prompt.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-ask-keeps-drafts",
+      "category": "fixed",
+      "message": "An unsent Ask prompt stays when you close Ask, switch to Search or go to another Space.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-ask-chats-by-space",
+      "category": "fixed",
+      "message": "Ask lists and continues only the chats that belong to the Space you are in.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-ask-offline-send",
+      "category": "fixed",
+      "message": "Send waits until a paired Mac can answer, and your prompt stays in the field until then.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-address-after-ask",
+      "category": "fixed",
+      "message": "Switching from an address to Ask and back no longer empties the address field.",
+      "platforms": ["ios"]
+    }
+  ]
+}

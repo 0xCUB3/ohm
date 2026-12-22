@@ -36,7 +36,6 @@ final class MobileBrowserNavigationTests: XCTestCase {
             model: model,
             dataDeleter: MobileBrowserPageStoreRegistry(primary: pages),
             transientBrowsing: transientBrowsing,
-            suspendsCompactPagePresentation: false,
             holdsStartup: false,
             togglePrivateBrowsing: {},
             closePrivateBrowsing: {}

@@ -1,0 +1,95 @@
+import Foundation
+
+// MARK: - Actions - Presentation
+
+extension MobileBrowserRootModel {
+    /// The address the field stands for: the page's, or none on a tab that
+    /// has no page.
+    var shownAddress: String {
+        guard !selectedSpaceIsLocked, browser.shownTab?.surface == .webPage else { return "" }
+        return selectedPage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""
+    }
+
+    /// Whether what the person types opens in the shown tab: a page or the
+    /// Start Page gives way to it, and a native tab such as Ask stays.
+    var opensInShownTab: Bool {
+        guard let tab = browser.shownTab else { return false }
+        return tab.surface == .webPage || OrbitMobileTokens.isStartSurface(tab)
+    }
+
+    func editAddress() {
+        send(.search(address: shownAddress, inNewTab: !opensInShownTab))
+    }
+
+    func switchToSearch() {
+        send(.switchToSearch(address: shownAddress, inNewTab: !opensInShownTab))
+    }
+
+    /// Asks from the address field, about the page when there is one.
+    func startAsking() {
+        send(.ask(attachingPage: askPageContext != nil && Self.prefersAttachingPage))
+    }
+
+    /// Asks `question` from the address field. With another prompt left unsent
+    /// both stay in the field, since sending would send that one too.
+    func ask(_ question: String) {
+        send(.typedSearch(question))
+        startAsking()
+        if !question.isEmpty, presentation.draft == question { sendPrompt() }
+    }
+
+    /// Opens a tab and, when it is the Start Page, starts a search on it.
+    func openNewTabAndSearch() {
+        guard !selectedSpaceIsLocked else { return }
+        openNewTab()
+        send(.search(address: "", inNewTab: !opensInShownTab))
+    }
+
+    /// Brings up the find bar, looking for `text` when given.
+    func findOnPage(_ text: String? = nil) {
+        guard let page = selectedPage else { return }
+        send(.close)
+        page.find.present(searchingFor: text)
+    }
+
+    func presentDownloads() {
+        guard let space = browser.shownSpace, !selectedSpaceIsLocked else { return }
+        _ = pages.downloadCenter.acknowledgeItems(for: space.profileID)
+        send(.present(.downloads))
+    }
+
+    func perform(_ effect: BrowserPresentation.Effect) {
+        switch effect {
+        case .open(let text, let inNewTab): if open(text, inNewTab: inNewTab) { send(.opened) }
+        case .ask(let prompt): ask(prompt)
+        case .endFind: pages.activePage?.find.dismiss()
+        }
+    }
+
+    // MARK: - Actions - Search
+
+    /// Opens what the person typed, which the core resolves by the Space's
+    /// address rules. False when a rule refused it, which leaves the field as
+    /// it is.
+    @discardableResult
+    func open(_ text: String, inNewTab: Bool) -> Bool {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !input.isEmpty, !selectedSpaceIsLocked else { return false }
+        if inNewTab {
+            guard let space = browser.shownSpace,
+                let resolved = try? browser.core.query(
+                    ResolveAddress(workspaceID: browser.window.workspaceID, spaceID: space.id, input: input)),
+                let url = resolved.url.flatMap(URL.init(string:)),
+                browser.openAddress(url, in: space.id, placesAsNewTab: true)
+            else { return false }
+            pages.select()
+        } else {
+            if browser.shownTab?.surface.showsPage != true {
+                guard browser.navigateSelectedTab(to: input) else { return false }
+            }
+            guard pages.selectAndNavigate(to: input) else { return false }
+        }
+        activateSelectedTab()
+        return true
+    }
+}

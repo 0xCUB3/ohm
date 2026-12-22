@@ -142,7 +142,6 @@ struct MobileBrowserWindowScene: View {
                 transientBrowsing: model.privateTransientBrowsing,
                 spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
-                suspendsCompactPagePresentation: false,
                 startupBehavior: .lastActiveTab,
                 togglePrivateBrowsing: togglePrivateBrowsing,
                 closePrivateBrowsing: closePrivateBrowsing
@@ -157,7 +156,6 @@ struct MobileBrowserWindowScene: View {
                 transientBrowsing: model.transientBrowsing,
                 spaceAccess: model.spaceAccess,
                 windowState: model.windowState,
-                suspendsCompactPagePresentation: false,
                 holdsStartup: false,
                 presentsPageOverSetup: false,
                 startupBehavior: model.startupBehavior,

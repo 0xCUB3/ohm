@@ -207,8 +207,8 @@ extension MobileBrowserRootModel {
                         refresh: { await pageActions.reloadContentBlocking() }, reload: { pageActions.reload() })
                 }
             },
-            canFindAgain: pageActions?.activePage?.canFindAgain == true,
-            presentFind: { pageActions?.presentFind() },
+            canFindAgain: pageActions?.activePage?.find.canFindAgain == true,
+            presentFind: { self.findOnPage() },
             findAgain: { pageActions?.findAgain($0) },
             zoomIn: { pageActions?.zoomIn() },
             zoomOut: { pageActions?.zoomOut() },
@@ -235,10 +235,10 @@ extension MobileBrowserRootModel {
             openPageInSpace: { spaceID in
                 self.openPage(pageActions?.activePage?.live.documentURL, inSpace: spaceID)
             },
-            openSettings: { destination in self.settings.open(at: destination) },
-            toggleAsk: { self.ask.open(attachingPage: false) },
+            openSettings: { self.openSettings(section: .from($0)) },
+            toggleAsk: { self.send(self.presentation.isAsking ? .close : .ask(attachingPage: false)) },
             openAsk: { self.openAskTab() },
-            askAboutPage: { self.ask.open(attachingPage: true) }
+            askAboutPage: { self.send(.ask(attachingPage: true)) }
         )
     }
 

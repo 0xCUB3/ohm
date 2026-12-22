@@ -9,23 +9,16 @@ struct OrbitMobileShellView: View {
     let model: MobileBrowserRootModel
     let dataDeleter: any BrowserSpaceDataDeleting
     let transientBrowsing: BrowserTransientBrowsingCoordinator
-    let suspendsCompactPagePresentation: Bool
     let holdsStartup: Bool
     let togglePrivateBrowsing: () -> Void
     let closePrivateBrowsing: () -> Void
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.layoutDirection) private var layoutDirection
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.mobileOpenInPrivateBrowsing) private var openInPrivateBrowsing
 
-    @State private var paletteRequest: OrbitCommandPaletteRequest?
-    @State private var paletteSession = OrbitMobilePaletteSession()
-    @State private var isAgentsSheetPresented = false
-    @State private var downloadsAssignment: BrowserSpaceRuntimeAssignment?
-    @State private var historyAssignment: BrowserSpaceRuntimeAssignment?
-    @State private var archiveAssignment: BrowserSpaceRuntimeAssignment?
-    @State private var isAddressEditing = false
     @State private var storedSidebarWidth: Double = Double(OrbitMobileTokens.ipadSidebarWidth)
     @State private var availableRootSize = CGSize.zero
     @State private var ipadLayoutMode: OrbitMobileTokens.IPadLayoutMode
@@ -35,7 +28,6 @@ struct OrbitMobileShellView: View {
         model: MobileBrowserRootModel,
         dataDeleter: any BrowserSpaceDataDeleting,
         transientBrowsing: BrowserTransientBrowsingCoordinator,
-        suspendsCompactPagePresentation: Bool,
         holdsStartup: Bool,
         togglePrivateBrowsing: @escaping () -> Void,
         closePrivateBrowsing: @escaping () -> Void
@@ -43,7 +35,6 @@ struct OrbitMobileShellView: View {
         self.model = model
         self.dataDeleter = dataDeleter
         self.transientBrowsing = transientBrowsing
-        self.suspendsCompactPagePresentation = suspendsCompactPagePresentation
         self.holdsStartup = holdsStartup
         self.togglePrivateBrowsing = togglePrivateBrowsing
         self.closePrivateBrowsing = closePrivateBrowsing
@@ -71,31 +62,13 @@ struct OrbitMobileShellView: View {
     var body: some View {
         let commandContext = buildCommandContext()
         shellStack
-            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: paletteRequest != nil)
+            .animation(reduceMotion ? nil : OrbitMobileTokens.microSpring, value: model.presentation.isComposing)
+            .animation(
+                reduceMotion ? nil : OrbitMobileTokens.morphSpring, value: model.presentation.surface == .overview
+            )
             .focusedSceneValue(\.mobileBrowserCommandContext, commandContext)
             .environment(\.mobileBrowserCommandContext, commandContext)
-            .sheet(isPresented: settingsSheetBinding) {
-                OrbitSettingsView(
-                    browser: browser,
-                    spaceAccess: spaceAccess,
-                    dataDeleter: dataDeleter,
-                    initialSection: model.settings.initialSection,
-                    onDismiss: { model.showsSettings = false }
-                )
-                .presentationSizing(.page)
-            }
-            .sheet(isPresented: $isAgentsSheetPresented) {
-                OrbitMobileAgentsSheet(
-                    model: model,
-                    onOpenAsk: {
-                        isAgentsSheetPresented = false
-                        model.openAskTab()
-                    },
-                    onDismiss: { isAgentsSheetPresented = false }
-                )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-            }
+            .sheet(item: sheet) { sheetContent(for: $0) }
             .onAppear {
                 guard !hasSyncedInitialIPadLayout else { return }
                 hasSyncedInitialIPadLayout = true
@@ -104,26 +77,6 @@ struct OrbitMobileShellView: View {
                 } else {
                     model.navigation.hideRegularSidebar()
                 }
-            }
-            .sheet(item: $downloadsAssignment) { assignment in
-                MobileDownloadsView(
-                    browser: browser,
-                    pages: pages,
-                    assignment: assignment,
-                    spaceAccess: spaceAccess
-                )
-            }
-            .sheet(item: $historyAssignment) { assignment in
-                OrbitMobileHistorySheet(
-                    model: model,
-                    assignment: assignment
-                )
-            }
-            .sheet(item: $archiveAssignment) { assignment in
-                OrbitMobileArchiveSheet(
-                    model: model,
-                    assignment: assignment
-                )
             }
             .modifier(
                 MobileDownloadRiskConfirmationModifier(
@@ -136,9 +89,8 @@ struct OrbitMobileShellView: View {
                 MobileBrowserRootLifecycleModifier(
                     model: model,
                     presentation: presentation,
-                    openNewTab: model.openNewTab,
+                    openNewTab: model.openNewTabAndSearch,
                     holdsStartup: holdsStartup,
-                    isAddressEditing: $isAddressEditing,
                     storedSidebarWidth: $storedSidebarWidth
                 )
             )
@@ -147,48 +99,39 @@ struct OrbitMobileShellView: View {
 
     private var shellStack: some View {
         ZStack {
-            if isCompact {
-                OrbitIPhoneShellView(
-                    model: model,
-                    transientBrowsing: transientBrowsing,
-                    hasActiveDownloads: hasActiveOrRecentDownloads,
-                    isPalettePresented: paletteRequest != nil,
-                    onOpenPalette: { openPalette($0) },
-                    onOpenSettings: { model.openSettings() },
-                    onOpenDevicesSettings: { model.openSettings(section: .devices) },
-                    onOpenDownloads: { presentDownloads() },
-                    onPresentAgents: { presentAgents() },
-                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { tab, blockingSwitch in
-                        Task { await model.toggleAdBlocker(blockingSwitch, for: tab.id) }
-                    }
-                )
-                .accessibilityHidden(paletteRequest != nil)
-                .allowsHitTesting(paletteRequest == nil)
-            } else {
-                OrbitIPadShellView(
-                    model: model,
-                    transientBrowsing: transientBrowsing,
-                    hasActiveDownloads: hasActiveOrRecentDownloads,
-                    isPalettePresented: paletteRequest != nil,
-                    layoutMode: ipadLayoutMode,
-                    onToggleLayout: { toggleIPadLayout() },
-                    onOpenPalette: { openPalette($0) },
-                    onOpenSettings: { model.openSettings() },
-                    onOpenDevicesSettings: { model.openSettings(section: .devices) },
-                    onOpenDownloads: { presentDownloads() },
-                    onPresentAgents: { presentAgents() },
-                    onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-                    onToggleAdBlockerForTab: { tab, blockingSwitch in
-                        Task { await model.toggleAdBlocker(blockingSwitch, for: tab.id) }
-                    }
-                )
+            Group {
+                if isCompact {
+                    OrbitIPhoneShellView(
+                        model: model,
+                        transientBrowsing: transientBrowsing,
+                        hasActiveDownloads: hasActiveOrRecentDownloads,
+                        onTogglePrivateBrowsing: togglePrivateBrowsing
+                    )
+                } else {
+                    OrbitIPadShellView(
+                        model: model,
+                        transientBrowsing: transientBrowsing,
+                        hasActiveDownloads: hasActiveOrRecentDownloads,
+                        layoutMode: ipadLayoutMode,
+                        onToggleLayout: toggleIPadLayout,
+                        onTogglePrivateBrowsing: togglePrivateBrowsing
+                    )
+                }
             }
+            .accessibilityHidden(model.presentation.isComposing)
+            .allowsHitTesting(!model.presentation.isComposing)
 
-            if let request = paletteRequest {
-                commandPaletteView(for: request)
-                    .zIndex(30)
-                    .transition(.opacity)
+            if model.presentation.isComposing {
+                OrbitMobileAddressView(
+                    model: model,
+                    isCompact: isCompact && verticalSizeClass != .compact,
+                    floatsOverPage: !isCompact && ipadLayoutMode == .sidebar,
+                    toggleLayout: isCompact ? nil : { toggleIPadLayout() },
+                    togglePrivateBrowsing: togglePrivateBrowsing,
+                    promoteToSplit: promoteAskToSplit
+                )
+                .zIndex(30)
+                .transition(.opacity)
             }
 
             Group {
@@ -209,69 +152,61 @@ struct OrbitMobileShellView: View {
         }
     }
 
-    private func commandPaletteView(for request: OrbitCommandPaletteRequest) -> some View {
-        OrbitMobileCommandPalette(
-            request: request,
-            model: model,
-            session: paletteSession,
-            isCompact: isCompact,
-            ipadLayoutMode: ipadLayoutMode,
-            supportsSplit: !isCompact,
-            pageContext: model.askPageContext,
-            onDismiss: { dismissPalette() },
-            onOpenSettings: { openSettingsFromPalette(.general) },
-            onOpenDevicesSettings: { openSettingsFromPalette(.devices) },
-            onToggleLayout: isCompact ? nil : { toggleIPadLayout() },
-            onTogglePrivateBrowsing: { togglePrivateBrowsing() },
-            onToggleAdBlocker: { blockingSwitch in
-                await model.toggleAdBlocker(blockingSwitch)
-            },
-            onDidNavigate: { model.activateSelectedTab() },
-            onPromoteAskToTab: { model.openAskTab() },
-            onPromoteAskToSplit: { promoteAskToSplit() }
-        )
-    }
-
     private var shellObservers: some ViewModifier {
         OrbitMobileShellObservers(
             model: model,
             browser: browser,
             pages: pages,
             transientBrowsing: transientBrowsing,
-            suspendsCompactPagePresentation: suspendsCompactPagePresentation,
-            paletteRequest: $paletteRequest,
-            paletteSession: paletteSession,
-            isAgentsSheetPresented: $isAgentsSheetPresented,
-            downloadsAssignment: $downloadsAssignment,
-            historyAssignment: $historyAssignment,
-            archiveAssignment: $archiveAssignment,
             availableRootSize: $availableRootSize
         )
     }
 
-    // MARK: - Actions
+    // MARK: - Actions - Sheets
 
-    private var settingsSheetBinding: Binding<Bool> {
-        Binding(
-            get: { model.showsSettings },
-            set: { model.showsSettings = $0 }
+    /// The one sheet up. SwiftUI clears it when the person drags it away,
+    /// which ends that sheet and never one that replaced it.
+    private var sheet: Binding<BrowserPresentation.Sheet?> {
+        let shown = model.presentation.sheet
+        return Binding(
+            get: { model.presentation.sheet },
+            set: { if $0 == nil, let shown { model.send(.dismissed(shown)) } }
         )
     }
 
-    private func dismissPalette() {
-        paletteRequest = nil
-        paletteSession.reset()
+    @ViewBuilder
+    private func sheetContent(for sheet: BrowserPresentation.Sheet) -> some View {
+        let dismiss = { model.send(.dismissed(sheet)) }
+        switch sheet {
+        case .settings(let section):
+            OrbitSettingsView(
+                browser: browser, spaceAccess: spaceAccess, dataDeleter: dataDeleter, initialSection: section,
+                onDismiss: dismiss
+            )
+            .presentationSizing(.page)
+        case .agents:
+            OrbitMobileAgentsSheet(model: model)
+                .presentationDetents([.medium, .large])
+        case .threads:
+            OrbitMobileAskChatSheet(model: model)
+        case .downloads:
+            if let space = browser.shownSpace {
+                MobileDownloadsView(
+                    browser: browser, pages: pages, assignment: BrowserSpaceRuntimeAssignment(space: space),
+                    spaceAccess: spaceAccess)
+            }
+        case .history:
+            OrbitMobileLibrarySheet(title: "History", prompt: "Search History", dismiss: dismiss) {
+                OrbitMobileHistoryList(model: model, query: $0)
+            }
+        case .archive:
+            OrbitMobileLibrarySheet(title: "Archive", prompt: "Search Archive", dismiss: dismiss) {
+                OrbitMobileArchiveList(model: model, query: $0)
+            }
+        }
     }
 
-    private func openSettingsFromPalette(_ section: OrbitSettingsView.SectionID) {
-        dismissPalette()
-        model.openSettings(section: section)
-    }
-
-    private func presentAgents() {
-        guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
-        isAgentsSheetPresented = true
-    }
+    // MARK: - Actions
 
     private func toggleIPadLayout() {
         let next = ipadLayoutMode.toggled
@@ -286,42 +221,6 @@ struct OrbitMobileShellView: View {
         model.windowState?.captureSidebar(isPresented: next == .sidebar)
     }
 
-    private func presentDownloads() {
-        guard let space = browser.shownSpace, !model.selectedSpaceIsLocked else { return }
-        _ = pages.downloadCenter.acknowledgeItems(for: space.profileID)
-        downloadsAssignment = BrowserSpaceRuntimeAssignment(space: space)
-    }
-
-    private func presentHistory() {
-        guard let space = browser.shownSpace, !model.selectedSpaceIsLocked else { return }
-        dismissPalette()
-        historyAssignment = BrowserSpaceRuntimeAssignment(space: space)
-    }
-
-    private func presentArchive() {
-        guard let space = browser.shownSpace, !model.selectedSpaceIsLocked else { return }
-        dismissPalette()
-        archiveAssignment = BrowserSpaceRuntimeAssignment(space: space)
-    }
-
-    private func openNewTabAndEdit() {
-        guard !model.selectedSpaceIsLocked else { return }
-        let before = browser.shownTab?.id
-        model.openNewTab()
-        guard !model.selectedSpaceIsLocked,
-            let tab = browser.shownTab,
-            OrbitMobileTokens.isStartSurface(tab) || tab.id != before
-        else { return }
-        paletteSession.focusRevision &+= 1
-        openPalette(.editLocation(""))
-    }
-
-    private func openPalette(_ request: OrbitCommandPaletteRequest) {
-        guard !model.selectedSpaceIsLocked else { return }
-        if case .ask = request, browser.isPrivateBrowsing { return }
-        paletteRequest = request
-    }
-
     private func promoteAskToSplit() {
         guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
         guard let space = browser.shownSpace else {
@@ -329,6 +228,7 @@ struct OrbitMobileShellView: View {
             return
         }
         let previousTabID = browser.shownTab?.id
+        model.send(.close)
         guard let askTabID = browser.openAsk() else { return }
         if let previousTabID, previousTabID != askTabID {
             let assignment = BrowserSpaceRuntimeAssignment(space: space)
@@ -348,19 +248,15 @@ struct OrbitMobileShellView: View {
             usesPageToolbars: false,
             togglePrivateBrowsing: togglePrivateBrowsing,
             openInPrivateBrowsing: { url in openInPrivateBrowsing?(url) },
-            openNewTab: openNewTabAndEdit,
-            openLocation: {
-                guard !model.selectedSpaceIsLocked else { return }
-                let address = pages.activePage?.live.displayURL?.absoluteString ?? browser.shownTab?.url ?? ""
-                openPalette(.editLocation(address))
-            },
+            openNewTab: model.openNewTabAndSearch,
+            openLocation: model.editAddress,
             prepareForSelectionSynchronization: {},
             toggleSidebar: {
                 if !isCompact { toggleIPadLayout() }
             },
-            presentHistory: presentHistory,
-            presentArchive: presentArchive,
-            presentDownloads: presentDownloads
+            presentHistory: { model.send(.present(.history)) },
+            presentArchive: { model.send(.present(.archive)) },
+            presentDownloads: model.presentDownloads
         )
     }
 }
@@ -370,64 +266,47 @@ private struct OrbitMobileShellObservers: ViewModifier {
     let browser: BrowserStore
     let pages: MobileBrowserPageStore
     let transientBrowsing: BrowserTransientBrowsingCoordinator
-    let suspendsCompactPagePresentation: Bool
-    @Binding var paletteRequest: OrbitCommandPaletteRequest?
-    let paletteSession: OrbitMobilePaletteSession
-    @Binding var isAgentsSheetPresented: Bool
-    @Binding var downloadsAssignment: BrowserSpaceRuntimeAssignment?
-    @Binding var historyAssignment: BrowserSpaceRuntimeAssignment?
-    @Binding var archiveAssignment: BrowserSpaceRuntimeAssignment?
     @Binding var availableRootSize: CGSize
+
+    @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// What the store holds for the chat on screen that this window has to
+    /// take back or let go of.
+    private var chatState: [String?] {
+        guard let id = model.presentation.threadID else { return [] }
+        return [id.uuidString, model.shownChat == nil ? nil : "", ohm?.intelligence?.ask.draft(for: id)]
+    }
 
     func body(content: Content) -> some View {
         content
             .onChange(
                 of: model.hasPreparedBrowser
-                    && (browser.shownTab?.surface.showsPage == true || paletteRequest != nil),
+                    && (browser.shownTab?.surface.showsPage == true || model.presentation.isComposing),
                 initial: true
             ) { _, wantsRules in
                 guard wantsRules else { return }
                 Task { await model.prepareContentBlockingIfNeeded() }
             }
-            .onChange(of: model.selectionSnapshot, initial: true) { _, _ in
-                model.settings.reconcile()
-                model.routeSelectedSettingsAction()
+            .onAppear { model.ohm = ohm }
+            .onChange(of: model.selectionSnapshot, initial: true) { model.followSelection() }
+            .onChange(of: model.lockedSpaceIDs, initial: true) { _, locked in
+                model.tabPictures.forget(spaces: locked)
+                model.followSelection()
             }
-            .onChange(of: suspendsCompactPagePresentation) { _, isSuspended in
-                if isSuspended { model.settings.dismissSheet() }
+            .onChange(of: model.selectedSpaceIsLocked) { _, isLocked in
+                if isLocked, let notice = pages.notices.shown { pages.notices.dismiss(notice) }
             }
-            .onChange(of: model.lockedSpaceIDs) {
-                model.settings.reconcile()
+            .onChange(of: model.selectedPage?.find.isPresented == true) { _, isPresented in
+                model.send(.findChanged(isPresented: isPresented))
             }
-            .onChange(of: model.selectedSpaceIsLocked, initial: true) { _, isLocked in
-                if isLocked {
-                    if let notice = pages.notices.shown {
-                        pages.notices.dismiss(notice)
-                    }
-                    paletteSession.clearSensitiveContent()
-                    paletteRequest = nil
-                    isAgentsSheetPresented = false
-                    downloadsAssignment = nil
-                    historyAssignment = nil
-                    archiveAssignment = nil
-                }
+            .onChange(of: chatState) { model.reconcileChat() }
+            .onChange(of: scenePhase) { _, phase in if phase == .background { model.send(.sceneChanged) } }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                model.send(.keyboardChanged(isShown: true))
             }
-            .onChange(of: browser.isPrivateBrowsing) { _, isPrivate in
-                if isPrivate {
-                    isAgentsSheetPresented = false
-                }
-            }
-            .onChange(of: paletteRequest == nil) { _, isNil in
-                if isNil {
-                    paletteSession.reset()
-                }
-            }
-            .onChange(of: model.ask.isPresented) { _, isPresented in
-                guard isPresented else { return }
-                let attachesPage = model.ask.attachesPage
-                model.ask.isPresented = false
-                guard !browser.isPrivateBrowsing, !model.selectedSpaceIsLocked else { return }
-                paletteRequest = .ask(attachingPage: attachesPage)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                model.send(.keyboardChanged(isShown: false))
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: browser), initial: true) {
                 transientBrowsing.reconcilePeeks(in: browser)
@@ -440,6 +319,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
             } action: { size in
                 availableRootSize = size
                 guard size.width > 0 else { return }
+                model.send(.sceneChanged)
                 model.presentationChanged(to: MobileBrowserPresentation.fitting(availableWidth: size.width))
             }
     }
@@ -469,216 +349,5 @@ private struct OrbitMobileNoticeToastView: View {
         .padding(.vertical, 8)
         .glassEffect(.regular, in: .capsule)
         .accessibilityElement(children: notice.action == nil ? .combine : .contain)
-    }
-}
-
-private struct OrbitMobileHistorySheet: View {
-    // MARK: - Variables
-
-    let model: MobileBrowserRootModel
-    let assignment: BrowserSpaceRuntimeAssignment
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var searchText = ""
-
-    private var browser: BrowserStore { model.browser }
-    private var space: SpaceModel? {
-        browser.selectedUnlockedSpace(matching: assignment, accessController: model.spaceAccess)
-    }
-
-    private var filteredEntries: [HistoryEntryState] {
-        guard let space else { return [] }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return space.groupHistory.filter { entry in
-            guard URL(string: entry.url)?.webScheme != nil else { return false }
-            guard !query.isEmpty else { return true }
-            return entry.title.lowercased().contains(query) || entry.url.lowercased().contains(query)
-        }
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if filteredEntries.isEmpty {
-                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ContentUnavailableView("No History", systemImage: "clock")
-                    } else {
-                        ContentUnavailableView.search(text: searchText)
-                    }
-                } else {
-                    List(filteredEntries) { entry in
-                        historyRow(entry)
-                    }
-                }
-            }
-            .navigationTitle("History")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: Text("Search History"))
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .onChange(of: space == nil) { _, gone in
-            if gone { dismiss() }
-        }
-    }
-
-    // MARK: - Actions - Rows
-
-    private func historyRow(_ entry: HistoryEntryState) -> some View {
-        let host = OrbitMobileTokens.displayHost(for: URL(string: entry.url))
-        let trimmedTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = trimmedTitle.isEmpty ? (host ?? entry.url) : trimmedTitle
-
-        return Button {
-            guard let space, let url = URL(string: entry.url), url.webScheme != nil else { return }
-            if browser.openAddress(url, in: space.id, placesAsNewTab: true) {
-                model.activateSelectedTab()
-                dismiss()
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "clock")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let host {
-                        Text(verbatim: host)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                Text(entry.lastVisitedAt, format: .relative(presentation: .named))
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct OrbitMobileArchiveSheet: View {
-    // MARK: - Variables
-
-    let model: MobileBrowserRootModel
-    let assignment: BrowserSpaceRuntimeAssignment
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var searchText = ""
-
-    private var browser: BrowserStore { model.browser }
-    private var space: SpaceModel? {
-        browser.selectedUnlockedSpace(matching: assignment, accessController: model.spaceAccess)
-    }
-
-    private var filteredEntries: [ArchivedTabState] {
-        guard let space else { return [] }
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return space.archive.entries
-            .sorted { $0.archivedAt > $1.archivedAt }
-            .filter { entry in
-                guard !query.isEmpty else { return true }
-                return entry.tab.title.lowercased().contains(query)
-                    || (entry.tab.url?.lowercased().contains(query) == true)
-            }
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        NavigationStack {
-            Group {
-                if filteredEntries.isEmpty {
-                    if searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        ContentUnavailableView("No Archived Tabs", systemImage: "archivebox")
-                    } else {
-                        ContentUnavailableView.search(text: searchText)
-                    }
-                } else {
-                    List(filteredEntries, id: \.tab.id) { entry in
-                        archiveRow(entry)
-                    }
-                }
-            }
-            .navigationTitle("Archive")
-            .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, prompt: Text("Search Archive"))
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-        .onChange(of: space == nil) { _, gone in
-            if gone { dismiss() }
-        }
-    }
-
-    // MARK: - Actions - Rows
-
-    private func archiveRow(_ entry: ArchivedTabState) -> some View {
-        let host = entry.tab.url.flatMap { OrbitMobileTokens.displayHost(for: URL(string: $0)) }
-        let trimmedTitle = entry.tab.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = trimmedTitle.isEmpty ? (host ?? String(localized: "Archived Tab")) : trimmedTitle
-
-        return Button {
-            guard space != nil else { return }
-            if browser.restoreArchivedTab(entry.tab.id, matching: assignment) {
-                model.activateSelectedTab()
-                dismiss()
-            }
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: entry.reason.symbol)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .frame(width: 20, height: 20)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let host {
-                        Text(verbatim: host)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text(entry.reason.title)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-
-                Spacer(minLength: 8)
-
-                Text(entry.archivedAt, format: .relative(presentation: .named))
-                    .font(.caption)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-            }
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
