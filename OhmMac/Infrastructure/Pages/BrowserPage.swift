@@ -435,6 +435,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
         corePage.engineMoved = { [weak self] in self?.moveToNewEngine() }
         installEngine()
+        autofill?.start()
     }
 
     /// Wires the engine adapter into the page: the site decisions it carries,
@@ -601,6 +602,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             profileID: profileID
         )
         linkDrag?.contextDidChange()
+        autofill?.reportFilledSecrets()
         if previousTitle != navigationContext?.title {
             mediaSessionCoordinator?.ownerTitleDidChange()
         }
@@ -639,6 +641,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// Takes down what the page's engine hosts for it, without telling the
     /// core, which ends the page or has already moved it.
     private func tearDownEngine() {
+        autofill?.hide()
         faviconSession?.stop()
         readerModeSession?.invalidate()
         linkHover?.detach()
@@ -874,6 +877,10 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     // MARK: - Actions - Credentials
 
+    /// The page's password suggestions, on a page that may use passwords.
+    @ObservationIgnored private(set) lazy var autofill: BrowserPageAutofill? =
+        allowsCredentialAccess ? BrowserPageAutofill(page: self) : nil
+
     /// Leaves passwords and codes to an extension that controls password
     /// saving in the page's profile, and says so once for the Space.
     func setPasswordsHandledByExtension(_ handled: Bool) {
@@ -893,7 +900,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     /// True when the page's Space is currently locked (fail-closed if the Space is missing while
     /// a `BrowserSpaceAccessController` is active).
-    private var isSpaceLockedForVault: Bool {
+    var isSpaceLockedForVault: Bool {
         if let browser = linkDestinationHost.browser ?? host?.browser,
             let spaceAccess = linkDestinationHost.spaceAccess
         {
@@ -949,6 +956,14 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
                 !self.isPrivateBrowsing,
                 !self.isSpaceLockedForVault
             else { return }
+            // A request that waits for a choice from a field's suggestions
+            // stays waiting, and the page isn't told that nothing answered.
+            if response["fallback"] != nil,
+                let waiting = PasskeyChoiceRequest(dict, origin: senderOrigin, document: expectedNavigationCount)
+            {
+                self.autofill?.passkeyRequest = waiting
+                return
+            }
             await self.sendWebAuthnResponse(response, requestID: requestID, expectedOrigin: senderOrigin)
         }
     }
@@ -957,7 +972,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         await sendWebAuthnResponse(["fallback": true], requestID: requestID, expectedOrigin: nil)
     }
 
-    private func sendWebAuthnResponse(_ response: [String: Any], requestID: String, expectedOrigin: String?) async {
+    func sendWebAuthnResponse(_ response: [String: Any], requestID: String, expectedOrigin: String?) async {
         guard let payloadData = try? JSONSerialization.data(withJSONObject: response),
             let payloadJSON = String(data: payloadData, encoding: .utf8),
             let idLiteral = Self.jsStringLiteral(requestID)

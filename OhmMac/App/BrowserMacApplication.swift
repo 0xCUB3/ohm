@@ -346,6 +346,12 @@ final class BrowserMacApplication {
             openSettings: { [weak self] page, window in
                 self?.openPictureInPictureSettings(from: page, in: window)
             })
+        BrowserPageAutofill.openPasswords = { [weak self] page in
+            guard let self, let window = page.host?.windowID, let space = browser.spaceModel(page.spaceID) else {
+                return
+            }
+            openSettings(.passwords, for: BrowserSpaceRuntimeAssignment(space: space), in: window)
+        }
         browser.family.configureSpaceDataCleanup(pagePoolRegistry, from: browser)
         core.syncJournalChangeHandler = { [weak cloudSync, weak self] in
             Task { await cloudSync?.localChangesDidStage() }

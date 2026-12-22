@@ -109,9 +109,14 @@ extension BrowserPlatformPage {
         credentialSession.setEnabled(isEnabled)
     }
 
-    func fillCredential(_ credential: BrowserCredential, for requestID: UUID) async throws {
+    func fillCredential(_ credential: BrowserCredential, for requestID: UUID, vaults: [UUID] = []) async throws {
         guard let evaluate = credentialEvaluator else { throw CredentialVaultError.credentialManagerDisabled }
-        try await credentialSession.fill(credential, for: requestID, evaluate: evaluate)
+        try await credentialSession.fill(credential, for: requestID, vaults: vaults, evaluate: evaluate)
+    }
+
+    func fillCode(_ entries: [OneTimeCodeEntry], for requestID: UUID) async throws {
+        guard let evaluate = credentialEvaluator else { throw CredentialVaultError.credentialManagerDisabled }
+        try await credentialSession.fillCode(entries, for: requestID, evaluate: evaluate)
     }
 
     func fillGeneratedPassword(_ password: String, for requestID: UUID) async throws {

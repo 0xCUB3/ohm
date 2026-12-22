@@ -44,6 +44,8 @@ final class BrowserCredentialSession {
     /// documents were told each by, with the documents told besides the
     /// main one, which hear when it is through whatever they became since.
     @ObservationIgnored private var agentInputs: [UUID: [BrowserContentFrame]] = [:]
+    /// Whether an agent's input is on its way to the page.
+    var isAgentActing: Bool { !agentInputs.isEmpty }
     /// The documents the bridge reported from that the engine names, newest
     /// last, which hear of each agent's input.
     @ObservationIgnored private var documents: [BrowserContentFrame] = []
@@ -117,12 +119,14 @@ final class BrowserCredentialSession {
 
     /// Fills a saved login into the fields the core chose: its username, and
     /// its password where the form asks for one, so a username step takes
-    /// the username alone.
-    func fill(_ credential: BrowserCredential, for requestID: UUID, evaluate: Evaluate) async throws {
+    /// the username alone. `vaults` are the ones the page's Space shares.
+    func fill(
+        _ credential: BrowserCredential, for requestID: UUID, vaults: [UUID] = [], evaluate: Evaluate
+    ) async throws {
         guard isEnabled else {
             throw BrowserCredentialFillError.staleOrMismatchedRequest
         }
-        let context = try state.fillContext(for: requestID, credential: credential)
+        let context = try state.fillContext(for: requestID, credential: credential, vaults: vaults)
         let fields = context.request.fields
         let entries = [
             fields.username.map { ["index": $0, "value": credential.descriptor.username] as [String: Any] },
@@ -143,6 +147,20 @@ final class BrowserCredentialSession {
         try await fill(
             entries, generated: true, into: context.target, expectedOrigin: context.request.origin, evaluate: evaluate)
         state.completeGeneratedPasswordFill(requestID: requestID)
+    }
+
+    /// Fills the pieces the core spread a one-time code into, each into the
+    /// field it named.
+    func fillCode(_ entries: [OneTimeCodeEntry], for requestID: UUID, evaluate: Evaluate) async throws {
+        guard isEnabled, let request = state.fillRequest, request.id == requestID, request.codeFields != nil,
+            let target = state.fillTarget(for: requestID)
+        else {
+            throw BrowserCredentialFillError.staleOrMismatchedRequest
+        }
+        try await fill(
+            entries.map { ["index": $0.field, "value": $0.text] }, generated: false, into: target,
+            expectedOrigin: request.origin, evaluate: evaluate)
+        state.dismissFillRequest()
     }
 
     /// What the form's username field holds now, empty when the person

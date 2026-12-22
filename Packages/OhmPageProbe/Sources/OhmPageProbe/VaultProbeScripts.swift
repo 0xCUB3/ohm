@@ -411,6 +411,36 @@ extension ProbeScript {
             return cred;
           };
 
+          // A request the page leaves waiting for the person to pick a passkey
+          // from a field's suggestions. The system's own wait runs beside
+          // Ohm's, and the page hears only of a passkey the person chose:
+          // never whether Ohm keeps one, nor that nothing was found.
+          const waitForChoice = (options, payload) => new Promise((resolve, reject) => {
+            const signal = options.signal;
+            if (signal?.aborted) { reject(signal.reason); return; }
+            const system = new AbortController();
+            const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
+            const settle = (finish) => {
+              pending.delete(requestId);
+              finish();
+            };
+            signal?.addEventListener('abort', () => {
+              system.abort(signal.reason);
+              settle(() => reject(signal.reason));
+            }, { once: true });
+            pending.set(requestId, (response) => {
+              if (!response || response.fallback) return;
+              system.abort();
+              resolve(buildAssertionCredential(response));
+            });
+            sendToBridge({ ...payload, requestId });
+            origGet({ ...options, signal: system.signal }).then(
+              (credential) => settle(() => resolve(credential)),
+              (error) => {
+                if (error?.name !== 'NotAllowedError' && error?.name !== 'AbortError') settle(() => reject(error));
+              });
+          });
+
           const buildAttestationCredential = (res) => {
             const rawId = fromBase64URL(res.credentialID);
             const attestationObject = fromBase64URL(res.attestationObject);
@@ -465,7 +495,7 @@ extension ProbeScript {
             const allowCredentials = Array.isArray(pk.allowCredentials)
               ? pk.allowCredentials.map((c) => toBase64URL(c.id)).filter(Boolean)
               : [];
-            const res = await askNative({
+            const payload = {
               kind: 'get',
               rpId: pk.rpId || location.hostname,
               origin: location.origin,
@@ -473,7 +503,9 @@ extension ProbeScript {
               allowCredentials,
               mediation: options.mediation || 'optional',
               userVerification: pk.userVerification || 'preferred'
-            });
+            };
+            if (payload.mediation === 'conditional') return waitForChoice(options, payload);
+            const res = await askNative(payload);
             if (!res || res.fallback) return origGet(options);
             if (res.error) throw new DOMException(res.error, 'NotAllowedError');
             return buildAssertionCredential(res);
