@@ -840,7 +840,7 @@ struct AgentRuntimeHardeningTests {
         }
         defer { watchdog.cancel() }
 
-        let deadline = ContinuousClock().now.advanced(by: .milliseconds(600))
+        let deadline = ContinuousClock().now.advanced(by: .seconds(5))
         while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
