@@ -11,16 +11,6 @@ extension BrowserStore {
         selectDismissalFallback(afterDismissing: id)
     }
 
-    @discardableResult
-    func openGettingStarted() -> UUID? {
-        openNativeTab(.gettingStarted)
-    }
-
-    @discardableResult
-    func openSettings() -> UUID? {
-        openNativeTab(.settings)
-    }
-
     /// Opens Ohm's Ask workbench in the shown Space.
     @discardableResult
     func openAsk() -> UUID? {

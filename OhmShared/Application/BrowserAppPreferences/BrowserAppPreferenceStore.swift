@@ -37,23 +37,6 @@ final class BrowserAppPreferenceStore {
         set { set { $0.checksSpelling = newValue } }
     }
 
-    var automaticallyEntersPictureInPicture: Bool {
-        get { preferences.automaticallyEntersPictureInPicture }
-        set {
-            set { $0.automaticallyEntersPictureInPicture = newValue }
-        }
-    }
-
-    var floatsVideoOnAppSwitch: Bool {
-        get { preferences.floatsVideoOnAppSwitch }
-        set { set { $0.floatsVideoOnAppSwitch = newValue } }
-    }
-
-    var floatsVideoOnDesktopSwitch: Bool {
-        get { preferences.floatsVideoOnDesktopSwitch }
-        set { set { $0.floatsVideoOnDesktopSwitch = newValue } }
-    }
-
     /// Whether automatic Picture in Picture also floats a video playing
     /// without sound.
     var floatsMutedVideo: Bool {
@@ -66,34 +49,9 @@ final class BrowserAppPreferenceStore {
         set { set { $0.redocksVideoOnFocus = newValue } }
     }
 
-    /// Where a saved tab returns when closing puts its page away.
-    var savedTabClosePolicy: SavedTabClosePolicy {
-        get { preferences.savedTabClose }
-        set { set { $0.savedTabClose = newValue } }
-    }
-
-    /// Whether a saved tab stays as it is once its page is unloaded. Off,
-    /// its row offers to delete it once it is unloaded.
-    var unloadedSavedTabsStay: Bool {
-        get { preferences.unloadedSavedTabsStay }
-        set { set { $0.unloadedSavedTabsStay = newValue } }
-    }
-
-    var splitFocusFollowsMouse: Bool {
-        get { preferences.splitFocusFollowsMouse }
-        set { set { $0.splitFocusFollowsMouse = newValue } }
-    }
-
     var automaticallyShowsDeveloperToolbar: Bool {
         get { preferences.automaticallyShowsDeveloperToolbar }
         set { set { $0.automaticallyShowsDeveloperToolbar = newValue } }
-    }
-
-    /// Whether holding a Most Recent Tab shortcut shows the recent tabs, on
-    /// the Mac; off, the shortcut jumps at once.
-    var showsRecentTabs: Bool {
-        get { preferences.showsRecentTabs }
-        set { set { $0.showsRecentTabs = newValue } }
     }
 
     /// Where among the open tabs a new tab the person opens goes.
@@ -102,24 +60,10 @@ final class BrowserAppPreferenceStore {
         set { set { $0.newTabPosition = newValue } }
     }
 
-    /// Whether a new tab opened from a tab in a folder opens at the end of
-    /// that folder; off, it opens at `newTabPosition`.
-    var newTabsJoinFolder: Bool {
-        get { preferences.newTabsJoinFolder }
-        set { set { $0.newTabsJoinFolder = newValue } }
-    }
-
     /// Whether quitting from the keyboard or the Quit menu item asks first.
     var confirmsQuit: Bool {
         get { preferences.confirmsQuit }
         set { set { $0.confirmsQuit = newValue } }
-    }
-
-    /// Whether the sidebar offers Tidy for open tabs. Off until the person
-    /// turns it on.
-    var offersTabTidying: Bool {
-        get { preferences.offersTabTidying }
-        set { set { $0.offersTabTidying = newValue } }
     }
 
     /// How the command palette ranks and arranges what it offers.

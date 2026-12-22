@@ -130,8 +130,6 @@ struct BrowserMediaSessionSnapshot: Equatable, Identifiable, Sendable {
     let isMuted: Bool
     let availableActions: Set<MediaSessionAction>
     let orderingOrdinal: UInt64
-
-    var displayTitle: String { title ?? ownerTitle ?? String(localized: "Untitled media") }
 }
 
 @Observable

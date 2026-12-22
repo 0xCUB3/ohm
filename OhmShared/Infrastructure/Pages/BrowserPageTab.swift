@@ -14,11 +14,6 @@ struct BrowserPageTab: Equatable {
     /// The address the tab shows, as the platform reads addresses.
     var url: URL? { state.url.flatMap(URL.init(address:)) }
 
-    /// The native document the tab shows, if it shows one.
-    var nativeContent: BrowserNativeTabContent? {
-        state.nativeContent.map { BrowserNativeTabContent(kind: $0.kind, resourceID: $0.resourceID) }
-    }
-
     /// The icon the tab wears, when its mode shows a favicon.
     var displayFaviconData: Data? {
         state.iconMode.showsFavicon ? faviconData : nil

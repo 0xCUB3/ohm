@@ -128,14 +128,6 @@ extension BrowserStore {
         }
     }
 
-    /// Opens an address another app handed Ohm in the Space this window
-    /// shows, as `openAddress` does.
-    @discardableResult
-    func openExternalURL(_ url: URL) -> Bool {
-        guard ExternalWebLink.accepts(url), let space = shownSpace else { return false }
-        return openAddress(url, in: space.id)
-    }
-
     /// Opens `url` in a Space this window shows: the Start Page on show there
     /// takes it, or a new tab opens it, which the core decides. With
     /// `placesAsNewTab`, as for a new tab the person typed in the palette, that
@@ -147,7 +139,6 @@ extension BrowserStore {
             address: url.absoluteString, placesAsNewTab: placesAsNewTab)
         return family.perform(opening, from: self) != nil
     }
-
 }
 
 // MARK: - Metadata
@@ -157,11 +148,6 @@ extension BrowserStore {
     func closeTab(_ id: UUID) -> Bool {
         guard let space = shownSpace, space.shownTab(id)?.placement == .current else { return false }
         return closeTab(id, in: space.id)
-    }
-
-    func deleteTab(_ id: UUID, in spaceID: UUID) {
-        guard let space = spaceModel(spaceID) else { return }
-        _ = deleteTab(id, matching: BrowserSpaceRuntimeAssignment(space: space))
     }
 
     @discardableResult
@@ -227,18 +213,6 @@ extension BrowserStore {
     }
 
     @discardableResult
-    func deleteTab(
-        _ id: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        let tab = BrowserTabRuntimeAssignment(tabID: id, spaceID: assignment.spaceID, profileID: assignment.profileID)
-        return performPageDismissal(of: [tab]) { [weak self] in
-            guard let self, self.deleteSessionTab(id, in: assignment.spaceID) else { return false }
-            return true
-        }
-    }
-
-    @discardableResult
     func setTabCustomTitle(
         _ title: String?,
         for id: UUID,
@@ -248,16 +222,6 @@ extension BrowserStore {
             return false
         }
         return true
-    }
-
-    @discardableResult
-    func setTabCustomTitle(
-        _ title: String?,
-        for id: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment)?.shownTab(id) != nil else { return false }
-        return setTabCustomTitle(title, for: id, in: assignment.spaceID)
     }
 
     func setTabFavicon(
@@ -271,18 +235,6 @@ extension BrowserStore {
                 .pulled, faviconData: faviconData,
                 iconAccent: iconAccent, tabID: id, in: spaceID)
         else { return }
-    }
-
-    @discardableResult
-    func setTabFavicon(
-        _ faviconData: Data,
-        iconAccent: BrowserTabIconAccent?,
-        for id: UUID,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment)?.shownTab(id) != nil else { return false }
-        return setSessionTabIcon(
-            .pulled, faviconData: faviconData, iconAccent: iconAccent, tabID: id, in: assignment.spaceID)
     }
 
     /// Archives the tab this window shows, where the core allows it.
@@ -310,5 +262,4 @@ extension BrowserStore {
                 workspaceID: family.workspaceID, spaceID: space.id, tabID: tab.id, input: input),
             from: self)
     }
-
 }

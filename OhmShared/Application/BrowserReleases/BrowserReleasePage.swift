@@ -27,8 +27,6 @@ struct BrowserReleasePage: Equatable, Sendable {
         static let stable = Channel(platform: "mac", name: "stable")
         static let nightly = Channel(platform: "mac", name: "nightly")
         static let development = Channel(platform: "mac", name: "development")
-        static let appStore = Channel(platform: "ios", name: "app-store")
-        static let testFlight = Channel(platform: "ios", name: "testflight")
 
         /// The platform's name in the site's addresses.
         let platform: String

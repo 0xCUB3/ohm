@@ -103,19 +103,6 @@ struct OhmPageProbeExecutor {
         PageShowOutcome(decoding: try await run(PageShowScript.script(for: place)))
     }
 
-    func waitForSelector(_ selector: String, timeoutMs: Int) async throws -> Bool {
-        let deadline = ContinuousClock.now + .milliseconds(max(0, timeoutMs))
-        repeat {
-            if try await run(ProbeScript.waitForSelectorScript(selector)) as? Bool == true { return true }
-            try await Task.sleep(for: .milliseconds(150))
-        } while ContinuousClock.now < deadline
-        return false
-    }
-
-    func detectChallenge() async throws -> ChallengeDescriptor? {
-        ProbeScript.decodeChallenge(from: try await run(ProbeScript.challengeDetectionScript))
-    }
-
     /// Runs `expression` and answers its value as text.
     func evaluate(_ expression: String) async throws -> String {
         let value = try await run(expression)

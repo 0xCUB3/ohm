@@ -31,7 +31,6 @@ final class BrowserStore {
     /// A rule refusing an intent is never one.
     var localSyncErrorDescription: String?
     let workspaceKind: WorkspaceKind
-    let tabMultiSelection = BrowserTabMultiSelection()
     let family: BrowserStoreFamily
     /// The process's core, which every window of every browsing mode shares.
     @ObservationIgnored let core: OhmKernel
@@ -46,7 +45,6 @@ final class BrowserStore {
     @ObservationIgnored let linkPreferences: BrowserLinkPreferenceStore
     @ObservationIgnored var pendingMovedTabActivation: BrowserTabRuntimeAssignment?
     @ObservationIgnored weak var interactionObserver: (any BrowserStoreInteractionObserving)?
-    @ObservationIgnored weak var tabLinkProvider: (any BrowserTabLinkProviding)?
     @ObservationIgnored weak var tabCopying: (any BrowserTabCopying)?
     /// What offers to take back a clear of a Space's open tabs from this
     /// window, where the platform has an Undo for it.
@@ -54,9 +52,6 @@ final class BrowserStore {
     /// What this window showed when it last read the core, which it keeps
     /// showing once the core no longer has it open.
     @ObservationIgnored private var lastWindow: WindowState
-    /// The Space this window showed when it last followed its session, under
-    /// its profile and access policy then.
-    @ObservationIgnored private var lastSelectionScope: BrowserSelectionScope
     /// Whether this window closed. The core can open another window under
     /// the identity it had, as the first window always reopens, so a closed
     /// store reads and answers to nothing by that identity.
@@ -81,7 +76,6 @@ final class BrowserStore {
     var selectedSpaceID: UUID { windowModel?.shownSpaceID ?? lastWindow.shownSpace }
 
     var isPrivateBrowsing: Bool { workspaceKind.isPrivate }
-    var temporarySourceAssignment: BrowserSpaceRuntimeAssignment? { family.temporarySourceAssignment }
 
     // MARK: - Initializers
 
@@ -129,7 +123,6 @@ final class BrowserStore {
         lastWindow = WindowState(
             id: opening.id, workspaceID: UUID(), shownSpaceID: UUID(), shownTabs: [], splitColumnShares: [], cards: [],
             unavailableCommands: [])
-        lastSelectionScope = BrowserSelectionScope(spaceID: lastWindow.shownSpace, space: nil)
         let workspace = family.register(self)
         do {
             try core.send(
@@ -144,7 +137,6 @@ final class BrowserStore {
         } catch {
             preconditionFailure("The core refused to open a window over its own workspace: \(error)")
         }
-        lastSelectionScope = selectionScope
     }
 
     isolated deinit {
@@ -163,8 +155,7 @@ final class BrowserStore {
     /// Space's fallback.
     func selectPresentedSpace(_ id: UUID) {
         guard !isDeleting(id), spaceModel(id) != nil else { return }
-        guard sendWindowIntent(ShowSpace(windowID: windowID, spaceID: id)) else { return }
-        tabMultiSelection.clear()
+        sendWindowIntent(ShowSpace(windowID: windowID, spaceID: id))
     }
 
     /// Shows the Space before or after this window's, wrapping, among the
@@ -180,7 +171,6 @@ final class BrowserStore {
                 })
         else { return nil }
         spaceStep = BrowserSpaceStep(origin: shown, destination: selectedSpaceID, direction: direction)
-        tabMultiSelection.clear()
         return selectedSpaceID
     }
 
@@ -227,17 +217,9 @@ final class BrowserStore {
     @discardableResult
     func showRecentTab(_ item: RecentTabItem) -> Bool {
         let shown = shownTab?.id
-        let space = selectedSpaceID
-        guard
-            sendWindowIntent(
-                ShowTab(windowID: windowID, spaceID: item.spaceID, tabID: item.focusedTabID),
-                requiresChange: { shownTab?.id != shown }
-            )
-        else { return false }
-        // A selection belongs to the Space it was made in, as a Space switch
-        // drops it.
-        if item.spaceID != space { tabMultiSelection.clear() }
-        return true
+        return sendWindowIntent(
+            ShowTab(windowID: windowID, spaceID: item.spaceID, tabID: item.focusedTabID),
+            requiresChange: { shownTab?.id != shown })
     }
 
     /// Shows a tab in this window and records when it was last used, which
@@ -279,7 +261,6 @@ final class BrowserStore {
         requiresChange: () -> Bool = { true }
     ) -> Bool {
         do { try core.send(intent) } catch { return false }
-        lastSelectionScope = selectionScope
         guard requiresChange() else { return false }
         if advancesRevision { windowRevision &+= 1 }
         return true
@@ -367,25 +348,15 @@ extension BrowserStore {
     /// shows, each time `sessionRevision` moves; the window's root view calls
     /// it. The core's device has already moved or repaired this window. A
     /// window that now shows another Space, or its Space under another
-    /// profile or policy, drops its multi-selection, and forgets a moved tab
-    /// it was to show that it no longer shows.
+    /// profile or policy, forgets a moved tab it was to show that it no longer
+    /// shows.
     func followSession() {
-        let scope = selectionScope
-        if scope != lastSelectionScope {
-            tabMultiSelection.clear()
-        }
         if let activation = pendingMovedTabActivation,
             selectedSpaceID != activation.spaceID
                 || selectedTabID(in: activation.spaceID) != activation.tabID
-                || scope.profileID != activation.profileID
+                || spaceModel(selectedSpaceID)?.profileID != activation.profileID
         {
             pendingMovedTabActivation = nil
         }
-        lastSelectionScope = scope
-    }
-
-    /// The Space this window shows, under its profile and access policy now.
-    private var selectionScope: BrowserSelectionScope {
-        BrowserSelectionScope(spaceID: selectedSpaceID, space: spaceModel(selectedSpaceID))
     }
 }

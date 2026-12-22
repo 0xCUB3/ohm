@@ -18,12 +18,6 @@ extension BrowserStore {
         _ = try? togglePin(id)
     }
 
-    func saveTab(_ id: UUID) {
-        let folderID = shownSpace?.folders.models.first { $0.location == .saved }?.id
-        guard let tab = shownSpace?.shownTab(id), tab.placement != .saved || tab.folderID != folderID else { return }
-        moveTab(id, to: .saved, folderID: folderID)
-    }
-
     @discardableResult
     func moveTab(
         _ id: UUID,
@@ -61,19 +55,6 @@ extension BrowserStore {
             space.shownTab(id) != nil
         else { return false }
         return moveSessionTab(id, in: assignment.spaceID, to: placement, folderID: folderID, before: destinationTabID)
-    }
-
-    @discardableResult
-    func moveTab(
-        _ item: BrowserTabDragItem,
-        to placement: TabPlacement,
-        folderID: UUID? = nil,
-        before destinationTabID: UUID? = nil
-    ) -> Bool {
-        guard let destination = shownSpace else { return false }
-        return moveTab(
-            item, to: placement, folderID: folderID, before: destinationTabID,
-            matching: BrowserSpaceRuntimeAssignment(space: destination))
     }
 
     @discardableResult
@@ -232,21 +213,6 @@ extension BrowserStore {
         )
     }
 
-    @discardableResult
-    func moveTab(
-        _ item: BrowserTabDragItem,
-        into destinationAssignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        moveTab(
-            item.tabID,
-            matching: BrowserSpaceRuntimeAssignment(
-                spaceID: item.spaceID,
-                profileID: item.profileID
-            ),
-            into: destinationAssignment
-        )
-    }
-
     /// Copies a tab among the open tabs, under an identity the core gives it,
     /// and shows the copy. Answers the copy, or nil when the core refused it.
     @discardableResult
@@ -272,7 +238,6 @@ extension BrowserStore {
         guard let space = shownSpace, let tab = shownTab else { return nil }
         return duplicateTab(tab.id, in: space.id)
     }
-
 }
 
 // MARK: - Split Groups
@@ -309,24 +274,6 @@ extension BrowserStore {
         guard spaceModel(matching: assignment) != nil, selectedSpaceID == assignment.spaceID else { return false }
         return family.send(
             LeaveSplit(workspaceID: family.workspaceID, spaceID: assignment.spaceID, tabID: tabID), from: self)
-    }
-
-    /// Drops a card into an explicit slot of its own split run.
-    ///
-    /// The index is the one the domain clamps, so a drag may hand over whatever
-    /// gap the pointer is nearest without checking the ends first.
-    @discardableResult
-    func moveSplitMember(
-        _ tabID: UUID,
-        toMemberIndex memberIndex: Int,
-        matching assignment: BrowserSpaceRuntimeAssignment
-    ) -> Bool {
-        guard spaceModel(matching: assignment) != nil, selectedSpaceID == assignment.spaceID else { return false }
-        return family.send(
-            MoveSplitMember(
-                workspaceID: family.workspaceID, spaceID: assignment.spaceID, tabID: tabID,
-                index: memberIndex, expectedGroupID: nil, expectedMembers: nil),
-            from: self)
     }
 
     /// Steps a card one or more slots along its run. Selection is untouched:

@@ -42,11 +42,8 @@ final class BrowserCloudSyncController {
         }
     }
 
-    var accountState: CloudAccountState { status.account }
-
     var phase: CloudSyncPhase { status.phase }
 
-    var lastAttemptAt: Date? { status.lastAttemptAt }
     var lastSuccessAt: Date? { status.lastSuccessAt }
     var requiresAppUpdate: Bool { status.requiresAppUpdate }
     var cloudDataWasRemoved: Bool { status.cloudDataRemoved }

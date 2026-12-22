@@ -124,15 +124,6 @@ extension BrowserStore {
         return family.refusal(of: closing, from: self)?.lastStartPage != nil
     }
 
-    @discardableResult
-    func deleteSessionTab(_ id: UUID, in spaceID: UUID) -> Bool {
-        family.perform(
-            DeleteTab(
-                workspaceID: family.workspaceID, windowID: windowID, spaceID: spaceID,
-                tabID: id),
-            from: self) != nil
-    }
-
     /// Archives the open tabs of `spaceID`, but for the tab this window shows
     /// there when `keepingShownTab`, and answers the clear the core remembers,
     /// which `restoreClearedTabs` takes back; nil when a rule refused it.
@@ -184,18 +175,6 @@ extension BrowserStore {
     func deleteSessionFolder(_ id: UUID, in spaceID: UUID) -> Bool {
         family.send(
             DeleteFolder(workspaceID: family.workspaceID, spaceID: spaceID, folderID: id),
-            from: self)
-    }
-
-    func moveSessionFolder(
-        _ id: UUID, in spaceID: UUID, into parentID: UUID?,
-        before siblingID: UUID? = nil, location: BrowserFolderLocation? = nil, beforeTabID: UUID? = nil
-    ) -> Bool {
-        family.send(
-            MoveFolder(
-                workspaceID: family.workspaceID, spaceID: spaceID, folderID: id,
-                placement: location?.tabPlacement, parentID: parentID, beforeFolderID: siblingID,
-                beforeTabID: beforeTabID),
             from: self)
     }
 

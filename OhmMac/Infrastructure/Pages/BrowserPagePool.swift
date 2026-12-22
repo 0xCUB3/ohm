@@ -344,7 +344,6 @@ final class BrowserPagePool:
                 browser?.selectSpace(spaceID)
                 browser?.selectTab(tabID)
             })
-        browser.tabLinkProvider = pool
         browser.tabCopying = pool
         pool.setWindowFocused(false)
         return pool

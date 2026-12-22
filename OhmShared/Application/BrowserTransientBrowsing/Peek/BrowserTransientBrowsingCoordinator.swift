@@ -104,22 +104,6 @@ final class BrowserTransientBrowsingCoordinator {
         quickWindowRequest = request
         dismissPeek()
     }
-
-    func dismissQuickWindow() {
-        quickWindowRequest = nil
-    }
-
-    func isPresentingQuickWindow(_ request: BrowserQuickWindowRequest) -> Bool {
-        guard let current = quickWindowRequest else { return false }
-        return current.hasSamePresentationIdentity(as: request)
-    }
-
-    @discardableResult
-    func dismissQuickWindow(_ request: BrowserQuickWindowRequest) -> Bool {
-        guard isPresentingQuickWindow(request) else { return false }
-        dismissQuickWindow()
-        return true
-    }
 }
 
 extension BrowserTransientBrowsingCoordinator: BrowserStoreFirstObservable {}

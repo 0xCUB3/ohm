@@ -152,7 +152,7 @@ final class BrowserMacWindowCoordinator {
         guard model.browser.spaceModel(matching: item.spaceAssignment) != nil else { return false }
         let question = CanTearOff(
             windowID: model.browser.windowID, spaceID: item.spaceID, profileID: item.profileID,
-            tabID: item.tabID, draggedTabs: item.selection?.ids)
+            tabID: item.tabID, draggedTabs: nil)
         return (try? model.browser.core.query(question))?.allowed == true
     }
 

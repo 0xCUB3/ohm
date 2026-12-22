@@ -66,7 +66,6 @@ extension BrowserStore {
         } catch {
             return false
         }
-        if family !== destination.family { tabMultiSelection.clear() }
         return true
     }
 
