@@ -110,7 +110,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
         filters = new(configuration.StorageDirectory, configuration.Platform, configuration.Languages, () => device.FilterChoices,
             Announce, clock, configuration.FilterResourcesUrl);
         engines.Prefer(device.DefaultEngine);
-        pages = new(device, engines, clock, ids);
+        pages = new(device, engines, clock, ids, dataDeletions);
         prompts = new(device, pages);
         extensions = new(device, engines, prompts);
         engineDownloads = new(downloads, device, pages, ids);

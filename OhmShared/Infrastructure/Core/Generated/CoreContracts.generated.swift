@@ -2491,6 +2491,7 @@ enum EngineCommand: Equatable, Sendable {
     case loadPage(LoadPage)
     case moveEngineExtensionPin(MoveEngineExtensionPin)
     case pauseEngineDownload(PauseEngineDownload)
+    case readSiteCookies(ReadSiteCookies)
     case readSiteData(ReadSiteData)
     case recoverPage(RecoverPage)
     case rejectOfferedPage(RejectOfferedPage)
@@ -2502,6 +2503,7 @@ enum EngineCommand: Equatable, Sendable {
     case settlePermission(SettlePermission)
     case settleScriptDialog(SettleScriptDialog)
     case stageNavigation(StageNavigation)
+    case writeSiteCookies(WriteSiteCookies)
 }
 
 /// What an engine binding tells the platform directly about one of its pages.
@@ -2541,6 +2543,7 @@ enum EnginePresentation: Equatable, Sendable {
     case profileNotificationClosed(ProfileNotificationClosed)
     case profileNotificationPosted(ProfileNotificationPosted)
     case profileReleased(ProfileReleased)
+    case requestsBlocked(RequestsBlocked)
     case screenCaptureAccessMissing(ScreenCaptureAccessMissing)
     case shareSourcesOffered(ShareSourcesOffered)
     case shareSourcesWithdrawn(ShareSourcesWithdrawn)
@@ -2585,6 +2588,7 @@ enum EnginePresentation: Equatable, Sendable {
         case .pageViewUnavailable(let value): value.pageID
         case .peekRequested(let value): value.pageID
         case .popupBlocked(let value): value.pageID
+        case .requestsBlocked(let value): value.pageID
         case .screenCaptureAccessMissing(let value): value.pageID
         case .shareSourcesOffered(let value): value.pageID
         case .shareSourcesWithdrawn(let value): value.pageID
@@ -4567,6 +4571,11 @@ struct BeginUnlockingSpace: Intent, SpaceAccessIntent, Equatable, Sendable {
 struct BlockElement: Intent, Equatable, Sendable {
     let pageURL: String
     let selector: String
+}
+
+struct BlockedHost: Equatable, Sendable {
+    let host: String
+    let count: Int
 }
 
 struct BlockedPopupNotice: Equatable, Sendable {
@@ -9601,10 +9610,11 @@ struct PageIconImage: Equatable, Sendable {
 }
 
 struct PageInjectedScript: EngineQuestion, Equatable, Sendable {
-    typealias Answer = String
+    typealias Answer = DocumentScriptlets
 
     let pageID: UUID
-    let url: String
+    let siteURL: String
+    let documentURL: String
 }
 
 struct PageInputDelivered: Equatable, Sendable {
@@ -10818,6 +10828,13 @@ struct ReadPageNetwork: PageRequest, Equatable, Sendable {
     let after: Int64
 }
 
+struct ReadSiteCookies: Equatable, Sendable {
+    let profileID: UUID
+    let host: String
+    let signInHosts: [String]
+    let readingID: UUID
+}
+
 struct ReadSiteData: Equatable, Sendable {
     let profileID: UUID
     let ephemeral: Bool
@@ -11081,6 +11098,12 @@ struct RequestCloudPull: Intent, CloudSyncControlIntent, Equatable, Sendable {
 }
 
 struct RequestCloudSync: Intent, CloudSyncControlIntent, Equatable, Sendable {
+}
+
+struct RequestsBlocked: Equatable, Sendable {
+    let pageID: UUID
+    let startsDocument: Bool
+    let hosts: [BlockedHost]
 }
 
 struct ReselectSidebarItems: Equatable, Sendable {
@@ -12860,6 +12883,28 @@ struct SiteControlsPermissionMenu: Query, Equatable, Sendable {
     let permission: SitePermission
 }
 
+struct SiteCookie: Equatable, Sendable {
+    var name: String
+    var value: String
+    var domain: String
+    var hostOnly: Bool
+    var path: String
+    var expires: Date?
+    var secure: Bool
+    var httpOnly: Bool
+    var sameSite: CookieSameSite
+    var partition: String?
+}
+
+struct SiteCookiesRead: EngineEvent, Equatable, Sendable {
+    let readingID: UUID
+    let cookies: [SiteCookie]
+}
+
+struct SiteCookiesWritten: EngineEvent, Equatable, Sendable {
+    let writingID: UUID
+}
+
 struct SiteDataRead: EngineEvent, Equatable, Sendable {
     let readingID: UUID
     let sites: [StoredSite]
@@ -14602,6 +14647,13 @@ struct WriteCodeSetup: Query, Equatable, Sendable {
     let setup: OneTimeCodeSetup
 }
 
+struct WriteSiteCookies: Equatable, Sendable {
+    let profileID: UUID
+    let url: String
+    let cookies: [SiteCookie]
+    let writingID: UUID
+}
+
 struct WrongDeletionOperation: Equatable, Sendable {
     let spaceID: UUID
 }
@@ -15019,6 +15071,13 @@ enum AuthenticationScheme: Int, CaseIterable, Sendable {
     case basic = 0
     case digest = 1
     case ntlm = 2
+}
+
+enum CookieSameSite: Int, CaseIterable, Sendable {
+    case unspecified = 0
+    case none = 1
+    case lax = 2
+    case strict = 3
 }
 
 enum CredentialCaptureAction: Int, CaseIterable, Sendable {

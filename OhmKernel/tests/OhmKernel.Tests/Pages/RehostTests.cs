@@ -33,8 +33,9 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal((EngineKind.Chromium, PagePhase.Opening, article), (state.Engine, state.Phase, state.Live.Address));
         Assert.Contains(new PromptSettled(prompt), moved);
         Assert.Equal(new ClosePage(page, KeepsState: true), webKitBinding.Commands[^1]);
-        var profile = Assert.IsType<CreatePage>(Assert.Single(chromiumBinding.Commands)).ProfileId;
-        Assert.Equal(new CreatePage(page, profile, IsPrivate: false, window, RestoreState: null), chromiumBinding.Commands[0]);
+        var profile = Assert.IsType<ReadSiteCookies>(Assert.Single(chromiumBinding.Commands)).ProfileId;
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
+        Assert.Equal(new CreatePage(page, profile, IsPrivate: false, window, RestoreState: null), chromiumBinding.Commands[^1]);
 
         // What the old engine reports about the page changes nothing, and the new one loads once it has created it.
         app.Report(webKit, new PageClosed(page, RestoreState: null));
@@ -59,6 +60,7 @@ public sealed partial class BrowserContractsTests {
         // The engine it left hosts no page now, so what only that engine supports is no longer offered.
         Assert.DoesNotContain(EngineCapability.Reader, Assert.Single(app.Drain().OfType<EnginesChanged>()).Roster.Offered);
         Assert.Equal(new ClosePage(page, KeepsState: true), chromiumBinding.Commands[^1]);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
         Assert.IsType<CreatePage>(webKitBinding.Commands[^1]);
         app.Report(webKit, new PageCreated(page));
         Assert.Equal(new LoadPage(page, video), webKitBinding.Commands[^1]);
@@ -69,6 +71,7 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(new CheckBeforeUnload(page), webKitBinding.Commands[^1]);
         app.Report(webKit, new BeforeUnloadAnswered(page, Proceeds: true));
         Assert.Equal(new ClosePage(page, KeepsState: true), webKitBinding.Commands[^1]);
+        CarryNothing(app, (webKit, webKitBinding), (chromium, chromiumBinding));
         Assert.IsType<CreatePage>(chromiumBinding.Commands[^1]);
     }
 }

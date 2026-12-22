@@ -58,9 +58,11 @@ enum BrowserEngineRegistration {
     /// - A page's web notifications reach Ohm's own system delivery, which
     ///   the WebKit pages share; a service worker's or an extension's
     ///   notifications are closed without showing.
-    /// - Content blocking checks each request of a page against the core's
-    ///   filter; Ohm's cosmetic bridge hides what the lists hide, as on
-    ///   WebKit. Scriptlets are not applied.
+    /// - Content blocking checks each request of a page, its workers and its
+    ///   WebSockets against the core's filter, and counts what it stops. The
+    ///   lists' scriptlets run in every document, in the page's own world and
+    ///   in one of Ohm's, and Ohm's cosmetic bridge hides what the lists hide,
+    ///   as on WebKit.
     static let chromium = BrowserAdapterRegistration(
         kind: .chromium,
         implementation: .chromiumMacOS,

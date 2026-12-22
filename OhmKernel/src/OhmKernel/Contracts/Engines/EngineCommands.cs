@@ -201,4 +201,22 @@ public sealed record EraseBrowsingData(Guid ProfileId, bool Ephemeral, DateTimeO
 /// with `SiteDataRead` for `ReadingId`.
 public sealed record ReadSiteData(Guid ProfileId, bool Ephemeral, Guid ReadingId) : EngineCommand;
 
+/// Reads the cookies the engine keeps in the regular profile `ProfileId` for
+/// the site of `Host`, its registrable domain, with those third parties set
+/// partitioned under it, and the unpartitioned ones a request to one of
+/// `SignInHosts` would carry; no other. A page is moving between engines, and
+/// takes its sign-in along. The binding creates no store the profile does not
+/// have, shows the cookies to no page or extension, and always answers with
+/// `SiteCookiesRead` for `ReadingId`, with none when it could not read them.
+public sealed record ReadSiteCookies(Guid ProfileId, string Host, IReadOnlyList<string> SignInHosts, Guid ReadingId)
+    : EngineCommand;
+
+/// Keeps `Cookies` in the regular profile `ProfileId`, each in place of the one
+/// of its name, domain, path and partition, and removes none. A page of the
+/// profile that heads to `Url` opens on this engine next. A cookie the engine
+/// refuses is left out. The binding always answers with `SiteCookiesWritten`
+/// for `WritingId`, once a page it creates then sends them.
+public sealed record WriteSiteCookies(Guid ProfileId, string Url, IReadOnlyList<SiteCookie> Cookies, Guid WritingId)
+    : EngineCommand;
+
 #endregion

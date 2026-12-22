@@ -144,26 +144,37 @@ core lock and runs no managed code, and a check under way when the filter is
 replaced finishes with the one it began with.
 
 The host's `content-filter.patch` puts a filtering URL loader factory in front of
-each Ohm page's document and frame-navigation factories. A request the filter
-blocks fails with `ERR_BLOCKED_BY_CLIENT`; a top-level document is never
-blocked. Each redirect a request it allowed is about to follow is checked the
+each Ohm page's document and frame-navigation factories, and those of its
+workers. A page with a service worker hands its requests to the worker, whose
+own the page's factory never sees, so a shared or service worker's are checked
+as its site's are. The page's WebSockets are checked as they connect. A request
+the filter blocks fails with `ERR_BLOCKED_BY_CLIENT`; a top-level document is
+never blocked, nor is a service worker's own script. Each redirect a request it allowed is about to follow is checked the
 same way, as the request it becomes. The filter judges every request as part
 of the top-level page, as Brave does: a filter's `$domain` and `$third-party`
 options and the site's own rules are about the page the tab shows, not the
 frame that asks. Whether a page blocks at all is the core's answer at each main-frame
 commit (`PageBlocksContent`), the same as `ContentBlockingApplies`, so a site's
-switch takes effect when the page reloads, and a list update at once.
+switch takes effect when the page reloads, in the workers that outlive the
+reload too, and a list update at once.
 
 A request a redirect filter matches is answered by the binding itself with the
 resource the filter names, such as an empty script or a transparent image, so
 a page that expects the script still runs; a frame is never redirected. Before
-each main-frame commit the binding asks the core for the site's scriptlets
-(`PageInjectedScript`) and hands them to the committing frame through
-Chromium's `js_injection` component, which the patch wires into the renderer:
-the frame runs them in the page's own world as the document starts, before its
-own scripts. The scriptlets that need a world of their own do nothing there.
-uBlock Origin's scriptlets share a `scriptletGlobals` object, which
+each commit, a frame's as well as the page's, the binding asks the core for the
+document's scriptlets (`PageInjectedScript`), which the page's own site decides
+whether to run, and hands them to the committing frame through Chromium's
+`js_injection` component, which the patch wires into the renderer: the frame
+runs them as the document starts, before its own scripts, some in the page's own
+world and the rest in an isolated world that is neither the bridges' nor an
+agent's. uBlock Origin's scriptlets share a `scriptletGlobals` object, which
 the core declares around them on both engines.
+
+Both engines count what they stop for the shield. WebKit tells the page of each
+load a rule blocks. Chromium's filter counts requests by host for the document
+they belong to, and the binding presents them (`RequestsBlocked`) a few times a
+second at most, starting afresh with each new document. The Mac keeps the page's
+count, and a 30-day total that holds numbers alone and leaves private pages out.
 
 Element hiding on Chromium pages goes through the cosmetic bridge below, since
 Chromium applies no hiding rules of its own.

@@ -37,7 +37,8 @@ public sealed record Navigate(Guid PageId, string Input) : PageIntent {
         }
         pages.Update(page, turn.Changes, () => page.Load(url));
         if (fallback is not null) page.FallBackToHttp(fallback);
-        turn.Issue(page.Engine, new LoadPage(page.Id, url));
+        if (page.AwaitsCreation) page.LoadOnceCreated(url);
+        else turn.Issue(page.Engine, new LoadPage(page.Id, url));
     }
 
     #endregion

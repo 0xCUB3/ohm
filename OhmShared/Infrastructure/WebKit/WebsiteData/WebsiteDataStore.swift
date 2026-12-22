@@ -147,6 +147,48 @@ enum BrowserWebsiteDataStore {
         }
     }
 
+    // MARK: - Actions - Cookies
+
+    /// The cookies `dataStore` keeps for the site of `host`, the registrable
+    /// domain WebKit groups it under, with those third parties set partitioned
+    /// under it, and the unpartitioned ones a request to one of `signInHosts`
+    /// would carry. No other cookie leaves the store.
+    static func siteCookies(
+        of host: String, signingInAt signInHosts: [String], in dataStore: WKWebsiteDataStore
+    ) async -> [SiteCookie] {
+        let host = normalizedHost(host)
+        let site =
+            await dataRecords(ofTypes: [WKWebsiteDataTypeCookies], in: dataStore)
+            .map { normalizedHost($0.displayName) }
+            .first { host == $0 || isSubdomain(host, of: $0) } ?? host
+        return await allCookies(in: dataStore.httpCookieStore).compactMap { cookie in
+            let domain = normalizedHost(cookie.domain)
+            let isKept =
+                if let partition = partitionHost(of: cookie) {
+                    partition == site || isSubdomain(partition, of: site)
+                } else {
+                    domain == site || isSubdomain(domain, of: site)
+                        || signInHosts.contains {
+                            domain == $0 || cookie.domain.hasPrefix(".") && isSubdomain($0, of: domain)
+                        }
+                }
+            return isKept ? SiteCookie(cookie, partition: cookie.properties?[storagePartitionKey] as? String) : nil
+        }
+    }
+
+    /// Keeps `cookies` in `dataStore`, each in place of the same one it has,
+    /// then calls `done`. WebKit takes them all in this turn, so data cleared
+    /// from then on includes them.
+    static func keep(_ cookies: [SiteCookie], in dataStore: WKWebsiteDataStore, done: @escaping @MainActor () -> Void) {
+        let group = DispatchGroup()
+        for cookie in cookies {
+            guard let kept = cookie.httpCookie(partitionKey: storagePartitionKey) else { continue }
+            group.enter()
+            dataStore.httpCookieStore.setCookie(kept) { group.leave() }
+        }
+        group.notify(queue: .main) { MainActor.assumeIsolated(done) }
+    }
+
     // MARK: - Actions - Matching
 
     /// Whether a website data record named `displayName` belongs to `host`:
@@ -247,5 +289,40 @@ private struct CookieIdentity: Hashable {
         domain = cookie.domain.lowercased()
         path = cookie.path
         value = cookie.value
+    }
+}
+
+extension SiteCookie {
+    /// Foundation has a property for this one but no name for it.
+    private static let httpOnlyKey = HTTPCookiePropertyKey("HttpOnly")
+    /// How WebKit names the policies of `sameSitePolicy`, which Foundation
+    /// names only two of. WebKit reads a cookie whose site set none as "none".
+    private static let sameSitePolicies: [(CookieSameSite, String)] = [
+        (.lax, HTTPCookieStringPolicy.sameSiteLax.rawValue), (.strict, HTTPCookieStringPolicy.sameSiteStrict.rawValue),
+        (.none, "none"),
+    ]
+
+    fileprivate init(_ cookie: HTTPCookie, partition: String?) {
+        let policy = cookie.sameSitePolicy?.rawValue.lowercased()
+        self.init(
+            name: cookie.name, value: cookie.value,
+            domain: cookie.domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")),
+            hostOnly: !cookie.domain.hasPrefix("."), path: cookie.path, expires: cookie.expiresDate,
+            secure: cookie.isSecure, httpOnly: cookie.isHTTPOnly,
+            sameSite: Self.sameSitePolicies.first { $0.1.lowercased() == policy }?.0 ?? .unspecified,
+            partition: partition)
+    }
+
+    /// The cookie as WebKit keeps it, or nil for one it cannot.
+    fileprivate func httpCookie(partitionKey: HTTPCookiePropertyKey) -> HTTPCookie? {
+        var properties: [HTTPCookiePropertyKey: Any] = [
+            .name: name, .value: value, .domain: hostOnly ? domain : ".\(domain)", .path: path,
+        ]
+        properties[.expires] = expires
+        if secure { properties[.secure] = "TRUE" }
+        if httpOnly { properties[Self.httpOnlyKey] = "TRUE" }
+        properties[.sameSitePolicy] = Self.sameSitePolicies.first { $0.0 == sameSite }?.1
+        properties[partitionKey] = partition
+        return HTTPCookie(properties: properties)
     }
 }

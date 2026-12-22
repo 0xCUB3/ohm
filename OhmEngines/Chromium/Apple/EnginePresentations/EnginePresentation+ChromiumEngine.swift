@@ -37,6 +37,7 @@
             case .profileNotificationPosted(let presentation): presentation.present(on: engine)
             case .profileNotificationClosed(let presentation): presentation.present(on: engine)
             case .profileReleased(let presentation): presentation.present(on: engine)
+            case .requestsBlocked(let presentation): presentation.present(on: engine)
             case .screenCaptureAccessMissing(let presentation): presentation.present(on: engine)
             case .shareSourcesOffered(let presentation): presentation.present(on: engine)
             case .shareSourcesWithdrawn(let presentation): presentation.present(on: engine)

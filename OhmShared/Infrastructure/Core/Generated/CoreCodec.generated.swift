@@ -7,11 +7,11 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0x1d, 0x84, 0x22, 0x54, 0x69, 0xf7, 0x0b, 0x21, 0x77, 0xf0, 0x6a, 0x1f, 0xab, 0x5c, 0xd3, 0x05, 0x62, 0x7c, 0x04, 0xf1, 0xcf, 0x28, 0xfd, 0x71, 0xb2, 0x73, 0x59, 0x03, 0xcb, 0x9f, 0xdb, 0x47
+        0xd0, 0xa4, 0xbc, 0x51, 0x6d, 0xf4, 0x73, 0x05, 0x95, 0x24, 0x38, 0x5a, 0x7d, 0x7f, 0x86, 0x56, 0x16, 0x2d, 0xa8, 0xf3, 0x21, 0xa5, 0xc6, 0x65, 0xf9, 0xb7, 0x48, 0x25, 0x4d, 0xf4, 0xe0, 0xbc
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
-        0x5f, 0xb6, 0x33, 0x57, 0x41, 0x4c, 0xb0, 0xcd, 0x72, 0xd1, 0xbb, 0xf5, 0x64, 0x3a, 0xec, 0xfa, 0xc3, 0x03, 0x04, 0x7b, 0x3b, 0x81, 0xa7, 0x88, 0x9d, 0xca, 0xa2, 0x2f, 0xc9, 0x24, 0x2d, 0xc3
+        0x06, 0xb5, 0x8c, 0xa8, 0xfa, 0xda, 0x39, 0xd8, 0xb1, 0x20, 0xf9, 0x27, 0x5b, 0x0a, 0x16, 0x9f, 0x11, 0x5c, 0xd3, 0xd9, 0x55, 0xe1, 0xe7, 0x55, 0x0d, 0x2f, 0x11, 0x84, 0x2b, 0x3e, 0x05, 0x16
     ]
 
     static func decodeIntent(from reader: inout WireReader) throws(WireError) -> any Intent {
@@ -643,8 +643,10 @@ enum CoreCodec {
         case 27: return try PromptWithdrawn(from: &reader)
         case 28: return try ProtectedMediaUnavailable(from: &reader)
         case 29: return try ScriptDialogOpened(from: &reader)
-        case 30: return try SiteDataRead(from: &reader)
-        case 31: return try StagedLinkUnavailable(from: &reader)
+        case 30: return try SiteCookiesRead(from: &reader)
+        case 31: return try SiteCookiesWritten(from: &reader)
+        case 32: return try SiteDataRead(from: &reader)
+        case 33: return try StagedLinkUnavailable(from: &reader)
         default: throw WireError.malformed("Unknown EngineEvent tag \(tag)")
         }
     }
@@ -2161,17 +2163,19 @@ extension EngineCommand {
         case 18: self = .loadPage(try LoadPage(from: &reader))
         case 19: self = .moveEngineExtensionPin(try MoveEngineExtensionPin(from: &reader))
         case 20: self = .pauseEngineDownload(try PauseEngineDownload(from: &reader))
-        case 21: self = .readSiteData(try ReadSiteData(from: &reader))
-        case 22: self = .recoverPage(try RecoverPage(from: &reader))
-        case 23: self = .rejectOfferedPage(try RejectOfferedPage(from: &reader))
-        case 24: self = .removeEngineDownload(try RemoveEngineDownload(from: &reader))
-        case 25: self = .resumeEngineDownload(try ResumeEngineDownload(from: &reader))
-        case 26: self = .settleAuthentication(try SettleAuthentication(from: &reader))
-        case 27: self = .settleDownloadDestination(try SettleDownloadDestination(from: &reader))
-        case 28: self = .settleExtensionInstall(try SettleExtensionInstall(from: &reader))
-        case 29: self = .settlePermission(try SettlePermission(from: &reader))
-        case 30: self = .settleScriptDialog(try SettleScriptDialog(from: &reader))
-        case 31: self = .stageNavigation(try StageNavigation(from: &reader))
+        case 21: self = .readSiteCookies(try ReadSiteCookies(from: &reader))
+        case 22: self = .readSiteData(try ReadSiteData(from: &reader))
+        case 23: self = .recoverPage(try RecoverPage(from: &reader))
+        case 24: self = .rejectOfferedPage(try RejectOfferedPage(from: &reader))
+        case 25: self = .removeEngineDownload(try RemoveEngineDownload(from: &reader))
+        case 26: self = .resumeEngineDownload(try ResumeEngineDownload(from: &reader))
+        case 27: self = .settleAuthentication(try SettleAuthentication(from: &reader))
+        case 28: self = .settleDownloadDestination(try SettleDownloadDestination(from: &reader))
+        case 29: self = .settleExtensionInstall(try SettleExtensionInstall(from: &reader))
+        case 30: self = .settlePermission(try SettlePermission(from: &reader))
+        case 31: self = .settleScriptDialog(try SettleScriptDialog(from: &reader))
+        case 32: self = .stageNavigation(try StageNavigation(from: &reader))
+        case 33: self = .writeSiteCookies(try WriteSiteCookies(from: &reader))
         default: throw WireError.malformed("Unknown EngineCommand tag \(tag)")
         }
     }
@@ -2241,38 +2245,44 @@ extension EngineCommand {
         case .pauseEngineDownload(let value):
             writer.writeTag(20)
             value.encode(into: &writer)
-        case .readSiteData(let value):
+        case .readSiteCookies(let value):
             writer.writeTag(21)
             value.encode(into: &writer)
-        case .recoverPage(let value):
+        case .readSiteData(let value):
             writer.writeTag(22)
             value.encode(into: &writer)
-        case .rejectOfferedPage(let value):
+        case .recoverPage(let value):
             writer.writeTag(23)
             value.encode(into: &writer)
-        case .removeEngineDownload(let value):
+        case .rejectOfferedPage(let value):
             writer.writeTag(24)
             value.encode(into: &writer)
-        case .resumeEngineDownload(let value):
+        case .removeEngineDownload(let value):
             writer.writeTag(25)
             value.encode(into: &writer)
-        case .settleAuthentication(let value):
+        case .resumeEngineDownload(let value):
             writer.writeTag(26)
             value.encode(into: &writer)
-        case .settleDownloadDestination(let value):
+        case .settleAuthentication(let value):
             writer.writeTag(27)
             value.encode(into: &writer)
-        case .settleExtensionInstall(let value):
+        case .settleDownloadDestination(let value):
             writer.writeTag(28)
             value.encode(into: &writer)
-        case .settlePermission(let value):
+        case .settleExtensionInstall(let value):
             writer.writeTag(29)
             value.encode(into: &writer)
-        case .settleScriptDialog(let value):
+        case .settlePermission(let value):
             writer.writeTag(30)
             value.encode(into: &writer)
-        case .stageNavigation(let value):
+        case .settleScriptDialog(let value):
             writer.writeTag(31)
+            value.encode(into: &writer)
+        case .stageNavigation(let value):
+            writer.writeTag(32)
+            value.encode(into: &writer)
+        case .writeSiteCookies(let value):
+            writer.writeTag(33)
             value.encode(into: &writer)
         }
     }
@@ -2317,15 +2327,16 @@ extension EnginePresentation {
         case 32: self = .profileNotificationClosed(try ProfileNotificationClosed(from: &reader))
         case 33: self = .profileNotificationPosted(try ProfileNotificationPosted(from: &reader))
         case 34: self = .profileReleased(try ProfileReleased(from: &reader))
-        case 35: self = .screenCaptureAccessMissing(try ScreenCaptureAccessMissing(from: &reader))
-        case 36: self = .shareSourcesOffered(try ShareSourcesOffered(from: &reader))
-        case 37: self = .shareSourcesWithdrawn(try ShareSourcesWithdrawn(from: &reader))
-        case 38: self = .sidePanelRequested(try SidePanelRequested(from: &reader))
-        case 39: self = .storeInstallRequested(try StoreInstallRequested(from: &reader))
-        case 40: self = .storeRemovalRequested(try StoreRemovalRequested(from: &reader))
-        case 41: self = .tabSharingChanged(try TabSharingChanged(from: &reader))
-        case 42: self = .webNotificationClosed(try WebNotificationClosed(from: &reader))
-        case 43: self = .webNotificationPosted(try WebNotificationPosted(from: &reader))
+        case 35: self = .requestsBlocked(try RequestsBlocked(from: &reader))
+        case 36: self = .screenCaptureAccessMissing(try ScreenCaptureAccessMissing(from: &reader))
+        case 37: self = .shareSourcesOffered(try ShareSourcesOffered(from: &reader))
+        case 38: self = .shareSourcesWithdrawn(try ShareSourcesWithdrawn(from: &reader))
+        case 39: self = .sidePanelRequested(try SidePanelRequested(from: &reader))
+        case 40: self = .storeInstallRequested(try StoreInstallRequested(from: &reader))
+        case 41: self = .storeRemovalRequested(try StoreRemovalRequested(from: &reader))
+        case 42: self = .tabSharingChanged(try TabSharingChanged(from: &reader))
+        case 43: self = .webNotificationClosed(try WebNotificationClosed(from: &reader))
+        case 44: self = .webNotificationPosted(try WebNotificationPosted(from: &reader))
         default: throw WireError.malformed("Unknown EnginePresentation tag \(tag)")
         }
     }
@@ -2437,32 +2448,35 @@ extension EnginePresentation {
         case .profileReleased(let value):
             writer.writeTag(34)
             value.encode(into: &writer)
-        case .screenCaptureAccessMissing(let value):
+        case .requestsBlocked(let value):
             writer.writeTag(35)
             value.encode(into: &writer)
-        case .shareSourcesOffered(let value):
+        case .screenCaptureAccessMissing(let value):
             writer.writeTag(36)
             value.encode(into: &writer)
-        case .shareSourcesWithdrawn(let value):
+        case .shareSourcesOffered(let value):
             writer.writeTag(37)
             value.encode(into: &writer)
-        case .sidePanelRequested(let value):
+        case .shareSourcesWithdrawn(let value):
             writer.writeTag(38)
             value.encode(into: &writer)
-        case .storeInstallRequested(let value):
+        case .sidePanelRequested(let value):
             writer.writeTag(39)
             value.encode(into: &writer)
-        case .storeRemovalRequested(let value):
+        case .storeInstallRequested(let value):
             writer.writeTag(40)
             value.encode(into: &writer)
-        case .tabSharingChanged(let value):
+        case .storeRemovalRequested(let value):
             writer.writeTag(41)
             value.encode(into: &writer)
-        case .webNotificationClosed(let value):
+        case .tabSharingChanged(let value):
             writer.writeTag(42)
             value.encode(into: &writer)
-        case .webNotificationPosted(let value):
+        case .webNotificationClosed(let value):
             writer.writeTag(43)
+            value.encode(into: &writer)
+        case .webNotificationPosted(let value):
+            writer.writeTag(44)
             value.encode(into: &writer)
         }
     }
@@ -6125,6 +6139,19 @@ extension BlockElement {
     func encodeIntent(into writer: inout WireWriter) {
         writer.writeTag(44)
         encode(into: &writer)
+    }
+}
+
+extension BlockedHost {
+    init(from reader: inout WireReader) throws(WireError) {
+        let host = try reader.readString()
+        let count = try reader.readInt()
+        self.init(host: host, count: count)
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeString(host)
+        writer.writeInt(count)
     }
 }
 
@@ -24012,13 +24039,15 @@ extension PageIconImage {
 extension PageInjectedScript {
     init(from reader: inout WireReader) throws(WireError) {
         let pageID = try reader.readUUID()
-        let url = try reader.readString()
-        self.init(pageID: pageID, url: url)
+        let siteURL = try reader.readString()
+        let documentURL = try reader.readString()
+        self.init(pageID: pageID, siteURL: siteURL, documentURL: documentURL)
     }
 
     func encode(into writer: inout WireWriter) {
         writer.writeUUID(pageID)
-        writer.writeString(url)
+        writer.writeString(siteURL)
+        writer.writeString(documentURL)
     }
 
     func encodeEngineQuestion(into writer: inout WireWriter) {
@@ -24026,8 +24055,8 @@ extension PageInjectedScript {
         encode(into: &writer)
     }
 
-    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> String {
-        let answer = try reader.readString()
+    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> DocumentScriptlets {
+        let answer = try DocumentScriptlets(from: &reader)
         return answer
     }
 }
@@ -27964,6 +27993,32 @@ extension ReadPageNetwork {
     }
 }
 
+extension ReadSiteCookies {
+    init(from reader: inout WireReader) throws(WireError) {
+        let profileID = try reader.readUUID()
+        let host = try reader.readString()
+        let signInHostsCount = try reader.readCount()
+        var signInHosts: [String] = []
+        signInHosts.reserveCapacity(signInHostsCount)
+        for _ in 0..<signInHostsCount {
+            let signInHostsElement = try reader.readString()
+            signInHosts.append(signInHostsElement)
+        }
+        let readingID = try reader.readUUID()
+        self.init(profileID: profileID, host: host, signInHosts: signInHosts, readingID: readingID)
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeUUID(profileID)
+        writer.writeString(host)
+        writer.writeCount(signInHosts.count)
+        for element0 in signInHosts {
+            writer.writeString(element0)
+        }
+        writer.writeUUID(readingID)
+    }
+}
+
 extension ReadSiteData {
     init(from reader: inout WireReader) throws(WireError) {
         let profileID = try reader.readUUID()
@@ -28982,6 +29037,30 @@ extension RequestCloudSync {
     func encodeIntent(into writer: inout WireWriter) {
         writer.writeTag(261)
         encode(into: &writer)
+    }
+}
+
+extension RequestsBlocked {
+    init(from reader: inout WireReader) throws(WireError) {
+        let pageID = try reader.readUUID()
+        let startsDocument = try reader.readBool()
+        let hostsCount = try reader.readCount()
+        var hosts: [BlockedHost] = []
+        hosts.reserveCapacity(hostsCount)
+        for _ in 0..<hostsCount {
+            let hostsElement = try BlockedHost(from: &reader)
+            hosts.append(hostsElement)
+        }
+        self.init(pageID: pageID, startsDocument: startsDocument, hosts: hosts)
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeUUID(pageID)
+        writer.writeBool(startsDocument)
+        writer.writeCount(hosts.count)
+        for element0 in hosts {
+            element0.encode(into: &writer)
+        }
     }
 }
 
@@ -35982,6 +36061,100 @@ extension SiteControlsPermissionMenu {
     }
 }
 
+extension SiteCookie {
+    init(from reader: inout WireReader) throws(WireError) {
+        let name = try reader.readString()
+        let value = try reader.readString()
+        let domain = try reader.readString()
+        let hostOnly = try reader.readBool()
+        let path = try reader.readString()
+        let expires: Date?
+        if try reader.readPresence() {
+            let expiresValue = try reader.readDate()
+            expires = expiresValue
+        } else {
+            expires = nil
+        }
+        let secure = try reader.readBool()
+        let httpOnly = try reader.readBool()
+        let sameSite = try CookieSameSite(from: &reader)
+        let partition: String?
+        if try reader.readPresence() {
+            let partitionValue = try reader.readString()
+            partition = partitionValue
+        } else {
+            partition = nil
+        }
+        self.init(name: name, value: value, domain: domain, hostOnly: hostOnly, path: path, expires: expires, secure: secure, httpOnly: httpOnly, sameSite: sameSite, partition: partition)
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeString(name)
+        writer.writeString(value)
+        writer.writeString(domain)
+        writer.writeBool(hostOnly)
+        writer.writeString(path)
+        if let present0 = expires {
+            writer.writePresence(true)
+            writer.writeDate(present0)
+        } else {
+            writer.writePresence(false)
+        }
+        writer.writeBool(secure)
+        writer.writeBool(httpOnly)
+        sameSite.encode(into: &writer)
+        if let present0 = partition {
+            writer.writePresence(true)
+            writer.writeString(present0)
+        } else {
+            writer.writePresence(false)
+        }
+    }
+}
+
+extension SiteCookiesRead {
+    init(from reader: inout WireReader) throws(WireError) {
+        let readingID = try reader.readUUID()
+        let cookiesCount = try reader.readCount()
+        var cookies: [SiteCookie] = []
+        cookies.reserveCapacity(cookiesCount)
+        for _ in 0..<cookiesCount {
+            let cookiesElement = try SiteCookie(from: &reader)
+            cookies.append(cookiesElement)
+        }
+        self.init(readingID: readingID, cookies: cookies)
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeUUID(readingID)
+        writer.writeCount(cookies.count)
+        for element0 in cookies {
+            element0.encode(into: &writer)
+        }
+    }
+
+    func encodeEngineEvent(into writer: inout WireWriter) {
+        writer.writeTag(30)
+        encode(into: &writer)
+    }
+}
+
+extension SiteCookiesWritten {
+    init(from reader: inout WireReader) throws(WireError) {
+        let writingID = try reader.readUUID()
+        self.init(writingID: writingID)
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeUUID(writingID)
+    }
+
+    func encodeEngineEvent(into writer: inout WireWriter) {
+        writer.writeTag(31)
+        encode(into: &writer)
+    }
+}
+
 extension SiteDataRead {
     init(from reader: inout WireReader) throws(WireError) {
         let readingID = try reader.readUUID()
@@ -36006,7 +36179,7 @@ extension SiteDataRead {
     }
 
     func encodeEngineEvent(into writer: inout WireWriter) {
-        writer.writeTag(30)
+        writer.writeTag(32)
         encode(into: &writer)
     }
 }
@@ -38308,7 +38481,7 @@ extension StagedLinkUnavailable {
     }
 
     func encodeEngineEvent(into writer: inout WireWriter) {
-        writer.writeTag(31)
+        writer.writeTag(33)
         encode(into: &writer)
     }
 }
@@ -42003,6 +42176,32 @@ extension WriteCodeSetup {
     }
 }
 
+extension WriteSiteCookies {
+    init(from reader: inout WireReader) throws(WireError) {
+        let profileID = try reader.readUUID()
+        let url = try reader.readString()
+        let cookiesCount = try reader.readCount()
+        var cookies: [SiteCookie] = []
+        cookies.reserveCapacity(cookiesCount)
+        for _ in 0..<cookiesCount {
+            let cookiesElement = try SiteCookie(from: &reader)
+            cookies.append(cookiesElement)
+        }
+        let writingID = try reader.readUUID()
+        self.init(profileID: profileID, url: url, cookies: cookies, writingID: writingID)
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeUUID(profileID)
+        writer.writeString(url)
+        writer.writeCount(cookies.count)
+        for element0 in cookies {
+            element0.encode(into: &writer)
+        }
+        writer.writeUUID(writingID)
+    }
+}
+
 extension WrongDeletionOperation {
     init(from reader: inout WireReader) throws(WireError) {
         let spaceID = try reader.readUUID()
@@ -42056,6 +42255,20 @@ extension AuthenticationScheme {
         let rawValue = try reader.readEnum()
         guard let value = AuthenticationScheme(rawValue: rawValue) else {
             throw WireError.malformed("Unknown AuthenticationScheme \(rawValue)")
+        }
+        self = value
+    }
+
+    func encode(into writer: inout WireWriter) {
+        writer.writeEnum(rawValue)
+    }
+}
+
+extension CookieSameSite {
+    init(from reader: inout WireReader) throws(WireError) {
+        let rawValue = try reader.readEnum()
+        guard let value = CookieSameSite(rawValue: rawValue) else {
+            throw WireError.malformed("Unknown CookieSameSite \(rawValue)")
         }
         self = value
     }

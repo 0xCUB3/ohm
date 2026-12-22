@@ -30,6 +30,7 @@ extension EngineCommand {
         case .pauseEngineDownload, .resumeEngineDownload:
             // WebKit downloads do not advertise these controls.
             break
+        case .readSiteCookies(let command): command.perform(on: binding)
         case .readSiteData(let command): command.perform(on: binding)
         case .recoverPage(let command): command.perform(on: binding)
         case .rejectOfferedPage(let command): command.perform(on: binding)
@@ -40,6 +41,7 @@ extension EngineCommand {
         case .settlePermission(let command): command.perform(on: binding)
         case .settleScriptDialog(let command): command.perform(on: binding)
         case .stageNavigation(let command): command.perform(on: binding)
+        case .writeSiteCookies(let command): command.perform(on: binding)
         }
     }
 }

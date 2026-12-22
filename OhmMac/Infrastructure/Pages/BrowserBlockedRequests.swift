@@ -27,12 +27,12 @@ final class BrowserBlockedRequests {
 
     // MARK: - Actions - Counting
 
-    /// Counts a request, in the 30-day total too unless the page is private.
-    func record(_ url: URL, isPrivate: Bool) {
-        guard let host = url.host() else { return }
-        total += 1
-        counts[host, default: 0] += 1
-        if !isPrivate { BrowserBlockingHistory.shared.record() }
+    /// Counts requests for `host`, in the 30-day total too unless the page is
+    /// private.
+    func record(_ host: String, count: Int = 1, isPrivate: Bool) {
+        total += count
+        counts[host, default: 0] += count
+        if !isPrivate { BrowserBlockingHistory.shared.record(count) }
     }
 
     func reset() {
@@ -78,8 +78,8 @@ final class BrowserBlockingHistory {
 
     // MARK: - Actions - Counting
 
-    func record() {
-        counts[Self.today, default: 0] += 1
+    func record(_ count: Int) {
+        counts[Self.today, default: 0] += count
         guard saving == nil else { return }
         saving = Task { [weak self] in
             try? await Task.sleep(for: Self.savingDelay)

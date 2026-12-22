@@ -103,6 +103,13 @@ public sealed partial class BrowserContractsTests {
                         }
                         App.Report(engine.Engine, new PageClosed(close.PageId, kept));
                         break;
+                    case ReadSiteCookies read:
+                        App.Report(engine.Engine, new SiteCookiesRead(read.ReadingId, [new SiteCookie(engine.Kind.Name, "1", read.Host,
+                            HostOnly: true, "/", Expires: null, Secure: true, HttpOnly: true, CookieSameSite.Lax, Partition: null)]));
+                        break;
+                    case WriteSiteCookies write:
+                        App.Report(engine.Engine, new SiteCookiesWritten(write.WritingId));
+                        break;
                     case CheckBeforeUnload check:
                         App.Report(engine.Engine, new BeforeUnloadAnswered(check.PageId, engine.Proceeds));
                         break;

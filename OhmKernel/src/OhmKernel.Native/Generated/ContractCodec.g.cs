@@ -12,12 +12,12 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0x1d, 0x84, 0x22, 0x54, 0x69, 0xf7, 0x0b, 0x21, 0x77, 0xf0, 0x6a, 0x1f, 0xab, 0x5c, 0xd3, 0x05, 0x62, 0x7c, 0x04, 0xf1, 0xcf, 0x28, 0xfd, 0x71, 0xb2, 0x73, 0x59, 0x03, 0xcb, 0x9f, 0xdb, 0x47
+        0xd0, 0xa4, 0xbc, 0x51, 0x6d, 0xf4, 0x73, 0x05, 0x95, 0x24, 0x38, 0x5a, 0x7d, 0x7f, 0x86, 0x56, 0x16, 0x2d, 0xa8, 0xf3, 0x21, 0xa5, 0xc6, 0x65, 0xf9, 0xb7, 0x48, 0x25, 0x4d, 0xf4, 0xe0, 0xbc
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     public static ReadOnlySpan<byte> EngineFingerprint => [
-        0x5f, 0xb6, 0x33, 0x57, 0x41, 0x4c, 0xb0, 0xcd, 0x72, 0xd1, 0xbb, 0xf5, 0x64, 0x3a, 0xec, 0xfa, 0xc3, 0x03, 0x04, 0x7b, 0x3b, 0x81, 0xa7, 0x88, 0x9d, 0xca, 0xa2, 0x2f, 0xc9, 0x24, 0x2d, 0xc3
+        0x06, 0xb5, 0x8c, 0xa8, 0xfa, 0xda, 0x39, 0xd8, 0xb1, 0x20, 0xf9, 0x27, 0x5b, 0x0a, 0x16, 0x9f, 0x11, 0x5c, 0xd3, 0xd9, 0x55, 0xe1, 0xe7, 0x55, 0x0d, 0x2f, 0x11, 0x84, 0x2b, 0x3e, 0x05, 0x16
     ];
 
     public static Intent ReadIntent(WireReader reader) {
@@ -4439,17 +4439,19 @@ public static class ContractCodec {
             case 18: return ReadLoadPage(reader);
             case 19: return ReadMoveEngineExtensionPin(reader);
             case 20: return ReadPauseEngineDownload(reader);
-            case 21: return ReadReadSiteData(reader);
-            case 22: return ReadRecoverPage(reader);
-            case 23: return ReadRejectOfferedPage(reader);
-            case 24: return ReadRemoveEngineDownload(reader);
-            case 25: return ReadResumeEngineDownload(reader);
-            case 26: return ReadSettleAuthentication(reader);
-            case 27: return ReadSettleDownloadDestination(reader);
-            case 28: return ReadSettleExtensionInstall(reader);
-            case 29: return ReadSettlePermission(reader);
-            case 30: return ReadSettleScriptDialog(reader);
-            case 31: return ReadStageNavigation(reader);
+            case 21: return ReadReadSiteCookies(reader);
+            case 22: return ReadReadSiteData(reader);
+            case 23: return ReadRecoverPage(reader);
+            case 24: return ReadRejectOfferedPage(reader);
+            case 25: return ReadRemoveEngineDownload(reader);
+            case 26: return ReadResumeEngineDownload(reader);
+            case 27: return ReadSettleAuthentication(reader);
+            case 28: return ReadSettleDownloadDestination(reader);
+            case 29: return ReadSettleExtensionInstall(reader);
+            case 30: return ReadSettlePermission(reader);
+            case 31: return ReadSettleScriptDialog(reader);
+            case 32: return ReadStageNavigation(reader);
+            case 33: return ReadWriteSiteCookies(reader);
             default: throw new WireFormatException($"Unknown EngineCommand tag {tag}.");
         }
     }
@@ -4542,49 +4544,57 @@ public static class ContractCodec {
                 writer.WriteTag(20);
                 WritePauseEngineDownload(writer, member);
                 break;
-            case ReadSiteData member:
+            case ReadSiteCookies member:
                 writer.WriteTag(21);
+                WriteReadSiteCookies(writer, member);
+                break;
+            case ReadSiteData member:
+                writer.WriteTag(22);
                 WriteReadSiteData(writer, member);
                 break;
             case RecoverPage member:
-                writer.WriteTag(22);
+                writer.WriteTag(23);
                 WriteRecoverPage(writer, member);
                 break;
             case RejectOfferedPage member:
-                writer.WriteTag(23);
+                writer.WriteTag(24);
                 WriteRejectOfferedPage(writer, member);
                 break;
             case RemoveEngineDownload member:
-                writer.WriteTag(24);
+                writer.WriteTag(25);
                 WriteRemoveEngineDownload(writer, member);
                 break;
             case ResumeEngineDownload member:
-                writer.WriteTag(25);
+                writer.WriteTag(26);
                 WriteResumeEngineDownload(writer, member);
                 break;
             case SettleAuthentication member:
-                writer.WriteTag(26);
+                writer.WriteTag(27);
                 WriteSettleAuthentication(writer, member);
                 break;
             case SettleDownloadDestination member:
-                writer.WriteTag(27);
+                writer.WriteTag(28);
                 WriteSettleDownloadDestination(writer, member);
                 break;
             case SettleExtensionInstall member:
-                writer.WriteTag(28);
+                writer.WriteTag(29);
                 WriteSettleExtensionInstall(writer, member);
                 break;
             case SettlePermission member:
-                writer.WriteTag(29);
+                writer.WriteTag(30);
                 WriteSettlePermission(writer, member);
                 break;
             case SettleScriptDialog member:
-                writer.WriteTag(30);
+                writer.WriteTag(31);
                 WriteSettleScriptDialog(writer, member);
                 break;
             case StageNavigation member:
-                writer.WriteTag(31);
+                writer.WriteTag(32);
                 WriteStageNavigation(writer, member);
+                break;
+            case WriteSiteCookies member:
+                writer.WriteTag(33);
+                WriteWriteSiteCookies(writer, member);
                 break;
             default: throw new ArgumentOutOfRangeException(nameof(value), value.GetType().Name, "Not a contract EngineCommand.");
         }
@@ -4623,8 +4633,10 @@ public static class ContractCodec {
             case 27: return ReadPromptWithdrawn(reader);
             case 28: return ReadProtectedMediaUnavailable(reader);
             case 29: return ReadScriptDialogOpened(reader);
-            case 30: return ReadSiteDataRead(reader);
-            case 31: return ReadStagedLinkUnavailable(reader);
+            case 30: return ReadSiteCookiesRead(reader);
+            case 31: return ReadSiteCookiesWritten(reader);
+            case 32: return ReadSiteDataRead(reader);
+            case 33: return ReadStagedLinkUnavailable(reader);
             default: throw new WireFormatException($"Unknown EngineEvent tag {tag}.");
         }
     }
@@ -4753,12 +4765,20 @@ public static class ContractCodec {
                 writer.WriteTag(29);
                 WriteScriptDialogOpened(writer, member);
                 break;
-            case SiteDataRead member:
+            case SiteCookiesRead member:
                 writer.WriteTag(30);
+                WriteSiteCookiesRead(writer, member);
+                break;
+            case SiteCookiesWritten member:
+                writer.WriteTag(31);
+                WriteSiteCookiesWritten(writer, member);
+                break;
+            case SiteDataRead member:
+                writer.WriteTag(32);
                 WriteSiteDataRead(writer, member);
                 break;
             case StagedLinkUnavailable member:
-                writer.WriteTag(31);
+                writer.WriteTag(33);
                 WriteStagedLinkUnavailable(writer, member);
                 break;
             default: throw new ArgumentOutOfRangeException(nameof(value), value.GetType().Name, "Not a contract EngineEvent.");
@@ -7925,7 +7945,7 @@ public static class ContractCodec {
                 break;
             case PageInjectedScript asked:
                 var answer2 = answers.Ask(engine, asked);
-                writer.WriteString(answer2);
+                WriteDocumentScriptlets(writer, answer2);
                 break;
             default: throw new ArgumentOutOfRangeException(nameof(question), question.GetType().Name, "Not a contract EngineQuestion.");
         }
@@ -23400,6 +23420,7 @@ public static class ContractCodec {
         ArgumentNullException.ThrowIfNull(reader);
         return new PageInjectedScript(
             reader.ReadGuid(),
+            reader.ReadString(),
             reader.ReadString());
     }
 
@@ -23407,7 +23428,8 @@ public static class ContractCodec {
         ArgumentNullException.ThrowIfNull(writer);
         ArgumentNullException.ThrowIfNull(value);
         writer.WriteGuid(value.PageId);
-        writer.WriteString(value.Url);
+        writer.WriteString(value.SiteUrl);
+        writer.WriteString(value.DocumentUrl);
     }
 
     public static PageLinkToSpaceChoice ReadPageLinkToSpaceChoice(WireReader reader) {
@@ -26240,6 +26262,27 @@ public static class ContractCodec {
         ArgumentNullException.ThrowIfNull(value);
         WriteImportSource(writer, value.Source);
         writer.WriteString(value.ProfileId);
+    }
+
+    public static ReadSiteCookies ReadReadSiteCookies(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return new ReadSiteCookies(
+            reader.ReadGuid(),
+            reader.ReadString(),
+            reader.ReadList(() => reader.ReadString()),
+            reader.ReadGuid());
+    }
+
+    public static void WriteReadSiteCookies(WireWriter writer, ReadSiteCookies value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        writer.WriteGuid(value.ProfileId);
+        writer.WriteString(value.Host);
+        writer.WriteCount(value.SignInHosts.Count);
+        foreach (var itemSignInHosts in value.SignInHosts) {
+            writer.WriteString(itemSignInHosts);
+        }
+        writer.WriteGuid(value.ReadingId);
     }
 
     public static ReadSiteData ReadReadSiteData(WireReader reader) {
@@ -32970,6 +33013,75 @@ public static class ContractCodec {
         WriteSitePermission(writer, value.Permission);
     }
 
+    public static SiteCookie ReadSiteCookie(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return new SiteCookie(
+            reader.ReadString(),
+            reader.ReadString(),
+            reader.ReadString(),
+            reader.ReadBool(),
+            reader.ReadString(),
+            reader.ReadPresence() ? (DateTimeOffset?)reader.ReadDate() : null,
+            reader.ReadBool(),
+            reader.ReadBool(),
+            ReadCookieSameSite(reader),
+            reader.ReadPresence() ? (string?)reader.ReadString() : null);
+    }
+
+    public static void WriteSiteCookie(WireWriter writer, SiteCookie value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        writer.WriteString(value.Name);
+        writer.WriteString(value.Value);
+        writer.WriteString(value.Domain);
+        writer.WriteBool(value.HostOnly);
+        writer.WriteString(value.Path);
+        if (value.Expires is { } presentExpires) {
+            writer.WritePresence(true);
+            writer.WriteDate(presentExpires);
+        } else {
+            writer.WritePresence(false);
+        }
+        writer.WriteBool(value.Secure);
+        writer.WriteBool(value.HttpOnly);
+        WriteCookieSameSite(writer, value.SameSite);
+        if (value.Partition is { } presentPartition) {
+            writer.WritePresence(true);
+            writer.WriteString(presentPartition);
+        } else {
+            writer.WritePresence(false);
+        }
+    }
+
+    public static SiteCookiesRead ReadSiteCookiesRead(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return new SiteCookiesRead(
+            reader.ReadGuid(),
+            reader.ReadList(() => ReadSiteCookie(reader)));
+    }
+
+    public static void WriteSiteCookiesRead(WireWriter writer, SiteCookiesRead value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        writer.WriteGuid(value.ReadingId);
+        writer.WriteCount(value.Cookies.Count);
+        foreach (var itemCookies in value.Cookies) {
+            WriteSiteCookie(writer, itemCookies);
+        }
+    }
+
+    public static SiteCookiesWritten ReadSiteCookiesWritten(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return new SiteCookiesWritten(
+            reader.ReadGuid());
+    }
+
+    public static void WriteSiteCookiesWritten(WireWriter writer, SiteCookiesWritten value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        writer.WriteGuid(value.WritingId);
+    }
+
     public static SiteDataRead ReadSiteDataRead(WireReader reader) {
         ArgumentNullException.ThrowIfNull(reader);
         return new SiteDataRead(
@@ -37742,6 +37854,27 @@ public static class ContractCodec {
         WriteOneTimeCodeSetup(writer, value.Setup);
     }
 
+    public static WriteSiteCookies ReadWriteSiteCookies(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return new WriteSiteCookies(
+            reader.ReadGuid(),
+            reader.ReadString(),
+            reader.ReadList(() => ReadSiteCookie(reader)),
+            reader.ReadGuid());
+    }
+
+    public static void WriteWriteSiteCookies(WireWriter writer, WriteSiteCookies value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        ArgumentNullException.ThrowIfNull(value);
+        writer.WriteGuid(value.ProfileId);
+        writer.WriteString(value.Url);
+        writer.WriteCount(value.Cookies.Count);
+        foreach (var itemCookies in value.Cookies) {
+            WriteSiteCookie(writer, itemCookies);
+        }
+        writer.WriteGuid(value.WritingId);
+    }
+
     public static WrongDeletionOperation ReadWrongDeletionOperation(WireReader reader) {
         ArgumentNullException.ThrowIfNull(reader);
         return new WrongDeletionOperation(
@@ -37770,6 +37903,16 @@ public static class ContractCodec {
     }
 
     public static void WriteAuthenticationScheme(WireWriter writer, AuthenticationScheme value) {
+        ArgumentNullException.ThrowIfNull(writer);
+        writer.WriteEnum((int)value);
+    }
+
+    public static CookieSameSite ReadCookieSameSite(WireReader reader) {
+        ArgumentNullException.ThrowIfNull(reader);
+        return (CookieSameSite)reader.ReadEnum(4);
+    }
+
+    public static void WriteCookieSameSite(WireWriter writer, CookieSameSite value) {
         ArgumentNullException.ThrowIfNull(writer);
         writer.WriteEnum((int)value);
     }

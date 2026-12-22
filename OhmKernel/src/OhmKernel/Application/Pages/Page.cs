@@ -230,6 +230,14 @@ internal sealed class Page {
     private string? rehostedAddress;
     private Guid? rehostedEntry;
 
+    /// The page moved to an engine that is yet to be asked to create it, and
+    /// what of its history that engine restores.
+    public bool AwaitsCreation { get; private set; }
+    private PageRestoreState? awaitedRestore;
+
+    /// Its engine holds the page, or is making it, so closing it closes that.
+    public bool IsAtEngine => Phase.HoldsEnginePage && !AwaitsCreation;
+
     /// Why the page moved to another engine, each reason once.
     private readonly HashSet<RehostReason> movedFor = [];
 
@@ -293,6 +301,20 @@ internal sealed class Page {
     /// A return is no move of the page's own, so it records no reason.
     public void Return(Engine engine, string address, Guid? entry) =>
         Arrive(engine, address, load: entry is null ? null : address, entry);
+
+    /// The page's new engine creates it later, restoring `restore`.
+    public void AwaitCreation(PageRestoreState? restore) => (AwaitsCreation, awaitedRestore) = (true, restore);
+
+    /// What the page's engine restores as it creates the page now, taken once.
+    public PageRestoreState? TakeCreation() {
+        var restore = awaitedRestore;
+        (AwaitsCreation, awaitedRestore) = (false, null);
+        return restore;
+    }
+
+    /// The page loads `url` once its engine has created it, in place of what it
+    /// moved there for.
+    public void LoadOnceCreated(string url) => (rehostedAddress, rehostedEntry, awaitedRestore) = (url, null, null);
 
     /// Opens the failed view again on the same engine, retaining its owner.
     public void RetryCreation(string? address) => Arrive(Engine, address, load: address, entry: null);

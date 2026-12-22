@@ -576,7 +576,8 @@ engine.
   bookmarks and links from other apps.
 - **Moving a page.** `RehostPage(page, engine, remembersSite)` checks the page's
   `beforeunload` decision before closing it on its engine,
-  keeping nothing, creates it on the other in the same profile and window, and
+  keeping nothing, takes the site's sign-in along, creates it on the other in
+  the same profile and window, and
   loads the address it showed once that engine created it. The page keeps its
   identity, owner and window; its history and form state stay behind, and the
   questions its old engine asked end. A load the person asks for toward a site
@@ -616,7 +617,33 @@ engine.
   erases its own profile and the one it browses with, unless a Space that
   stays browses with it, and the locked-Space gate covers every Space of a
   profile.
-  Sign-in never moves between engines.
+- **Sign-in moves with the page.** The engines keep separate cookies, so a page
+  that moves, or goes back to an entry another engine held, would be signed out.
+  Before the engine it enters creates it, `SignInCarries` reads the site's
+  cookies from both engines (`ReadSiteCookies`) and gives the entered one those
+  it should take (`WriteSiteCookies`), whole: HttpOnly, SameSite, host-only,
+  expiry and partition. The site is its registrable domain, with what third
+  parties keep partitioned under it. A site whose company signs in elsewhere, as
+  YouTube does at accounts.google.com, also takes the cookies a request to that
+  host carries (`SignInSite`). Nothing else leaves an engine, and nothing is
+  removed from either.
+  - *When both keep some:* the engine with an HttpOnly cookie the other lacks,
+    and lacking none of the other's, is the one signed in, and its cookies stand.
+    Between equals the engine the person was using the site in wins: the one the
+    page leaves when it showed the site there, the one it enters otherwise. The
+    site and its sign-in hosts are decided apart, so moving a YouTube page never
+    replaces another Google account.
+  - *Never:* for a private page, a profile a locked Space holds, a Space being
+    deleted, or while website data is being cleared, which also ends a carry
+    under way. The rule is checked again before the write.
+  - *Who sees them:* the two engines and the core, in memory. No change, query,
+    record or log holds a cookie, so no page, extension or agent is shown one.
+    An engine always answers, with nothing when it cannot read, so the page
+    always opens. `OhmKernel/proofs/pages/sign-in-carry.proof.ts` proves these
+    rules of a model of the carry.
+  - *What stays behind:* storage other than cookies, and a sign-in a site binds
+    to one browser. Afterwards each engine's session is its own, so signing out
+    in one leaves the other's cookies.
 
 ## Page lifecycle
 

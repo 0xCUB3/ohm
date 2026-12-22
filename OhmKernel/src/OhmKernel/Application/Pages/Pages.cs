@@ -38,7 +38,7 @@ internal sealed record PageTurn(ChangeFeed Changes, Action<Engine, EngineCommand
 /// changes the pages through the state and rules kept here. A page's report
 /// is stamped with the core's `clock`, and a visit it records takes its
 /// identity from `ids`.
-internal sealed partial class Pages(Device device, Engines engines, IClock clock, IIdSource ids) {
+internal sealed partial class Pages(Device device, Engines engines, IClock clock, IIdSource ids, DataDeletions deletions) {
     #region Static Variables
 
     /// The most restore states the core holds; past it, the oldest goes.
@@ -86,6 +86,9 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
 
     /// The engines pages open on.
     internal Engines Engines => engines;
+
+    /// What takes a site's sign-in along as a page moves between engines.
+    internal SignInCarries SignIns { get; } = new(device, deletions, ids, clock);
 
     /// The core's clock, which stamps what a page records.
     internal IClock Clock => clock;
@@ -166,21 +169,34 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
             return;
         }
         var (_, restore, load) = page.History.Return(entryId);
-        if (page.Phase.HoldsEnginePage) turn.Issue(page.Engine, new ClosePage(page.Id, KeepsState: true));
-        Update(page, turn.Changes, () => page.Return(engine, restore?.Url ?? entry.Url, load?.Id));
-        turn.Issue(engine, new CreatePage(page.Id, page.ProfileId, device.Workspace(page.WorkspaceId).IsPrivateBrowsing,
-            page.NativeWindowId, restore));
+        var address = restore?.Url ?? entry.Url;
+        Enter(page, engine, address, restore, turn, () => page.Return(engine, address, load?.Id));
     }
+
+    /// Closes the page on the engine it leaves and creates it on `engine`,
+    /// where it heads to `address`, once `engine` has taken the site's sign-in
+    /// along (see `SignInCarries`). `arrive` is the page's own move.
+    private void Enter(Page page, Engine engine, string? address, PageRestoreState? restore, PageTurn turn, Action arrive) {
+        var (from, document) = (page.Engine, page.DocumentAddress);
+        var carries = page.Phase == PagePhase.Live && SignIns.Begin(page, from, engine, address, document, turn.Issue);
+        if (page.IsAtEngine) turn.Issue(from, new ClosePage(page.Id, KeepsState: true));
+        Update(page, turn.Changes, () => {
+            arrive();
+            page.AwaitCreation(restore);
+        });
+        if (!carries) Create(page, turn.Issue);
+    }
+
+    /// Asks the engine of a page that waits for it to create it.
+    internal void Create(Page page, Action<Engine, EngineCommand> issue) => issue(page.Engine, new CreatePage(page.Id, page.ProfileId,
+        device.Workspace(page.WorkspaceId).IsPrivateBrowsing, page.NativeWindowId, page.TakeCreation()));
 
     /// Closes the page on its engine, which hands back its history for the
     /// run the page leaves, and creates it on `engine`, which loads `address`
     /// once it has created it, then publishes the move and why it happened.
     internal void Rehost(Page page, Engine engine, string? address, RehostReason reason, PageTurn turn) {
         var from = page.Engine;
-        if (page.Phase.HoldsEnginePage) turn.Issue(from, new ClosePage(page.Id, KeepsState: true));
-        Update(page, turn.Changes, () => page.Rehost(engine, address, reason));
-        turn.Issue(engine, new CreatePage(page.Id, page.ProfileId, device.Workspace(page.WorkspaceId).IsPrivateBrowsing,
-            page.NativeWindowId, RestoreState: null));
+        Enter(page, engine, address, restore: null, turn, () => page.Rehost(engine, address, reason));
         turn.Changes.Publish(new PageRehosted(page.Id, page.SpaceId, address is null ? null : new WebAddress(address).Origin, from.Kind,
             engine.Kind, reason));
     }
@@ -229,7 +245,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         foreach (var page in open.Values.Where(page => page.WorkspaceId == workspaceId).ToArray()) {
             open.Remove(page.Id);
             changes.Publish(new PageRemoved(page.Id));
-            if (page.Phase.HoldsEnginePage) issue(page.Engine, new ClosePage(page.Id, KeepsState: false));
+            if (page.IsAtEngine) issue(page.Engine, new ClosePage(page.Id, KeepsState: false));
         }
         foreach (var remembered in unloaded.Values.Where(remembered => remembered.WorkspaceId == workspaceId).ToArray())
             unloaded.Remove(remembered.Id);
@@ -509,11 +525,11 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// state hands back what brings it back, which the tab keeps.
     internal void Close(Page page, bool keepsState, Action<Engine, EngineCommand> issue) {
         if (keepsState && page.TabId is { } tabId) {
-            keeping[page.Id] = (page.Engine, page.WorkspaceId, page.SpaceId, tabId);
+            if (page.IsAtEngine) keeping[page.Id] = (page.Engine, page.WorkspaceId, page.SpaceId, tabId);
             page.History.Release();
             KeepHistory((page.WorkspaceId, tabId), page);
         }
-        issue(page.Engine, new ClosePage(page.Id, keepsState));
+        if (page.IsAtEngine) issue(page.Engine, new ClosePage(page.Id, keepsState));
     }
 
     /// The page `pageId` names closed on `engine`, handing back `state`. When

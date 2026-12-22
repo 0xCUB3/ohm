@@ -72,9 +72,9 @@ extension BrowserPage: WKNavigationDelegate {
         forURL url: URL
     ) {
         guard action.responds(to: NSSelectorFromString("blockedLoad")),
-            action.value(forKey: "blockedLoad") as? Bool == true
+            action.value(forKey: "blockedLoad") as? Bool == true, let host = url.host()
         else { return }
-        blockedRequests.record(url, isPrivate: isPrivateBrowsing)
+        blockedRequests.record(host, isPrivate: isPrivateBrowsing)
     }
 
     func webView(

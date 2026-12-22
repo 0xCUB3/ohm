@@ -6,9 +6,9 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x1d, 0x84, 0x22, 0x54, 0x69, 0xf7, 0x0b, 0x21, 0x77, 0xf0, 0x6a, 0x1f, 0xab, 0x5c, 0xd3, 0x05, 0x62, 0x7c, 0x04, 0xf1, 0xcf, 0x28, 0xfd, 0x71, 0xb2, 0x73, 0x59, 0x03, 0xcb, 0x9f, 0xdb, 0x47);
+export const fingerprint = Uint8Array.of(0xd0, 0xa4, 0xbc, 0x51, 0x6d, 0xf4, 0x73, 0x05, 0x95, 0x24, 0x38, 0x5a, 0x7d, 0x7f, 0x86, 0x56, 0x16, 0x2d, 0xa8, 0xf3, 0x21, 0xa5, 0xc6, 0x65, 0xf9, 0xb7, 0x48, 0x25, 0x4d, 0xf4, 0xe0, 0xbc);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
-export const engineFingerprint = Uint8Array.of(0x5f, 0xb6, 0x33, 0x57, 0x41, 0x4c, 0xb0, 0xcd, 0x72, 0xd1, 0xbb, 0xf5, 0x64, 0x3a, 0xec, 0xfa, 0xc3, 0x03, 0x04, 0x7b, 0x3b, 0x81, 0xa7, 0x88, 0x9d, 0xca, 0xa2, 0x2f, 0xc9, 0x24, 0x2d, 0xc3);
+export const engineFingerprint = Uint8Array.of(0x06, 0xb5, 0x8c, 0xa8, 0xfa, 0xda, 0x39, 0xd8, 0xb1, 0x20, 0xf9, 0x27, 0x5b, 0x0a, 0x16, 0x9f, 0x11, 0x5c, 0xd3, 0xd9, 0x55, 0xe1, 0xe7, 0x55, 0x0d, 0x2f, 0x11, 0x84, 0x2b, 0x3e, 0x05, 0x16);
 
 // Enums
 
@@ -23,6 +23,13 @@ export enum AuthenticationScheme {
     Basic = 0,
     Digest = 1,
     Ntlm = 2,
+}
+
+export enum CookieSameSite {
+    Unspecified = 0,
+    None = 1,
+    Lax = 2,
+    Strict = 3,
 }
 
 export enum CredentialCaptureAction {
@@ -12995,6 +13002,11 @@ export function BlockElement(fields: Omit<BlockElement, "$kind">): BlockElement 
     return { $kind: "BlockElement", ...fields };
 }
 
+export interface BlockedHost {
+    readonly host: string;
+    readonly count: number;
+}
+
 export interface BlockedPopupNotice {
     readonly title: string;
     readonly guidance: string;
@@ -19901,7 +19913,8 @@ export interface PageIconImage {
 export interface PageInjectedScript {
     readonly $kind: "PageInjectedScript";
     readonly pageId: string;
-    readonly url: string;
+    readonly siteUrl: string;
+    readonly documentUrl: string;
 }
 export function PageInjectedScript(fields: Omit<PageInjectedScript, "$kind">): PageInjectedScript {
     return { $kind: "PageInjectedScript", ...fields };
@@ -21583,6 +21596,17 @@ export function ReadPageNetwork(fields: Omit<ReadPageNetwork, "$kind">): ReadPag
     return { $kind: "ReadPageNetwork", ...fields };
 }
 
+export interface ReadSiteCookies {
+    readonly $kind: "ReadSiteCookies";
+    readonly profileId: string;
+    readonly host: string;
+    readonly signInHosts: readonly string[];
+    readonly readingId: string;
+}
+export function ReadSiteCookies(fields: Omit<ReadSiteCookies, "$kind">): ReadSiteCookies {
+    return { $kind: "ReadSiteCookies", ...fields };
+}
+
 export interface ReadSiteData {
     readonly $kind: "ReadSiteData";
     readonly profileId: string;
@@ -22016,6 +22040,16 @@ export interface RequestCloudSync {
 }
 export function RequestCloudSync(): RequestCloudSync {
     return { $kind: "RequestCloudSync" };
+}
+
+export interface RequestsBlocked {
+    readonly $kind: "RequestsBlocked";
+    readonly pageId: string;
+    readonly startsDocument: boolean;
+    readonly hosts: readonly BlockedHost[];
+}
+export function RequestsBlocked(fields: Omit<RequestsBlocked, "$kind">): RequestsBlocked {
+    return { $kind: "RequestsBlocked", ...fields };
 }
 
 export interface ReselectSidebarItems {
@@ -24641,6 +24675,36 @@ export function SiteControlsPermissionMenu(fields: Omit<SiteControlsPermissionMe
     return { $kind: "SiteControlsPermissionMenu", ...fields };
 }
 
+export interface SiteCookie {
+    readonly name: string;
+    readonly value: string;
+    readonly domain: string;
+    readonly hostOnly: boolean;
+    readonly path: string;
+    readonly expires: Date | null;
+    readonly secure: boolean;
+    readonly httpOnly: boolean;
+    readonly sameSite: CookieSameSite;
+    readonly partition: string | null;
+}
+
+export interface SiteCookiesRead {
+    readonly $kind: "SiteCookiesRead";
+    readonly readingId: string;
+    readonly cookies: readonly SiteCookie[];
+}
+export function SiteCookiesRead(fields: Omit<SiteCookiesRead, "$kind">): SiteCookiesRead {
+    return { $kind: "SiteCookiesRead", ...fields };
+}
+
+export interface SiteCookiesWritten {
+    readonly $kind: "SiteCookiesWritten";
+    readonly writingId: string;
+}
+export function SiteCookiesWritten(fields: Omit<SiteCookiesWritten, "$kind">): SiteCookiesWritten {
+    return { $kind: "SiteCookiesWritten", ...fields };
+}
+
 export interface SiteDataRead {
     readonly $kind: "SiteDataRead";
     readonly readingId: string;
@@ -26878,6 +26942,17 @@ export function WriteCodeSetup(fields: Omit<WriteCodeSetup, "$kind">): WriteCode
     return { $kind: "WriteCodeSetup", ...fields };
 }
 
+export interface WriteSiteCookies {
+    readonly $kind: "WriteSiteCookies";
+    readonly profileId: string;
+    readonly url: string;
+    readonly cookies: readonly SiteCookie[];
+    readonly writingId: string;
+}
+export function WriteSiteCookies(fields: Omit<WriteSiteCookies, "$kind">): WriteSiteCookies {
+    return { $kind: "WriteSiteCookies", ...fields };
+}
+
 export interface WrongDeletionOperation {
     readonly $kind: "WrongDeletionOperation";
     readonly spaceId: string;
@@ -29089,6 +29164,7 @@ export type EngineCommand =
     | LoadPage
     | MoveEngineExtensionPin
     | PauseEngineDownload
+    | ReadSiteCookies
     | ReadSiteData
     | RecoverPage
     | RejectOfferedPage
@@ -29099,7 +29175,8 @@ export type EngineCommand =
     | SettleExtensionInstall
     | SettlePermission
     | SettleScriptDialog
-    | StageNavigation;
+    | StageNavigation
+    | WriteSiteCookies;
 
 /** Performs each member of `EngineCommand`, one method per case. */
 export interface EngineCommandPerformer<TContext = void> {
@@ -29124,6 +29201,7 @@ export interface EngineCommandPerformer<TContext = void> {
     loadPage(value: LoadPage, context: TContext): void;
     moveEngineExtensionPin(value: MoveEngineExtensionPin, context: TContext): void;
     pauseEngineDownload(value: PauseEngineDownload, context: TContext): void;
+    readSiteCookies(value: ReadSiteCookies, context: TContext): void;
     readSiteData(value: ReadSiteData, context: TContext): void;
     recoverPage(value: RecoverPage, context: TContext): void;
     rejectOfferedPage(value: RejectOfferedPage, context: TContext): void;
@@ -29135,6 +29213,7 @@ export interface EngineCommandPerformer<TContext = void> {
     settlePermission(value: SettlePermission, context: TContext): void;
     settleScriptDialog(value: SettleScriptDialog, context: TContext): void;
     stageNavigation(value: StageNavigation, context: TContext): void;
+    writeSiteCookies(value: WriteSiteCookies, context: TContext): void;
 }
 /** Forwards `value` to the matching method on `performer`. */
 export function performEngineCommand<TContext = void>(value: EngineCommand, performer: EngineCommandPerformer<TContext>, context: TContext): void {
@@ -29160,6 +29239,7 @@ export function performEngineCommand<TContext = void>(value: EngineCommand, perf
         case "LoadPage": return performer.loadPage(value, context);
         case "MoveEngineExtensionPin": return performer.moveEngineExtensionPin(value, context);
         case "PauseEngineDownload": return performer.pauseEngineDownload(value, context);
+        case "ReadSiteCookies": return performer.readSiteCookies(value, context);
         case "ReadSiteData": return performer.readSiteData(value, context);
         case "RecoverPage": return performer.recoverPage(value, context);
         case "RejectOfferedPage": return performer.rejectOfferedPage(value, context);
@@ -29171,6 +29251,7 @@ export function performEngineCommand<TContext = void>(value: EngineCommand, perf
         case "SettlePermission": return performer.settlePermission(value, context);
         case "SettleScriptDialog": return performer.settleScriptDialog(value, context);
         case "StageNavigation": return performer.stageNavigation(value, context);
+        case "WriteSiteCookies": return performer.writeSiteCookies(value, context);
     }
     throw new Error(`Unknown EngineCommand kind: ${(value as { $kind: string }).$kind}.`);
 }
@@ -29198,6 +29279,7 @@ export interface EngineCommandResponder<TContext = void, TResult = void> {
     loadPage?(value: LoadPage, context: TContext): TResult | undefined;
     moveEngineExtensionPin?(value: MoveEngineExtensionPin, context: TContext): TResult | undefined;
     pauseEngineDownload?(value: PauseEngineDownload, context: TContext): TResult | undefined;
+    readSiteCookies?(value: ReadSiteCookies, context: TContext): TResult | undefined;
     readSiteData?(value: ReadSiteData, context: TContext): TResult | undefined;
     recoverPage?(value: RecoverPage, context: TContext): TResult | undefined;
     rejectOfferedPage?(value: RejectOfferedPage, context: TContext): TResult | undefined;
@@ -29209,6 +29291,7 @@ export interface EngineCommandResponder<TContext = void, TResult = void> {
     settlePermission?(value: SettlePermission, context: TContext): TResult | undefined;
     settleScriptDialog?(value: SettleScriptDialog, context: TContext): TResult | undefined;
     stageNavigation?(value: StageNavigation, context: TContext): TResult | undefined;
+    writeSiteCookies?(value: WriteSiteCookies, context: TContext): TResult | undefined;
 }
 export abstract class EngineCommandResponder<TContext = void, TResult = void> {
     /** Forwards `value` to its case method and returns its response, if any. */
@@ -29235,6 +29318,7 @@ export abstract class EngineCommandResponder<TContext = void, TResult = void> {
             case "LoadPage": return this.loadPage?.(value, context);
             case "MoveEngineExtensionPin": return this.moveEngineExtensionPin?.(value, context);
             case "PauseEngineDownload": return this.pauseEngineDownload?.(value, context);
+            case "ReadSiteCookies": return this.readSiteCookies?.(value, context);
             case "ReadSiteData": return this.readSiteData?.(value, context);
             case "RecoverPage": return this.recoverPage?.(value, context);
             case "RejectOfferedPage": return this.rejectOfferedPage?.(value, context);
@@ -29246,6 +29330,7 @@ export abstract class EngineCommandResponder<TContext = void, TResult = void> {
             case "SettlePermission": return this.settlePermission?.(value, context);
             case "SettleScriptDialog": return this.settleScriptDialog?.(value, context);
             case "StageNavigation": return this.stageNavigation?.(value, context);
+            case "WriteSiteCookies": return this.writeSiteCookies?.(value, context);
         }
         return undefined;
     }
@@ -29282,6 +29367,8 @@ export type EngineEvent =
     | PromptWithdrawn
     | ProtectedMediaUnavailable
     | ScriptDialogOpened
+    | SiteCookiesRead
+    | SiteCookiesWritten
     | SiteDataRead
     | StagedLinkUnavailable;
 
@@ -29543,6 +29630,7 @@ export type EnginePresentation =
     | ProfileNotificationClosed
     | ProfileNotificationPosted
     | ProfileReleased
+    | RequestsBlocked
     | ScreenCaptureAccessMissing
     | ShareSourcesOffered
     | ShareSourcesWithdrawn
@@ -29590,6 +29678,7 @@ export interface EnginePresentationResponder<TContext = void, TResult = void> {
     profileNotificationClosed?(value: ProfileNotificationClosed, context: TContext): TResult | undefined;
     profileNotificationPosted?(value: ProfileNotificationPosted, context: TContext): TResult | undefined;
     profileReleased?(value: ProfileReleased, context: TContext): TResult | undefined;
+    requestsBlocked?(value: RequestsBlocked, context: TContext): TResult | undefined;
     screenCaptureAccessMissing?(value: ScreenCaptureAccessMissing, context: TContext): TResult | undefined;
     shareSourcesOffered?(value: ShareSourcesOffered, context: TContext): TResult | undefined;
     shareSourcesWithdrawn?(value: ShareSourcesWithdrawn, context: TContext): TResult | undefined;
@@ -29639,6 +29728,7 @@ export abstract class EnginePresentationResponder<TContext = void, TResult = voi
             case "ProfileNotificationClosed": return this.profileNotificationClosed?.(value, context);
             case "ProfileNotificationPosted": return this.profileNotificationPosted?.(value, context);
             case "ProfileReleased": return this.profileReleased?.(value, context);
+            case "RequestsBlocked": return this.requestsBlocked?.(value, context);
             case "ScreenCaptureAccessMissing": return this.screenCaptureAccessMissing?.(value, context);
             case "ShareSourcesOffered": return this.shareSourcesOffered?.(value, context);
             case "ShareSourcesWithdrawn": return this.shareSourcesWithdrawn?.(value, context);
@@ -29661,7 +29751,7 @@ export type EngineQuestion =
 export interface EngineQuestionAnswers {
     LinkActivation: LinkNavigationAnswer;
     PageBlocksContent: boolean;
-    PageInjectedScript: string;
+    PageInjectedScript: DocumentScriptlets;
 }
 export type AnswerOfEngineQuestion<Q extends EngineQuestion> = EngineQuestionAnswers[Q["$kind"]];
 
@@ -33914,17 +34004,19 @@ export function readEngineCommand(reader: WireReader): EngineCommand {
         case 18: return readLoadPage(reader);
         case 19: return readMoveEngineExtensionPin(reader);
         case 20: return readPauseEngineDownload(reader);
-        case 21: return readReadSiteData(reader);
-        case 22: return readRecoverPage(reader);
-        case 23: return readRejectOfferedPage(reader);
-        case 24: return readRemoveEngineDownload(reader);
-        case 25: return readResumeEngineDownload(reader);
-        case 26: return readSettleAuthentication(reader);
-        case 27: return readSettleDownloadDestination(reader);
-        case 28: return readSettleExtensionInstall(reader);
-        case 29: return readSettlePermission(reader);
-        case 30: return readSettleScriptDialog(reader);
-        case 31: return readStageNavigation(reader);
+        case 21: return readReadSiteCookies(reader);
+        case 22: return readReadSiteData(reader);
+        case 23: return readRecoverPage(reader);
+        case 24: return readRejectOfferedPage(reader);
+        case 25: return readRemoveEngineDownload(reader);
+        case 26: return readResumeEngineDownload(reader);
+        case 27: return readSettleAuthentication(reader);
+        case 28: return readSettleDownloadDestination(reader);
+        case 29: return readSettleExtensionInstall(reader);
+        case 30: return readSettlePermission(reader);
+        case 31: return readSettleScriptDialog(reader);
+        case 32: return readStageNavigation(reader);
+        case 33: return readWriteSiteCookies(reader);
         default: throw new Error(`Unknown EngineCommand tag ${tag}.`);
     }
 }
@@ -33952,17 +34044,19 @@ export function writeEngineCommand(writer: WireWriter, value: EngineCommand): vo
         case "LoadPage": writer.writeTag(18); writeLoadPage(writer, value); break;
         case "MoveEngineExtensionPin": writer.writeTag(19); writeMoveEngineExtensionPin(writer, value); break;
         case "PauseEngineDownload": writer.writeTag(20); writePauseEngineDownload(writer, value); break;
-        case "ReadSiteData": writer.writeTag(21); writeReadSiteData(writer, value); break;
-        case "RecoverPage": writer.writeTag(22); writeRecoverPage(writer, value); break;
-        case "RejectOfferedPage": writer.writeTag(23); writeRejectOfferedPage(writer, value); break;
-        case "RemoveEngineDownload": writer.writeTag(24); writeRemoveEngineDownload(writer, value); break;
-        case "ResumeEngineDownload": writer.writeTag(25); writeResumeEngineDownload(writer, value); break;
-        case "SettleAuthentication": writer.writeTag(26); writeSettleAuthentication(writer, value); break;
-        case "SettleDownloadDestination": writer.writeTag(27); writeSettleDownloadDestination(writer, value); break;
-        case "SettleExtensionInstall": writer.writeTag(28); writeSettleExtensionInstall(writer, value); break;
-        case "SettlePermission": writer.writeTag(29); writeSettlePermission(writer, value); break;
-        case "SettleScriptDialog": writer.writeTag(30); writeSettleScriptDialog(writer, value); break;
-        case "StageNavigation": writer.writeTag(31); writeStageNavigation(writer, value); break;
+        case "ReadSiteCookies": writer.writeTag(21); writeReadSiteCookies(writer, value); break;
+        case "ReadSiteData": writer.writeTag(22); writeReadSiteData(writer, value); break;
+        case "RecoverPage": writer.writeTag(23); writeRecoverPage(writer, value); break;
+        case "RejectOfferedPage": writer.writeTag(24); writeRejectOfferedPage(writer, value); break;
+        case "RemoveEngineDownload": writer.writeTag(25); writeRemoveEngineDownload(writer, value); break;
+        case "ResumeEngineDownload": writer.writeTag(26); writeResumeEngineDownload(writer, value); break;
+        case "SettleAuthentication": writer.writeTag(27); writeSettleAuthentication(writer, value); break;
+        case "SettleDownloadDestination": writer.writeTag(28); writeSettleDownloadDestination(writer, value); break;
+        case "SettleExtensionInstall": writer.writeTag(29); writeSettleExtensionInstall(writer, value); break;
+        case "SettlePermission": writer.writeTag(30); writeSettlePermission(writer, value); break;
+        case "SettleScriptDialog": writer.writeTag(31); writeSettleScriptDialog(writer, value); break;
+        case "StageNavigation": writer.writeTag(32); writeStageNavigation(writer, value); break;
+        case "WriteSiteCookies": writer.writeTag(33); writeWriteSiteCookies(writer, value); break;
         default: throw new Error(`Not a contract EngineCommand: ${(value as { $kind: string }).$kind}.`);
     }
 }
@@ -34000,8 +34094,10 @@ export function readEngineEvent(reader: WireReader): EngineEvent {
         case 27: return readPromptWithdrawn(reader);
         case 28: return readProtectedMediaUnavailable(reader);
         case 29: return readScriptDialogOpened(reader);
-        case 30: return readSiteDataRead(reader);
-        case 31: return readStagedLinkUnavailable(reader);
+        case 30: return readSiteCookiesRead(reader);
+        case 31: return readSiteCookiesWritten(reader);
+        case 32: return readSiteDataRead(reader);
+        case 33: return readStagedLinkUnavailable(reader);
         default: throw new Error(`Unknown EngineEvent tag ${tag}.`);
     }
 }
@@ -34038,8 +34134,10 @@ export function writeEngineEvent(writer: WireWriter, value: EngineEvent): void {
         case "PromptWithdrawn": writer.writeTag(27); writePromptWithdrawn(writer, value); break;
         case "ProtectedMediaUnavailable": writer.writeTag(28); writeProtectedMediaUnavailable(writer, value); break;
         case "ScriptDialogOpened": writer.writeTag(29); writeScriptDialogOpened(writer, value); break;
-        case "SiteDataRead": writer.writeTag(30); writeSiteDataRead(writer, value); break;
-        case "StagedLinkUnavailable": writer.writeTag(31); writeStagedLinkUnavailable(writer, value); break;
+        case "SiteCookiesRead": writer.writeTag(30); writeSiteCookiesRead(writer, value); break;
+        case "SiteCookiesWritten": writer.writeTag(31); writeSiteCookiesWritten(writer, value); break;
+        case "SiteDataRead": writer.writeTag(32); writeSiteDataRead(writer, value); break;
+        case "StagedLinkUnavailable": writer.writeTag(33); writeStagedLinkUnavailable(writer, value); break;
         default: throw new Error(`Not a contract EngineEvent: ${(value as { $kind: string }).$kind}.`);
     }
 }
@@ -34517,15 +34615,16 @@ export function readEnginePresentation(reader: WireReader): EnginePresentation {
         case 32: return readProfileNotificationClosed(reader);
         case 33: return readProfileNotificationPosted(reader);
         case 34: return readProfileReleased(reader);
-        case 35: return readScreenCaptureAccessMissing(reader);
-        case 36: return readShareSourcesOffered(reader);
-        case 37: return readShareSourcesWithdrawn(reader);
-        case 38: return readSidePanelRequested(reader);
-        case 39: return readStoreInstallRequested(reader);
-        case 40: return readStoreRemovalRequested(reader);
-        case 41: return readTabSharingChanged(reader);
-        case 42: return readWebNotificationClosed(reader);
-        case 43: return readWebNotificationPosted(reader);
+        case 35: return readRequestsBlocked(reader);
+        case 36: return readScreenCaptureAccessMissing(reader);
+        case 37: return readShareSourcesOffered(reader);
+        case 38: return readShareSourcesWithdrawn(reader);
+        case 39: return readSidePanelRequested(reader);
+        case 40: return readStoreInstallRequested(reader);
+        case 41: return readStoreRemovalRequested(reader);
+        case 42: return readTabSharingChanged(reader);
+        case 43: return readWebNotificationClosed(reader);
+        case 44: return readWebNotificationPosted(reader);
         default: throw new Error(`Unknown EnginePresentation tag ${tag}.`);
     }
 }
@@ -34567,15 +34666,16 @@ export function writeEnginePresentation(writer: WireWriter, value: EnginePresent
         case "ProfileNotificationClosed": writer.writeTag(32); writeProfileNotificationClosed(writer, value); break;
         case "ProfileNotificationPosted": writer.writeTag(33); writeProfileNotificationPosted(writer, value); break;
         case "ProfileReleased": writer.writeTag(34); writeProfileReleased(writer, value); break;
-        case "ScreenCaptureAccessMissing": writer.writeTag(35); writeScreenCaptureAccessMissing(writer, value); break;
-        case "ShareSourcesOffered": writer.writeTag(36); writeShareSourcesOffered(writer, value); break;
-        case "ShareSourcesWithdrawn": writer.writeTag(37); writeShareSourcesWithdrawn(writer, value); break;
-        case "SidePanelRequested": writer.writeTag(38); writeSidePanelRequested(writer, value); break;
-        case "StoreInstallRequested": writer.writeTag(39); writeStoreInstallRequested(writer, value); break;
-        case "StoreRemovalRequested": writer.writeTag(40); writeStoreRemovalRequested(writer, value); break;
-        case "TabSharingChanged": writer.writeTag(41); writeTabSharingChanged(writer, value); break;
-        case "WebNotificationClosed": writer.writeTag(42); writeWebNotificationClosed(writer, value); break;
-        case "WebNotificationPosted": writer.writeTag(43); writeWebNotificationPosted(writer, value); break;
+        case "RequestsBlocked": writer.writeTag(35); writeRequestsBlocked(writer, value); break;
+        case "ScreenCaptureAccessMissing": writer.writeTag(36); writeScreenCaptureAccessMissing(writer, value); break;
+        case "ShareSourcesOffered": writer.writeTag(37); writeShareSourcesOffered(writer, value); break;
+        case "ShareSourcesWithdrawn": writer.writeTag(38); writeShareSourcesWithdrawn(writer, value); break;
+        case "SidePanelRequested": writer.writeTag(39); writeSidePanelRequested(writer, value); break;
+        case "StoreInstallRequested": writer.writeTag(40); writeStoreInstallRequested(writer, value); break;
+        case "StoreRemovalRequested": writer.writeTag(41); writeStoreRemovalRequested(writer, value); break;
+        case "TabSharingChanged": writer.writeTag(42); writeTabSharingChanged(writer, value); break;
+        case "WebNotificationClosed": writer.writeTag(43); writeWebNotificationClosed(writer, value); break;
+        case "WebNotificationPosted": writer.writeTag(44); writeWebNotificationPosted(writer, value); break;
         default: throw new Error(`Not a contract EnginePresentation: ${(value as { $kind: string }).$kind}.`);
     }
 }
@@ -34604,7 +34704,7 @@ export function readEngineQuestionAnswer<Q extends EngineQuestion>(question: Q, 
     switch (question.$kind) {
         case "LinkActivation": return (readLinkNavigationAnswer(reader)) as unknown as AnswerOfEngineQuestion<Q>;
         case "PageBlocksContent": return (reader.readBool()) as unknown as AnswerOfEngineQuestion<Q>;
-        case "PageInjectedScript": return (reader.readString()) as unknown as AnswerOfEngineQuestion<Q>;
+        case "PageInjectedScript": return (readDocumentScriptlets(reader)) as unknown as AnswerOfEngineQuestion<Q>;
         default: throw new Error(`Not a contract EngineQuestion: ${(question as { $kind: string }).$kind}.`);
     }
 }
@@ -34624,7 +34724,7 @@ export function writeEngineQuestionAnswer<Q extends EngineQuestion>(question: Q,
         }
         case "PageInjectedScript": {
             const answer = value as EngineQuestionAnswers["PageInjectedScript"];
-            writer.writeString(answer);
+            writeDocumentScriptlets(writer, answer);
             break;
         }
         default: throw new Error(`Not a contract EngineQuestion: ${(question as { $kind: string }).$kind}.`);
@@ -37473,6 +37573,16 @@ export function readBlockElement(reader: WireReader): BlockElement {
 export function writeBlockElement(writer: WireWriter, value: BlockElement): void {
     writer.writeString(value.pageUrl);
     writer.writeString(value.selector);
+}
+
+export function readBlockedHost(reader: WireReader): BlockedHost {
+    const host = reader.readString();
+    const count = reader.readInt32();
+    return { host, count };
+}
+export function writeBlockedHost(writer: WireWriter, value: BlockedHost): void {
+    writer.writeString(value.host);
+    writer.writeInt32(value.count);
 }
 
 export function readBlockedPopupNotice(reader: WireReader): BlockedPopupNotice {
@@ -47976,12 +48086,14 @@ export function writePageIconImage(writer: WireWriter, value: PageIconImage): vo
 
 export function readPageInjectedScript(reader: WireReader): PageInjectedScript {
     const pageId = reader.readGuid();
-    const url = reader.readString();
-    return { $kind: "PageInjectedScript", pageId, url };
+    const siteUrl = reader.readString();
+    const documentUrl = reader.readString();
+    return { $kind: "PageInjectedScript", pageId, siteUrl, documentUrl };
 }
 export function writePageInjectedScript(writer: WireWriter, value: PageInjectedScript): void {
     writer.writeGuid(value.pageId);
-    writer.writeString(value.url);
+    writer.writeString(value.siteUrl);
+    writer.writeString(value.documentUrl);
 }
 
 export function readPageInputDelivered(reader: WireReader): PageInputDelivered {
@@ -50364,6 +50476,23 @@ export function writeReadPageNetwork(writer: WireWriter, value: ReadPageNetwork)
     writer.writeInt64(value.after);
 }
 
+export function readReadSiteCookies(reader: WireReader): ReadSiteCookies {
+    const profileId = reader.readGuid();
+    const host = reader.readString();
+    const signInHosts = reader.readList(() => reader.readString());
+    const readingId = reader.readGuid();
+    return { $kind: "ReadSiteCookies", profileId, host, signInHosts, readingId };
+}
+export function writeReadSiteCookies(writer: WireWriter, value: ReadSiteCookies): void {
+    writer.writeGuid(value.profileId);
+    writer.writeString(value.host);
+    writer.writeCount(value.signInHosts.length);
+    for (const signInHostsItem of value.signInHosts) {
+        writer.writeString(signInHostsItem);
+    }
+    writer.writeGuid(value.readingId);
+}
+
 export function readReadSiteData(reader: WireReader): ReadSiteData {
     const profileId = reader.readGuid();
     const ephemeral = reader.readBool();
@@ -50919,6 +51048,21 @@ export function readRequestCloudSync(reader: WireReader): RequestCloudSync {
     return { $kind: "RequestCloudSync" };
 }
 export function writeRequestCloudSync(writer: WireWriter, _value: RequestCloudSync): void {
+}
+
+export function readRequestsBlocked(reader: WireReader): RequestsBlocked {
+    const pageId = reader.readGuid();
+    const startsDocument = reader.readBool();
+    const hosts = reader.readList(() => readBlockedHost(reader));
+    return { $kind: "RequestsBlocked", pageId, startsDocument, hosts };
+}
+export function writeRequestsBlocked(writer: WireWriter, value: RequestsBlocked): void {
+    writer.writeGuid(value.pageId);
+    writer.writeBool(value.startsDocument);
+    writer.writeCount(value.hosts.length);
+    for (const hostsItem of value.hosts) {
+        writeBlockedHost(writer, hostsItem);
+    }
 }
 
 export function readReselectSidebarItems(reader: WireReader): ReselectSidebarItems {
@@ -54919,6 +55063,63 @@ export function writeSiteControlsPermissionMenu(writer: WireWriter, value: SiteC
     writeSitePermission(writer, value.permission);
 }
 
+export function readSiteCookie(reader: WireReader): SiteCookie {
+    const name = reader.readString();
+    const value = reader.readString();
+    const domain = reader.readString();
+    const hostOnly = reader.readBool();
+    const path = reader.readString();
+    const expires = (reader.readPresence() ? reader.readDate() : null);
+    const secure = reader.readBool();
+    const httpOnly = reader.readBool();
+    const sameSite = readCookieSameSite(reader);
+    const partition = (reader.readPresence() ? reader.readString() : null);
+    return { name, value, domain, hostOnly, path, expires, secure, httpOnly, sameSite, partition };
+}
+export function writeSiteCookie(writer: WireWriter, value: SiteCookie): void {
+    writer.writeString(value.name);
+    writer.writeString(value.value);
+    writer.writeString(value.domain);
+    writer.writeBool(value.hostOnly);
+    writer.writeString(value.path);
+    if (value.expires !== null && value.expires !== undefined) {
+        writer.writePresence(true);
+        writer.writeDate(value.expires);
+    } else {
+        writer.writePresence(false);
+    }
+    writer.writeBool(value.secure);
+    writer.writeBool(value.httpOnly);
+    writeCookieSameSite(writer, value.sameSite);
+    if (value.partition !== null && value.partition !== undefined) {
+        writer.writePresence(true);
+        writer.writeString(value.partition);
+    } else {
+        writer.writePresence(false);
+    }
+}
+
+export function readSiteCookiesRead(reader: WireReader): SiteCookiesRead {
+    const readingId = reader.readGuid();
+    const cookies = reader.readList(() => readSiteCookie(reader));
+    return { $kind: "SiteCookiesRead", readingId, cookies };
+}
+export function writeSiteCookiesRead(writer: WireWriter, value: SiteCookiesRead): void {
+    writer.writeGuid(value.readingId);
+    writer.writeCount(value.cookies.length);
+    for (const cookiesItem of value.cookies) {
+        writeSiteCookie(writer, cookiesItem);
+    }
+}
+
+export function readSiteCookiesWritten(reader: WireReader): SiteCookiesWritten {
+    const writingId = reader.readGuid();
+    return { $kind: "SiteCookiesWritten", writingId };
+}
+export function writeSiteCookiesWritten(writer: WireWriter, value: SiteCookiesWritten): void {
+    writer.writeGuid(value.writingId);
+}
+
 export function readSiteDataRead(reader: WireReader): SiteDataRead {
     const readingId = reader.readGuid();
     const sites = reader.readList(() => readStoredSite(reader));
@@ -58548,6 +58749,23 @@ export function writeWriteCodeSetup(writer: WireWriter, value: WriteCodeSetup): 
     writeOneTimeCodeSetup(writer, value.setup);
 }
 
+export function readWriteSiteCookies(reader: WireReader): WriteSiteCookies {
+    const profileId = reader.readGuid();
+    const url = reader.readString();
+    const cookies = reader.readList(() => readSiteCookie(reader));
+    const writingId = reader.readGuid();
+    return { $kind: "WriteSiteCookies", profileId, url, cookies, writingId };
+}
+export function writeWriteSiteCookies(writer: WireWriter, value: WriteSiteCookies): void {
+    writer.writeGuid(value.profileId);
+    writer.writeString(value.url);
+    writer.writeCount(value.cookies.length);
+    for (const cookiesItem of value.cookies) {
+        writeSiteCookie(writer, cookiesItem);
+    }
+    writer.writeGuid(value.writingId);
+}
+
 export function readWrongDeletionOperation(reader: WireReader): WrongDeletionOperation {
     const spaceId = reader.readGuid();
     return { $kind: "WrongDeletionOperation", spaceId };
@@ -58577,6 +58795,13 @@ export function readAuthenticationScheme(reader: WireReader): AuthenticationSche
     return reader.readEnum(3) as AuthenticationScheme;
 }
 export function writeAuthenticationScheme(writer: WireWriter, value: AuthenticationScheme): void {
+    writer.writeEnum(value);
+}
+
+export function readCookieSameSite(reader: WireReader): CookieSameSite {
+    return reader.readEnum(4) as CookieSameSite;
+}
+export function writeCookieSameSite(writer: WireWriter, value: CookieSameSite): void {
     writer.writeEnum(value);
 }
 

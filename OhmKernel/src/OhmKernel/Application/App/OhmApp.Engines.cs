@@ -45,6 +45,7 @@ public sealed partial class OhmApp {
     public void UnregisterEngine(Engine engine) {
         lock (gate) {
             engines.Unregister(engine);
+            pages.SignIns.Abandon(pages, Issue);
             PublishEngines(Announce);
             if (device.Platform.Prompts.RefusesStrandedPagePrompts) {
                 var changes = new ChangeFeed();

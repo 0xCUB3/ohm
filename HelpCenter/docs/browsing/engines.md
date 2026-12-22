@@ -9,7 +9,7 @@ keywords: [engine, Chromium, WebKit, privacy, default engine, website rules, pro
 
 Ohm for Mac includes two web engines. New pages open in WebKit, Apple's web engine, and you can open any page or website in Chromium when you want to. Ohm on iPhone and iPad uses WebKit.
 
-Your Spaces, tabs, history, passwords and settings are the same whichever engine shows a page. Website data is not: each engine keeps its own cookies and storage for a Space, so signing in to a site in Chromium does not sign you in to it in WebKit.
+Your Spaces, tabs, history, passwords and settings are the same whichever engine shows a page. Website data is not: each engine keeps its own cookies and storage for a Space. A page you move to the other engine takes its sign-in along; other pages keep the one their engine has.
 
 ## Chromium
 
@@ -28,6 +28,8 @@ The default applies to pages you open afterwards. Open pages keep their engine, 
 
 - **For one page:** choose **Page → Open Page in WebKit** or **Open Page in Chromium**. The page reloads in the other engine. Other pages from the site keep opening where they did.
 - **For a whole website:** open Site Controls and change **Opens in**. The page reloads in that engine, and later pages from the website open there too.
+
+Either way, you stay signed in to the website, unless it keeps its sign-in somewhere other than cookies or ties it to one browser. If the other engine is already signed in and this one is not, its sign-in stays. Private windows and locked Spaces carry nothing over. Signing out in one engine does not sign you out in the other.
 
 A tab whose page runs in the engine that is not your default shows that engine's mark on its icon.
 
@@ -49,7 +51,7 @@ When a page in Chromium asks for Widevine or PlayReady protected video, Ohm auto
 
 ## After updating from a WebKit-only Ohm
 
-Ohm 0.6 and earlier used WebKit only. Updating from one of them keeps your Spaces, tabs, history and Ohm Passwords. New pages open in Chromium unless you choose WebKit as your default. Each engine keeps separate website data, so Chromium does not inherit your WebKit sign-ins. Your existing WebKit website data remains available to pages opened in WebKit.
+Ohm 0.6 and earlier used WebKit only. Updating from one of them keeps your Spaces, tabs, history and Ohm Passwords. New pages open in Chromium unless you choose WebKit as your default. Each engine keeps separate website data, so a page you open in Chromium does not start with your WebKit sign-ins; one you move there from WebKit does. Your existing WebKit website data remains available to pages opened in WebKit.
 
 Extensions installed in earlier versions do not carry over. Install them again from the Chrome Web Store.
 
