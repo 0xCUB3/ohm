@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "ask-sign-in-step-label",
+      "category": "internal",
+      "platforms": [
+        "mac"
+      ],
+      "message": "Name the step in which Ask waits for a sign-in."
+    }
+  ]
+}

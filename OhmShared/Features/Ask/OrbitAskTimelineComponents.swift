@@ -313,6 +313,8 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "workspace_run": ToolMeta(category: .command, done: "Ran command", active: "Running"),
         "skills_list": ToolMeta(category: .read, done: "Listed skills", active: "Listing skills"),
         "skills_show": ToolMeta(category: .read, done: "Read skill", active: "Reading skill"),
+        "browser_wait_for_sign_in": ToolMeta(
+            category: .site, done: "Waited for your sign-in", active: "Waiting for you to sign in"),
         "vault_list": ToolMeta(category: .login, done: "Checked saved logins", active: "Checking saved logins"),
         "vault_search": ToolMeta(category: .login, done: "Searched vault", active: "Searching vault"),
         "vault_fill": ToolMeta(category: .login, done: "Filled login", active: "Filling login"),
