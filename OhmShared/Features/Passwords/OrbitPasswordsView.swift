@@ -64,6 +64,10 @@ struct OrbitPasswordsView: View {
         } else {
             NavigationStack {
                 OrbitPasswordsLockedView(model: model)
+                    .navigationTitle("Passwords")
+                    #if os(iOS)
+                        .toolbarTitleDisplayMode(.inline)
+                    #endif
                     .toolbar { doneButton }
             }
         }
