@@ -391,7 +391,7 @@ private struct OrbitAskTabContent: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                if let model, let thread {
+                if let model, let thread, approvalPage(of: thread) == nil {
                     OrbitAskLiveView(
                         model: model, thread: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [],
                         isCompact: isDrawer
@@ -416,6 +416,15 @@ private struct OrbitAskTabContent: View {
     private var approvalDock: some View {
         if let thread, let approval = thread.pendingApproval {
             let isRemoteHost = thread.hostDeviceID != nil
+            if let model, let page = approvalPage(of: thread) {
+                OrbitAskPagePicture(
+                    model: model, entry: page, isLive: true, isCompact: isDrawer, maximumHeight: isDrawer ? 200 : 300
+                )
+                .padding(.horizontal, OrbitTokens.inset)
+                .padding(.bottom, 8)
+                .accessibilityLabel("The page this is about")
+                .id(page.tab.id)
+            }
             OrbitAskApprovalView(
                 approval: approval,
                 isRemoteHost: isRemoteHost,
@@ -435,6 +444,15 @@ private struct OrbitAskTabContent: View {
             .transition(
                 .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom).combined(with: .opacity))
         }
+    }
+
+    /// The page a waiting approval of `thread` is about, which shows right above the question instead of at the top.
+    private func approvalPage(of thread: BrowserAskThread) -> (tab: TabStateModel, space: SpaceModel)? {
+        guard let model, !model.browser.isPrivateBrowsing, let tabID = thread.pendingApproval?.tabID else { return nil }
+        for space in model.browser.spaceModels where !model.spaceAccess.isLocked(space) {
+            if let tab = space.tabs.model(tabID) { return (tab, space) }
+        }
+        return nil
     }
 
     private func newThread() {

@@ -1341,7 +1341,7 @@ final class OhmAskApprovalRouter {
             id: request.requestID, summary: request.actionSummary, site: request.domain, toolName: request.toolName,
             detail: request.detail, actionVerb: request.kind == .pay ? String(localized: "Pay") : nil,
             isUndoable: request.proposedAction.tier < .tier2Irreversible && request.signedInTextSource == nil,
-            reason: request.reason)
+            reason: request.reason, tabID: request.tabID)
     }
 
     static func workspaceApproval(_ request: WorkspaceApprovalRequest) -> BrowserAskApproval {

@@ -239,6 +239,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     var detail: String? = nil
     /// Why the person is asked, in one sentence.
     var reason: String? = nil
+    /// The tab the action works in, on this device.
+    var tabID: UUID? = nil
     /// Staged dry-run changes (`field → new value`) a Tier 1 action would
     /// commit; empty for an action that runs as is.
     var fieldDiffs: [String: String] = [:]
@@ -252,7 +254,7 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
         id: UUID, summary: String, site: String, toolName: String,
         kind: Kind = .action, candidatePath: String? = nil, detail: String? = nil,
         fieldDiffs: [String: String] = [:], actionVerb: String? = nil, isUndoable: Bool = false,
-        reason: String? = nil
+        reason: String? = nil, tabID: UUID? = nil
     ) {
         self.id = id
         self.summary = ApprovalTextSanitizer.sanitize(summary)
@@ -265,6 +267,7 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
         self.actionVerb = actionVerb.map(ApprovalTextSanitizer.sanitize)
         self.isUndoable = isUndoable
         self.reason = reason.map(ApprovalTextSanitizer.sanitize)
+        self.tabID = tabID
     }
 
     init(from decoder: any Decoder) throws {
@@ -280,7 +283,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
             fieldDiffs: try values.decodeIfPresent([String: String].self, forKey: .fieldDiffs) ?? [:],
             actionVerb: try values.decodeIfPresent(String.self, forKey: .actionVerb),
             isUndoable: try values.decodeIfPresent(Bool.self, forKey: .isUndoable) ?? false,
-            reason: try values.decodeIfPresent(String.self, forKey: .reason)
+            reason: try values.decodeIfPresent(String.self, forKey: .reason),
+            tabID: try values.decodeIfPresent(UUID.self, forKey: .tabID)
         )
     }
 
