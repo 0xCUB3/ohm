@@ -37,7 +37,9 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Static Variables
 
-    private static let handshakeTimeout: Duration = .seconds(6)
+    private static let connectTimeout: Duration = .seconds(6)
+    /// A device that took the connection answers at once, unless its Ohm is held up.
+    private static let handshakeTimeout: Duration = .seconds(4)
     private static let maxInviteHostNameLength = 64
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
 
@@ -348,7 +350,7 @@ final class OhmDeviceLinkBridge {
             seen(id)
             return summary
         } catch {
-            guard Self.isTransportFailure(error) else { throw error }
+            guard Self.isTransportFailure(error), await isGone(id, link, after: error) else { throw error }
             await drop(id, link)
             guard wasKept else { throw error }
             try Task.checkCancellation()
@@ -520,7 +522,7 @@ final class OhmDeviceLinkBridge {
             seen(id)
             return value
         } catch {
-            guard Self.isTransportFailure(error) else { throw error }
+            guard Self.isTransportFailure(error), await isGone(id, link, after: error) else { throw error }
             await drop(id, link)
             guard retryOnTransportError, wasKept else { throw error }
             try Task.checkCancellation()
@@ -638,7 +640,12 @@ final class OhmDeviceLinkBridge {
         } catch {
             if isCurrentDial(device.id, epoch: epoch, generation: generation) {
                 reachable.remove(device.id)
-                unreachable.insert(device.id)
+                // One that connects and says nothing is there, so its chats can still be sent to it.
+                if error as? DeviceLinkError == .notResponding {
+                    unreachable.remove(device.id)
+                } else {
+                    unreachable.insert(device.id)
+                }
                 onChange?()
             }
             throw error
@@ -676,7 +683,8 @@ final class OhmDeviceLinkBridge {
             preSharedSecret: preSharedSecret,
             lanTransport: lan,
             directTransport: directTransport,
-            attemptTimeout: Self.handshakeTimeout
+            attemptTimeout: Self.connectTimeout,
+            handshakeTimeout: Self.handshakeTimeout
         )
         let peerID = await established.channel.peer.deviceID
         // A client serves nothing, so the Mac can't call into it.
@@ -692,6 +700,14 @@ final class OhmDeviceLinkBridge {
         )
         await session.start()
         return Link(session: session, route: established.route.kind)
+    }
+
+    /// Whether `error` means device `id` went away. One too busy to answer a call in time still answers a ping, and
+    /// stays linked, so it isn't called offline and the turns it streams keep going.
+    private func isGone(_ id: UUID, _ link: Link, after error: Error) async -> Bool {
+        guard error as? DeviceLinkError == .timeout, await link.session.answersPing() else { return true }
+        seen(id)
+        return false
     }
 
     private func drop(_ id: UUID, _ link: Link) async {
@@ -813,7 +829,7 @@ final class OhmDeviceLinkBridge {
         if error is DecodingError || error is CancellationError || error is PeerSyncError { return false }
         guard let linkError = error as? DeviceLinkError else { return true }
         switch linkError {
-        case .transportClosed, .peerRevoked, .timeout, .invalidFrame: return true
+        case .transportClosed, .peerRevoked, .timeout, .notResponding, .invalidFrame: return true
         default: return false
         }
     }

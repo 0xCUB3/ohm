@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+import OhmCore
 import OhmDeviceLink
 import OhmMemory
 
@@ -392,6 +393,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         let replies = detail.messages.filter { $0.role == "assistant" }
         return Dictionary(
             replies.map { ($0.id, ($0.memoryReceipts ?? []).map(Self.receipt)) }, uniquingKeysWith: { _, last in last })
+    }
+
+    /// Has the Mac that runs the chat name it. A Mac that predates titles refuses, which leaves the local one.
+    func title(for request: ChatTitleRequest, hostDeviceID: UUID?) async -> String? {
+        guard let hostDeviceID else { return nil }
+        return try? await bridge.call(hostDeviceID) { try await $0.writeChatTitle(request) }
     }
 
     func shutdown() async {

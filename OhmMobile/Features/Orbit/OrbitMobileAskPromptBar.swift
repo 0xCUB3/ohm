@@ -127,8 +127,16 @@ struct OrbitMobilePromptOptions: View {
                     if let chosen = selection.model, chosen.efforts.count > 1 {
                         effortMenu(chosen, provider: selection.provider, effortID: selection.effortID)
                     }
-                } else if let macID = model.askMac?.id, ask?.refreshingRemoteHosts.contains(macID) == true {
+                } else if let macID = model.askMac?.id, ask?.refreshingRemoteHosts.contains(macID) == true,
+                    ask?.silence(of: macID) == nil
+                {
                     ProgressView().controlSize(.small)
+                }
+                if let macID = model.askMac?.id, let silence = ask?.silence(of: macID) {
+                    Button(silence, systemImage: "arrow.clockwise") {
+                        Task { await ask?.refreshRemoteProviders(for: macID, forceRefresh: true) }
+                    }
+                    .disabled(ask?.refreshingRemoteHosts.contains(macID) == true)
                 }
             }
             .font(.subheadline)

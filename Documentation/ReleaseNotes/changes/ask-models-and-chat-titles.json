@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-models-stay-while-a-mac-is-busy",
+      "category": "improved",
+      "message": "A linked Mac's models show at once in Ask, even while that Mac is busy or away, and refresh quietly behind. A busy Mac is no longer called offline.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "ask-chat-titles",
+      "category": "new",
+      "message": "Ask names each new chat with a short title from your provider's own small model. Pick the model, or turn titles off, in Settings.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

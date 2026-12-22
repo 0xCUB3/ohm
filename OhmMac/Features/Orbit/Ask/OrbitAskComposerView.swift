@@ -136,6 +136,13 @@ struct OrbitAskComposerView: View {
                 .frame(maxWidth: readingWidth)
             }
 
+            if let silence = targetHostID.flatMap({ ask.silence(of: $0) }) {
+                Text(verbatim: silence)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: readingWidth, alignment: .leading)
+            }
+
             if let thread {
                 OrbitAskQueuedFollowUpsStrip(ask: ask, threadID: thread.id) {
                     model?.browser.isPrivateBrowsing != true && model?.selectedSpaceIsLocked != true
@@ -275,6 +282,9 @@ struct OrbitAskComposerView: View {
         }
         .onDisappear {
             ask.cancelScheduledPrewarm()
+        }
+        .task(id: isFullTab || isVisible ? targetHostID : nil) {
+            if let targetHostID { await ask.keepRemoteProvidersFresh(for: targetHostID) }
         }
         .task(id: thread?.runningTurn?.id) {
             showsStop = false

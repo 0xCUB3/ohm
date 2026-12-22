@@ -1012,6 +1012,9 @@ public struct HarnessRequest: Sendable {
     public let mcpNonce: String?
     public let resumeSessionID: String?
     public let persistSession: Bool
+    /// Whether the turn only writes text: the agent runs with its own tools
+    /// off, no MCP server, and none of the person's instruction files.
+    public let forbidsTools: Bool
     public let isToolCallBusy: (@Sendable () -> Bool)?
 
     /// Private Space is always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
@@ -1026,6 +1029,9 @@ public struct HarnessRequest: Sendable {
     var isGuardBrowserTurn: Bool {
         effectivePermissionMode != .fullAccess && !(mcpSocketPath ?? "").isEmpty
     }
+
+    /// Whether the agent runs with Ohm's instructions in place of its own coding ones.
+    var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
 
     /// The neutral folder harnesses launch from when no workspace is bound: never the app's own cwd.
     var neutralLaunchDirectory: URL { FileManager.default.temporaryDirectory }
@@ -1184,6 +1190,7 @@ public struct HarnessRequest: Sendable {
             mcpNonce: mcpNonce,
             resumeSessionID: resumeSessionID,
             persistSession: persistSession,
+            forbidsTools: forbidsTools,
             isToolCallBusy: isToolCallBusy
         )
     }
@@ -1205,6 +1212,7 @@ public struct HarnessRequest: Sendable {
         mcpNonce: String? = nil,
         resumeSessionID: String? = nil,
         persistSession: Bool = false,
+        forbidsTools: Bool = false,
         isToolCallBusy: (@Sendable () -> Bool)? = nil
     ) {
         self.sessionID = sessionID
@@ -1223,6 +1231,7 @@ public struct HarnessRequest: Sendable {
         self.mcpNonce = mcpNonce
         self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
         self.persistSession = policyContext.isPrivateSpace ? false : persistSession
+        self.forbidsTools = forbidsTools
         self.isToolCallBusy = isToolCallBusy
     }
 }

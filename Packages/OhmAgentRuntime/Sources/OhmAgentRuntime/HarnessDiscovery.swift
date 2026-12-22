@@ -606,6 +606,8 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
     public let extraEnvironment: [String: String]
     public let strippedEnvironmentKeys: Set<String>
     public let profileDirectoryPath: String?
+    /// The models the agent's own live catalog lists, empty when it has none or hasn't been read.
+    public let listedModels: [HarnessListedModel]
 
     public init(
         name: String,
@@ -624,7 +626,8 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
         hasAPIKey: Bool = false,
         extraEnvironment: [String: String] = [:],
         strippedEnvironmentKeys: Set<String> = [],
-        profileDirectoryPath: String? = nil
+        profileDirectoryPath: String? = nil,
+        listedModels: [HarnessListedModel] = []
     ) {
         self.name = name
         self.providerID = providerID ?? HarnessProviderDescriptor.canonicalID(for: name)
@@ -643,6 +646,7 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
         self.extraEnvironment = extraEnvironment
         self.strippedEnvironmentKeys = strippedEnvironmentKeys
         self.profileDirectoryPath = profileDirectoryPath
+        self.listedModels = listedModels
     }
 
     public var effectiveBaseKindID: String {
@@ -826,6 +830,26 @@ public enum HarnessDiscovery {
         case unavailable
     }
 
+    /// One scan that every caller asking for the same thing meanwhile waits on.
+    private final class SharedScan: Sendable {
+        private let group = DispatchGroup()
+        private let report = Mutex<HarnessDiscoveryReport?>(nil)
+
+        init() { group.enter() }
+
+        func finish(_ found: HarnessDiscoveryReport) {
+            report.withLock { $0 = found }
+            group.leave()
+        }
+
+        func wait() -> HarnessDiscoveryReport? {
+            group.wait()
+            return report.withLock { $0 }
+        }
+    }
+
+    private typealias Located = (index: Int, descriptor: HarnessProviderDescriptor, binary: String, path: String)
+
     private static let supportedKinds: Set<HarnessKind> = [.claudeCode, .codex, .acp]
     private static let cacheTTL: TimeInterval = 30.0
     private static let versionCacheTTL: TimeInterval = 300.0
@@ -841,13 +865,19 @@ public enum HarnessDiscovery {
     private static let pathCache = Mutex<[String: (rcStamp: String, entries: [String])]>([:])
     private static let versionCache = Mutex<[String: (version: CachedVersion, expiresAt: Date)]>([:])
     private static let scanCache = Mutex<[String: (report: HarnessDiscoveryReport, expiresAt: Date)]>([:])
+    private static let runningScans = Mutex<[String: SharedScan]>([:])
+    /// What each agent last said about itself, by provider and executable, however long ago.
+    private static let lastKnown = Mutex<[String: DiscoveredHarness]>([:])
 
     // MARK: - Actions
 
     public static func invalidateCache() {
         pathCache.withLock { $0.removeAll() }
         versionCache.withLock { $0.removeAll() }
+        // A scan already running may have asked before the change: no one joins it, and it caches nothing.
+        runningScans.withLock { $0.removeAll() }
         scanCache.withLock { $0.removeAll() }
+        lastKnown.withLock { $0.removeAll() }
     }
 
     public static func scan(
@@ -858,26 +888,65 @@ public enum HarnessDiscovery {
         useCache: Bool = true
     ) -> HarnessDiscoveryReport {
         let home = homeDirectory.standardizedFileURL
-        let customKey = customBinaryPaths.keys.sorted().map { "\($0)=\(customBinaryPaths[$0] ?? "")" }.joined(
-            separator: ";")
-        let cacheKey = "\(home.path)|\(checkAuth)|\(customKey)"
-        if useCache, pathEntriesOverride == nil,
-            let hit = scanCache.withLock({ $0[cacheKey] }), hit.expiresAt > Date()
-        {
+        let shell = resolveLoginShell()
+        func discover(in pathEntries: [String]) -> HarnessDiscoveryReport {
+            HarnessDiscoveryReport(
+                loginShell: shell, discoveryPATH: pathEntries,
+                harnesses: discoverHarnesses(
+                    in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths, checkAuth: checkAuth))
+        }
+        if let pathEntriesOverride { return discover(in: pathEntriesOverride) }
+
+        let cacheKey = scanKey(home: home, customBinaryPaths: customBinaryPaths, checkAuth: checkAuth)
+        if useCache, let hit = scanCache.withLock({ $0[cacheKey] }), hit.expiresAt > Date() {
             return hit.report
         }
+        let (scan, isRunning) = runningScans.withLock { scans -> (SharedScan, Bool) in
+            if let running = scans[cacheKey] { return (running, true) }
+            let started = SharedScan()
+            scans[cacheKey] = started
+            return (started, false)
+        }
+        if isRunning, let report = scan.wait() { return report }
 
-        let shell = resolveLoginShell()
-        let pathEntries = pathEntriesOverride ?? captureLoginPATH(shell: shell, homeDirectory: home, useCache: useCache)
-        let harnesses = discoverHarnesses(
-            in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths, checkAuth: checkAuth)
-        let report = HarnessDiscoveryReport(loginShell: shell, discoveryPATH: pathEntries, harnesses: harnesses)
-
-        if useCache, pathEntriesOverride == nil {
+        if !useCache { versionCache.withLock { $0.removeAll() } }
+        let report = discover(in: captureLoginPATH(shell: shell, homeDirectory: home, useCache: useCache))
+        runningScans.withLock { scans in
+            guard scans[cacheKey] === scan else { return }
+            scans[cacheKey] = nil
             scanCache.withLock { $0[cacheKey] = (report, Date().addingTimeInterval(cacheTTL)) }
         }
+        scan.finish(report)
         return report
     }
+
+    /// The agents installed now, each with what it last said about itself, without starting a process. Answers in
+    /// about a millisecond however busy the Mac is; `isCurrent` is false when a scan could say more.
+    static func latest(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        customBinaryPaths: [String: String] = [:]
+    ) -> (report: HarnessDiscoveryReport, isCurrent: Bool) {
+        let home = homeDirectory.standardizedFileURL
+        let cacheKey = scanKey(home: home, customBinaryPaths: customBinaryPaths, checkAuth: true)
+        if let hit = scanCache.withLock({ $0[cacheKey] }), hit.expiresAt > Date() { return (hit.report, true) }
+        let shell = resolveLoginShell()
+        let pathEntries =
+            pathCache.withLock { $0["\(shell)|\(home.path)"]?.entries } ?? assumedPATH(homeDirectory: home)
+        let harnesses = locate(in: pathEntries, homeDirectory: home, customBinaryPaths: customBinaryPaths).map {
+            item in
+            lastKnown.withLock { $0[knownKey(item)] }
+                ?? DiscoveredHarness(
+                    name: item.binary, executablePath: item.path, authStatus: .unknown, providerID: item.descriptor.id)
+        }
+        return (HarnessDiscoveryReport(loginShell: shell, discoveryPATH: pathEntries, harnesses: harnesses), false)
+    }
+
+    private static func scanKey(home: URL, customBinaryPaths: [String: String], checkAuth: Bool) -> String {
+        let custom = customBinaryPaths.keys.sorted().map { "\($0)=\(customBinaryPaths[$0] ?? "")" }
+        return "\(home.path)|\(checkAuth)|\(custom.joined(separator: ";"))"
+    }
+
+    private static func knownKey(_ item: Located) -> String { "\(item.descriptor.id)|\(item.path)" }
 
     /// Resolves the user's login shell via `getpwuid_r(getuid(), ...)`.
     public static func resolveLoginShell() -> String {
@@ -914,14 +983,17 @@ public enum HarnessDiscovery {
         if useCache, let hit = pathCache.withLock({ $0[key] }), hit.rcStamp == stamp {
             return hit.entries
         }
+        let raw = runProbe(executable: shell, arguments: ["-lc", "printf '%s' \"$PATH\""], timeoutSeconds: 2.0)
+        let entries = deduplicated(
+            (raw ?? "").split(separator: ":").map(String.init) + assumedPATH(homeDirectory: homeDirectory))
+        // A shell too busy to answer says nothing about PATH, so the next scan asks it again.
+        if raw != nil { pathCache.withLock { $0[key] = (stamp, entries) } }
+        return entries
+    }
+
+    /// Where agents are usually installed, for when the login shell hasn't said.
+    private static func assumedPATH(homeDirectory: URL) -> [String] {
         var entries: [String] = []
-        if let raw = runProbe(
-            executable: shell,
-            arguments: ["-lc", "printf '%s' \"$PATH\""],
-            timeoutSeconds: 2.0
-        ) {
-            entries.append(contentsOf: raw.split(separator: ":").map(String.init))
-        }
         if let envPath = ProcessInfo.processInfo.environment["PATH"] {
             entries.append(contentsOf: envPath.split(separator: ":").map(String.init))
         }
@@ -935,23 +1007,20 @@ public enum HarnessDiscovery {
             "/usr/bin",
             "/bin",
         ])
+        return deduplicated(entries)
+    }
+
+    private static func deduplicated(_ entries: [String]) -> [String] {
         var seen: Set<String> = []
-        let deduped = entries.filter { !$0.isEmpty && seen.insert($0).inserted }
-        if useCache {
-            pathCache.withLock { $0[key] = (stamp, deduped) }
-        }
-        return deduped
+        return entries.filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 
     // MARK: - Helpers
 
-    private static func discoverHarnesses(
-        in pathEntries: [String],
-        homeDirectory: URL,
-        customBinaryPaths: [String: String],
-        checkAuth: Bool
-    ) -> [DiscoveredHarness] {
-        var found: [(index: Int, descriptor: HarnessProviderDescriptor, binary: String, path: String)] = []
+    private static func locate(
+        in pathEntries: [String], homeDirectory: URL, customBinaryPaths: [String: String]
+    ) -> [Located] {
+        var found: [Located] = []
         let descriptors = HarnessProviderDescriptor.builtIn.filter { supportedKinds.contains($0.harnessKind) }
         for (index, descriptor) in descriptors.enumerated() {
             if let rawCustom = customBinaryPaths[descriptor.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -974,6 +1043,16 @@ public enum HarnessDiscovery {
                 }
             }
         }
+        return found
+    }
+
+    private static func discoverHarnesses(
+        in pathEntries: [String],
+        homeDirectory: URL,
+        customBinaryPaths: [String: String],
+        checkAuth: Bool
+    ) -> [DiscoveredHarness] {
+        let found = locate(in: pathEntries, homeDirectory: homeDirectory, customBinaryPaths: customBinaryPaths)
         guard checkAuth, !found.isEmpty else {
             return found.map {
                 DiscoveredHarness(
@@ -989,9 +1068,14 @@ public enum HarnessDiscovery {
         for item in found {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
-                let auth = probeAuth(
+                let known = lastKnown.withLock { $0[knownKey(item)] }
+                var auth = probeAuth(
                     providerID: item.descriptor.id, executablePath: item.path, pathEntries: pathEntries)
-                let version = probeVersion(executablePath: item.path, pathEntries: pathEntries)
+                // Claude Code and Codex say nothing only when too busy to answer, which isn't news.
+                if auth.status == .unknown, item.descriptor.harnessKind != .acp, let known {
+                    auth = (known.authStatus, known.authDetail)
+                }
+                let version = probeVersion(executablePath: item.path, pathEntries: pathEntries) ?? known?.version
                 if item.descriptor.harnessKind == .codex {
                     _ = CodexHarness.supportedFeatures(forExecutable: item.path)
                 }
@@ -1001,8 +1085,10 @@ public enum HarnessDiscovery {
                     authStatus: auth.status,
                     providerID: item.descriptor.id,
                     version: version,
-                    authDetail: auth.detail
+                    authDetail: auth.detail,
+                    listedModels: listModels(of: item, pathEntries: pathEntries) ?? known?.listedModels ?? []
                 )
+                lastKnown.withLock { $0[knownKey(item)] = harness }
                 results.withLock { $0[item.index] = harness }
                 group.leave()
             }
@@ -1023,6 +1109,25 @@ public enum HarnessDiscovery {
             }
         }
         return nil
+    }
+
+    /// The models `item`'s own catalog lists now, or nil when it didn't say.
+    private static func listModels(of item: Located, pathEntries: [String]) -> [HarnessListedModel]? {
+        let models: [HarnessListedModel]
+        switch item.descriptor.harnessKind {
+        case .claudeCode:
+            var env = ProcessInfo.processInfo.environment
+            if !pathEntries.isEmpty { env["PATH"] = pathEntries.joined(separator: ":") }
+            env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+            models =
+                runProbeWithStatus(
+                    executable: item.path, arguments: ClaudeCodeHarness.listModelsArguments, environment: env,
+                    input: ClaudeCodeHarness.listModelsInput, timeoutSeconds: 2.5
+                ).map { ClaudeCodeHarness.listedModels(from: $0.output) } ?? []
+        case .codex: models = CodexHarness.listedModels()
+        case .acp, .foundationModels, .swiftLite: models = []
+        }
+        return models.isEmpty ? nil : models
     }
 
     private static func probeVersion(executablePath: String, pathEntries: [String]) -> String? {
@@ -1168,6 +1273,7 @@ public enum HarnessDiscovery {
         executable: String,
         arguments: [String],
         environment: [String: String]? = nil,
+        input: Data? = nil,
         timeoutSeconds: TimeInterval
     ) -> (exitCode: Int32, output: String)? {
         guard let expandedExecutable = expandTildePath(executable),
@@ -1175,9 +1281,16 @@ public enum HarnessDiscovery {
             let child = try? SubprocessLifecycle.spawnChild(
                 arguments: [expandedExecutable] + arguments,
                 environment: environment ?? ProcessInfo.processInfo.environment,
-                workingDirectory: nil
+                workingDirectory: input == nil ? nil : FileManager.default.temporaryDirectory,
+                pipeStdin: input != nil
             ).get()
         else { return nil }
+        if let input, let inFD = child.stdin {
+            // One short line, which the pipe holds whether or not the child ever reads it.
+            SubprocessLifecycle.disableSigpipe(fd: inFD)
+            _ = input.withUnsafeBytes { Darwin.write(inFD, $0.baseAddress, $0.count) }
+            close(inFD)
+        }
 
         let pid = child.pid
         let outFD = child.stdout
@@ -1189,7 +1302,7 @@ public enum HarnessDiscovery {
             return nil
         }
 
-        let maxOutputBytes = 256 * 1024
+        let maxOutputBytes = 2 * 1024 * 1024
         var output = Data()
         var readBuf = [UInt8](repeating: 0, count: 8192)
         var stdoutOpen = true
@@ -1336,6 +1449,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     private let lock = Mutex<Void>(())
     private var _lastPersistenceError: String?
     private var unmigratedPlaintextProviderIDs: Set<String> = []
+    private let isRefreshingBehind = Mutex(false)
+    /// The last sign-in state of each agent with its own config folder, by provider, executable and folder.
+    private let homeSignIns = Mutex<[String: (status: HarnessAuthStatus, detail: String?)]>([:])
 
     public var lastPersistenceError: String? {
         lock.withLock { _ in _lastPersistenceError }
@@ -1385,6 +1501,30 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         return buildSnapshot(config: config, report: report)
     }
 
+    /// The Mac's providers as last known, without waiting for any agent to answer, which a paired device asks for.
+    /// When that is out of date, or `forceRefresh`, one scan runs behind and the snapshot says so.
+    public func latestSnapshot(forceRefresh: Bool = false) -> RemoteProviderSettingsSnapshot {
+        guard scanOverride == nil else { return snapshot(forceRefresh: forceRefresh) }
+        let config = loadConfig()
+        let (report, isCurrent) = HarnessDiscovery.latest(customBinaryPaths: Self.customPaths(in: config))
+        if forceRefresh || !isCurrent { refreshBehind(forceRefresh: forceRefresh) }
+        return buildSnapshot(
+            config: config, report: report, asksAgents: false, isRefreshing: isRefreshingBehind.withLock { $0 })
+    }
+
+    private func refreshBehind(forceRefresh: Bool) {
+        let starts = isRefreshingBehind.withLock { isRefreshing -> Bool in
+            guard !isRefreshing else { return false }
+            isRefreshing = true
+            return true
+        }
+        guard starts else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            _ = snapshot(forceRefresh: forceRefresh)
+            isRefreshingBehind.withLock { $0 = false }
+        }
+    }
+
     /// Applies `patch` atomically to disk and Keychain, logging and recording any persistence error.
     public func apply(_ patch: RemoteProviderSettingsPatch, forceRefresh: Bool = false)
         -> RemoteProviderSettingsSnapshot
@@ -1414,6 +1554,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                     if let defaultProviderID = patch.defaultProviderID {
                         config.defaultProviderID = defaultProviderID.isEmpty ? nil : defaultProviderID
                     }
+                    if let titleChoice = patch.titleChoice { config.titleChoice = titleChoice }
 
                     if let addKind = patch.addProviderKindID?.trimmingCharacters(in: .whitespacesAndNewlines),
                         !addKind.isEmpty
@@ -1597,6 +1738,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
             forceRefresh || patch.customBinaryPath != nil || patch.resetProvider == true
             || patch.addProviderKindID != nil || patch.authMethod != nil || patch.homePath != nil
             || patch.gcpProject != nil || patch.gcpLocation != nil || patch.apiKey != nil
+        if shouldRescan { HarnessDiscovery.invalidateCache() }
         let report = runScan(config: updated, forceRefresh: shouldRescan)
         return buildSnapshot(config: updated, report: report)
     }
@@ -1635,19 +1777,38 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
     // MARK: - Helpers
 
     private func runScan(config: MacProviderSettingsData, forceRefresh: Bool) -> HarnessDiscoveryReport {
-        if forceRefresh { HarnessDiscovery.invalidateCache() }
-        var customPaths: [String: String] = [:]
-        for (id, cfg) in config.providers {
-            let trimmed = cfg.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let trimmed, !trimmed.isEmpty, Self.catalogProviderIDs.contains(id) {
-                customPaths[id] = trimmed
-            }
-        }
+        let customPaths = Self.customPaths(in: config)
         if let scanOverride {
             return scanOverride(customPaths, forceRefresh)
         }
         return HarnessDiscovery.scan(
             customBinaryPaths: customPaths, checkAuth: true, useCache: !forceRefresh)
+    }
+
+    private static func customPaths(in config: MacProviderSettingsData) -> [String: String] {
+        var customPaths: [String: String] = [:]
+        for (id, cfg) in config.providers {
+            let trimmed = cfg.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let trimmed, !trimmed.isEmpty, catalogProviderIDs.contains(id) {
+                customPaths[id] = trimmed
+            }
+        }
+        return customPaths
+    }
+
+    /// How the agent at `executablePath` is signed in with its own config folder `home`, asking it only when
+    /// `asksAgent`, and otherwise as it last said.
+    private func homeSignIn(
+        _ kindID: String, executablePath: String, home: String, discoveryPATH: [String], asksAgent: Bool
+    ) -> (status: HarnessAuthStatus, detail: String?) {
+        let key = "\(kindID)|\(executablePath)|\(home)"
+        let known = homeSignIns.withLock { $0[key] } ?? (.unknown, nil)
+        guard asksAgent else { return known }
+        let answer = HarnessDiscovery.probeAuth(
+            providerID: kindID, executablePath: executablePath, pathEntries: discoveryPATH, homePath: home)
+        if answer.status == .unknown { return known }
+        homeSignIns.withLock { $0[key] = answer }
+        return answer
     }
 
     private func orderedVisibleIDs(
@@ -1687,7 +1848,8 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         id: String,
         userConfig: ProviderUserConfig,
         discoveredByID: [String: DiscoveredHarness],
-        discoveryPATH: [String] = []
+        discoveryPATH: [String] = [],
+        asksAgents: Bool = true
     ) -> DiscoveredHarness? {
         let baseKindID = userConfig.baseKindID ?? id
         let customPath = userConfig.customBinaryPath?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1760,12 +1922,9 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 let expandedHome = HarnessDiscovery.expandTildePath(
                     userConfig.homePath, homeDirectory: userHomeDirectory)
             {
-                resolvedAuth = HarnessDiscovery.probeAuth(
-                    providerID: baseKindID,
-                    executablePath: executablePath,
-                    pathEntries: discoveryPATH,
-                    homePath: expandedHome
-                )
+                resolvedAuth = homeSignIn(
+                    baseKindID, executablePath: executablePath, home: expandedHome, discoveryPATH: discoveryPATH,
+                    asksAgent: asksAgents)
             } else {
                 resolvedAuth = (base.authStatus, base.authDetail)
             }
@@ -1851,12 +2010,15 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
 
     private func buildSnapshot(
         config: MacProviderSettingsData,
-        report: HarnessDiscoveryReport
+        report: HarnessDiscoveryReport,
+        asksAgents: Bool = true,
+        isRefreshing: Bool = false
     ) -> RemoteProviderSettingsSnapshot {
         let byID = Dictionary(
             report.harnesses.map { ($0.providerID, $0) }, uniquingKeysWith: { first, _ in first })
         let visibleIDs = orderedVisibleIDs(config: config, discoveredByID: byID)
 
+        var titleModels: [(model: ChatTitleModel, cost: Double)] = []
         let statuses: [RemoteProviderStatus] = visibleIDs.map { id in
             let userConfig = config.providers[id] ?? ProviderUserConfig()
             let baseKindID = userConfig.baseKindID ?? id
@@ -1865,7 +2027,8 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 id: id,
                 userConfig: userConfig,
                 discoveredByID: byID,
-                discoveryPATH: report.discoveryPATH
+                discoveryPATH: report.discoveryPATH,
+                asksAgents: asksAgents
             )
 
             let models: [RemoteProviderModel]
@@ -1900,7 +2063,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 ? AntigravityProfileSupport.normalizedAuthMethod(userConfig.authMethod)
                 : userConfig.authMethod
 
-            return RemoteProviderStatus(
+            let status = RemoteProviderStatus(
                 id: id,
                 baseKindID: baseKindID,
                 title: title,
@@ -1927,13 +2090,21 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 hasAPIKey: hasAPIKey,
                 models: models
             )
+            titleModels += catalog.titleModels(
+                of: status, listed: (byID[id] ?? byID[baseKindID])?.listedModels ?? [])
+            return status
         }
 
         return RemoteProviderSettingsSnapshot(
             checkedAt: Date(),
             defaultProviderID: config.defaultProviderID,
             providers: statuses,
-            catalog: Self.catalogEntries
+            catalog: Self.catalogEntries,
+            isRefreshing: isRefreshing,
+            // The cheapest first where catalogs have prices, else as each provider ranks its own.
+            titleModels: titleModels.enumerated().sorted { ($0.element.cost, $0.offset) < ($1.element.cost, $1.offset) }
+                .map(\.element.model),
+            titleChoice: config.titleChoice ?? .automatic
         )
     }
 

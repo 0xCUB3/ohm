@@ -18,6 +18,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
     case invalidFrame(String)
     case frameTooLarge(size: Int, max: Int)
     case timeout
+    /// The device took the connection and then said nothing, as when a question on its screen holds Ohm up.
+    case notResponding
 
     public var errorDescription: String? {
         switch self {
@@ -50,6 +52,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
         case .frameTooLarge(let size, let max): return "Frame size \(size) bytes exceeds limit of \(max) bytes"
         case .timeout:
             return "The linked Mac didn’t respond in time. Check that it’s awake and Ohm is running."
+        case .notResponding:
+            return "The linked Mac isn’t responding. Check whether Ohm is waiting for an answer on its screen."
         }
     }
 

@@ -99,6 +99,17 @@ public actor ClaudeCodeHarness: HarnessTransport {
         "system", "assistant", "user", "result", "stream_event",
     ]
     private static let interruptSettleTimeout: Duration = .seconds(2)
+    /// How Claude Code's model list describes its small models.
+    static let smallTier = HarnessSmallTier(
+        signs: ["fastest", "quick", "affordable", "low-cost", "cheap", "small", "simple"],
+        agingSigns: ["legacy", "previous"])
+    /// Arguments and input that have Claude Code list its models and exit, asking no model anything.
+    static let listModelsArguments = [
+        "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--tools", "",
+        "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+    ]
+    static let listModelsInput = Data(
+        (#"{"type":"control_request","request_id":"models","request":{"subtype":"initialize"}}"# + "\n").utf8)
 
     // MARK: - Variables
 
@@ -855,7 +866,9 @@ public actor ClaudeCodeHarness: HarnessTransport {
                     ? request.staticResolvedSystemInstructions : request.resolvedSystemInstructions)
                 : (inputFormatStreamJSON ? request.systemPrompt : request.combinedSystemPrompt)
             if let instructions, !instructions.isEmpty {
-                args.append(contentsOf: ["--append-system-prompt", instructions])
+                args.append(contentsOf: [
+                    request.forbidsTools ? "--system-prompt" : "--append-system-prompt", instructions,
+                ])
             }
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
@@ -894,7 +907,7 @@ public actor ClaudeCodeHarness: HarnessTransport {
         if request.mcpSocketPath != nil {
             env["ENABLE_TOOL_SEARCH"] = "false"
         }
-        if request.isGuardBrowserTurn {
+        if request.usesLeanProfile {
             env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
             env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
         }
@@ -902,6 +915,34 @@ public actor ClaudeCodeHarness: HarnessTransport {
             env["MAX_THINKING_TOKENS"] = "0"
         }
         return env
+    }
+
+    // MARK: - Actions - Model List
+
+    /// The models Claude Code offers this account, from its answer to `listModelsInput`.
+    static func listedModels(from output: String) -> [HarnessListedModel] {
+        struct Answer: Decodable {
+            struct Outer: Decodable { let response: Inner? }
+            struct Inner: Decodable { let models: [Model]? }
+            struct Model: Decodable {
+                let value: String
+                let resolvedModel: String?
+                let displayName: String?
+                let description: String?
+            }
+            let response: Outer?
+        }
+        let models = output.split(whereSeparator: \.isNewline).lazy.compactMap {
+            try? JSONDecoder().decode(Answer.self, from: Data($0.utf8)).response?.response?.models
+        }.first
+        // "default" repeats one of the others. A description reads "Name 5.5 · What it is for".
+        return (models ?? []).filter { $0.value != "default" }.map { model in
+            let parts = (model.description ?? "").components(separatedBy: " · ")
+            let name = parts.count > 1 ? parts[0] : model.displayName ?? model.value
+            return HarnessListedModel(
+                id: model.value, name: name, summary: parts.dropFirst(parts.count > 1 ? 1 : 0).joined(separator: " · "),
+                fullName: model.resolvedModel)
+        }
     }
 
     // MARK: - Actions - Stream Parsing

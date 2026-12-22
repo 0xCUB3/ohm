@@ -54,6 +54,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
     private let onUpdateProviderSettings:
         @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot?
+    private let onWriteTitle: @Sendable (ChatTitleRequest) async -> String?
     private let onRequestAskAccess: @Sendable (PeerContext) async -> RemoteAccessUpgradeResponse
 
     public init(
@@ -67,6 +68,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             @escaping @Sendable (RemoteProviderSettingsPatch, PeerContext) async -> RemoteProviderSettingsSnapshot? = {
                 _, _ in nil
             },
+        onWriteTitle: @escaping @Sendable (ChatTitleRequest) async -> String? = { _ in nil },
         onRequestAskAccess: @escaping @Sendable (PeerContext) async -> RemoteAccessUpgradeResponse = { peer in
             RemoteAccessUpgradeResponse(
                 approved: peer.effectiveScope >= .approve,
@@ -84,13 +86,14 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onStopChatSession = onStopChatSession
         self.onFetchProviderSettings = onFetchProviderSettings
         self.onUpdateProviderSettings = onUpdateProviderSettings
+        self.onWriteTitle = onWriteTitle
         self.onRequestAskAccess = onRequestAskAccess
     }
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
         case "list", "sessions", "session", "settings", "requestAccess": return .tabsOnly
-        case "send", "stop", "updateSettings": return .approve
+        case "send", "stop", "updateSettings", "title": return .approve
         default: return .fullControl
         }
     }
@@ -138,6 +141,9 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
             }
             return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot.redactedForRemote()))
+        case "title":
+            let request = try JSONDecoder().decode(ChatTitleRequest.self, from: call.payload)
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(await onWriteTitle(request)))
         case "requestAccess":
             if peer.effectiveScope >= .approve {
                 let response = RemoteAccessUpgradeResponse(approved: true, grantedScope: peer.effectiveScope)

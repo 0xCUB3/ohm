@@ -56,6 +56,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private let browser: OhmOhmBrowserBridge
     private let memory: OhmLocalMemoryBackend
     private let providerSettings = LocalProviderSettingsService()
+    private lazy var titles = ChatTitleWriter(settings: providerSettings)
     private var harnesses: [String: DiscoveredHarness] = [:]
     private var inFlightProvidersScan: Task<[BrowserAskProvider], Never>?
     private var catalog = HarnessModelCatalog()
@@ -253,6 +254,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
             await invalidateCachedTransports(for: providerID)
         }
         return updated
+    }
+
+    func title(for request: ChatTitleRequest, hostDeviceID _: UUID?) async -> String? {
+        await titles.title(for: request)
     }
 
     func invalidateCachedTransports(for providerID: String) async {

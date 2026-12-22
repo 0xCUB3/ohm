@@ -361,6 +361,56 @@ struct RemoteChatRelayTests {
         await clientSession.close()
     }
 
+    @Test("Naming a chat needs Ask access, and a host too busy to answer a call still counts as there")
+    func titleScopeAndSignsOfLife() async throws {
+        let relay = AgentRelayCapability(
+            onFetchProviderSettings: { _ in
+                try? await Task.sleep(for: .seconds(30))
+                return nil
+            },
+            onWriteTitle: { "About \($0.prompt)" },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "", summary: "") })
+        let (host, session, _) = try await connect(scope: .tabsOnly, relay)
+        let client = DeviceLinkClient(session: session)
+        await #expect(throws: (any Error).self) {
+            try await client.writeChatTitle(ChatTitleRequest(prompt: "figs", reply: ""))
+        }
+        await host.updateScope(.approve, hostTrustDial: .ask)
+        #expect(try await client.writeChatTitle(ChatTitleRequest(prompt: "figs", reply: "")) == "About figs")
+
+        await #expect(throws: DeviceLinkError.timeout) {
+            try await session.invoke(capability: "agents", method: "settings", timeoutSeconds: 0.2)
+        }
+        #expect(await session.answersPing(within: .seconds(3)))
+        await host.close()
+        #expect(await session.answersPing(within: .milliseconds(200)) == false)
+        await session.close()
+    }
+
+    @Test("A Mac that takes the connection and never answers is told apart from one that can't be reached")
+    func silentHostIsNotUnreachable() async throws {
+        let listener = InMemoryListenerTransport()
+        let server = DeviceLinkHostServer(
+            identity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), transport: listener,
+            // As when a question on the Mac's screen holds its main thread.
+            lookupPeer: { _ in
+                try? await Task.sleep(for: .seconds(60))
+                return nil
+            },
+            lookupTrustDial: { .ask }, onPeerPaired: { _ in })
+        await server.startHosting()
+        func dial(_ transport: InMemoryListenerTransport) async throws {
+            _ = try await DeviceLinkRouteDialer.dial(
+                routes: [LinkRoute(kind: .bonjourLAN, endpoint: "Mac mini", serviceName: "Mac mini")],
+                localIdentity: DeviceIdentity(name: "MacBook", kind: .macBook), expectedPeerFingerprint: nil,
+                lanTransport: transport, directTransport: transport, handshakeTimeout: .milliseconds(300))
+        }
+        listener.acceptsDials = true
+        await #expect(throws: DeviceLinkError.notResponding) { try await dial(listener) }
+        await #expect(throws: DeviceLinkError.transportClosed) { try await dial(InMemoryListenerTransport()) }
+        await server.stopHosting()
+    }
+
     @Test("Provider settings RPC enforces scope and persists enable/disable, model, and CLI path over SecureChannel")
     func providerSettingsRPCRoundTripAndScope() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-prov-\(UUID().uuidString)")
@@ -1938,6 +1988,7 @@ private final class InMemoryListenerTransport: LinkListenerTransport, @unchecked
     let supportedKinds: Set<LinkRouteKind> = [.bonjourLAN]
     private let lock = NSLock()
     private var continuation: AsyncThrowingStream<any LinkPipe, Error>.Continuation?
+    var acceptsDials = false
 
     func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
         any LinkPipe, Error
@@ -1953,7 +2004,10 @@ private final class InMemoryListenerTransport: LinkListenerTransport, @unchecked
     }
 
     func dial(_ route: LinkRoute) async throws -> any LinkPipe {
-        throw DeviceLinkError.transportClosed
+        guard acceptsDials else { throw DeviceLinkError.transportClosed }
+        let (client, server) = await InMemoryLinkPipe.makePair()
+        yield(server)
+        return client
     }
 
     func stopListening() async {

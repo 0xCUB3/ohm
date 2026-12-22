@@ -97,6 +97,22 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 .orbitSettingsGroup()
             }
+            if let snapshot = ask.localSnapshot, let choice = snapshot.titleChoice {
+                OrbitSettingsPopUp(
+                    "Chat titles",
+                    selection: Binding(
+                        get: { choice },
+                        set: { next in
+                            Task { await ask.applyProviderSettings(.init(titleChoice: next), scope: .thisMac) }
+                        })
+                ) {
+                    OrbitChatTitleOptions(choice: choice, snapshot: snapshot)
+                }
+                .orbitSettingsGroup()
+                if let note = OrbitChatTitleOptions.note(for: choice, snapshot: snapshot) {
+                    OrbitSettingsCaption(Text(verbatim: note))
+                }
+            }
         }
 
         private func trustedSitesSheet(_ ask: AskSessionStore) -> some View {
@@ -275,14 +291,7 @@ struct OrbitAIMemorySettingsPane: View {
                     Picker(
                         "Default Mac",
                         selection: Binding(
-                            get: {
-                                if let saved = UUID(uuidString: defaultMacIDRaw),
-                                    deviceLink.pairedMacs.contains(where: { $0.id == saved })
-                                {
-                                    return saved
-                                }
-                                return deviceLink.pairedMacs.first?.id ?? UUID()
-                            },
+                            get: { defaultMacID(deviceLink) ?? UUID() },
                             set: { defaultMacIDRaw = $0.uuidString }
                         )
                     ) {
@@ -290,6 +299,9 @@ struct OrbitAIMemorySettingsPane: View {
                             Text(mac.isReachable ? mac.name : "\(mac.name) (Offline)")
                                 .tag(mac.id)
                         }
+                    }
+                    if let ask = ohm?.intelligence?.ask, let macID = defaultMacID(deviceLink) {
+                        titlePicker(ask, on: macID)
                     }
                 }
             } header: {
@@ -305,6 +317,33 @@ struct OrbitAIMemorySettingsPane: View {
                     )
                 }
             }
+        }
+
+        private func defaultMacID(_ deviceLink: DeviceLinkSessionStore) -> UUID? {
+            let macs = deviceLink.pairedMacs.map(\.id)
+            return UUID(uuidString: defaultMacIDRaw).flatMap { macs.contains($0) ? $0 : nil } ?? macs.first
+        }
+
+        /// Who names the chats Mac `macID` runs, which is that Mac's own setting.
+        private func titlePicker(_ ask: AskSessionStore, on macID: UUID) -> some View {
+            let snapshot = ask.settingsSnapshot(for: macID)
+            let choice = snapshot?.titleChoice
+            return Picker(
+                selection: Binding(
+                    get: { choice ?? .automatic },
+                    set: { next in
+                        Task { await ask.applyProviderSettings(.init(titleChoice: next), scope: .linkedMac(macID)) }
+                    })
+            ) {
+                OrbitChatTitleOptions(choice: choice ?? .automatic, snapshot: snapshot)
+            } label: {
+                Text("Chat Titles")
+                if let note = OrbitChatTitleOptions.note(for: choice ?? .automatic, snapshot: snapshot) {
+                    Text(verbatim: note)
+                }
+            }
+            .disabled(choice == nil || ask.silentRemoteHosts.contains(macID))
+            .task(id: macID) { await ask.refreshRemoteProviders(for: macID) }
         }
 
         @ViewBuilder
@@ -375,4 +414,79 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
     #endif
+}
+
+// MARK: - Chat Titles
+
+/// Who may name the chats a Mac runs: the model Automatic picks now, one the person picks, or nobody.
+struct OrbitChatTitleOptions: View {
+    // MARK: - Variables
+
+    let choice: ChatTitleChoice
+    let snapshot: RemoteProviderSettingsSnapshot?
+
+    private var models: [ChatTitleModel] { snapshot?.titleModels ?? [] }
+
+    /// The model that names chats with the Mac's default provider.
+    private var automatic: ChatTitleModel? {
+        snapshot.flatMap { ChatTitleChoice.automatic.candidates(from: models, for: Self.defaultProviderID($0)).first }
+    }
+
+    private var providers: [(id: String, title: String)] {
+        models.reduce(into: []) { found, model in
+            if !found.contains(where: { $0.id == model.providerID }) {
+                found.append((model.providerID, model.providerTitle))
+            }
+        }
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        Group {
+            if let automatic {
+                Text("Automatic (\(automatic.title))")
+            } else {
+                Text("Automatic")
+            }
+        }
+        .tag(ChatTitleChoice.automatic)
+        ForEach(providers, id: \.id) { provider in
+            Section(provider.title) {
+                ForEach(models.filter { $0.providerID == provider.id }) { model in
+                    Text(verbatim: model.title)
+                        .tag(ChatTitleChoice.model(providerID: model.providerID, modelID: model.modelID))
+                }
+            }
+        }
+        if case .model(_, let modelID) = choice, !models.contains(where: { $0.id == choice.rawValue }) {
+            Text(verbatim: modelID).tag(choice)
+        }
+        Divider()
+        Text("Off").tag(ChatTitleChoice.off)
+    }
+
+    // MARK: - Actions
+
+    /// What Automatic does for chats with the Mac's other providers, above all when it would send the start of one
+    /// to a company that chat doesn't use, or nil when there is nothing to add.
+    static func note(for choice: ChatTitleChoice, snapshot: RemoteProviderSettingsSnapshot?) -> String? {
+        guard choice == .automatic, let snapshot else { return nil }
+        let models = snapshot.titleModels ?? []
+        let notes = snapshot.providers.filter(\.isReadyToRun).compactMap { provider -> String? in
+            guard let pick = choice.candidates(from: models, for: provider.id).first else { return nil }
+            if pick.providerID != provider.id {
+                return String(
+                    localized: "\(provider.title) lists no small model, so \(pick.providerTitle) names its chats.")
+            }
+            guard provider.id != defaultProviderID(snapshot) else { return nil }
+            return String(localized: "\(provider.title) chats use \(pick.title).")
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+
+    private static func defaultProviderID(_ snapshot: RemoteProviderSettingsSnapshot) -> String? {
+        let ready = snapshot.providers.filter(\.isReadyToRun)
+        return (ready.first { $0.id == snapshot.defaultProviderID } ?? ready.first)?.id
+    }
 }

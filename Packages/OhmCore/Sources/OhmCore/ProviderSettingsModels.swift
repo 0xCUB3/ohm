@@ -117,15 +117,19 @@ public struct MacProviderSettingsData: Codable, Sendable, Equatable {
     public var providers: [String: ProviderUserConfig]
     /// Preserves display order for user-added / custom provider instances.
     public var addedOrder: [String]
+    /// Who names the chats this Mac runs; nil until the person chooses.
+    public var titleChoice: ChatTitleChoice?
 
     public init(
         defaultProviderID: String? = nil,
         providers: [String: ProviderUserConfig] = [:],
-        addedOrder: [String] = []
+        addedOrder: [String] = [],
+        titleChoice: ChatTitleChoice? = nil
     ) {
         self.defaultProviderID = defaultProviderID
         self.providers = providers
         self.addedOrder = addedOrder
+        self.titleChoice = titleChoice
     }
 
     public init(from decoder: Decoder) throws {
@@ -133,6 +137,7 @@ public struct MacProviderSettingsData: Codable, Sendable, Equatable {
         defaultProviderID = try c.decodeIfPresent(String.self, forKey: .defaultProviderID)
         providers = try c.decodeIfPresent([String: ProviderUserConfig].self, forKey: .providers) ?? [:]
         addedOrder = try c.decodeIfPresent([String].self, forKey: .addedOrder) ?? []
+        titleChoice = (try? c.decodeIfPresent(ChatTitleChoice.self, forKey: .titleChoice)) ?? nil
     }
 }
 
@@ -377,17 +382,31 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
     public let defaultProviderID: String?
     public let providers: [RemoteProviderStatus]
     public let catalog: [RemoteProviderCatalogEntry]
+    /// Whether the Mac answered with what it last knew and is still checking
+    /// its agents, so asking again soon returns more. Nil from an older Mac.
+    public let isRefreshing: Bool?
+    /// The models that can name a chat, the one Automatic uses first. Nil
+    /// from an older Mac.
+    public let titleModels: [ChatTitleModel]?
+    /// Who names the chats the Mac runs. Nil from an older Mac.
+    public let titleChoice: ChatTitleChoice?
 
     public init(
         checkedAt: Date = Date(),
         defaultProviderID: String? = nil,
         providers: [RemoteProviderStatus] = [],
-        catalog: [RemoteProviderCatalogEntry] = []
+        catalog: [RemoteProviderCatalogEntry] = [],
+        isRefreshing: Bool? = nil,
+        titleModels: [ChatTitleModel]? = nil,
+        titleChoice: ChatTitleChoice? = nil
     ) {
         self.checkedAt = checkedAt
         self.defaultProviderID = defaultProviderID
         self.providers = providers
         self.catalog = catalog
+        self.isRefreshing = isRefreshing
+        self.titleModels = titleModels
+        self.titleChoice = titleChoice
     }
 
     public init(from decoder: Decoder) throws {
@@ -396,6 +415,27 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
         defaultProviderID = try c.decodeIfPresent(String.self, forKey: .defaultProviderID)
         providers = try c.decodeIfPresent([RemoteProviderStatus].self, forKey: .providers) ?? []
         catalog = try c.decodeIfPresent([RemoteProviderCatalogEntry].self, forKey: .catalog) ?? []
+        isRefreshing = try c.decodeIfPresent(Bool.self, forKey: .isRefreshing)
+        titleModels = try c.decodeIfPresent([ChatTitleModel].self, forKey: .titleModels)
+        titleChoice = (try? c.decodeIfPresent(ChatTitleChoice.self, forKey: .titleChoice)) ?? nil
+    }
+
+    /// This snapshot from a Mac still checking its agents, with what it hasn't checked yet as `known` last had it, so
+    /// nothing the Mac offers disappears or changes while it looks.
+    public func filled(from known: RemoteProviderSettingsSnapshot?) -> RemoteProviderSettingsSnapshot {
+        guard isRefreshing == true, let known else { return self }
+        let knownByID = Dictionary(known.providers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let found = Set(providers.map(\.id))
+        return RemoteProviderSettingsSnapshot(
+            checkedAt: checkedAt,
+            defaultProviderID: defaultProviderID,
+            providers: providers.map { $0.authStatus == "unknown" ? knownByID[$0.id] ?? $0 : $0 }
+                + known.providers.filter { !found.contains($0.id) },
+            catalog: catalog,
+            isRefreshing: true,
+            titleModels: titleModels?.isEmpty == false ? titleModels : known.titleModels,
+            titleChoice: titleChoice
+        )
     }
 
     /// Returns a copy safe to send over Device Link without leaking host paths, auth details, or cloud project IDs.
@@ -404,7 +444,10 @@ public struct RemoteProviderSettingsSnapshot: Codable, Sendable, Equatable {
             checkedAt: checkedAt,
             defaultProviderID: defaultProviderID,
             providers: providers.map { $0.redactedForRemote() },
-            catalog: catalog
+            catalog: catalog,
+            isRefreshing: isRefreshing,
+            titleModels: titleModels,
+            titleChoice: titleChoice
         )
     }
 }
@@ -425,6 +468,8 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
     public var displayNameOverride: String?
     public var defaultModelID: String?
     public var defaultEffortID: String?
+    /// Who names the chats the Mac runs.
+    public var titleChoice: ChatTitleChoice?
     /// Empty string clears the custom CLI binary path; nil leaves it unchanged.
     public var customBinaryPath: String?
     public var customArguments: [String]?
@@ -452,6 +497,7 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         displayNameOverride: String? = nil,
         defaultModelID: String? = nil,
         defaultEffortID: String? = nil,
+        titleChoice: ChatTitleChoice? = nil,
         customBinaryPath: String? = nil,
         customArguments: [String]? = nil,
         authMethod: String? = nil,
@@ -469,6 +515,7 @@ public struct RemoteProviderSettingsPatch: Codable, Sendable, Equatable {
         self.displayNameOverride = displayNameOverride
         self.defaultModelID = defaultModelID
         self.defaultEffortID = defaultEffortID
+        self.titleChoice = titleChoice
         self.customBinaryPath = customBinaryPath
         self.customArguments = customArguments
         self.authMethod = authMethod

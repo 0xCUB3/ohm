@@ -160,6 +160,9 @@ public actor CodexHarness: HarnessTransport {
     private static let supportedFeaturesCache = Mutex<[String: CachedFeatures]>([:])
 
     /// Codex features and context blocks that only serve a local coding agent.
+    /// How Codex's model catalog describes its small models.
+    static let smallTier = HarnessSmallTier(
+        signs: ["affordable", "low-cost", "cheap", "small", "easier", "simple"], agingSigns: ["legacy", "previous"])
     static let leanDisabledFeatures = [
         "shell_tool", "apps", "browser_use", "skill_search", "multi_agent",
         "sleep_tool", "view_image", "image_generation", "plugins",
@@ -557,9 +560,9 @@ public actor CodexHarness: HarnessTransport {
                     return
                 }
                 var profile: CodexLeanProfile?
-                if request.isGuardBrowserTurn,
+                if request.usesLeanProfile,
                     let (dir, written) = try? Self.writeLeanProfile(
-                        instructions: request.leanBrowserInstructions,
+                        instructions: request.resolvedSystemInstructions ?? "",
                         codexHome: codexHome
                     )
                 {
@@ -1056,7 +1059,7 @@ public actor CodexHarness: HarnessTransport {
     ) -> AppServerStartResult {
         var profileDir: URL?
         var catalogPath: String?
-        if request.isGuardBrowserTurn,
+        if request.usesLeanProfile,
             let (dir, path) = writeLeanModelCatalog(codexHome: codexHome)
         {
             profileDir = dir
@@ -1748,6 +1751,12 @@ public actor CodexHarness: HarnessTransport {
         }
     }
 
+    private static func appendExternalMCPServersOff(to args: inout [String], codexHome: URL) {
+        for server in configuredExternalMCPServerNames(configURL: codexHome.appendingPathComponent("config.toml")) {
+            args.append(contentsOf: ["-c", "mcp_servers.\(server).enabled=false"])
+        }
+    }
+
     private static func appendMCPConfigOverrides(
         to args: inout [String],
         ohmBinaryPath: String,
@@ -1758,10 +1767,7 @@ public actor CodexHarness: HarnessTransport {
     ) {
         var mcpArgs = ohmMCPBaseArgs + ["--socket", socketPath]
         if let nonce, !nonce.isEmpty { mcpArgs.append(contentsOf: ["--nonce", nonce]) }
-        for otherServer in configuredExternalMCPServerNames(configURL: codexHome.appendingPathComponent("config.toml"))
-        {
-            args.append(contentsOf: ["-c", "mcp_servers.\(otherServer).enabled=false"])
-        }
+        appendExternalMCPServersOff(to: &args, codexHome: codexHome)
         args.append(contentsOf: [
             "-c", "mcp_servers.ohm.command=\(tomlQuotedString(ohmBinaryPath))",
             "-c", "mcp_servers.ohm.args=\(jsonStringArray(mcpArgs))",
@@ -1783,17 +1789,19 @@ public actor CodexHarness: HarnessTransport {
     ) -> [String] {
         let resolvedCodexHome = codexHome ?? codexHomeURL(extraEnvironment: extraEnvironment)
         var args = [executablePath, "app-server", "--listen", "stdio://"]
-        if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
-            if request.effectivePermissionMode != .fullAccess {
-                appendLeanGuardOverrides(
-                    to: &args,
-                    modelCatalogPath: modelCatalogPath,
-                    executablePath: executablePath,
-                    packageRoot: packageRoot,
-                    extraEnvironment: extraEnvironment,
-                    isAppServer: true
-                )
-            }
+        if request.usesLeanProfile {
+            appendLeanGuardOverrides(
+                to: &args,
+                modelCatalogPath: modelCatalogPath,
+                executablePath: executablePath,
+                packageRoot: packageRoot,
+                extraEnvironment: extraEnvironment,
+                isAppServer: true
+            )
+        }
+        if request.forbidsTools {
+            appendExternalMCPServersOff(to: &args, codexHome: resolvedCodexHome)
+        } else if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
             appendMCPConfigOverrides(
                 to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
                 socketPath: socketPath, nonce: request.mcpNonce, codexHome: resolvedCodexHome)
@@ -1836,7 +1844,7 @@ public actor CodexHarness: HarnessTransport {
             args.append("--dangerously-bypass-approvals-and-sandbox")
         } else {
             args.append(contentsOf: isResuming ? ["-c", "sandbox_mode=\"read-only\""] : ["--sandbox", "read-only"])
-            if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
+            if request.usesLeanProfile {
                 appendLeanGuardOverrides(
                     to: &args,
                     modelCatalogPath: leanProfile?.modelCatalogPath,
@@ -1858,6 +1866,8 @@ public actor CodexHarness: HarnessTransport {
             appendMCPConfigOverrides(
                 to: &args, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
                 socketPath: socketPath, nonce: request.mcpNonce, codexHome: resolvedCodexHome)
+        } else if request.forbidsTools {
+            appendExternalMCPServersOff(to: &args, codexHome: resolvedCodexHome)
         }
         if let resumeID, !resumeID.isEmpty {
             args.append(contentsOf: [resumeID, request.prompt])
@@ -1956,6 +1966,32 @@ public actor CodexHarness: HarnessTransport {
             catalogPath = try? SubprocessLifecycle.writePrivateFile(catalog, named: "model-catalog.json", in: dir).path
         }
         return (dir, CodexLeanProfile(instructionsPath: instructionsURL.path, modelCatalogPath: catalogPath))
+    }
+
+    /// The models Codex offers this account, from the catalog it keeps in its own folder.
+    static func listedModels(codexHome: URL = codexHomeURL()) -> [HarnessListedModel] {
+        struct Catalog: Decodable {
+            struct Model: Decodable {
+                enum CodingKeys: String, CodingKey {
+                    case slug, description, visibility
+                    case displayName = "display_name"
+                    case inputs = "input_modalities"
+                }
+
+                let slug: String
+                let displayName: String?
+                let description: String?
+                let visibility: String?
+                let inputs: [String]?
+            }
+            let models: [Model]
+        }
+        guard let data = try? Data(contentsOf: codexHome.appendingPathComponent("models_cache.json")),
+            let catalog = try? JSONDecoder().decode(Catalog.self, from: data)
+        else { return [] }
+        return catalog.models
+            .filter { $0.visibility ?? "list" == "list" && $0.inputs?.contains("text") != false }
+            .map { HarnessListedModel(id: $0.slug, name: $0.displayName ?? $0.slug, summary: $0.description ?? "") }
     }
 
     static func leanModelCatalog(fromCache data: Data) -> Data? {

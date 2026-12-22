@@ -45,7 +45,8 @@ public enum DeviceLinkRouteDialer {
         lanTransport: any LinkTransport,
         directTransport: any LinkTransport,
         bonjourHeadStart: Duration = defaultBonjourHeadStart,
-        attemptTimeout: Duration = defaultAttemptTimeout
+        attemptTimeout: Duration = defaultAttemptTimeout,
+        handshakeTimeout: Duration? = nil
     ) async throws -> EstablishedLink {
         let routes = sortRoutes(rawRoutes).filter { route in
             transport(for: route.kind, lan: lanTransport, direct: directTransport) != nil
@@ -67,7 +68,7 @@ public enum DeviceLinkRouteDialer {
             localIdentity: localIdentity,
             expectedPeerFingerprint: expectedPeerFingerprint,
             preSharedSecret: preSharedSecret,
-            timeout: attemptTimeout
+            timeout: handshakeTimeout ?? attemptTimeout
         )
         return EstablishedLink(channel: channel, route: winningPipe.route)
     }
@@ -185,8 +186,10 @@ public enum DeviceLinkRouteDialer {
         preSharedSecret: Data?,
         timeout: Duration
     ) async throws -> SecureChannel {
+        let wentSilent = Mutex(false)
         let watchdog = Task {
             try await Task.sleep(for: timeout)
+            wentSilent.withLock { $0 = true }
             await pipe.close()
         }
         defer { watchdog.cancel() }
@@ -205,7 +208,8 @@ public enum DeviceLinkRouteDialer {
             return channel
         } catch {
             await pipe.close()
-            throw error
+            throw wentSilent.withLock { $0 } || error as? DeviceLinkError == .timeout
+                ? DeviceLinkError.notResponding : error
         }
     }
 

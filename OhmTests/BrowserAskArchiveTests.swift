@@ -2004,6 +2004,58 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     @MainActor
+    func testGeneratedTitleLandsOnceAndNeverOverTheTypedOneOrFromALockedSpace() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let backend = StubEventStreamBackend()
+        let archive = OhmLocalArchive<[BrowserAskThread]>(url: dir.appending(path: "threads.json"))
+        let store = AskSessionStore(
+            local: backend, remote: StubRemoteAskBackend(receipts: [:]),
+            deviceLink: DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil), archive: archive)
+        var lockedSpaces: Set<UUID> = []
+        store.isSpaceLocked = { lockedSpaces.contains($0) }
+        func finishTurn(_ prompt: String, in id: UUID) async {
+            store.send(prompt, in: id)
+            await backend.waitForRun()
+            backend.emit(.completed("In spring."))
+            backend.finishStream()
+            while store.thread(id)?.isRunning == true { await Task.yield() }
+            // The stream closes just after the turn does, which is when a title is asked for.
+            for _ in 0..<50 { await Task.yield() }
+        }
+
+        backend.nextTitle = "**Repotting a Fig**\nmore"
+        let named = store.startThread()
+        await finishTurn("How do I repot a fig?", in: named.id)
+        await backend.answerTitle()
+        while store.thread(named.id)?.title != "Repotting a Fig" { await Task.yield() }
+        await finishTurn("And a fern?", in: named.id)
+        XCTAssertEqual(backend.titleRequests.map(\.prompt), ["How do I repot a fig?"])
+        XCTAssertEqual(archive.read()?.first?.title, "Repotting a Fig")
+
+        let typed = store.startThread()
+        await finishTurn("Plan a trip", in: typed.id)
+        XCTAssertEqual(backend.titleRequests.count, 2)
+        XCTAssertEqual(store.thread(typed.id)?.title, "Plan a trip")
+        store.renameThread(typed.id, to: "Kyoto")
+        await backend.answerTitle()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(store.thread(typed.id)?.title, "Kyoto")
+
+        let early = store.startThread()
+        store.renameThread(early.id, to: "Mine")
+        await finishTurn("Something else", in: early.id)
+        XCTAssertEqual(store.thread(early.id)?.title, "Mine")
+
+        let spaceID = UUID()
+        let locked = store.startThread()
+        store.bindThread(locked.id, toTab: nil, spaceID: spaceID)
+        lockedSpaces = [spaceID]
+        await finishTurn("Secret plan", in: locked.id)
+        XCTAssertEqual(backend.titleRequests.count, 2)
+    }
+
+    @MainActor
     private func makeDeviceLinkFixture() -> DeviceLinkHostFixture {
         let core = OhmKernel.hostingPages()
         let openWebTab = TabState.Seed(
@@ -2079,9 +2131,23 @@ private final class StubEventStreamBackend: BrowserAskBackend {
     private var consumedRuns = 0
     private var runWaiter: CheckedContinuation<Void, Never>?
     private(set) var forgottenThreadIDs: [UUID] = []
+    var nextTitle: String?
+    private(set) var titleRequests: [ChatTitleRequest] = []
+    private var heldTitles: [CheckedContinuation<Void, Never>] = []
 
     init(providersList: [BrowserAskProvider] = []) {
         self.providersList = providersList
+    }
+
+    func title(for request: ChatTitleRequest, hostDeviceID _: UUID?) async -> String? {
+        titleRequests.append(request)
+        await withCheckedContinuation { heldTitles.append($0) }
+        return nextTitle
+    }
+
+    func answerTitle() async {
+        while heldTitles.isEmpty { await Task.yield() }
+        heldTitles.removeFirst().resume()
     }
 
     func providers() async -> [BrowserAskProvider] { providersList }

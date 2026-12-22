@@ -296,6 +296,35 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         return combined
     }
 
+    /// The models of `provider` that can name a chat, the best first: only a signed-in agent that runs with its tools
+    /// off has any. `listed` is its own live catalog; without one its models can be chosen but none is known small.
+    func titleModels(of provider: RemoteProviderStatus, listed: [HarnessListedModel])
+        -> [(model: ChatTitleModel, cost: Double)]
+    {
+        guard provider.isReadyToRun, provider.authStatus == HarnessAuthStatus.authenticated.rawValue,
+            let kind = HarnessProviderDescriptor.builtIn.first(where: { $0.id == provider.baseKindID })?.harnessKind,
+            let tier = Self.smallTier(of: kind)
+        else { return [] }
+        let known =
+            listed.isEmpty
+            ? models(for: kind).map { HarnessListedModel(id: $0.id, name: $0.name, summary: "") } : listed
+        return tier.ranked(known).map { model, isSmall in
+            let choice = ChatTitleModel(
+                providerID: provider.id, modelID: model.id, title: model.name, providerTitle: provider.title,
+                isSmall: isSmall)
+            return (choice, model.titleCost ?? .infinity)
+        }
+    }
+
+    /// Only the agents Ohm can run without tools say how their catalogs mark a small model.
+    private static func smallTier(of kind: HarnessKind) -> HarnessSmallTier? {
+        switch kind {
+        case .claudeCode: ClaudeCodeHarness.smallTier
+        case .codex: CodexHarness.smallTier
+        case .acp, .foundationModels, .swiftLite: nil
+        }
+    }
+
     public func defaultModel(for engine: HarnessKind, agentName: String? = nil) -> HarnessModel? {
         let list = models(for: engine, agentName: agentName)
         return list.first(where: \.isDefault) ?? list.first

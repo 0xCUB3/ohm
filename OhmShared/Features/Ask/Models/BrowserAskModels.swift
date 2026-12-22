@@ -671,6 +671,9 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var hasUnread = false
     /// Whether the person took the page back from the thread's hand.
     var leaseHeldByUser = false
+    /// Whether a model may still name the thread, until it has been asked to
+    /// once or the person typed a title.
+    var awaitsTitle = false
 
     var isRunning: Bool { turns.last?.state.isRunning == true }
     var runningTurn: BrowserAskTurn? { turns.last.flatMap { $0.state.isRunning ? $0 : nil } }
@@ -865,6 +868,7 @@ extension BrowserAskThread {
         settledAt = try values.decodeIfPresent(Date.self, forKey: .settledAt)
         hasUnread = try values.decodeIfPresent(Bool.self, forKey: .hasUnread) ?? false
         leaseHeldByUser = try values.decodeIfPresent(Bool.self, forKey: .leaseHeldByUser) ?? false
+        awaitsTitle = try values.decodeIfPresent(Bool.self, forKey: .awaitsTitle) ?? turns.isEmpty
     }
 }
 
@@ -1060,6 +1064,9 @@ protocol BrowserAskBackend: AnyObject {
     func providerSettingsSnapshot(forceRefresh: Bool) async -> RemoteProviderSettingsSnapshot?
     /// Persists a provider settings patch locally and returns the updated snapshot.
     func applyProviderSettingsPatch(_ patch: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot?
+    /// Has a small model name a chat from its first exchange, or returns nil
+    /// when it can't.
+    func title(for request: ChatTitleRequest, hostDeviceID: UUID?) async -> String?
 }
 
 extension BrowserAskBackend {
@@ -1086,6 +1093,7 @@ extension BrowserAskBackend {
     func restoreLease(threadID: UUID, tabID: UUID?) async {}
     func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }
     func applyProviderSettingsPatch(_: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? { nil }
+    func title(for _: ChatTitleRequest, hostDeviceID _: UUID?) async -> String? { nil }
 }
 
 /// Which Mac(s) the Providers settings pane currently targets.

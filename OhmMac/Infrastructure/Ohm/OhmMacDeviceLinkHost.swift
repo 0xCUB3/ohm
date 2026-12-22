@@ -191,6 +191,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 fetchShareableTabs: { [weak self] in await self?.shareableTabs() ?? [] },
                 onReceiveSharedTab: { [weak self] request, _ in await self?.open(request.urlString) ?? false }))
         let providerSettings = LocalProviderSettingsService()
+        let titles = ChatTitleWriter(settings: providerSettings)
+        // Looks for this Mac's agents now, so the first device to ask gets a full answer at once.
+        Task.detached(priority: .utility) { _ = providerSettings.latestSnapshot() }
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: { [weak self] in await self?.sessions() ?? [] },
@@ -199,7 +202,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
-                        providerSettings.snapshot(forceRefresh: forceRefresh).redactedForRemote()
+                        providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
                 },
                 onUpdateProviderSettings: { [weak self] patch, _ in
@@ -231,6 +234,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         }
                     }
                     return updated.redactedForRemote()
+                },
+                onWriteTitle: { [weak self] request in
+                    guard let title = await titles.title(for: request) else { return nil }
+                    if let sessionID = request.sessionID { await self?.adoptTitle(title, for: sessionID) }
+                    return title
                 },
                 onRequestAskAccess: { [weak self] peer in
                     guard let self else {
@@ -430,6 +438,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 providerID: request.providerID, modelID: request.modelID, effortID: request.effortID)
         else { return nil }
         return detail(thread)
+    }
+
+    private func adoptTitle(_ title: String, for id: UUID) {
+        guard let ask = ask(), let thread = ask.thread(id), isShareableThread(thread) else { return }
+        ask.adoptTitle(title, for: id)
     }
 
     private func stop(_ id: UUID, turnID: String?) -> Bool {

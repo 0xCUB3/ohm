@@ -16,6 +16,8 @@ public actor LinkSession {
     private var capabilities: [String: any LinkCapability] = [:]
     private var pendingReplies: [UUID: CheckedContinuation<LinkReply, Error>] = [:]
     private var pendingTimeouts: [UUID: Task<Void, Never>] = [:]
+    /// Callers of `answersPing(within:)` waiting for the peer to say anything.
+    private var signsOfLife: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var inFlightCallTasks: [UUID: Task<Void, Never>] = [:]
     private var regularInFlightCallIDs: Set<UUID> = []
     private var controlInFlightCallIDs: Set<UUID> = []
@@ -104,6 +106,29 @@ public actor LinkSession {
         }
     }
 
+    /// Whether the peer is still there, which a peer too busy to answer a call in time is and one that went away
+    /// isn't. Any frame from it counts, and one with nothing else to send answers the ping at once.
+    public func answersPing(within limit: Duration = .seconds(2)) async -> Bool {
+        guard !isClosed, !gate.peerRevoked else { return false }
+        let id = UUID()
+        let timeout = Task { [weak self] in
+            try await Task.sleep(for: limit)
+            await self?.settleSignOfLife(id, isAlive: false)
+        }
+        defer { timeout.cancel() }
+        return await withCheckedContinuation { continuation in
+            signsOfLife[id] = continuation
+            Task { [weak self] in
+                guard (try? await self?.channel.send(.ping(Date()))) == nil else { return }
+                await self?.settleSignOfLife(id, isAlive: false)
+            }
+        }
+    }
+
+    private func settleSignOfLife(_ id: UUID, isAlive: Bool) {
+        signsOfLife.removeValue(forKey: id)?.resume(returning: isAlive)
+    }
+
     /// Sends a live server-pushed streaming event frame to the remote peer when authorized by `DeviceLinkGate`.
     public func emit(event: LinkStreamEvent, requiredScope: DeviceLinkScope = .tabsOnly) async throws {
         guard !gate.peerRevoked else {
@@ -163,6 +188,7 @@ public actor LinkSession {
             cont.resume(throwing: DeviceLinkError.transportClosed)
         }
         pendingReplies.removeAll()
+        for id in Array(signsOfLife.keys) { settleSignOfLife(id, isAlive: false) }
         for (_, sub) in eventSubscribers {
             sub.continuation.finish()
         }
@@ -186,6 +212,7 @@ public actor LinkSession {
         while !Task.isCancelled && !isClosed {
             do {
                 let message = try await channel.receive()
+                for id in Array(signsOfLife.keys) { settleSignOfLife(id, isAlive: true) }
                 switch message {
                 case .call(let call):
                     await dispatchIncomingCall(call)
@@ -1009,9 +1036,19 @@ public struct DeviceLinkClient: Sendable {
 
     public func fetchProviderSettings(forceRefresh: Bool = false) async throws -> RemoteProviderSettingsSnapshot {
         let data = try JSONEncoder().encode(RemoteProviderSettingsRequest(forceRefresh: forceRefresh))
-        let reply = try await session.invoke(capability: "agents", method: "settings", payload: data)
+        let reply = try await session.invoke(
+            capability: "agents", method: "settings", payload: data, timeoutSeconds: 6.0)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.settings failed") }
         return try JSONDecoder().decode(RemoteProviderSettingsSnapshot.self, from: reply.payload)
+    }
+
+    /// Asks the host to name a chat, waiting as long as the host's agent may take. Nil when it wrote no title.
+    public func writeChatTitle(_ request: ChatTitleRequest) async throws -> String? {
+        let data = try JSONEncoder().encode(request)
+        let reply = try await session.invoke(
+            capability: "agents", method: "title", payload: data, timeoutSeconds: 40.0)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.title failed") }
+        return try JSONDecoder().decode(String?.self, from: reply.payload)
     }
 
     public func updateProviderSettings(_ patch: RemoteProviderSettingsPatch) async throws

@@ -24,6 +24,14 @@ struct QueuedAskFollowUp: Identifiable, Equatable, Sendable {
     }
 }
 
+/// What a paired Mac last offered and the model last chosen there, kept so its models show at once next time.
+private struct AskMacModels: Codable, Sendable {
+    let snapshot: RemoteProviderSettingsSnapshot
+    let providerID: String?
+    let modelID: String?
+    let effortID: String?
+}
+
 /// Ohm's Ask: its threads and their turns, the agents and models it can ask,
 /// and the Macs that run it. A thread runs on this Mac's agents or, over
 /// Device Link, on a paired Mac, in the project folder the thread names. The
@@ -37,6 +45,11 @@ final class AskSessionStore {
     private static let fullAccessKey = "ohm.ask.fullAccess"
     private static let deltaBatchInterval: Duration = .milliseconds(50)
     private static let prewarmDebounce: Duration = .milliseconds(150)
+    /// How often, and how many times, to ask a Mac still checking its agents what it found.
+    private static let remoteProgressInterval: Duration = .seconds(1)
+    private static let remoteProgressLimit = 12
+    /// How long to wait before each new try at a Mac that didn't answer; the last repeats.
+    private static let remoteRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
 
     // MARK: - Variables
 
@@ -66,7 +79,11 @@ final class AskSessionStore {
     /// Cached agents/models discovered on each paired Mac over Device Link.
     private(set) var remoteProvidersByHost: [UUID: [BrowserAskProvider]] = [:]
     private(set) var remoteDefaultsByHost: [UUID: (providerID: String?, modelID: String?, effortID: String?)] = [:]
+    /// What each paired Mac last said it offers, this launch or an earlier one.
+    private(set) var remoteSnapshotsByHost: [UUID: RemoteProviderSettingsSnapshot] = [:]
     private(set) var refreshingRemoteHosts: Set<UUID> = []
+    /// The paired Macs whose last refresh got no answer.
+    private(set) var silentRemoteHosts: Set<UUID> = []
     private(set) var requestingAccessHostIDs: Set<UUID> = []
     private(set) var isRefreshingProviders = false
     /// Whether this Mac has looked for its agents since Ask opened.
@@ -76,6 +93,9 @@ final class AskSessionStore {
     var defaultProviderID: String?
     var defaultModelID: String?
     var defaultEffortID: String?
+
+    /// What this Mac last said it offers, once Settings asked.
+    private(set) var localSnapshot: RemoteProviderSettingsSnapshot?
 
     /// Whether this Mac's agents may edit files and run commands in a
     /// thread's project folder, rather than only browse. Kept for next launch.
@@ -133,6 +153,11 @@ final class AskSessionStore {
     @ObservationIgnored private let remote: any BrowserAskBackend
     @ObservationIgnored private let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
+    @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
+    /// The one refresh running for each paired Mac, which every caller shares.
+    @ObservationIgnored private var remoteRefreshes: [UUID: (task: Task<Void, Never>, isForced: Bool)] = [:]
+    /// The title being written for each thread. A title lands only while its entry is here.
+    @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
     /// The task streaming each running turn, by turn ID.
     @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
     /// Monotonic counter guarding local provider-default sync against out-of-order apply completions.
@@ -171,6 +196,8 @@ final class AskSessionStore {
         self.remote = remote
         self.deviceLink = deviceLink
         self.archive = archive
+        macArchive = OhmLocalArchive(
+            url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
         Self.migrateWorkingShelfPreferenceIfNeeded()
         // A turn that was running when Ohm last quit didn't finish. Also scrub
         // any remote memory receipts and legacy forgotten local receipts left
@@ -210,6 +237,11 @@ final class AskSessionStore {
         if threads.count != count { scrubbedLegacyExcerpts = true }
         // Start on a clean Hybrid New Tab canvas on launch rather than reopening an old/settled thread.
         selectedThreadID = nil
+        for (hostID, saved) in macArchive.read() ?? [:] {
+            remoteSnapshotsByHost[hostID] = saved.snapshot
+            remoteProvidersByHost[hostID] = Self.browserProviders(from: saved.snapshot)
+            remoteDefaultsByHost[hostID] = (saved.providerID, saved.modelID, saved.effortID)
+        }
         if scrubbedLegacyExcerpts { save() }
     }
 
@@ -260,6 +292,7 @@ final class AskSessionStore {
         case .thisMac, .allMacs:
             guard let local else { return (nil, nil) }
             let snapshot = await local.providerSettingsSnapshot(forceRefresh: forceRefresh)
+            localSnapshot = snapshot
             if forceRefresh {
                 await refreshProviders()
             }
@@ -302,12 +335,16 @@ final class AskSessionStore {
             scope: scope,
             linkedMacs: linkedMacs,
             applyLocal: { patch in
-                guard let local = self.local else { return nil }
-                return await local.applyProviderSettingsPatch(patch)
+                guard let local = self.local, let snapshot = await local.applyProviderSettingsPatch(patch)
+                else { return nil }
+                self.localSnapshot = snapshot
+                return snapshot
             },
             applyRemote: { [weak self] macID, patch in
                 guard let self else { throw OhmDeviceLinkBridge.Failure.unknownDevice }
-                return try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
+                let snapshot = try await self.deviceLink.bridge.updateProviderSettings(on: macID, patch: patch)
+                self.cacheRemoteProviders(from: snapshot, for: macID)
+                return snapshot
             }
         )
         if affectsLocalDefaults, syncGeneration == providerSettingsSyncGeneration {
@@ -364,14 +401,62 @@ final class AskSessionStore {
         return (chosen?.id, chosen?.defaultModel?.id, chosen?.defaultModel?.defaultEffortID)
     }
 
-    /// Loads the installed agents, models, and effort levels offered by paired Mac `hostID`.
+    /// Loads the installed agents, models, and effort levels offered by paired Mac `hostID`, joining a refresh
+    /// already running. What the Mac last offered stays on screen meanwhile, and after it doesn't answer.
     func refreshRemoteProviders(for hostID: UUID, forceRefresh: Bool = false) async {
-        guard !refreshingRemoteHosts.contains(hostID) || forceRefresh else { return }
+        while let running = remoteRefreshes[hostID] {
+            await running.task.value
+            if running.isForced || !forceRefresh { return }
+        }
+        let task = Task { await loadRemoteProviders(for: hostID, forceRefresh: forceRefresh) }
+        remoteRefreshes[hostID] = (task, forceRefresh)
         refreshingRemoteHosts.insert(hostID)
-        defer { refreshingRemoteHosts.remove(hostID) }
-        guard let snapshot = try? await deviceLink.bridge.providerSettings(on: hostID, forceRefresh: forceRefresh)
-        else { return }
-        cacheRemoteProviders(from: snapshot, for: hostID)
+        await task.value
+    }
+
+    /// Asks the Mac once, and again while it says it is still checking its agents, showing each as it is found.
+    private func loadRemoteProviders(for hostID: UUID, forceRefresh: Bool) async {
+        defer {
+            refreshingRemoteHosts.remove(hostID)
+            remoteRefreshes[hostID] = nil
+        }
+        for attempt in 0..<Self.remoteProgressLimit {
+            if attempt > 0 { try? await Task.sleep(for: Self.remoteProgressInterval) }
+            guard
+                let snapshot = try? await deviceLink.bridge.providerSettings(
+                    on: hostID, forceRefresh: forceRefresh && attempt == 0)
+            else {
+                silentRemoteHosts.insert(hostID)
+                return
+            }
+            silentRemoteHosts.remove(hostID)
+            cacheRemoteProviders(from: snapshot, for: hostID)
+            guard snapshot.isRefreshing == true else { return }
+        }
+    }
+
+    /// Refreshes paired Mac `hostID` for a composer that shows its models, and until the caller is cancelled keeps
+    /// trying, less and less often, while the Mac doesn't answer.
+    func keepRemoteProvidersFresh(for hostID: UUID) async {
+        for attempt in 0... {
+            await refreshRemoteProviders(for: hostID)
+            guard silentRemoteHosts.contains(hostID), deviceLink.pairedMacs.contains(where: { $0.id == hostID })
+            else { return }
+            let delay = Self.remoteRetryDelays[min(attempt, Self.remoteRetryDelays.count - 1)]
+            do { try await Task.sleep(for: delay) } catch { return }
+        }
+    }
+
+    /// Says that paired Mac `hostID` hasn't answered, or nil when it has or may still.
+    func silence(of hostID: UUID) -> String? {
+        guard silentRemoteHosts.contains(hostID), let host = hosts.first(where: { $0.id == hostID }) else { return nil }
+        return host.isReachable
+            ? String(localized: "\(host.name) isn’t responding.") : String(localized: "\(host.name) can’t be reached.")
+    }
+
+    /// What `hostDeviceID`, or this Mac, last said it offers and how it is set up.
+    func settingsSnapshot(for hostDeviceID: UUID?) -> RemoteProviderSettingsSnapshot? {
+        hostDeviceID.map { remoteSnapshotsByHost[$0] } ?? localSnapshot
     }
 
     /// Asks each paired Mac what it offers, which also finds out whether it is online.
@@ -396,7 +481,10 @@ final class AskSessionStore {
         }
     }
 
-    private func cacheRemoteProviders(from snapshot: RemoteProviderSettingsSnapshot, for hostID: UUID) {
+    private func cacheRemoteProviders(from answer: RemoteProviderSettingsSnapshot, for hostID: UUID) {
+        let snapshot = answer.filled(from: remoteSnapshotsByHost[hostID])
+        remoteSnapshotsByHost[hostID] = snapshot
+        defer { saveMacModels() }
         let mapped = Self.browserProviders(from: snapshot)
         remoteProvidersByHost[hostID] = mapped
         let chosen =
@@ -415,6 +503,8 @@ final class AskSessionStore {
             ? (existing?.providerID, existing?.modelID, existing?.effortID)
             : (chosen?.id, chosenModel?.id, chosenEffort)
         remoteDefaultsByHost[hostID] = effectiveDefaults
+        // A Mac still checking its agents may yet find the one a thread uses.
+        guard snapshot.isRefreshing != true else { return }
 
         for index in threads.indices where threads[index].hostDeviceID == hostID && !threads[index].isRunning {
             let currentProviderID = threads[index].providerID
@@ -425,6 +515,18 @@ final class AskSessionStore {
                 threads[index].effortID = effectiveDefaults.effortID
             }
         }
+    }
+
+    private func saveMacModels() {
+        let paired = Set(deviceLink.pairedMacs.map(\.id))
+        var saved: [UUID: AskMacModels] = [:]
+        for (id, snapshot) in remoteSnapshotsByHost where paired.contains(id) {
+            let chosen = remoteDefaultsByHost[id]
+            saved[id] = AskMacModels(
+                snapshot: snapshot, providerID: chosen?.providerID, modelID: chosen?.modelID,
+                effortID: chosen?.effortID)
+        }
+        macArchive.write(saved)
     }
 
     static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
@@ -583,7 +685,7 @@ final class AskSessionStore {
             id: threadID, title: String(localized: "New Thread"),
             hostDeviceID: resolvedHostID,
             workspacePath: workspacePath, providerID: defaults.providerID, modelID: defaults.modelID,
-            effortID: defaults.effortID)
+            effortID: defaults.effortID, awaitsTitle: true)
         threads.insert(thread, at: 0)
         if let resolvedHostID, remoteProvidersByHost[resolvedHostID] == nil {
             Task { [weak self] in await self?.refreshRemoteProviders(for: resolvedHostID) }
@@ -879,7 +981,11 @@ final class AskSessionStore {
     func renameThread(_ id: UUID, to title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
-        update(id) { $0.title = title }
+        titleTasks.removeValue(forKey: id)?.cancel()
+        update(id) {
+            $0.title = title
+            $0.awaitsTitle = false
+        }
     }
 
     func deleteThread(_ id: UUID) {
@@ -910,6 +1016,7 @@ final class AskSessionStore {
         queuedFollowUpsByThreadID[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
+        titleTasks.removeValue(forKey: id)?.cancel()
         local?.forget(threadID: id)
         if let remoteStop = runningRemoteStop {
             let remoteBackend = remote
@@ -1002,6 +1109,7 @@ final class AskSessionStore {
         }
         if let targetHostID {
             remoteDefaultsByHost[targetHostID] = (providerID, modelID, effortID)
+            saveMacModels()
         } else {
             defaultProviderID = providerID
             defaultModelID = modelID
@@ -1054,7 +1162,7 @@ final class AskSessionStore {
             isSteered: replaced != nil, attachments: attachments)
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
         update(id) {
-            if $0.turns.isEmpty { $0.title = Self.title(for: prompt) }
+            if $0.turns.isEmpty, $0.awaitsTitle { $0.title = ChatTitle.local(for: prompt) }
             $0.turns.append(turn)
             // A new prompt brings the thread back and hands it the page again.
             $0.isArchived = false
@@ -1589,6 +1697,8 @@ final class AskSessionStore {
     /// Stops every turn and lets each backend go, as the app quits.
     func shutdown() async {
         cancelScheduledPrewarm(clearDraftReservation: true)
+        for task in titleTasks.values { task.cancel() }
+        titleTasks.removeAll()
         for id in threads.filter(\.isRunning).map(\.id) { stop(id) }
         await local?.shutdown()
         await remote.shutdown()
@@ -1744,7 +1854,7 @@ final class AskSessionStore {
             }
         } else {
             var thread = BrowserAskThread(
-                id: sessionID ?? UUID(), title: Self.title(for: prompt),
+                id: sessionID ?? UUID(), title: ChatTitle.local(for: prompt),
                 providerID: providerID ?? defaultProviderID,
                 modelID: modelID ?? defaultModelID,
                 effortID: effortID ?? defaultEffortID)
@@ -1760,6 +1870,42 @@ final class AskSessionStore {
         if !steer, let turn = thread(id)?.runningTurn { stop(id, turn: turn.id) }
         send(prompt, in: id, page: page, turnID: turnID)
         return thread(id)
+    }
+
+    /// Gives this Mac's own copy of a paired device's chat the title that device asked for, unless the person
+    /// already renamed it here.
+    func adoptTitle(_ title: String, for id: UUID) {
+        guard let thread = thread(id), thread.hostDeviceID == nil, let first = thread.turns.first,
+            thread.title == ChatTitle.local(for: first.prompt)
+        else { return }
+        update(id, touch: false) { $0.title = title }
+    }
+
+    // MARK: - Actions - Titles
+
+    /// Has a small model name thread `id` once, from its first finished exchange. The local title stays until then,
+    /// and for good when the model fails, the person types a title, or a Space the thread touches is locked.
+    private func writeTitle(for id: UUID, after turnID: UUID) {
+        guard let index = threads.firstIndex(where: { $0.id == id }), threads[index].awaitsTitle,
+            let turn = threads[index].turns.first(where: { $0.id == turnID })
+        else { return }
+        threads[index].awaitsTitle = false
+        let thread = threads[index]
+        guard settingsSnapshot(for: thread.hostDeviceID)?.titleChoice != .off,
+            hasAuthorizedSpaces(for: thread, page: nil)
+        else { return }
+        let request = ChatTitleRequest(
+            sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.reply,
+            providerID: turn.providerID)
+        let backend = backend(for: thread.hostDeviceID)
+        titleTasks[id] = Task { [weak self] in
+            let answer = await backend.title(for: request, hostDeviceID: thread.hostDeviceID)
+            guard let self, self.titleTasks.removeValue(forKey: id) != nil,
+                let title = answer.flatMap(ChatTitle.cleaned),
+                let current = self.thread(id), self.hasAuthorizedSpaces(for: current, page: nil)
+            else { return }
+            self.update(id, touch: false) { $0.title = title }
+        }
     }
 
     // MARK: - Actions - Events
@@ -1949,6 +2095,7 @@ final class AskSessionStore {
             }
             turnState = turn.state
         }
+        if turnState == .done { writeTitle(for: id, after: turnID) }
         if let currentThread = thread(id), currentThread.turns.last?.id == turnID, !currentThread.isRunning {
             if turnState != .done {
                 restoreQueuedFollowUps(in: id)
@@ -2047,11 +2194,6 @@ final class AskSessionStore {
 
     private func save() {
         archive.write(threads.map(\.archived))
-    }
-
-    private static func title(for prompt: String) -> String {
-        let line = prompt.split(whereSeparator: \.isNewline).first.map(String.init) ?? prompt
-        return line.count > 60 ? String(line.prefix(59)) + "…" : line
     }
 
     private func initialModelTitle(providerID: String?, modelID: String?, hostDeviceID: UUID? = nil) -> String? {

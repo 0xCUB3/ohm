@@ -3,13 +3,6 @@ import SwiftUI
 /// The chat this Space shows: its turns, or why there are none yet. The Ask
 /// tab and the address field both show this one.
 struct OrbitMobileAskConversation: View {
-    // MARK: - Types
-
-    private struct ProviderRequest: Equatable {
-        let macID: UUID?
-        let isReachable: Bool
-    }
-
     // MARK: - Static Variables
 
     static let readingWidth: CGFloat = 736
@@ -31,9 +24,8 @@ struct OrbitMobileAskConversation: View {
         scenePhase == .active && model.presentation.sheet == nil ? model.shownChat?.id : nil
     }
 
-    private var providerRequest: ProviderRequest {
-        ProviderRequest(macID: model.askMac?.id, isReachable: model.askMac?.isReachable == true)
-    }
+    /// The Mac whose models the prompt bar shows, while the app is in front.
+    private var shownMacID: UUID? { scenePhase == .active && ask != nil ? model.askMac?.id : nil }
 
     // MARK: - Body
 
@@ -57,11 +49,8 @@ struct OrbitMobileAskConversation: View {
             guard let id = model.shownChat?.id else { return }
             await ask?.refreshMemoryReceipts(in: id)
         }
-        .task(id: providerRequest) {
-            guard let macID = providerRequest.macID, providerRequest.isReachable, let ask,
-                ask.remoteProvidersByHost[macID] == nil
-            else { return }
-            await ask.refreshRemoteProviders(for: macID)
+        .task(id: shownMacID) {
+            if let shownMacID { await ask?.keepRemoteProvidersFresh(for: shownMacID) }
         }
         .onChange(of: viewedID, initial: true) { _, id in ask?.setViewedThread(id, forSurface: surfaceID) }
         .onDisappear { ask?.setViewedThread(nil, forSurface: surfaceID) }

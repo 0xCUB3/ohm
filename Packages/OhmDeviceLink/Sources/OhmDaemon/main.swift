@@ -73,6 +73,7 @@ struct OhmDaemonMain {
         )
 
         let providerSettings = LocalProviderSettingsService()
+        let titles = ChatTitleWriter(settings: providerSettings)
         let runner = HeadlessAgentRunner(server: server, providerSettings: providerSettings)
 
         await server.register(
@@ -94,7 +95,7 @@ struct OhmDaemonMain {
                 onStopChatSession: { id, turnID, _ in await runner.stop(id, turnID: turnID) },
                 onFetchProviderSettings: { forceRefresh in
                     await Task.detached(priority: .userInitiated) {
-                        providerSettings.snapshot(forceRefresh: forceRefresh).redactedForRemote()
+                        providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
                     }.value
                 },
                 onUpdateProviderSettings: { patch, _ in
@@ -120,6 +121,7 @@ struct OhmDaemonMain {
                         return nil
                     }
                 },
+                onWriteTitle: { await titles.title(for: $0) },
                 onRunRemoteAsk: { request, _ in await runner.runOneShot(request) }
             )
         )
