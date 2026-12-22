@@ -29,6 +29,10 @@ struct BrowserBlockingPopover: View {
     /// changes nothing below its own count. None in a private window.
     @State private var report: PrivacyReport?
     @State private var failed = false
+    /// Whether anything was blocked or hidden when the popover opened, which
+    /// the list then shows for as long as it stays open: without a list, what
+    /// is blocked meanwhile only changes the count above.
+    @State private var showsList: Bool
 
     private var core: OhmKernel { model.browser.core }
     private var action: OrbitAdBlockAction? {
@@ -46,6 +50,10 @@ struct BrowserBlockingPopover: View {
         self.target = target
         self.close = close
         let browser = model.browser
+        let hides =
+            !browser.isPrivateBrowsing
+            && BrowserBlockedElements(core: browser.core, pageURL: target.url).exist
+        _showsList = State(initialValue: hides || !page.corePage.blocking.trackers.isEmpty)
         _report = State(
             initialValue: browser.isPrivateBrowsing
                 ? nil
@@ -60,18 +68,35 @@ struct BrowserBlockingPopover: View {
         VStack(alignment: .leading, spacing: 0) {
             header(blocking, blocks: blocks)
             Divider()
-            ScrollView {
-                if !model.browser.isPrivateBrowsing {
-                    hiddenItems(BrowserBlockedElements(core: core, pageURL: target.url))
-                }
+            if showsList {
+                list(blocking)
+                    .frame(height: Self.listHeight)
+                Divider()
+            }
+            controls(action, blocks: blocks).padding(12)
+        }
+        .font(.system(size: 13))
+        .frame(width: Self.width)
+    }
+
+    // MARK: - Actions - Layout
+
+    private func list(_ blocking: PageBlocking) -> some View {
+        ScrollView {
+            if !model.browser.isPrivateBrowsing {
+                hiddenItems(BrowserBlockedElements(core: core, pageURL: target.url))
+            }
+            if !blocking.trackers.isEmpty {
                 BrowserBlockingGroup(
-                    title: "Trackers on This Webpage", count: blocking.trackers.count, isExpanded: $showsTrackers
+                    title: "Trackers on This Webpage", count: blocking.trackers.count,
+                    isExpanded: $showsTrackers
                 ) {
                     ForEach(blocking.trackers, id: \.domain) { tracker in
                         HStack {
                             Text(verbatim: tracker.domain).lineLimit(1).truncationMode(.middle)
                             Spacer()
-                            Text(tracker.requests, format: .number).monospacedDigit().foregroundStyle(.secondary)
+                            Text(tracker.requests, format: .number).monospacedDigit().foregroundStyle(
+                                .secondary)
                         }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(
@@ -82,15 +107,8 @@ struct BrowserBlockingPopover: View {
                 }
                 .padding(.vertical, 6)
             }
-            .frame(height: Self.listHeight)
-            Divider()
-            controls(action, blocks: blocks).padding(12)
         }
-        .font(.system(size: 13))
-        .frame(width: Self.width)
     }
-
-    // MARK: - Actions - Layout
 
     private func header(_ blocking: PageBlocking, blocks: Bool) -> some View {
         HStack(alignment: .center, spacing: 8) {
