@@ -45840,6 +45840,7 @@ struct SitePermission: Hashable, Sendable {
     var symbol: String { facts.symbol }
     var requestTitle: LocalizedStringResource { facts.requestTitle }
     var question: LocalizedStringResource { facts.question }
+    var siteQuestion: LocalizedStringResource { facts.siteQuestion }
     var askTitle: LocalizedStringResource { facts.askTitle }
     var askChoiceTitle: LocalizedStringResource { facts.askChoiceTitle }
     var isMedia: Bool { facts.isMedia }
@@ -45857,6 +45858,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: String,
         requestTitle: LocalizedStringResource,
         question: LocalizedStringResource,
+        siteQuestion: LocalizedStringResource,
         askTitle: LocalizedStringResource,
         askChoiceTitle: LocalizedStringResource,
         isMedia: Bool,
@@ -45873,6 +45875,7 @@ struct SitePermission: Hashable, Sendable {
             symbol: symbol,
             requestTitle: requestTitle,
             question: question,
+            siteQuestion: siteQuestion,
             askTitle: askTitle,
             askChoiceTitle: askChoiceTitle,
             isMedia: isMedia,
@@ -45891,6 +45894,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "video",
         requestTitle: LocalizedStringResource("Wants to use your camera"),
         question: LocalizedStringResource("Use your camera?"),
+        siteQuestion: LocalizedStringResource("“%@” would like to access the camera."),
         askTitle: LocalizedStringResource("Ask"),
         askChoiceTitle: LocalizedStringResource("Ask"),
         isMedia: true,
@@ -45907,6 +45911,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "mic",
         requestTitle: LocalizedStringResource("Wants to use your microphone"),
         question: LocalizedStringResource("Use your microphone?"),
+        siteQuestion: LocalizedStringResource("“%@” would like to access the microphone."),
         askTitle: LocalizedStringResource("Ask"),
         askChoiceTitle: LocalizedStringResource("Ask"),
         isMedia: true,
@@ -45923,6 +45928,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "video.and.waveform",
         requestTitle: LocalizedStringResource("Wants to use your camera and microphone"),
         question: LocalizedStringResource("Use your camera and mic?"),
+        siteQuestion: LocalizedStringResource("“%@” would like to access the camera and microphone."),
         askTitle: LocalizedStringResource("Ask"),
         askChoiceTitle: LocalizedStringResource("Ask"),
         isMedia: true,
@@ -45939,6 +45945,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "location",
         requestTitle: LocalizedStringResource("Wants to use your location"),
         question: LocalizedStringResource("Use your location?"),
+        siteQuestion: LocalizedStringResource("“%@” would like to use your current location."),
         askTitle: LocalizedStringResource("Ask"),
         askChoiceTitle: LocalizedStringResource("Ask"),
         isMedia: false,
@@ -45955,6 +45962,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "bell",
         requestTitle: LocalizedStringResource("Wants to send notifications"),
         question: LocalizedStringResource("Send notifications?"),
+        siteQuestion: LocalizedStringResource("The website “%@” would like to send you notifications in Notification Center."),
         askTitle: LocalizedStringResource("Ask"),
         askChoiceTitle: LocalizedStringResource("Ask"),
         isMedia: false,
@@ -45971,6 +45979,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "macwindow.on.rectangle",
         requestTitle: LocalizedStringResource("Requests permission"),
         question: LocalizedStringResource("Open pop-ups?"),
+        siteQuestion: LocalizedStringResource("Do you want to allow pop-ups on “%@”?"),
         askTitle: LocalizedStringResource("Blocked by Default"),
         askChoiceTitle: LocalizedStringResource("Default (Block)"),
         isMedia: false,
@@ -45987,6 +45996,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "arrow.down.circle",
         requestTitle: LocalizedStringResource("Wants to download multiple files automatically"),
         question: LocalizedStringResource("Download several files?"),
+        siteQuestion: LocalizedStringResource("Do you want to allow downloads on “%@”?"),
         askTitle: LocalizedStringResource("Ask after First"),
         askChoiceTitle: LocalizedStringResource("Default (Ask after First)"),
         isMedia: false,
@@ -46003,6 +46013,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "arrow.up.forward.app",
         requestTitle: LocalizedStringResource("Requests permission"),
         question: LocalizedStringResource("Open another app?"),
+        siteQuestion: LocalizedStringResource("Do you want to allow “%@” to open another app?"),
         askTitle: LocalizedStringResource("Ask"),
         askChoiceTitle: LocalizedStringResource("Ask"),
         isMedia: false,
@@ -46019,6 +46030,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "rectangle.inset.filled.and.person.filled",
         requestTitle: LocalizedStringResource("Wants to share your screen"),
         question: LocalizedStringResource("Share your screen?"),
+        siteQuestion: LocalizedStringResource("“%@” would like to record this computer’s screen."),
         askTitle: LocalizedStringResource("Ask"),
         askChoiceTitle: LocalizedStringResource("Ask"),
         isMedia: false,
@@ -46035,6 +46047,7 @@ struct SitePermission: Hashable, Sendable {
         symbol: "pip",
         requestTitle: LocalizedStringResource("Automatic Picture in Picture"),
         question: LocalizedStringResource("Float video automatically?"),
+        siteQuestion: LocalizedStringResource("Do you want to float video automatically on “%@”?"),
         askTitle: LocalizedStringResource("Use App Settings"),
         askChoiceTitle: LocalizedStringResource("Use App Settings"),
         isMedia: false,
@@ -46076,6 +46089,7 @@ struct SitePermission: Hashable, Sendable {
         let symbol: String
         let requestTitle: LocalizedStringResource
         let question: LocalizedStringResource
+        let siteQuestion: LocalizedStringResource
         let askTitle: LocalizedStringResource
         let askChoiceTitle: LocalizedStringResource
         let isMedia: Bool
@@ -46091,6 +46105,7 @@ struct SitePermission: Hashable, Sendable {
             symbol: String,
             requestTitle: LocalizedStringResource,
             question: LocalizedStringResource,
+            siteQuestion: LocalizedStringResource,
             askTitle: LocalizedStringResource,
             askChoiceTitle: LocalizedStringResource,
             isMedia: Bool,
@@ -46105,6 +46120,7 @@ struct SitePermission: Hashable, Sendable {
             self.symbol = symbol
             self.requestTitle = requestTitle
             self.question = question
+            self.siteQuestion = siteQuestion
             self.askTitle = askTitle
             self.askChoiceTitle = askChoiceTitle
             self.isMedia = isMedia

@@ -1,0 +1,12 @@
+{
+  "entries": [
+    {
+      "id": "mac-permission-questions-like-safari",
+      "category": "improved",
+      "message": "A website that asks for your location, camera, microphone or anything else asks in one small box that names the site, as in Safari, and remembers your answer only when you choose to.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

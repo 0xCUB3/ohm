@@ -57,49 +57,97 @@ struct BrowserPagePermissionPrompts: ViewModifier {
     }
 }
 
-/// One site's request, as a sheet on the window that shows its page.
+/// One site's request, as a sheet on the window that shows its page, laid out
+/// as Safari's, which shows no icon.
 @MainActor
 final class BrowserSitePermissionAlert {
     // MARK: - Variables
 
-    private let alert = NSAlert()
+    private let sheet: NSWindow
+    private var answer: (@MainActor (BrowserSitePermissionPromptResponse) -> Void)?
 
     // MARK: - Initializers
 
     init(_ request: BrowserPagePermissionController.Request) {
-        alert.messageText = String(localized: request.permission.question)
-        alert.informativeText =
-            request.origin == request.topLevelOrigin
-            ? request.origin.host
-            : String(localized: "\(request.origin.host), in a page from \(request.topLevelOrigin.host)")
-        alert.icon = NSImage(systemSymbolName: request.permission.symbol, accessibilityDescription: nil)
-        // A page can ask while the person types, so Return grants nothing.
-        alert.addButton(withTitle: String(localized: "Allow")).keyEquivalent = ""
-        alert.addButton(withTitle: String(localized: "Don’t Allow")).keyEquivalent = "\u{1b}"
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = String(localized: "Remember for this website")
-        alert.suppressionButton?.state = .on
+        sheet = NSWindow(
+            contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        let question = String(
+            format: String(localized: request.permission.siteQuestion), request.origin.host)
+        sheet.title = question
+        let embeddedIn = request.origin == request.topLevelOrigin ? nil : request.topLevelOrigin.host
+        sheet.contentViewController = NSHostingController(
+            rootView: BrowserSitePermissionQuestion(question: question, embeddingHost: embeddedIn) {
+                [weak self] in self?.close(answering: $0)
+            })
     }
 
     // MARK: - Actions - Showing
 
     func show(on window: NSWindow, answer: @escaping @MainActor (BrowserSitePermissionPromptResponse) -> Void) {
-        alert.beginSheetModal(for: window) { [alert] response in
-            MainActor.assumeIsolated {
-                // Escape puts this one request away, and never saves a block.
-                let remembers = alert.suppressionButton?.state == .on && NSApp.currentEvent?.type != .keyDown
-                switch response {
-                case .alertFirstButtonReturn: answer(remembers ? .grantPersistently : .allowOnce)
-                case .alertSecondButtonReturn: answer(remembers ? .denyPersistently : .denyOnce)
-                // The page went, so nobody waits on an answer.
-                default: answer(.denyOnce)
-                }
-            }
-        }
+        self.answer = answer
+        window.beginSheet(sheet)
     }
 
+    /// The page went, so nobody waits on an answer.
     func close() {
-        guard let parent = alert.window.sheetParent else { return }
-        parent.endSheet(alert.window, returnCode: .cancel)
+        close(answering: .denyOnce)
+    }
+
+    private func close(answering response: BrowserSitePermissionPromptResponse) {
+        guard let answer else { return }
+        self.answer = nil
+        sheet.sheetParent?.endSheet(sheet)
+        answer(response)
+    }
+}
+
+private struct BrowserSitePermissionQuestion: View {
+    // MARK: - Static Variables
+
+    /// The width of Safari's.
+    private static let width: CGFloat = 279
+
+    // MARK: - Variables
+
+    let question: String
+    /// The site of the page the asking one is part of, when it is another.
+    let embeddingHost: String?
+    let answer: (BrowserSitePermissionPromptResponse) -> Void
+    @State private var remembers = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: question).bold()
+                if let embeddingHost { Text("In a page from \(embeddingHost)").font(.system(size: 11)) }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 6)
+            Toggle("Remember my decision", isOn: $remembers)
+                .toggleStyle(.checkbox)
+                .padding(.horizontal, 6)
+            // A page can ask while the person types, so Return grants nothing,
+            // and Escape puts this one request away without saving a block.
+            HStack(spacing: 8) {
+                Button {
+                    answer(remembers && NSApp.currentEvent?.type != .keyDown ? .denyPersistently : .denyOnce)
+                } label: {
+                    Text("Don’t Allow").frame(maxWidth: .infinity)
+                }
+                .keyboardShortcut(.cancelAction)
+                Button {
+                    answer(remembers ? .grantPersistently : .allowOnce)
+                } label: {
+                    Text("Allow").frame(maxWidth: .infinity)
+                }
+            }
+            .controlSize(.large)
+        }
+        .font(.system(size: 13))
+        .padding(.horizontal, 16)
+        .padding(.top, 20)
+        .padding(.bottom, 16)
+        .frame(width: Self.width)
     }
 }
