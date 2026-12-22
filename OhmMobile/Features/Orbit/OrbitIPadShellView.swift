@@ -9,6 +9,7 @@ struct OrbitIPadShellView: View {
     let onTogglePrivateBrowsing: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     @AppStorage("orbit.ipad.splitRatio") private var splitRatio: Double = 0.5
     @GestureState private var splitDrag: SplitDragState?
@@ -42,12 +43,20 @@ struct OrbitIPadShellView: View {
         }
         return browser.shownTab.map(isAskTab) ?? false
     }
-    /// What the page's own color is, which the toolbar takes on.
-    private var stageColor: Color {
-        guard let page = activePage else {
-            return Color(uiColor: isShowingAsk ? .systemBackground : .systemGroupedBackground)
+    /// The page's own color, which the toolbar takes on, and the appearance
+    /// the toolbar needs over it. As in Safari a dark page has a dark toolbar
+    /// in either mode, and dark mode dims a light page's.
+    private var stage: (color: Color, scheme: ColorScheme) {
+        guard browser.shownTab?.surface == .webPage, let page = activePage else {
+            return (Color(uiColor: isShowingAsk ? .systemBackground : .systemGroupedBackground), colorScheme)
         }
-        return Color(uiColor: page.themeColor ?? page.underPageColor ?? .systemBackground)
+        let color = Color(uiColor: page.themeColor ?? page.underPageColor ?? .systemBackground)
+        var environment = EnvironmentValues()
+        environment.colorScheme = colorScheme
+        let shown = color.resolve(in: environment)
+        let luminance = 0.2126 * shown.linearRed + 0.7152 * shown.linearGreen + 0.0722 * shown.linearBlue
+        guard luminance >= 0.179 else { return (color, .dark) }
+        return (colorScheme == .dark ? color.mix(with: .black, by: 0.5, in: .device) : color, colorScheme)
     }
 
     private var columns: Binding<NavigationSplitViewVisibility> {
@@ -86,6 +95,7 @@ struct OrbitIPadShellView: View {
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 380)
         } detail: {
+            let stage = stage
             let entries = stripEntries
             let pins = stripPins
             let stripHeight = entries.count > 1 || !pins.isEmpty ? OrbitMobileTokens.ipadTabStripHeight : 0
@@ -99,14 +109,18 @@ struct OrbitIPadShellView: View {
                     }
                 ZStack {
                     if stripHeight > 0 {
-                        tabStrip(entries, pins: pins).transition(.opacity.combined(with: .move(edge: .top)))
+                        tabStrip(entries, pins: pins)
+                            .environment(\.colorScheme, stage.scheme)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
                 .animation(
                     reduceMotion ? nil : OrbitMobileTokens.tabMotion,
                     value: StripState(tabs: entries.map(\.id) + pins.map(\.id), shownID: browser.shownTab?.id))
             }
-            .background { stageColor.ignoresSafeArea() }
+            // The sidebar keeps its own color, as Safari's does over any page.
+            .background { stage.color.ignoresSafeArea(edges: layoutMode == .sidebar ? .vertical : .all) }
+            .toolbarColorScheme(stage.scheme == colorScheme ? nil : stage.scheme, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { if layoutMode == .topbar { browserToolbar } }
             .toolbar(layoutMode == .sidebar ? .hidden : .visible, for: .navigationBar)
