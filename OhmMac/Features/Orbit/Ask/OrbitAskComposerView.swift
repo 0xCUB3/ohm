@@ -109,7 +109,7 @@ struct OrbitAskComposerView: View {
     /// The tab whose page goes with the next prompt, always shown as a chip: the one the chat works in, or in the
     /// panel, before a chat has one, the tab on screen.
     private var pageTab: TabStateModel? {
-        guard let model, !ask.omitsPage(for: thread?.id), ask.attachedPagesByThreadID[thread?.id] == nil else {
+        guard let model, !ask.omitsPage(for: thread?.id), ask.composers[thread?.id]?.page == nil else {
             return nil
         }
         let takenOut = ask.takenOut(of: thread?.id).tabIDs

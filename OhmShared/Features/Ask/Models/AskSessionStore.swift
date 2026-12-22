@@ -18,6 +18,18 @@ enum AskAnswerDelivery {
     case failed
 }
 
+/// What a chat's next prompt carries, the same in every field that shows the chat. Never saved.
+struct AskComposer {
+    var draft = ""
+    var page: BrowserAskPageContext?
+    /// The open tabs it carries beside its page.
+    var tabs: [UUID] = []
+    var files: [BrowserAskAttachment] = []
+    /// What the person took out before there was a chat to keep it.
+    var omitsPage = false
+    var takenOut = BrowserAskTakenOut()
+}
+
 /// Which chats a window may show: the Spaces it can't, and the Space of each tab a chat names.
 struct AskScope {
     let isSpaceLocked: (UUID) -> Bool
@@ -65,20 +77,8 @@ final class AskSessionStore {
     private(set) var threads: [BrowserAskThread]
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     var selectedThreadID: UUID?
-    /// Each thread's unsent prompt, under nil before a thread exists, so
-    /// every composer showing a thread edits the same words. Never saved.
-    private(set) var draftsByThreadID: [UUID?: String] = [:]
-    /// The page each thread's next prompt carries, which Open in Tab took
-    /// from the docked panel, under nil before a thread exists. Never saved.
-    private(set) var attachedPagesByThreadID: [UUID?: BrowserAskPageContext] = [:]
-    /// The open tabs each thread's next prompt carries beside its page, under nil before a thread exists. Never saved.
-    private(set) var attachedTabsByThreadID: [UUID?: [UUID]] = [:]
-    /// Whether the person took the page out of a chat that doesn't exist yet. Never saved.
-    private var draftOmitsPage = false
-    private var draftTakenOut = BrowserAskTakenOut()
-    /// The files each thread's next prompt carries, under nil before a
-    /// thread exists. Never saved.
-    private(set) var attachmentsByThreadID: [UUID?: [BrowserAskAttachment]] = [:]
+    /// What each thread's next prompt carries, under nil before a thread exists.
+    private(set) var composers: [UUID?: AskComposer] = [:]
     /// The agents this Mac can run, empty on a device that only asks Macs.
     private(set) var providers: [BrowserAskProvider] = []
     /// Cached agents/models discovered on each paired Mac over Device Link.
@@ -207,8 +207,7 @@ final class AskSessionStore {
     @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
     /// Pending thread UUID reserved by an unsaved draft composer pre-warm so
     /// `startThread` adopts the exact pre-warmed socket and harness session.
-    @ObservationIgnored private var reservedDraftThreadID: UUID?
-    @ObservationIgnored private var reservedDraftSpaceID: UUID?
+    @ObservationIgnored private var reservedDraft: (threadID: UUID, spaceID: UUID?)?
     @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     /// The answers still on their way to the paired Mac that asked, by approval ID.
     private(set) var answerDeliveries: [UUID: AskAnswerDelivery] = [:]
@@ -684,10 +683,9 @@ final class AskSessionStore {
     ) -> BrowserAskThread {
         let shouldAdopt = adoptsUnsavedComposer ?? select
         let threadID: UUID
-        if shouldAdopt, runsLocally, hostDeviceID == nil, let reserved = reservedDraftThreadID {
-            threadID = reserved
-            reservedDraftThreadID = nil
-            reservedDraftSpaceID = nil
+        if shouldAdopt, runsLocally, hostDeviceID == nil, let reservedDraft {
+            threadID = reservedDraft.threadID
+            self.reservedDraft = nil
         } else {
             threadID = UUID()
         }
@@ -698,21 +696,14 @@ final class AskSessionStore {
             hostDeviceID: resolvedHostID,
             workspacePath: workspacePath, providerID: defaults.providerID, modelID: defaults.modelID,
             effortID: defaults.effortID, awaitsTitle: true)
-        if shouldAdopt {
-            thread.omitsPage = draftOmitsPage
-            draftOmitsPage = false
-            thread.takenOut = draftTakenOut
-            draftTakenOut = .init()
+        if shouldAdopt, let composer = composers.removeValue(forKey: nil) {
+            thread.omitsPage = composer.omitsPage
+            thread.takenOut = composer.takenOut
+            composers[threadID] = composer
         }
         threads.insert(thread, at: 0)
         if let resolvedHostID, remoteProvidersByHost[resolvedHostID] == nil {
             Task { [weak self] in await self?.refreshRemoteProviders(for: resolvedHostID) }
-        }
-        if shouldAdopt {
-            if let draft = draftsByThreadID.removeValue(forKey: nil) { draftsByThreadID[thread.id] = draft }
-            if let page = attachedPagesByThreadID.removeValue(forKey: nil) { attachedPagesByThreadID[thread.id] = page }
-            if let tabs = attachedTabsByThreadID.removeValue(forKey: nil) { attachedTabsByThreadID[thread.id] = tabs }
-            if let files = attachmentsByThreadID.removeValue(forKey: nil) { attachmentsByThreadID[thread.id] = files }
         }
         if select {
             selectedThreadID = thread.id
@@ -754,13 +745,11 @@ final class AskSessionStore {
         let resolvedThreadID: UUID
         if let threadID {
             resolvedThreadID = threadID
-        } else if let reserved = reservedDraftThreadID, reservedDraftSpaceID == spaceID {
-            resolvedThreadID = reserved
+        } else if let reservedDraft, reservedDraft.spaceID == spaceID {
+            resolvedThreadID = reservedDraft.threadID
         } else {
-            let fresh = UUID()
-            reservedDraftThreadID = fresh
-            reservedDraftSpaceID = spaceID
-            resolvedThreadID = fresh
+            resolvedThreadID = UUID()
+            reservedDraft = (resolvedThreadID, spaceID)
         }
         let providerID = targetThread != nil ? targetThread?.providerID : defaultProviderID
         let modelID = targetThread != nil ? targetThread?.modelID : defaultModelID
@@ -777,10 +766,7 @@ final class AskSessionStore {
                 return
             }
             if let hook = self.isSpaceLocked, let effectiveSpaceID, hook(effectiveSpaceID) {
-                if self.reservedDraftThreadID == resolvedThreadID {
-                    self.reservedDraftThreadID = nil
-                    self.reservedDraftSpaceID = nil
-                }
+                if self.reservedDraft?.threadID == resolvedThreadID { self.reservedDraft = nil }
                 return
             }
             await local.prewarm(
@@ -799,58 +785,59 @@ final class AskSessionStore {
     func cancelScheduledPrewarm(clearDraftReservation: Bool = false) {
         prewarmTask?.cancel()
         prewarmTask = nil
-        if clearDraftReservation {
-            reservedDraftThreadID = nil
-            reservedDraftSpaceID = nil
-        }
+        if clearDraftReservation { reservedDraft = nil }
     }
 
     func draft(for id: UUID?) -> String {
-        draftsByThreadID[id] ?? ""
+        composers[id]?.draft ?? ""
     }
 
     func setDraft(_ draft: String, for id: UUID?) {
-        draftsByThreadID[id] = draft.isEmpty ? nil : draft
+        composers[id, default: .init()].draft = draft
     }
 
     func attachedPage(for id: UUID?) -> BrowserAskPageContext? {
-        guard let page = attachedPagesByThreadID[id], hasAuthorizedPage(page) else { return nil }
+        guard let page = composers[id]?.page, hasAuthorizedPage(page) else { return nil }
         return page
     }
 
     /// Returns whether `id` holds an attached page whose Space is currently locked or unauthorized,
     /// without exposing any metadata from the locked page.
     func hasLockedAttachedPage(for id: UUID?) -> Bool {
-        guard let page = attachedPagesByThreadID[id] else { return false }
+        guard let page = composers[id]?.page else { return false }
         return !hasAuthorizedPage(page)
     }
 
     /// Carries `page` into thread `id`'s next prompt, or stops carrying one.
     func setAttachedPage(_ page: BrowserAskPageContext?, for id: UUID?) {
-        attachedPagesByThreadID[id] = page
+        composers[id, default: .init()].page = page
         putBack(page, in: id)
     }
 
     func attachedTabs(for id: UUID?) -> [UUID] {
-        attachedTabsByThreadID[id] ?? []
+        composers[id]?.tabs ?? []
     }
 
     /// Sets the open tabs thread `id`'s next prompt carries beside its page.
     func setAttachedTabs(_ tabs: [UUID], for id: UUID?) {
-        attachedTabsByThreadID[id] = tabs.isEmpty ? nil : tabs
+        composers[id, default: .init()].tabs = tabs
         changeTakenOut(of: id) { $0.tabIDs.subtract(tabs) }
     }
 
     /// Whether the person took the page out of thread `id`, which then says nothing about it, its title and
     /// address included.
     func omitsPage(for id: UUID?) -> Bool {
-        id.flatMap { thread($0) }?.omitsPage ?? draftOmitsPage
+        id.flatMap { thread($0) }?.omitsPage ?? composers[nil]?.omitsPage ?? false
     }
 
     /// Takes the page out of thread `id`, or puts it back: the tab `tabID` on this device, and at `address` for a
     /// paired Mac that runs the chat. Putting back no page in particular puts back every one.
     func setOmitsPage(_ omits: Bool, tabID: UUID? = nil, address: String? = nil, for id: UUID?) {
-        if let id { update(id, touch: false) { $0.omitsPage = omits } } else { draftOmitsPage = omits }
+        if let id {
+            update(id, touch: false) { $0.omitsPage = omits }
+        } else {
+            composers[nil, default: .init()].omitsPage = omits
+        }
         let page = address.map(BrowserAskPageContext.fingerprint)
         changeTakenOut(of: id) {
             if omits {
@@ -867,7 +854,7 @@ final class AskSessionStore {
 
     /// The pages the person took out of thread `id`.
     func takenOut(of id: UUID?) -> BrowserAskTakenOut {
-        id.map { thread($0)?.takenOut ?? .init() } ?? draftTakenOut
+        (id.map { thread($0)?.takenOut } ?? composers[nil]?.takenOut) ?? .init()
     }
 
     /// Lets thread `id` read `page` and the tabs with it again, now that the person attached them. A passage of a
@@ -885,7 +872,11 @@ final class AskSessionStore {
         var takenOut = takenOut(of: id)
         change(&takenOut)
         guard takenOut != self.takenOut(of: id) else { return }
-        if let id { update(id, touch: false) { $0.takenOut = takenOut } } else { draftTakenOut = takenOut }
+        if let id {
+            update(id, touch: false) { $0.takenOut = takenOut }
+        } else {
+            composers[nil, default: .init()].takenOut = takenOut
+        }
     }
 
     /// The tab `thread` works in, unless the person took it out.
@@ -894,12 +885,12 @@ final class AskSessionStore {
     }
 
     func attachments(for id: UUID?) -> [BrowserAskAttachment] {
-        attachmentsByThreadID[id] ?? []
+        composers[id]?.files ?? []
     }
 
     /// Sets the files thread `id`'s next prompt carries.
     func setAttachments(_ attachments: [BrowserAskAttachment], for id: UUID?) {
-        attachmentsByThreadID[id] = attachments.isEmpty ? nil : attachments
+        composers[id, default: .init()].files = attachments
     }
 
     /// Selects thread `id` and clears any unread badge on it, ignoring threads referencing locked Spaces.
@@ -1089,10 +1080,7 @@ final class AskSessionStore {
         previewTabIDs[id] = nil
         onThreadOver?(id)
         threads.removeAll { $0.id == id }
-        draftsByThreadID[id] = nil
-        attachedPagesByThreadID[id] = nil
-        attachedTabsByThreadID[id] = nil
-        attachmentsByThreadID[id] = nil
+        composers[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
         titleTasks.removeValue(forKey: id)?.cancel()
@@ -1125,7 +1113,7 @@ final class AskSessionStore {
 
     private func isBlank(_ thread: BrowserAskThread) -> Bool {
         thread.turns.isEmpty && !thread.isPinned && thread.workspacePath == nil
-            && draft(for: thread.id).allSatisfy(\.isWhitespace) && attachedPagesByThreadID[thread.id] == nil
+            && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
             && thread.queue.isEmpty
     }
@@ -1209,16 +1197,12 @@ final class AskSessionStore {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, let thread = thread(id) else { return }
         if clearsPendingAttachments {
-            attachedPagesByThreadID[id] = nil
-            attachedTabsByThreadID[id] = nil
-            attachmentsByThreadID[id] = nil
+            composers[id] = .init(draft: draft(for: id))
         }
         let replaced = thread.runningTurn
         if let replaced {
-            if clearsPendingAttachments,
-                draftsByThreadID[id]?.trimmingCharacters(in: .whitespacesAndNewlines) == prompt
-            {
-                draftsByThreadID[id] = nil
+            if clearsPendingAttachments, draft(for: id).trimmingCharacters(in: .whitespacesAndNewlines) == prompt {
+                composers[id] = nil
             }
             running.removeValue(forKey: replaced.id)?.cancel()
             activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
@@ -1418,7 +1402,7 @@ final class AskSessionStore {
         boundTabID: UUID? = nil,
         spaceID: UUID? = nil
     ) -> Bool {
-        let effectivePage = page ?? attachedPagesByThreadID[thread.id]
+        let effectivePage = page ?? composers[thread.id]?.page
         return hasAuthorizedSpaces(for: thread, page: effectivePage, boundTabID: boundTabID, spaceID: spaceID)
     }
 
@@ -1439,9 +1423,7 @@ final class AskSessionStore {
             return true
         }
         if thread.isRunning {
-            attachedPagesByThreadID[threadID] = nil
-            attachedTabsByThreadID[threadID] = nil
-            attachmentsByThreadID[threadID] = nil
+            composers[threadID] = .init(draft: draft(for: threadID))
             changeQueue(of: threadID) {
                 $0.append(QueuedAskFollowUp(prompt: trimmed, page: page, attachments: attachments))
             }
