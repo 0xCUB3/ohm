@@ -1,174 +1,30 @@
 {
-  "fill-specializations": [
-    {
-      "value": {
-        "linear-gradient": [
-          "srgb:1.00000,1.00000,1.00000,1.00000",
-          "srgb:0.82745,0.87059,0.91765,1.00000"
-        ]
-      }
-    },
-    {
-      "appearance": "dark",
-      "value": {
-        "linear-gradient": [
-          "srgb:0.82745,0.87059,0.91765,1.00000",
-          "srgb:0.02353,0.05882,0.10588,1.00000"
-        ]
-      }
-    },
-    {
-      "appearance": "tinted",
-      "value": {
-        "solid": "extended-gray:0.00000,1.00000"
-      }
-    }
-  ],
+  "fill": {
+    "automatic-gradient": "srgb:0.46000,0.17000,0.10000,1.00000"
+  },
   "groups": [
     {
-      "name": "Explorer",
       "layers": [
         {
-          "name": "Explorer",
-          "image-name": "Explorer.svg",
-          "glass": true,
           "fill-specializations": [
             {
+              "appearance": "dark",
               "value": {
-                "linear-gradient": [
-                  "srgb:1.00000,1.00000,1.00000,1.00000",
-                  "srgb:0.87843,0.94902,1.00000,1.00000"
-                ]
+                "automatic-gradient": "srgb:1.00000,0.70000,0.56000,1.00000"
               }
             }
-          ]
+          ],
+          "image-name": "Tab.svg",
+          "name": "Tab"
         }
       ],
-      "specular": true,
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.35
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    },
-    {
-      "name": "Crescent",
-      "layers": [
-        {
-          "name": "Crescent",
-          "image-name": "Crescent.svg",
-          "glass": true,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:1.00000,1.00000,1.00000,1.00000",
-                  "srgb:0.76863,0.91765,1.00000,1.00000"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "North",
-          "image-name": "North.svg",
-          "glass": true,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:1.00000,1.00000,1.00000,1.00000",
-                  "srgb:0.92941,0.98039,1.00000,1.00000"
-                ]
-              }
-            }
-          ]
-        }
-      ],
-      "specular": true,
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.26
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    },
-    {
-      "name": "Index",
-      "layers": [
-        {
-          "name": "Index",
-          "image-name": "Index.svg",
-          "glass": false,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:1.00000,1.00000,1.00000,1.00000",
-                  "srgb:0.87843,0.97647,1.00000,1.00000"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Edge",
-          "image-name": "Edge.svg",
-          "glass": true,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.98824,0.99608,1.00000,1.00000",
-                  "srgb:0.75686,0.87059,0.98431,1.00000"
-                ]
-              }
-            }
-          ]
-        }
-      ],
-      "specular": false,
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0
-      },
-      "translucency": {
-        "enabled": false,
-        "value": 0
-      }
-    },
-    {
-      "name": "Dial",
-      "layers": [
-        {
-          "name": "Dial",
-          "image-name": "Dial.svg",
-          "glass": true,
-          "fill-specializations": [
-            {
-              "value": {
-                "linear-gradient": [
-                  "srgb:0.01569,0.69020,1.00000,1.00000",
-                  "srgb:0.02745,0.23137,0.65882,1.00000"
-                ]
-              }
-            }
-          ]
-        }
-      ],
-      "specular": true,
       "shadow": {
         "kind": "neutral",
         "opacity": 0.5
       },
       "translucency": {
-        "enabled": false,
-        "value": 0
+        "enabled": true,
+        "value": 0.5
       }
     }
   ],

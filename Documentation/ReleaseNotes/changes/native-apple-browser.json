@@ -1924,6 +1924,21 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "youtube-phone-site-starts-at-once",
+      "category": "fixed",
+      "message": "Videos on YouTube's phone site start at once with ads blocked, as they do on its full site.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-reopened-window-keeps-its-tab",
+      "category": "fixed",
+      "message": "A window you close and open again comes back on the tab you left, without a new one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-tab-icon",
+      "category": "new",
+      "message": "Ohm has a new icon, a browser tab shaped like an Ω, in Liquid Glass.",
       "id": "sync-ad-blocker",
       "category": "new",
       "message": "Your Ad Blocker follows you to your other devices: which lists are on, the lists you added, your own filters and the websites you paused.",

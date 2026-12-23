@@ -198,6 +198,8 @@ internal sealed partial class FilterLibrary {
         ##.jw-flag-floating .jw-wrapper
         www.youtube.com##+js(ohm-youtube-player-request)
         www.youtube.com##+js(set, ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false)
+        m.youtube.com##+js(ohm-youtube-player-request)
+        m.youtube.com##+js(set, ytcfg.data_.EXPERIMENT_FLAGS.mweb_streaming_watch, false)
         ||doubleclick.net^$third-party
         ||googleadservices.com^$third-party
         ||googlesyndication.com^$third-party
