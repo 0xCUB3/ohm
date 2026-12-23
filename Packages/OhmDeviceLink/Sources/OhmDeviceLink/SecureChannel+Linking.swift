@@ -47,7 +47,13 @@ extension SecureChannel {
     /// Asks the Mac to link this device, and answers the number to compare.
     public func askToLink() async throws -> String {
         let nonce = Self.makeLinkNonce()
-        try await send(.link(.commitment(commitment(to: nonce))))
+        do {
+            try await send(.link(.commitment(commitment(to: nonce))))
+        } catch {
+            // A Mac that refuses at once may have hung up by now. Why it did is still there to read.
+            _ = try await receiveLinkMessage(timeout: Self.linkStepTimeout)
+            throw error
+        }
         guard case .hostNonce(let hostNonce) = try await receiveLinkMessage(timeout: Self.linkStepTimeout),
             hostNonce.count == Self.linkNonceLength
         else { throw DeviceLinkError.invalidFrame("expected the Mac's nonce") }
