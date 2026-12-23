@@ -140,7 +140,7 @@ final class DeviceLinkSessionStore {
     /// While it doesn't answer, tries less and less often until it does.
     private func follow(_ id: UUID, nudges: AsyncStream<Void>, nudge: AsyncStream<Void>.Continuation) async {
         var listening: Task<Void, Never>?
-        var listeningTo: ObjectIdentifier?
+        var listeningTo: LinkSession?
         defer { listening?.cancel() }
         var retry = Self.firstRetry
         var nudged = nudges.makeAsyncIterator()
@@ -151,10 +151,11 @@ final class DeviceLinkSessionStore {
                 self?.standings[id] = .syncing
             }
             do {
-                let (link, changes) = try await bridge.syncChanges(on: id)
-                if link != listeningTo {
+                let link = try await bridge.link(with: id)
+                if link !== listeningTo {
                     listeningTo = link
                     listening?.cancel()
+                    let changes = await DeviceLinkClient(session: link).subscribeSyncChanged()
                     listening = Task {
                         for await _ in changes { nudge.yield() }
                         // The link closed: see whether the Mac still answers.

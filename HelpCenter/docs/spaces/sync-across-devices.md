@@ -32,7 +32,7 @@ With Handoff on, the page you are looking at also waits in the Dock or the app s
 
 Private windows never sync. What a locked Space holds stays on the device it is on. If your other devices already have that Space, they lock it too. Unlocking it for good, in its settings, syncs it again.
 
-Passwords and passkeys do not sync here.
+Passwords and passkeys are not part of Sync. Ohm keeps them in your keychain.
 
 ## Check status
 

@@ -308,13 +308,11 @@ final class OhmDeviceLinkBridge {
         }
     }
 
-    /// What paired device `id` says of its changes over the link open now, and
-    /// which link that is.
-    func syncChanges(on id: UUID) async throws -> (link: ObjectIdentifier, changes: AsyncStream<Void>) {
+    /// The link with paired device `id`, dialed when none is open.
+    func link(with id: UUID) async throws -> LinkSession {
         reloadDevices()
         guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
-        let session = try await connect(device).session
-        return (ObjectIdentifier(session), await DeviceLinkClient(session: session).subscribeSyncChanged())
+        return try await connect(device).session
     }
 
     /// Lets go of the link with paired device `id` when nothing answers on it
