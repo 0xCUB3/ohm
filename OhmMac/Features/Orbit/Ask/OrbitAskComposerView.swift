@@ -865,11 +865,8 @@ struct OrbitAskComposerView: View {
             } label: {
                 HStack(spacing: 4) {
                     OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol)
-                    Text(verbatim: label)
-                    Image(systemName: "chevron.down").imageScale(.small)
+                    choiceLabel(label)
                 }
-                .foregroundStyle(.primary)
-                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .popover(isPresented: $showsModels, arrowEdge: .top) {
@@ -893,7 +890,7 @@ struct OrbitAskComposerView: View {
             .accessibilityLabel(Text("Model: \(label)"))
             .accessibilityIdentifier("orbit-ask-model-picker")
             if let provider, let model, let activeEffort {
-                Menu(activeEffort.title) {
+                Menu {
                     Picker(
                         "Effort",
                         selection: Binding(
@@ -902,14 +899,26 @@ struct OrbitAskComposerView: View {
                         ForEach(model.efforts) { Text(verbatim: $0.title).tag($0.id) }
                     }
                     .pickerStyle(.inline)
+                } label: {
+                    choiceLabel(activeEffort.title)
                 }
                 .menuStyle(.button)
-                .buttonStyle(.borderless)
+                .menuIndicator(.hidden)
+                .buttonStyle(.plain)
                 .fixedSize()
                 .help("Change effort")
                 .accessibilityLabel(Text("Effort: \(activeEffort.title)"))
             }
         }
+    }
+
+    private func choiceLabel(_ title: String) -> some View {
+        HStack(spacing: 4) {
+            Text(verbatim: title)
+            Image(systemName: "chevron.down").imageScale(.small)
+        }
+        .foregroundStyle(.primary)
+        .contentShape(.rect)
     }
 
     private func choose(_ model: BrowserAskModel, of provider: BrowserAskProvider, effortID: String?) {
