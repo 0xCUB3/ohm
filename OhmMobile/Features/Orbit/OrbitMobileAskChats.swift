@@ -29,10 +29,15 @@ struct OrbitMobileAskChatList: View {
 
     @AppStorage("ohm.ask.workingShelfEnabled") private var shelvesWorking = true
     @AppStorage("orbit.ask.settledShelfExpanded") private var showsSettled = false
+    @AppStorage(OrbitAskFolderFilter.groupsKey) private var groupsByFolder = false
+    private let closedFolders = OrbitAskClosedFolders()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var dialog: Dialog?
     @State private var newTitle = ""
+    @State private var editedFolder: AskFolder?
+
+    private var folders: [AskFolderGroup] { model.askStore?.folderChoices(in: model.browser.shownSpace?.id) ?? [] }
 
     // MARK: - Body
 
@@ -40,12 +45,16 @@ struct OrbitMobileAskChatList: View {
         let shelves = model.chats(matching: query, shelvesWorking: shelvesWorking)
         List {
             section("Pinned", shelves.pinned)
-            section("Active", shelves.active)
-            section("Working", shelves.working)
+            if let ask = model.askStore, groupsByFolder, query.isEmpty, !folders.isEmpty {
+                ForEach(ask.folderGroups(of: shelves.active + shelves.working)) { folderSection($0, ask: ask) }
+            } else {
+                section("Active", shelves.active)
+                section("Working", shelves.working)
+            }
             section("Other Spaces", shelves.elsewhere)
             if !shelves.settled.isEmpty {
                 Section(isExpanded: query.isEmpty ? $showsSettled : .constant(true)) {
-                    ForEach(shelves.settled, content: row)
+                    ForEach(shelves.settled) { row($0) }
                 } header: {
                     Text("Settled")
                 }
@@ -75,8 +84,11 @@ struct OrbitMobileAskChatList: View {
             Button("Save") { model.askStore?.renameThread(chat.id, to: newTitle) }
             Button("Cancel", role: .cancel) {}
         }
+        .sheet(item: $editedFolder) { folder in
+            if let ask = model.askStore { OrbitAskFolderSettings(folder, ask: ask) }
+        }
         .onChange(of: model.presentation.surface == .locked) { _, isLocked in
-            if isLocked { dialog = nil }
+            if isLocked { (dialog, editedFolder) = (nil, nil) }
         }
     }
 
@@ -87,15 +99,26 @@ struct OrbitMobileAskChatList: View {
     @ViewBuilder
     private func section(_ title: LocalizedStringKey, _ chats: [BrowserAskThread]) -> some View {
         if !chats.isEmpty {
-            Section(title) { ForEach(chats, content: row) }
+            Section(title) { ForEach(chats) { row($0) } }
+        }
+    }
+
+    private func folderSection(_ group: AskFolderGroup, ask: AskSessionStore) -> some View {
+        let isExpanded = closedFolders.isExpanded(group.id)
+        return Section(isExpanded: isExpanded) {
+            ForEach(group.chats) { row($0, group: group) }
+        } header: {
+            OrbitAskFolderHeader(
+                ask: ask, group: group, isExpanded: isExpanded.wrappedValue, onNewChat: { model.startNewChat(in: $0) },
+                onEdit: { editedFolder = $0 })
         }
     }
 
     @ViewBuilder
-    private func row(_ chat: BrowserAskThread) -> some View {
+    private func row(_ chat: BrowserAskThread, group: AskFolderGroup? = nil) -> some View {
         if let ask = model.askStore {
             let snapshot = OrbitAskSidebarRowSnapshot.from(
-                thread: chat, ask: ask, space: model.browser.otherSpace(of: chat, in: ask))
+                thread: chat, ask: ask, space: model.browser.otherSpace(of: chat, in: ask), group: group)
             let isShown = chat.id == model.shownChat?.id
             Button {
                 model.openChat(chat)
@@ -199,6 +222,15 @@ private struct OrbitMobileAskChatHeader: View {
                     Text("Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
                 }
                 Spacer()
+                if let ask = model.askStore {
+                    let folders = ask.folderChoices(in: model.browser.shownSpace?.id)
+                    if !folders.isEmpty {
+                        HStack(spacing: 0) {
+                            OrbitAskFolderFilter(ask: ask, choices: folders).frame(width: 44, height: 44)
+                        }
+                        .font(.title3)
+                    }
+                }
                 Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
@@ -245,6 +277,14 @@ struct OrbitMobileAskChatSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
+                    }
+                    if let ask = model.askStore {
+                        let folders = ask.folderChoices(in: model.browser.shownSpace?.id)
+                        if !folders.isEmpty {
+                            ToolbarItemGroup(placement: .topBarTrailing) {
+                                OrbitAskFolderFilter(ask: ask, choices: folders)
+                            }
+                        }
                     }
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", systemImage: "checkmark") { model.send(.dismissed(.threads)) }

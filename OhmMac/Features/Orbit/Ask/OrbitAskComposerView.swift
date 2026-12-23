@@ -1,5 +1,6 @@
 import AppKit
 import OhmAgentRuntime
+import OhmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -25,6 +26,7 @@ struct OrbitAskComposerView: View {
         enum Icon {
             case symbol(String)
             case tab(TabStateModel)
+            case folder(ChatFolder)
         }
 
         let id: String
@@ -56,6 +58,7 @@ struct OrbitAskComposerView: View {
     @Binding var isComposerFocused: Bool
     /// Whether the folders to choose from are open, on the folder's chip or, without one, the Add Context button.
     @Binding var showsFolders: Bool
+    let onEditFolder: (AskFolder) -> Void
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onCloseDrawer: (() -> Void)?
     /// The chat shown, or the Space while it has a new one, which is what is written goes by.
@@ -100,7 +103,7 @@ struct OrbitAskComposerView: View {
     private var targetHostID: UUID? { host?.id }
     private var hostProviders: [BrowserAskProvider] { ask.providers(for: targetHostID) }
     private var resolvedModelSelection: ModelSelection {
-        let defaults = ask.defaultSelection(for: targetHostID)
+        let defaults = ask.defaultSelection(for: askFolder)
         let pid = thread?.providerID ?? defaults.providerID
         let mid = thread?.modelID ?? defaults.modelID
         let provider =
@@ -324,7 +327,7 @@ struct OrbitAskComposerView: View {
                 HStack(spacing: 8) {
                     addContextMenu.popover(isPresented: folderPopover(onChip: false)) { folderPicker }
                     if thread?.hostDeviceID == nil {
-                        OrbitAskPermissionMenu(ask: ask)
+                        OrbitAskPermissionMenu(ask: ask, chatID: thread?.id, folder: askFolder)
                     }
                     Spacer(minLength: 4)
                     modelControls
@@ -593,8 +596,10 @@ struct OrbitAskComposerView: View {
             let isThere = folder.hostID != nil || AskSessionStore.isFolder(path)
             chips.append(
                 ContextChip(
-                    id: "folder", title: isThere ? folder.name : String(localized: "\(folder.name) (Missing)"),
-                    site: mac?.name ?? "", icon: .symbol(isThere ? "folder" : "folder.badge.questionmark"),
+                    id: "folder",
+                    title: isThere ? ask.name(of: folder) : String(localized: "\(ask.name(of: folder)) (Missing)"),
+                    site: mac?.name ?? "",
+                    icon: isThere ? .folder(ask.entry(of: folder)) : .symbol("folder.badge.questionmark"),
                     open: open,
                     remove: { ask.setFolder(AskFolder(hostID: folder.hostID), for: ensureActiveThread().id) }))
         } else if let mac {
@@ -654,6 +659,7 @@ struct OrbitAskComposerView: View {
         let content = HStack(spacing: 4) {
             switch chip.icon {
             case .symbol(let name): Image(systemName: name)
+            case .folder(let entry): OrbitAskFolderIcon(entry: entry, size: 13)
             case .tab(let tab):
                 if let favicons = model?.browser.core.state.favicons {
                     OrbitTabFaviconView(tab: tab, favicons: favicons, size: 14, cornerRadius: 3)
@@ -677,6 +683,12 @@ struct OrbitAskComposerView: View {
                     .popover(
                         isPresented: chip.id == "folder" ? folderPopover(onChip: true) : .constant(false)
                     ) { folderPicker }
+                    .contextMenu {
+                        if chip.id == "folder", askFolder.path != nil {
+                            Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
+                                .labelStyle(.titleAndIcon)
+                        }
+                    }
             } else {
                 content
             }
@@ -974,7 +986,7 @@ struct OrbitAskComposerView: View {
     @ViewBuilder
     private var modelControls: some View {
         let providers = hostProviders
-        let defaults = ask.defaultSelection(for: targetHostID)
+        let defaults = ask.defaultSelection(for: askFolder)
         let selection = resolvedModelSelection
         let providerID = selection.providerID
         let provider = selection.provider

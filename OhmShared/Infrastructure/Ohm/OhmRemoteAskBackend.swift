@@ -406,7 +406,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     func chats(on hostDeviceID: UUID) async throws -> BrowserAskHostedChats {
         let list = try await bridge.call(hostDeviceID, retryOnTransportError: true) { try await $0.listChatSessions() }
         guard list.isComplete else { throw CancellationError() }
-        return .init(chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs)
+        return .init(
+            chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs,
+            folders: list.folders ?? [])
     }
 
     func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {
@@ -424,6 +426,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     func chatChanges(on hostDeviceID: UUID) async -> AsyncStream<Void>? {
         await bridge.subscribeChatsChanged(on: hostDeviceID)
+    }
+
+    func changeFolder(_ path: String, _ settings: ChatFolderSettings, on hostDeviceID: UUID) async -> Bool {
+        (try? await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.changeFolder(path, settings)
+        }) != nil
     }
 
     /// A Mac that says no has heard it. Only one that couldn't be reached is asked again.

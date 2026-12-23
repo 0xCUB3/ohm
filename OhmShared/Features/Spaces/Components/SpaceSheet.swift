@@ -12,18 +12,6 @@ struct SpaceSheet: View {
         var id: Self { self }
     }
 
-    // MARK: - Static Variables
-
-    private static let symbols = [
-        "house", "briefcase", "book", "graduationcap", "airplane", "cart", "hammer", "heart", "leaf", "music.note",
-        "gamecontroller", "star",
-    ]
-    #if os(macOS)
-        private static let symbolHeight: CGFloat = 28
-    #else
-        private static let symbolHeight: CGFloat = 44
-    #endif
-
     // MARK: - Variables
 
     let browser: BrowserStore
@@ -98,7 +86,7 @@ struct SpaceSheet: View {
     private var fields: some View {
         Section {
             TextField("Name", text: $name, prompt: Text("Space Name"))
-            symbolGrid
+            OrbitSymbolGrid(selection: $symbol)
         } footer: {
             if let failure { Text(verbatim: failure).foregroundStyle(.red) }
         }
@@ -109,40 +97,6 @@ struct SpaceSheet: View {
                 Text("They also share history and the lock.")
             }
         }
-    }
-
-    // MARK: - Subviews
-
-    /// Every icon at once, the chosen one marked, as Safari shows a profile's.
-    private var symbolGrid: some View {
-        let isKnown = symbol.isEmpty || Self.symbols.contains(symbol)
-        #if os(macOS)
-            let count = Self.symbols.count
-        #else
-            let count = Self.symbols.count / 2
-        #endif
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: count), spacing: 6) {
-            ForEach(isKnown ? Self.symbols : [symbol] + Self.symbols.dropLast(), id: \.self) { name in
-                let isChosen = name == symbol
-                Button {
-                    symbol = name
-                } label: {
-                    Image(systemName: name)
-                        .frame(maxWidth: .infinity, minHeight: Self.symbolHeight)
-                        .foregroundStyle(isChosen ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                        .background(
-                            isChosen ? AnyShapeStyle(.tint) : AnyShapeStyle(.fill.quaternary),
-                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Text(verbatim: name))
-                .accessibilityAddTraits(isChosen ? .isSelected : [])
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Icon")
     }
 
     // MARK: - Actions

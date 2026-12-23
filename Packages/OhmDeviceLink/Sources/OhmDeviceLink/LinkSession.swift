@@ -449,6 +449,8 @@ public struct RemoteChatList: Codable, Sendable, Equatable {
     public var isComplete: Bool
     /// The Spaces a chat may start in there now.
     public var spaceIDs: [UUID]
+    /// The folders those chats work in. Nil from a host that predates them.
+    public var folders: [ChatFolder]?
 
     public init(_ chats: [RemoteChatSessionSummary], isComplete: Bool = false, spaceIDs: [UUID] = []) {
         self.chats = chats
@@ -798,6 +800,16 @@ public struct RemoteChatChangeRequest: Codable, Sendable, Equatable {
     }
 }
 
+public struct RemoteFolderChangeRequest: Codable, Sendable, Equatable {
+    public let path: String
+    public let settings: ChatFolderSettings
+
+    public init(path: String, settings: ChatFolderSettings) {
+        self.path = path
+        self.settings = settings
+    }
+}
+
 public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID?
     public let prompt: String
@@ -1093,6 +1105,15 @@ public struct DeviceLinkClient: Sendable {
         let data = try JSONEncoder().encode(RemoteChatChangeRequest(sessionID: sessionID, change: change))
         let reply = try await session.invoke(capability: "agents", method: "change", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.change failed") }
+    }
+
+    /// Has the host keep `settings` for its folder `path`.
+    public func changeFolder(_ path: String, _ settings: ChatFolderSettings) async throws {
+        let data = try JSONEncoder().encode(RemoteFolderChangeRequest(path: path, settings: settings))
+        let reply = try await session.invoke(capability: "agents", method: "changeFolder", payload: data)
+        guard reply.ok else {
+            throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.changeFolder failed")
+        }
     }
 
     /// Tells the host which of its chats the person reads here, or that they read none.

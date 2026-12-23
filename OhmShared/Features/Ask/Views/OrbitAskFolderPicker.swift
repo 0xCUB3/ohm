@@ -45,16 +45,17 @@ struct OrbitAskFolderPicker: View {
     private var selectedHost: BrowserAskHost? { ask.hosts.first { $0.id == selected.hostID } }
 
     private var folders: [AskFolder] {
+        let selected = ask.resolved(selected)
         let used = selected.path == nil || recents.contains(selected) ? recents : [selected] + recents
         let none = ask.hosts.filter { $0.isReachable || $0.id == selected.hostID }.map { AskFolder(hostID: $0.id) }
         guard !trimmedQuery.isEmpty else { return used.prefix(Self.maximumRecents) + none }
         let words = trimmedQuery.split(separator: " ")
         let matching = (used + none).filter { folder in
             let host = ask.hosts.first { $0.id == folder.hostID }?.name ?? ""
-            let text = "\(folder.path.map(AskFolder.short) ?? folder.name) \(folder.path ?? "") \(host)"
+            let text = "\(ask.name(of: folder)) \(folder.path.map(AskFolder.short) ?? "") \(folder.path ?? "") \(host)"
             return words.allSatisfy { text.localizedStandardContains($0) }
         }
-        return matching + found.map { AskFolder(path: $0.path) }.filter { !matching.contains($0) }
+        return matching + found.map { ask.resolved(AskFolder(path: $0.path)) }.filter { !matching.contains($0) }
     }
 
     // MARK: - Body
@@ -161,11 +162,16 @@ struct OrbitAskFolderPicker: View {
             choose(folder)
         } label: {
             HStack(spacing: 7) {
-                Image(systemName: folder.path == nil ? "circle.slash" : "folder")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                Text(verbatim: folder.name).lineLimit(1).layoutPriority(1)
+                Group {
+                    if folder.path == nil {
+                        Image(systemName: "circle.slash").accessibilityHidden(true)
+                    } else {
+                        OrbitAskFolderIcon(entry: ask.entry(of: folder))
+                    }
+                }
+                .foregroundStyle(.secondary)
+                .frame(width: 18)
+                Text(verbatim: ask.name(of: folder)).lineLimit(1).layoutPriority(1)
                 Text(verbatim: folder.place).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 0)
@@ -178,7 +184,7 @@ struct OrbitAskFolderPicker: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 }
-                if folder == selected {
+                if folder == ask.resolved(selected) {
                     Image(systemName: "checkmark").fontWeight(.semibold).accessibilityHidden(true)
                 }
                 #if os(macOS)
@@ -196,7 +202,7 @@ struct OrbitAskFolderPicker: View {
         .background(isHighlighted ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6))
         .onHover { if $0, canChoose(folder) { highlighted = folder } }
         .help(folder.path.map(AskFolder.short) ?? "")
-        .accessibilityAddTraits(folder == selected ? .isSelected : [])
+        .accessibilityAddTraits(folder == ask.resolved(selected) ? .isSelected : [])
         .id(folder)
     }
 
@@ -212,7 +218,7 @@ struct OrbitAskFolderPicker: View {
     private func highlighted(in folders: [AskFolder]) -> AskFolder? {
         let folders = folders.filter(canChoose)
         return folders.first { $0 == highlighted }
-            ?? (trimmedQuery.isEmpty ? folders.first { $0 == selected } : nil) ?? folders.first
+            ?? (trimmedQuery.isEmpty ? folders.first { $0 == ask.resolved(selected) } : nil) ?? folders.first
     }
 
     private func highlight(_ step: Int, in folders: [AskFolder]) -> KeyPress.Result {
@@ -229,7 +235,11 @@ struct OrbitAskFolderPicker: View {
 
     private func choose(_ folder: AskFolder) {
         guard canChoose(folder) else { return }
-        if folder.hostID == nil, found.contains(where: { $0.path == folder.path && !$0.isUsable }) {
+        if folder.hostID == nil,
+            found.contains(where: {
+                ask.resolved(AskFolder(path: $0.path)) == folder && !$0.isUsable
+            })
+        {
             return complete(folder)
         }
         onSelect(folder)

@@ -15,6 +15,7 @@ extension OhmIntelligenceHost {
             intelligence.ask.openLink = {
                 browser.openLink($0, from: $1, inBackground: NSEvent.modifierFlags.contains(.command))
             }
+            intelligence.ask.readFolder = WorkspaceFolderFacts.facts
             return intelligence
         }
     }
