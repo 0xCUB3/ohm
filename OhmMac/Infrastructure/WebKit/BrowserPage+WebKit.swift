@@ -168,6 +168,27 @@ extension BrowserPage {
         session.receive(scriptMessage)
     }
 
+    private static let noteWorld = WKContentWorld.world(name: "com.pauldavis.ohm.note")
+
+    /// Installs the note bridge in every main document `controller` serves. A popup shares its opener's controller, so
+    /// each message goes to the page that owns the web view it came from.
+    static func installNoteBridge(in controller: WKUserContentController) {
+        controller.add(
+            BrowserScriptMessageProxy { message in
+                guard message.frameInfo.isMainFrame, let webView = message.webView as? BrowserDesktopWebView else {
+                    return
+                }
+                (webView.menuHost as? BrowserPage)?.receiveNoteMessage(message.body) { [weak webView] body, arguments in
+                    try await webView?.callAsyncJavaScript(
+                        body, arguments: arguments, in: message.frameInfo, contentWorld: noteWorld)
+                }
+            },
+            contentWorld: noteWorld, name: noteScript.handlerName)
+        controller.addUserScript(
+            WKUserScript(
+                source: noteScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: noteWorld))
+    }
+
     /// Records the link the person just right-clicked, moments before WebKit
     /// hands AppKit the menu that right-click opens.
     func receiveLinkContextMessage(_ scriptMessage: WKScriptMessage) {

@@ -1322,34 +1322,10 @@
       "platforms": ["mac", "ios"]
     },
     {
-      "id": "space-instructions",
-      "category": "new",
-      "message": "Give a Space instructions that every Ask chat in it follows, on all your devices.",
-      "platforms": ["mac", "ios"]
-    },
-    {
-      "id": "space-project-folder",
-      "category": "new",
-      "message": "Give a Space a folder on your Mac, and its new chats start there.",
-      "platforms": ["mac"]
-    },
-    {
-      "id": "space-living-note",
-      "category": "new",
-      "message": "Pick a note to track a project. The Space’s start page shows its first lines, and Ask keeps it current.",
-      "platforms": ["mac"]
-    },
-    {
       "id": "space-sheet",
       "category": "improved",
       "message": "Make and edit Spaces in one sheet, and share website sign-ins with the Space you’re in.",
       "platforms": ["mac", "ios"]
-    },
-    {
-      "id": "agents-set-up-projects",
-      "category": "improved",
-      "message": "Ask can set up a whole project Space, with its folder, note, pages and instructions. You always read the instructions first.",
-      "platforms": ["mac"]
     },
     {
       "id": "phone-chats-keep-their-space",
@@ -1398,12 +1374,6 @@
       "category": "fixed",
       "platforms": ["mac"],
       "message": "The pages Ask works in stay as it left them when your Mac runs low on memory."
-    },
-    {
-      "id": "space-note-starts-with-next",
-      "category": "improved",
-      "message": "A Space’s start page shows what’s under its note’s first heading, not the introduction above it.",
-      "platforms": ["mac"]
     },
     {
       "id": "tab-icons-before-opening",
@@ -1724,6 +1694,18 @@
       "category": "fixed",
       "message": "Change what Ask may do on another Mac from any device you let run Ask there, with nothing to approve on that Mac.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "chats-start-in-last-folder",
+      "category": "new",
+      "message": "A new chat starts in the folder you last used in its Space. Clear the folder in the message field to work without one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-files-open-in-ohm",
+      "category": "improved",
+      "message": "Notes and other files you click in a chat open in a tab in Ohm. Markdown shows as a page you can read, and follows the file as it changes.",
+      "platforms": ["mac"]
     }
   ]
 }

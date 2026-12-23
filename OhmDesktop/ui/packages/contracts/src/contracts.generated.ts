@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x5b, 0xd8, 0x1f, 0xe7, 0x59, 0xe3, 0xbd, 0x07, 0xd4, 0xf2, 0x56, 0x85, 0xbb, 0x96, 0xc7, 0x8b, 0xbf, 0xa5, 0x6c, 0x21, 0x84, 0x89, 0x11, 0xf5, 0x8f, 0xc4, 0x20, 0xb0, 0x93, 0x69, 0x2b, 0x02);
+export const fingerprint = Uint8Array.of(0x4b, 0xd2, 0x8e, 0xec, 0x7b, 0x55, 0x2f, 0xcd, 0x9b, 0x9b, 0xd4, 0xaf, 0xdc, 0x57, 0x84, 0xdb, 0x57, 0x68, 0x0a, 0x5d, 0x2e, 0x1a, 0x9f, 0xa4, 0x6a, 0x2a, 0xd8, 0x2b, 0xad, 0xe1, 0xea, 0x74);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -2015,13 +2015,15 @@ const ContentBridge_Credentials: ContentBridge = Object.freeze({ tag: 1, name: "
 const ContentBridge_ReaderMode: ContentBridge = Object.freeze({ tag: 2, name: "reader_mode", handlerName: "", mainFrameOnly: true });
 const ContentBridge_Translation: ContentBridge = Object.freeze({ tag: 3, name: "translation", handlerName: "", mainFrameOnly: true });
 const ContentBridge_FirstPaint: ContentBridge = Object.freeze({ tag: 4, name: "first_paint", handlerName: "ohmFirstPaint", mainFrameOnly: true });
+const ContentBridge_Note: ContentBridge = Object.freeze({ tag: 5, name: "note", handlerName: "ohmNote", mainFrameOnly: true });
 export const ContentBridge = Object.freeze({
     cosmeticFilter: ContentBridge_CosmeticFilter,
     credentials: ContentBridge_Credentials,
     readerMode: ContentBridge_ReaderMode,
     translation: ContentBridge_Translation,
     firstPaint: ContentBridge_FirstPaint,
-    all: [ContentBridge_CosmeticFilter, ContentBridge_Credentials, ContentBridge_ReaderMode, ContentBridge_Translation, ContentBridge_FirstPaint] as readonly ContentBridge[],
+    note: ContentBridge_Note,
+    all: [ContentBridge_CosmeticFilter, ContentBridge_Credentials, ContentBridge_ReaderMode, ContentBridge_Translation, ContentBridge_FirstPaint, ContentBridge_Note] as readonly ContentBridge[],
     named(name: string | null | undefined): ContentBridge | undefined {
         return ContentBridge.all.find(member => member.name === name);
     },

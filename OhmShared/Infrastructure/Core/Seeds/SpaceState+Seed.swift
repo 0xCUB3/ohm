@@ -39,7 +39,7 @@ extension SpaceState.Seed {
                 browsingPreferences: browsingPreferences,
                 credentialPreferences: credentialPreferences, accessPolicy: accessPolicy,
                 isSavedTabsExpanded: isSavedTabsExpanded, savedTabsExpansionModifiedAt: savedTabsExpansionModifiedAt,
-                separatesPinnedTabs: false, instructions: ""),
+                separatesPinnedTabs: false),
             folders: folders, tabs: tabs, splitGroups: splitGroups, archivedTabs: archivedTabs, history: history)
     }
 

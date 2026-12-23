@@ -15410,8 +15410,9 @@ struct ContentBridge: Hashable, Sendable {
         handlerName: "ohmFirstPaint",
         mainFrameOnly: true
     )
+    static let note = ContentBridge(tag: 5, name: "note", handlerName: "ohmNote", mainFrameOnly: true)
 
-    static let all: [ContentBridge] = [cosmeticFilter, credentials, readerMode, translation, firstPaint]
+    static let all: [ContentBridge] = [cosmeticFilter, credentials, readerMode, translation, firstPaint, note]
 
     static func named(_ name: String?) -> ContentBridge? {
         all.first { $0.name == name }
