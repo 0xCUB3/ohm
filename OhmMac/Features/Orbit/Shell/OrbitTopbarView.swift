@@ -5,6 +5,13 @@ import UniformTypeIdentifiers
 
 /// Compact tabs share the toolbar with the location field. Separate tabs fill the row below.
 struct OrbitTopbarView: View {
+    // MARK: - Static Variables
+
+    /// How a tab turns into the address and back. What leaves goes at once, since the address already shows the tab
+    /// selected next, and the ground under it fades.
+    private static let swap = AnyTransition.asymmetric(
+        insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
+
     // MARK: - Variables
 
     let model: BrowserRootModel
@@ -233,11 +240,8 @@ struct OrbitTopbarView: View {
         let isOpen = compact && pin.id == selectedTabID
         return ZStack(alignment: .leading) {
             if isOpen {
-                ZStack {
-                    Capsule().fill(.primary.opacity(0.13)).frame(height: 32)
-                    selectedTab(pin, in: space)
-                }
-                .transition(.opacity)
+                Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity)
+                selectedTab(pin, in: space).transition(Self.swap)
             }
             OrbitPinnedTab(
                 tab: pin, space: space, model: model, selected: pin.id == selectedTabID && !isOpen,
@@ -309,20 +313,17 @@ struct OrbitTopbarView: View {
             OrbitInlineSplitTabRowView(
                 members: entry.tabs, space: space, model: model, layoutMode: .topbar, selectedTabID: selectedTabID)
         } else if let tab = entry.tabs.first {
-            // Both kinds share the place. The one that leaves goes at once, since the address already shows the
-            // tab selected next, and the ground under it fades.
-            let swap = AnyTransition.asymmetric(
-                insertion: .opacity, removal: .opacity.animation(.linear(duration: 0.01)))
+            // Both kinds share the place.
             ZStack {
                 if compact && tab.id == selectedTabID {
                     // A tab by itself is the whole field, as in Safari, so nothing sets it apart.
                     if !isAlone { Capsule().fill(.primary.opacity(0.13)).frame(height: 32).transition(.opacity) }
-                    selectedTab(tab, in: space).transition(swap)
+                    selectedTab(tab, in: space).transition(Self.swap)
                 } else {
                     OrbitTabRowView(
                         tab: tab, space: space, model: model, layoutMode: .topbar, isActive: tab.id == selectedTabID
                     )
-                    .transition(swap)
+                    .transition(Self.swap)
                 }
             }
         }
