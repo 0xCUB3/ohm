@@ -857,7 +857,7 @@ public actor CodexHarness: WarmSessionHarness {
         case "item/commandExecution/requestApproval":
             guard let command = extractCommand(from: params) else { return nil }
             let toolName = String((explicitTool ?? "command").prefix(64))
-            let summary = "Run command (outside sandbox): \(ApprovalTextSanitizer.bounded(command, limit: 180))"
+            let summary = "Run command: \(ApprovalTextSanitizer.bounded(command, limit: 180))"
             let cwd = sanitizedNonEmpty(params?["cwd"] as? String)
             let detailSource = cwd.map { "\(command)\ncwd: \($0)" } ?? command
             return AgentApprovalRequest(

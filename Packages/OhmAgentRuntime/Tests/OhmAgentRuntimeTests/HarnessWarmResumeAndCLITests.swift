@@ -1148,7 +1148,7 @@ struct HarnessApprovalRoutingTests {
         let sanitizedReq = try #require(capturedRequests.first)
         #expect(!sanitizedReq.actionSummary.contains("\u{202E}"))
         #expect(!sanitizedReq.actionSummary.contains("\u{0007}"))
-        #expect(sanitizedReq.actionSummary.hasPrefix("Run command (outside sandbox): "))
+        #expect(sanitizedReq.actionSummary.hasPrefix("Run command: "))
         #expect(sanitizedReq.actionSummary.contains("… [truncated, \(expectedSanitizedCommand.count) chars total]"))
         let detail = try #require(sanitizedReq.detail)
         #expect(!detail.contains("\u{202E}"))
