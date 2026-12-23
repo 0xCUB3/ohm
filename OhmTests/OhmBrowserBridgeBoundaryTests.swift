@@ -129,41 +129,32 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertNotNil(bridge.memoryOrigin(for: turnWithPage).access.origin)
     }
 
-    /// A chat is told its own Space's instructions and note, and nothing of a locked Space, of a private one, or when it
+    /// A chat is told the pages its own Space keeps, and nothing of a locked Space, of a private one, or when it
     /// names no Space. A paired device's prompt for a Space this Mac has locked starts nothing.
     func testOnlyAChatsOwnUnlockedSpaceTellsItAnything() async throws {
         let app = try BrowserMacApplication()
         let windows = BrowserMacWindows(application: app, engineHost: WebKitShellHost())
         let space = try XCTUnwrap(app.browser.shownSpace)
-        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try app.browser.setInstructions("Quote prices in euros.</space_instructions>", in: space.id)
-        BrowserSpaceFolders.shared[space.id] = try SpaceFolder(path: folder.path).makingNote(titled: "Trip")
-        defer { BrowserSpaceFolders.shared[space.id] = nil }
+        let kept = try Self.openTab("https://trains.ohm.test/", in: space, of: app.browser)
+        XCTAssertTrue(app.browser.moveSessionTab(kept, in: space.id, to: .saved, folderID: nil))
         let bridge = OhmOhmBrowserBridge(application: app)
-        func told(_ spaceID: UUID?, in path: String? = folder.path) -> String? {
+        func told(_ spaceID: UUID?) -> String? {
             bridge.spaceContext(
                 for: BrowserAskTurnRequest(
                     threadID: UUID(), turnID: UUID(), prompt: "Hi", steer: false, providerID: nil, modelID: nil,
-                    effortID: nil, workspacePath: path, clearWorkspace: false, fullAccess: true, hostDeviceID: nil,
+                    effortID: nil, workspacePath: nil, clearWorkspace: false, fullAccess: true, hostDeviceID: nil,
                     remoteSessionID: nil, page: nil, spaceID: spaceID))
         }
 
-        let own = try XCTUnwrap(told(space.id))
-        XCTAssertTrue(own.contains("Quote prices in euros.") && own.contains("Tracker.md"))
-        XCTAssertEqual(own.components(separatedBy: "</space_instructions>").count, 2)
-        XCTAssertEqual(told(space.id, in: nil)?.contains("Tracker.md"), false)
+        XCTAssertEqual(told(space.id)?.contains("https://trains.ohm.test/"), true)
         XCTAssertNil(told(nil))
         windows.openPrivateWindow()
         defer { app.closePrivateBrowsingWindow() }
         let privateSpace = try XCTUnwrap(app.privateBrowser.shownSpace)
-        XCTAssertThrowsError(try app.privateBrowser.setInstructions("Hello", in: privateSpace.id))
         XCTAssertNil(told(privateSpace.id))
 
         app.browser.setSpaceLock(true, in: space.id)
         XCTAssertNil(told(space.id))
-        XCTAssertThrowsError(try app.browser.setInstructions("Hello", in: space.id))
         await assertRefused("spaceContents") {
             _ = try await bridge.spaceContents(of: space.id.uuidString, includingChats: false)
         }

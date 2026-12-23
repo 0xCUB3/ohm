@@ -161,7 +161,7 @@ private struct OrbitAskTabContent: View {
     private var thread: BrowserAskThread? { ask.current(in: spaceID) }
 
     private var visualTabs: OrbitAskVisualTabs {
-        OrbitAskVisualTabs(open: model.map { model in { model.openAskVisual($0) } })
+        OrbitAskVisualTabs(open: model.map { model in { model.openFile($0) } })
     }
 
     /// The chat list as wide as the person made it, with room left to read a chat.
@@ -283,6 +283,26 @@ private struct OrbitAskTabContent: View {
         } message: { thread in
             Text("“\(thread.title)” will be permanently deleted.")
         }
+    }
+
+    // MARK: - Actions - Links
+
+    /// Opens what a reply links to. A file, named whole or from the chat's folder, opens in Ohm or shows in Finder, and
+    /// never in another app.
+    private func openLink(_ link: URL, from page: BrowserAskReadPage?, in thread: BrowserAskThread) -> Bool {
+        guard link.scheme == nil || link.isFileURL else { return ask.openLink?(link, page) == true }
+        let folder = thread.workspacePath.map { URL(filePath: $0, directoryHint: .isDirectory) }
+        let file = URL(filePath: link.path(percentEncoded: false), relativeTo: folder).absoluteURL
+        guard thread.hostDeviceID == nil, FileManager.default.fileExists(atPath: file.path) else {
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "“\(file.lastPathComponent)” isn’t there.")))
+            return true
+        }
+        if let model, file.opensAsPage {
+            model.openFile(file)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        }
+        return true
     }
 
     // MARK: - Actions - Composer
@@ -709,7 +729,8 @@ private struct OrbitAskTabContent: View {
                                         )
                                         open(.ask)
                                     }
-                                }
+                                },
+                                onOpenLink: { openLink($0, from: $1, in: thread) }
                             )
                         }
                     }

@@ -112,8 +112,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let opensNewSite: Bool
     public let signedInTextSource: String?
     public let isSwitchedOff: Bool
-    /// Every later chat in a Space would follow what the action sets.
-    public let steersLaterChats: Bool
     /// Why the person is asked, in one sentence.
     public private(set) var reason: String?
     /// What the person is asked about another Mac app, for `computer`.
@@ -137,7 +135,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
         isSwitchedOff: Bool = false,
-        steersLaterChats: Bool = false,
         reason: String? = nil
     ) {
         self.requestID = requestID
@@ -155,7 +152,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
         self.isSwitchedOff = isSwitchedOff
-        self.steersLaterChats = steersLaterChats
         self.reason = reason
     }
 
@@ -179,7 +175,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             ?? domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ProposedBrowserAction(
             kind: kind, origin: canonicalTarget, targetSummary: actionSummary, opensNewSite: opensNewSite,
-            signedInTextSource: signedInTextSource, isSwitchedOff: isSwitchedOff, steersLaterChats: steersLaterChats)
+            signedInTextSource: signedInTextSource, isSwitchedOff: isSwitchedOff)
     }
 
     private static func canonicalOriginString(from raw: String) -> String? {
@@ -437,7 +433,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_spaces",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"space":{"type":"string","description":"ID or name; a new name makes one. Leave out to list."},"name":{"type":"string","description":"Rename it"},"symbol":{"type":"string","description":"SF Symbol"},"color":{"type":"string","enum":["indigo","orange","teal","rose"]},"pages":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Address or full file path"},"as":{"type":"string","enum":["pinned","saved","open"],"default":"pinned"},"folder":{"type":"string","description":"Saves it in this folder"},"title":{"type":"string"}},"required":["url"]}},"chat":{"type":"object","properties":{"folder":{"type":"string","description":"Project folder it works in"},"message":{"type":"string","description":"Sent right away"}}},"note":{"type":"string","description":"For memory, in the chat's project or else the Space"},"instructions":{"type":"string","description":"What every chat in the Space follows; blank clears it. The person always reads it first."},"projectFolder":{"type":"string","description":"Folder its new chats work in"},"tracker":{"type":"string","description":"Markdown or text file in projectFolder that tracks the work"},"sharesSignIns":{"type":"boolean","default":true,"description":"A new Space shares the current one's sign-ins and history"}},"additionalProperties":false}"#,
+                #"{"type":"object","properties":{"space":{"type":"string","description":"ID or name; a new name makes one. Leave out to list."},"name":{"type":"string","description":"Rename it"},"symbol":{"type":"string","description":"SF Symbol"},"color":{"type":"string","enum":["indigo","orange","teal","rose"]},"pages":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Address or full file path"},"as":{"type":"string","enum":["pinned","saved","open"],"default":"pinned"},"folder":{"type":"string","description":"Saves it in this folder"},"title":{"type":"string"}},"required":["url"]}},"chat":{"type":"object","properties":{"folder":{"type":"string","description":"Project folder it works in"},"message":{"type":"string","description":"Sent right away"}}},"note":{"type":"string","description":"For memory, in the chat's project or else the Space"},"sharesSignIns":{"type":"boolean","default":true,"description":"A new Space shares the current one's sign-ins and history"}},"additionalProperties":false}"#,
             isIdempotent: true
         ),
         AgentToolDefinition(
@@ -1952,31 +1948,24 @@ public actor AgentToolDispatcher {
         guard setup.note == nil || memoryVault != nil else {
             throw AgentDispatchError.invalidArguments("Memory vault unavailable")
         }
-        var newFolders: Set<String> = []
+        var newFolder: String?
         if let raw = setup.chat?.folder {
             let folder = try await workspaceService.folderForChat(raw)
             setup.chat?.folder = folder.path
-            if !folder.isApproved { newFolders.insert(folder.path) }
-        }
-        if let raw = setup.projectFolder {
-            let folder = try await workspaceService.folderForChat(raw)
-            setup.projectFolder = folder.path
-            if !folder.isApproved { newFolders.insert(folder.path) }
+            newFolder = folder.isApproved ? nil : folder.path
         }
 
         var (changes, current) = try await missing(from: setup, bridge: bridge)
         guard !changes.isEmpty else { return try encodeCodable(SpaceSetupReport(changes, of: current)) }
         try enforceTrustDial(toolName: Self.spaceSetupGate, mode: await context.currentPermissions().mode)
         let isApproved = changes.isOnlyLook ? false : try await authorizeSpaceSetup(changes, context: context)
-        for folder in newFolders where changes.chat?.folder == folder || changes.folder?.path == folder {
+        if let newFolder, changes.chat != nil {
             if isApproved {
-                _ = await workspaceService.approveUserSelectedFolder(folder)
-                continue
+                _ = await workspaceService.approveUserSelectedFolder(newFolder)
+            } else {
+                setup.chat?.folder = try await workspaceService.askForChatFolder(newFolder, context: context)
+                changes = try await missing(from: setup, bridge: bridge).changes
             }
-            let allowed = try await workspaceService.askForChatFolder(folder, context: context)
-            if setup.chat?.folder == folder { setup.chat?.folder = allowed }
-            if setup.projectFolder == folder { setup.projectFolder = allowed }
-            changes = try await missing(from: setup, bridge: bridge).changes
         }
         try await checkStillAllowed(Self.spaceSetupGate, context: context)
         // Only what was asked about is done.
@@ -2018,14 +2007,6 @@ public actor AgentToolDispatcher {
         }
         let changes = SpaceSetupChanges(
             setup, in: space, noteID: noteID, partner: space == nil ? await bridge.spaceToShare() : nil)
-        if let tracker = setup.tracker, let folder = changes.folder ?? space?.folder {
-            guard folder.noteURL != nil else {
-                throw AgentDispatchError.invalidArguments(
-                    "There is no Markdown or text file “\(tracker)” in \(folder.path).")
-            }
-        } else if setup.tracker != nil {
-            throw AgentDispatchError.invalidArguments("Name the projectFolder the tracker is in.")
-        }
         return (changes, space)
     }
 
@@ -2052,8 +2033,7 @@ public actor AgentToolDispatcher {
         return try await authorize(
             AgentApprovalRequest(
                 toolName: "browser_spaces", domain: "", actionSummary: question, reversibility: .ohmCanUndo,
-                detail: changes.instructions.flatMap { $0.isEmpty ? nil : $0 }, signedInTextSource: source,
-                steersLaterChats: changes.instructions != nil, reason: reason),
+                signedInTextSource: source, reason: reason),
             asksAlways: true, context: context)
     }
 

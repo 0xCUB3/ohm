@@ -17,7 +17,7 @@ struct OrbitAskVisualHost {
     var videoPage: () -> URL? = { nil }
 }
 
-/// Where a visual saved as a page opens, on a platform that opens files in tabs.
+/// Where a file opens, on a platform that opens files in tabs.
 struct OrbitAskVisualTabs {
     var open: ((URL) -> Void)?
 }

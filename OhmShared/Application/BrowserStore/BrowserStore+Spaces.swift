@@ -28,14 +28,6 @@ extension BrowserStore {
             SetSeparatePinnedTabs(workspaceID: workspaceID, spaceID: id, separates: true), from: self)
     }
 
-    /// Sets what every chat in a Space is told; blank text clears it.
-    func setInstructions(_ text: String, in spaceID: UUID) throws(Rejection) {
-        let owner = profileSettingsBrowser
-        try owner.family.commit(
-            SetSpaceInstructions(workspaceID: owner.family.workspaceID, spaceID: spaceID, instructions: text),
-            from: owner)
-    }
-
     /// Deletes a Space in two steps the core saves before each returns: the
     /// deletion begins, the platform erases the data of the profiles it
     /// erases and the Space's passwords, then the Space goes. A primary that
@@ -86,8 +78,6 @@ extension BrowserStore {
                 workspaceID: family.workspaceID, windowID: windowID, spaceID: id,
                 operationID: operationID),
             from: self)
-        // Only where the folder is goes, never the folder.
-        BrowserSpaceFolders.shared[id] = nil
     }
 
     /// The Space that takes the passwords of the Space `id`, which goes: the default one, or the first that stays.

@@ -74,28 +74,6 @@ public sealed record PrivateSpaceCannotLock(Guid WorkspaceId) : Rejection {
     #endregion
 }
 
-/// A private window keeps nothing, so its Space has no instructions.
-public sealed record PrivateSpaceHasNoInstructions(Guid WorkspaceId) : Rejection {
-    #region Variables
-
-    /// What the person is told.
-    [Localized]
-    public string Message => "Private windows can't have instructions.";
-
-    #endregion
-}
-
-/// A Space's instructions hold at most `Limit` characters.
-public sealed record InstructionsTooLong(int Limit) : Rejection {
-    #region Variables
-
-    /// What the person is told.
-    [Localized(Argument = nameof(Limit))]
-    public string Message => "Instructions can have up to %lld characters.";
-
-    #endregion
-}
-
 /// The workspace already holds a Space with this identity.
 public sealed record SpaceAlreadyExists(Guid SpaceId) : Rejection {
     #region Variables
