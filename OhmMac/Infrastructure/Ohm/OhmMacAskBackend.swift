@@ -685,7 +685,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             dynamicContextPrompt: OhmContextLayer.turnContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
                 pageAddress: contextIsPrivate ? nil : (request.page?.address ?? tabMetadata.address),
-                tabID: contextIsPrivate ? nil : targetTabID, memory: bundle,
+                tabID: contextIsPrivate ? nil : targetTabID, space: browser.spaceContext(for: request), memory: bundle,
                 isPrivateSpace: contextIsPrivate),
             modelID: request.modelID,
             effortID: request.effortID,

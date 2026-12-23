@@ -16,7 +16,15 @@ namespace OhmKernel.Application;
 /// what it says of an extension describes it. Every other engine follows: it
 /// is told of changes only while it runs the profile, and catches up when it
 /// next does. Nothing here ever starts an engine that can wait. Never synced.
-internal sealed class Extensions(Device device, Engines engines, Prompts prompts, Pages pages, IIdSource ids) {
+internal sealed class Extensions(Device device, Engines engines, Prompts prompts, Pages pages, IIdSource ids, IClock clock) {
+    #region Static Variables
+
+    /// How long after an engine installed its copy an extension may still be
+    /// opening its first-run page. Some wait a second or two before they do.
+    private static readonly TimeSpan FirstRunLifetime = TimeSpan.FromSeconds(10);
+
+    #endregion
+
     #region Variables
 
     /// The person's own workspace, whose Spaces keep extensions; empty while
@@ -40,6 +48,14 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
 
     /// Where the package of each extension downloaded in this launch is.
     private readonly Dictionary<string, string> packages = new(StringComparer.Ordinal);
+
+    /// The copies engines installed of extensions the person already had, by
+    /// when each may last open its first-run page.
+    private readonly Dictionary<(EngineKind Engine, Guid ProfileId, string ExtensionId), DateTimeOffset> firstRuns = [];
+
+    /// The extensions the person added while another engine ran the profile
+    /// too, until its copy opens a first-run page.
+    private readonly HashSet<(Guid ProfileId, string ExtensionId)> unseen = [];
 
     /// The registered engines that run extensions, the lead first.
     private IReadOnlyList<Engine> Runners => [.. engines.All.Where(engine => engine.Supports(EngineCapability.Extensions))
@@ -132,7 +148,10 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
     /// it keeps there, so it catches up, and forgets what was asked of one
     /// that let go of its last page of a profile. The caller holds the lock.
     internal void Follow(Action<Engine, EngineCommand> issue) {
-        var hosting = pages.All.Where(page => page.Engine.Supports(EngineCapability.Extensions) && IsPersonal(page.ProfileId))
+        // A page its engine has not made yet may wait for the engine to start,
+        // and until then the engine answers only from what it left on disk.
+        var hosting = pages.All.Where(page => page.Phase == PagePhase.Live && page.Engine.Supports(EngineCapability.Extensions)
+                && IsPersonal(page.ProfileId))
             .Select(page => (page.Engine, page.ProfileId)).ToHashSet();
         var running = hosting.Select(page => (page.Engine.Kind, page.ProfileId)).ToHashSet();
         foreach (var place in followed.Where(place => !running.Contains(place)).ToArray()) {
@@ -236,6 +255,38 @@ internal sealed class Extensions(Device device, Engines engines, Prompts prompts
         installs.Add(install.Id, install);
         issue(engine, new DownloadExtension(install.Id, profileId, kept.Id, kept.Package));
     }
+
+    /// `install`'s engine has its copy in `profileId`, and the extension there
+    /// starts as one just added.
+    internal void Installed(ExtensionInstall install, Guid profileId) {
+        install.Installed();
+        if (install.IsCarried) firstRuns[(install.Engine.Kind, profileId, install.ExtensionId)] = clock.Now + FirstRunLifetime;
+        else if (followed.Any(place => place.ProfileId == profileId && place.Engine != install.Engine.Kind))
+            unseen.Add((profileId, install.ExtensionId));
+    }
+
+    /// Whether `url`, which an extension opened in `profileId` by itself, is
+    /// the first-run page of one that only reached `engine` now. An extension
+    /// has to start there as one just added, with nothing stored, but the
+    /// person added it before and has seen that page. One they added a moment
+    /// ago opens it once, where no other engine did. An extension's own page
+    /// names it; a web page may be any arriving one's.
+    internal bool RepeatsFirstRun(EngineKind engine, Guid profileId, string url) {
+        string? named = Uri.TryCreate(url, UriKind.Absolute, out var page) && page.Scheme.EndsWith("-extension", StringComparison.Ordinal)
+            ? page.Host : null;
+        var installing = installs.Values
+            .Where(install => install.IsCarried && install.Engine.Kind == engine && install.InstallingProfile == profileId)
+            .Select(install => install.ExtensionId);
+        var arriving = firstRuns.Where(run => run.Key.Engine == engine && run.Key.ProfileId == profileId && run.Value >= clock.Now)
+            .Select(run => run.Key.ExtensionId).Concat(installing).Where(extensionId => named is null || extensionId == named).ToArray();
+        return arriving.Length > 0 && (!arriving.Any(extensionId => unseen.Remove((profileId, extensionId))) || Shows(profileId, url));
+    }
+
+    /// Whether a tab of `profileId` is on the site of `url`.
+    private bool Shows(Guid profileId, string url) =>
+        new WebAddress(url).Origin is { } site && device.Persistent()?.Authority.Current.Spaces
+            .Where(space => space.ProfileId == profileId).SelectMany(space => space.Tabs)
+            .Any(tab => tab.Url is { } address && new WebAddress(address).Origin == site) == true;
 
     /// Changes the extension `extensionId` of Space `spaceId`'s profile as
     /// `change` leaves it. Refused as `Reachable` refuses the Space, with

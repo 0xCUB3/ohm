@@ -175,7 +175,9 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
     #region Actions - Routing
 
     internal override void Route(OhmApp app, Engine engine, ChangeFeed changes) {
-        Apply(app.Pages, engine, new PageTurn(changes, app.Issue, app.ClosePreparations));
+        // Only an extension opens a page that no page asked for.
+        if (SourcePageId is null && app.Extensions.RepeatsFirstRun(engine.Kind, ProfileId, Url)) app.Issue(engine, new RejectOfferedPage(OfferId));
+        else Apply(app.Pages, engine, new PageTurn(changes, app.Issue, app.ClosePreparations));
         app.AfterPageReport(changes);
     }
 

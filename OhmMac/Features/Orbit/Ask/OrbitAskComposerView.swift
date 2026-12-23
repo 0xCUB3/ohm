@@ -1,5 +1,6 @@
 import AppKit
 import OhmAgentRuntime
+import OhmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -498,15 +499,27 @@ struct OrbitAskComposerView: View {
         .disabled(thread?.isRunning == true)
     }
 
+    /// The folder of the Space a chat started here joins.
+    private var startingFolder: SpaceFolder? {
+        guard let browser = model?.browser, !browser.isPrivateBrowsing, model?.selectedSpaceIsLocked == false else {
+            return nil
+        }
+        return ask.startingFolder(in: browser.shownSpace?.id)
+    }
+
     /// Everything the next prompt goes with, in the order the arrows go through it.
     private var contextChips: [ContextChip] {
         let id = thread?.id
         var chips: [ContextChip] = []
-        if let name = thread?.workspaceName {
+        let folder = thread == nil ? startingFolder : thread?.workspacePath.map { SpaceFolder(path: $0) }
+        if let folder {
+            let isThere = folder.isThere
             chips.append(
                 ContextChip(
-                    id: "folder", title: name, icon: .symbol("folder"),
-                    remove: thread?.isRunning != true ? { if let id { ask.setWorkspace(nil, for: id) } } : nil))
+                    id: "folder", title: isThere ? folder.name : String(localized: "\(folder.name) (Missing)"),
+                    icon: .symbol(isThere ? "folder" : "folder.badge.questionmark"),
+                    remove: thread?.isRunning == true
+                        ? nil : { ask.setWorkspace(nil, for: (thread ?? ensureActiveThread()).id) }))
         }
         if let pageTab {
             chips.append(ContextChip(page: pageTab, title: pageTab.displayTitle, remove: removePage))

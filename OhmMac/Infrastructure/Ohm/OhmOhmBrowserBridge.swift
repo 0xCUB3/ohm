@@ -783,6 +783,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         )
     }
 
+    /// What the chat's own Space has every chat told, and its folder's note while the chat works there. Nothing while the
+    /// Space is locked or private, or when the chat names none: another Space's words are never a guess.
+    func spaceContext(for request: BrowserAskTurnRequest) -> String? {
+        guard let space = spaces().first(where: { $0.id == request.spaceID }) else { return nil }
+        let folder = BrowserSpaceFolders.shared[space.id]
+        return SpaceFolder.agentContext(
+            instructions: space.settings.instructions, folder: folder?.path == request.workspacePath ? folder : nil)
+    }
+
     /// Metadata for an unlocked, non-private web tab without loading or reading its page.
     func tabMetadata(for tabID: UUID, in spaceID: UUID?) -> (title: String?, address: String?) {
         let resolved: (SpaceModel, TabStateModel)?
@@ -1535,7 +1544,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// The Space the agent works in: its own, or nothing while that one is locked. Without one, the Space the front
     /// window shows.
-    private var workingSpace: SpaceModel? {
+    var workingSpace: SpaceModel? {
         guard let homeSpaceID else { return activeBrowser?.shownSpace }
         return spaces().first { $0.id == homeSpaceID }
     }

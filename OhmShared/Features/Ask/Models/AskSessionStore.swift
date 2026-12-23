@@ -180,6 +180,8 @@ final class AskSessionStore {
     @ObservationIgnored private let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
+    /// Where this Mac's new chats in each Space work.
+    @ObservationIgnored private let folders: BrowserSpaceFolders
     /// The title being written for each thread. A title lands only while its entry is here.
     @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
@@ -214,12 +216,14 @@ final class AskSessionStore {
     init(
         local: (any BrowserAskBackend)?, remote: any BrowserAskBackend, deviceLink: DeviceLinkSessionStore,
         archive: OhmLocalArchive<[BrowserAskThread]> = OhmLocalArchive("Ask", "threads.json"),
+        folders: BrowserSpaceFolders = .shared,
         reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
     ) {
         self.local = local
         self.remote = remote
         self.deviceLink = deviceLink
         self.archive = archive
+        self.folders = folders
         macArchive = OhmLocalArchive(
             url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
         self.reconnectDelays = reconnectDelays
@@ -731,7 +735,7 @@ final class AskSessionStore {
         let providerID = targetThread != nil ? targetThread?.providerID : defaultProviderID
         let modelID = targetThread != nil ? targetThread?.modelID : defaultModelID
         let effortID = targetThread != nil ? targetThread?.effortID : defaultEffortID
-        let workspacePath = targetThread?.workspacePath
+        let workspacePath = targetThread == nil ? folders[spaceID]?.path : targetThread?.workspacePath
         let fullAccess = grantsFullAccess
         let page = attachedPage(for: threadID)
         let boundTabID = targetThread.flatMap(Self.sharedTab)
@@ -888,8 +892,18 @@ final class AskSessionStore {
         var working: [BrowserAskThread] = []
         var settled: [BrowserAskThread] = []
 
+        /// The chats of each shelf in order, which change exactly when a row comes, goes or moves.
+        var ids: [[UUID]] { [pinned, active, working, settled].map { $0.map(\.id) } }
+
         var isEmpty: Bool {
             pinned.isEmpty && active.isEmpty && working.isEmpty && settled.isEmpty
+        }
+
+        /// The chat to open once `id` is settled: the next one down the list, or from its top again.
+        func next(after id: UUID) -> BrowserAskThread? {
+            let open = pinned + active + working
+            guard let index = open.firstIndex(where: { $0.id == id }) else { return open.first }
+            return (open[(index + 1)...] + open[..<index]).first
         }
     }
 
@@ -927,10 +941,15 @@ final class AskSessionStore {
         return buckets
     }
 
-    /// Moves an idle thread into the calm Settled shelf. Returns true if settled.
+    /// Moves an idle thread into the calm Settled shelf, or drops a blank one, which has nothing to keep. Returns
+    /// true if it did.
     @discardableResult
     func settleThread(_ id: UUID) -> Bool {
         guard let index = threads.firstIndex(where: { $0.id == id }), threads[index].canSettle else { return false }
+        guard !isBlank(threads[index]) else {
+            deleteThread(id)
+            return true
+        }
         settle(at: index, now: Date())
         save()
         return true
@@ -1006,6 +1025,15 @@ final class AskSessionStore {
         guard let thread = thread(id), thread.settledAt != nil else { return }
         update(id, touch: false) {
             $0.settledAt = nil
+        }
+    }
+
+    /// Brings `chat` back as it was before it was settled.
+    func undoSettle(of chat: BrowserAskThread) {
+        update(chat.id, touch: false) {
+            $0.settledAt = nil
+            $0.isPinned = chat.isPinned
+            $0.hasUnread = chat.hasUnread
         }
     }
 
@@ -1089,7 +1117,8 @@ final class AskSessionStore {
     }
 
     private func isBlank(_ thread: BrowserAskThread) -> Bool {
-        thread.turns.isEmpty && !thread.isPinned && thread.workspacePath == nil
+        thread.turns.isEmpty && !thread.isPinned
+            && (thread.workspacePath == nil || thread.workspacePath == folders[thread.spaceID]?.path)
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
             && thread.queue.isEmpty
@@ -1807,13 +1836,24 @@ final class AskSessionStore {
     }
 
     /// Binds thread `id` to tab `tabID`, or to none, and to Space `spaceID`
-    /// when given.
+    /// when given. A new chat joining a Space works in the Space's folder on
+    /// this Mac, unless the person chose another folder or none for it.
     func bindThread(_ id: UUID, toTab tabID: UUID?, spaceID: UUID? = nil) {
+        let choseNone = clearedWorkspaces.contains(id)
         update(id, touch: false) {
             $0.boundTabID = tabID
-            if let spaceID { $0.spaceID = spaceID }
+            guard let spaceID, spaceID != $0.spaceID else { return }
+            if $0.turns.isEmpty, $0.hostDeviceID == nil, !choseNone,
+                $0.workspacePath == nil || $0.workspacePath == folders[$0.spaceID]?.path
+            {
+                $0.workspacePath = folders[spaceID]?.path
+            }
+            $0.spaceID = spaceID
         }
     }
+
+    /// The folder a chat started now in Space `spaceID` works in.
+    func startingFolder(in spaceID: UUID?) -> SpaceFolder? { runsLocally ? folders[spaceID] : nil }
 
     // MARK: - Actions - Hosting
 
@@ -1824,10 +1864,13 @@ final class AskSessionStore {
         sessionID: UUID?, prompt: String, steer: Bool, workspacePath: String?, clearWorkspace: Bool,
         page: BrowserAskPageContext?, turnID: UUID? = nil,
         providerID: String? = nil, modelID: String? = nil, effortID: String? = nil,
-        takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = []
+        spaceID: UUID? = nil, takenOutTabs: Set<UUID> = [], putBackTabs: Set<UUID> = []
     ) -> BrowserAskThread? {
         guard runsLocally else { return nil }
-        if let workspacePath, !Self.isFolder(workspacePath) { return nil }
+        // A chat's own folder may have gone since: its agent is told, and the chat goes on.
+        if let workspacePath, workspacePath != sessionID.flatMap(thread)?.workspacePath, !Self.isFolder(workspacePath) {
+            return nil
+        }
         let id: UUID
         if let sessionID, let existing = thread(sessionID) {
             if let turnID, existing.turns.contains(where: { $0.id == turnID }) {
@@ -1850,6 +1893,9 @@ final class AskSessionStore {
             thread.workspacePath = workspacePath
             threads.insert(thread, at: 0)
             id = thread.id
+        }
+        if let spaceID, thread(id)?.spaceID == nil {
+            bindThread(id, toTab: thread(id)?.boundTabID, spaceID: spaceID)
         }
         if clearWorkspace {
             setWorkspace(nil, for: id)
@@ -2022,6 +2068,9 @@ final class AskSessionStore {
             }
         case .actionReceiptsSynced(let receipts):
             setTurn(turnID, in: id) { $0.actionReceipts = receipts }
+        case .spaceSynced(let spaceID):
+            guard thread(id)?.spaceID == nil else { return }
+            bindThread(id, toTab: thread(id)?.boundTabID, spaceID: spaceID)
         case .workspacePathSynced(let path):
             update(id, touch: false) { $0.workspacePath = path }
         case .workspaceBound(let path, let created):

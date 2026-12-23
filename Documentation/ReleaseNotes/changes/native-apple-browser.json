@@ -1278,6 +1278,84 @@
       "category": "new",
       "platforms": ["mac"],
       "message": "One switch in Ask settings lets Full Access do everything without asking, after Touch ID or your password. It's off by default and stays on this Mac. If you had already let Ask pay without asking, that stays exactly as it was."
+    },
+    {
+      "id": "mac-settings-pictures",
+      "category": "improved",
+      "message": "Choose the appearance, what the command bar opens with and what agents may do from small pictures in Settings, as you choose a tab layout.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-ask-page",
+      "category": "improved",
+      "message": "Ask settings fit in one place, with General and your providers in a list. A provider’s name, folders and command line are under Details.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-simpler-pages",
+      "category": "improved",
+      "message": "Privacy, Devices and Advanced settings are shorter. Clearing data, the command line and the apps Ask can use each open on their own.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-extension-welcome-pages-once",
+      "category": "fixed",
+      "message": "Extensions open their welcome and setup pages when you add them, and not again when you reload a page in Chromium, switch engines or reopen Ohm.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-settle-open-chat",
+      "category": "improved",
+      "message": "Settle the chat you have open from the list, a new one included. Ask moves on to the next chat, and Undo brings it back as it was.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-settle-motion",
+      "category": "fixed",
+      "message": "Settled chats leave the list in one smooth motion, with nothing jumping under the pointer.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-swipe-actions",
+      "category": "new",
+      "message": "Swipe left on a chat to settle, pin, copy, mark unread or delete it. Choose what a full swipe and the second button do in Settings > Ask.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "space-instructions",
+      "category": "new",
+      "message": "Give a Space instructions that every Ask chat in it follows, on all your devices.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "space-project-folder",
+      "category": "new",
+      "message": "Give a Space a folder on your Mac, and its new chats start there.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "space-living-note",
+      "category": "new",
+      "message": "Pick a note to track a project. The Space’s start page shows its first lines, and Ask keeps it current.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "space-sheet",
+      "category": "improved",
+      "message": "Make and edit Spaces in one sheet, and share website sign-ins with the Space you’re in.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "agents-set-up-projects",
+      "category": "improved",
+      "message": "Ask can set up a whole project Space, with its folder, note, pages and instructions. You always read the instructions first.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "phone-chats-keep-their-space",
+      "category": "improved",
+      "message": "Chats from your iPhone or iPad work in their own Space on your Mac.",
+      "platforms": ["ios"]
     }
   ]
 }

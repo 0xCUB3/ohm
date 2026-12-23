@@ -72,13 +72,11 @@ struct OrbitAIMemorySettingsPane: View {
                     if !macs.macs.isEmpty { scopeRows(macs) }
                     OrbitProviderSettingsPane(
                         ask: ask, settingsScope: macs.scope, focusedProviderID: $focusedProviderID
-                    )
-                    .id(macs.scope)
-                    OrbitSettingsForm {
+                    ) {
                         permissionRows(macs)
-                        if macs.scope == .thisMac, let memory = ohm?.intelligence?.memory { memoryRows(memory) }
-                        if macs.scope == .thisMac { OrbitAskQuestionsRow(hasFullAccess: ask.trust.dial == .handsFree) }
+                        chatRows(macs)
                     }
+                    .id(macs.scope)
                 }
                 .onChange(of: macs.scope) { scopeWarning = nil }
                 .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
@@ -136,38 +134,78 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
+        /// What agents may do.
         @ViewBuilder
         private func permissionRows(_ macs: OrbitAskMacScope) -> some View {
-            let ask = macs.ask
             if let permissions = macs.snapshot?.permissions {
-                OrbitSettingsPopUp(
-                    "Agent permissions",
+                OrbitSettingsPictures(
+                    title: "Agent permissions", choices: TrustDialMode.allCases,
                     selection: Binding(get: { permissions.dial }, set: { send(.init(trustDial: $0), to: macs) })
                 ) {
-                    ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                    $0.title
+                } picture: {
+                    page(under: $0)
                 }
                 OrbitSettingsCaption(Text(permissions.dial.subtitle))
                 if permissions.dial == .handsFree {
                     OrbitSettingsCaption(
                         Text(
-                            "Ask also signs in with the passwords, codes and passkeys saved in Ohm, on the websites they belong to. One check with Touch ID or your password covers all of them until you choose another mode. Logins you set to Never or Ask keep that."
-                        ))
+                            "After one check with Touch ID or your password, Ask signs in with the passwords, codes and passkeys saved in Ohm, on the websites they belong to, until you choose another mode. Logins you set to Never or Ask keep that."
+                        )
+                    )
+                    .padding(.top, 4)
                 }
                 Toggle(
                     "Edit files and run commands in project folder",
                     isOn: Binding(get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) })
                 )
+                .padding(.top, 4)
             }
+            if macs.scope == .thisMac {
+                OrbitAskQuestionsRow(hasFullAccess: macs.ask.trust.dial == .handsFree)
+            }
+        }
+
+        /// A page an agent only reads, one where it asks first, and one where it presses the button itself.
+        private func page(under mode: TrustDialMode) -> some View {
+            VStack(alignment: .leading, spacing: 5) {
+                OrbitSettingsPictureBar(isAccent: mode == .look)
+                OrbitSettingsPictureBar(isAccent: mode == .look, width: 44)
+                OrbitSettingsPictureBar(width: 52)
+                OrbitSettingsPictureBar(width: 36)
+            }
+            .padding(7)
+            .overlay {
+                switch mode {
+                case .look: EmptyView()
+                case .ask:
+                    VStack(spacing: 5) {
+                        OrbitSettingsPictureBar(width: 26, height: 4)
+                        HStack(spacing: 3) {
+                            OrbitSettingsPictureBar(width: 14, height: 7)
+                            OrbitSettingsPictureBar(isAccent: true, width: 14, height: 7)
+                        }
+                    }
+                    .padding(6)
+                    .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.separator))
+                case .handsFree:
+                    OrbitSettingsPictureBar(isAccent: true, width: 34, height: 13)
+                        .overlay(alignment: .bottomTrailing) {
+                            Image(systemName: "cursorarrow").font(.system(size: 13, weight: .semibold))
+                                .offset(x: 3, y: 9)
+                        }
+                }
+            }
+        }
+
+        @ViewBuilder
+        private func chatRows(_ macs: OrbitAskMacScope) -> some View {
             if macs.scope == .thisMac {
                 OrbitSettingsPopUp("Notify me", selection: chatNews) {
                     Text("When a chat finishes or needs me").tag(ChatNews.all)
                     Text("Only when a chat needs me").tag(ChatNews.needed)
                     Text("Never").tag(ChatNews.none)
-                }
-            }
-            if macs.scope == .thisMac, !ask.trust.trustedSites.isEmpty {
-                OrbitSettingsRow("Trusted sites") {
-                    Button("Manage Trusted Sites…") { showsTrustedSites = true }
                 }
                 .orbitSettingsGroup()
             }
@@ -178,9 +216,25 @@ struct OrbitAIMemorySettingsPane: View {
                 ) {
                     OrbitChatTitleOptions(choice: choice, snapshot: snapshot)
                 }
-                .orbitSettingsGroup()
                 if let note = OrbitChatTitleOptions.note(for: choice, snapshot: snapshot) {
                     OrbitSettingsCaption(Text(verbatim: note))
+                }
+            }
+            if macs.scope == .thisMac {
+                AskChatSwipeSettings()
+                if let memory = ohm?.intelligence?.memory {
+                    OrbitSettingsRow("Memory") {
+                        Button("Manage Memory…") { showsMemory = true }
+                    }
+                    .orbitSettingsGroup()
+                    if let waiting = memory.summary?.proposals.count, waiting > 0 {
+                        OrbitSettingsCaption(Text("\(waiting) to review"))
+                    }
+                }
+                if !macs.ask.trust.trustedSites.isEmpty {
+                    OrbitSettingsRow("Trusted sites") {
+                        Button("Manage Trusted Sites…") { showsTrustedSites = true }
+                    }
                 }
             }
         }
@@ -196,23 +250,6 @@ struct OrbitAIMemorySettingsPane: View {
                 }
                 .orbitSettingsList(empty: ask.trust.trustedSites.isEmpty ? "No Trusted Sites" : nil)
             }
-        }
-
-        @ViewBuilder
-        private func memoryRows(_ memory: MemorySessionStore) -> some View {
-            OrbitSettingsRow("Memory") {
-                Button("Manage Memory…") { showsMemory = true }
-            }
-            .orbitSettingsGroup()
-            if let summary = memory.summary {
-                OrbitSettingsCaption(memoryCaption(for: summary))
-            }
-        }
-
-        private func memoryCaption(for summary: BrowserMemorySummary) -> Text {
-            let notes = Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space")
-            guard !summary.proposals.isEmpty else { return notes }
-            return Text("\(notes) · \(summary.proposals.count) to review")
         }
 
         private func memorySheet(_ memory: MemorySessionStore) -> some View {
@@ -241,6 +278,9 @@ struct OrbitAIMemorySettingsPane: View {
                 if let vaultURL = memory.summary?.vaultURL {
                     Button("Show in Finder") { OrbitSettingsPlatform.revealInFinder(vaultURL) }
                 }
+                if let summary = memory.summary {
+                    OrbitSettingsCaption(Text("\(summary.sharedNotes) shared · \(summary.spaceNotes) in space"))
+                }
             }
         }
 
@@ -268,6 +308,7 @@ struct OrbitAIMemorySettingsPane: View {
             Form {
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     mobileAskSection(deviceLink)
+                    AskChatSwipeSettings()
                     if let ask = ohm?.intelligence?.ask, let macID = defaultMacID(deviceLink) {
                         mobileMacSections(macScope(ask, deviceLink, defaultMacID: macID))
                     }

@@ -7,9 +7,9 @@ keywords: [Sub-Spaces, groups, shared profile, shared sign-ins, cookies, primary
 
 # Share sign-ins across Spaces with Sub-Spaces
 
-Every Space starts with sign-ins of its own. A Sub-Space shares another Space's instead: it browses with that Space's session while keeping its own tabs and folders. A Space and its Sub-Spaces form a group. The Space that leads it is the group's primary.
+A Space can have sign-ins of its own or share another's. A Sub-Space shares another Space's instead: it browses with that Space's session while keeping its own tabs and folders. A Space and its Sub-Spaces form a group. The Space that leads it is the group's primary.
 
-Groups you made in an earlier version of Ohm keep working, and they sync to your other devices. This version has no control for making a group, or for joining or leaving one.
+To make one, leave **Share website sign-ins** on when you make a Space. To give a Sub-Space sign-ins of its own, choose **Edit Space…** and turn it off. Groups sync to your other devices.
 
 ## What a group shares
 
@@ -26,10 +26,10 @@ Every Space of a group uses the same:
 Each Space keeps its own:
 
 - Current, saved and archived tabs, folders and Split View groups
-- Name
+- Name, instructions, folder and note
 - Download folder, and when it archives unused tabs
 
-The Spaces of a group show their primary's pinned tabs, unless the group was set to keep them separate.
+Each Space of a new group has its own pinned tabs. In a group from an earlier version, they show the primary's.
 
 ## Delete a Space in a group
 

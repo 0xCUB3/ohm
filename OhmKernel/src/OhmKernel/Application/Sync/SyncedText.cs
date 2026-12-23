@@ -19,6 +19,9 @@ internal sealed class SyncedText {
     /// A Space's name. A Space the session holds unnamed is shown as this.
     public static readonly SyncedText SpaceName = new(field: StoredSessionCodec.Key.Name, limit: 128, standIn: _ => SpaceCustomization.UntitledName);
     public static readonly SyncedText SpaceSymbol = new(field: StoredSessionCodec.Key.Symbol, limit: 128, standIn: _ => SpaceTemplate.Ordinary.Symbol);
+    /// What a Space's chats are told; a character takes three bytes at most.
+    public static readonly SyncedText SpaceInstructions = new(field: StoredSessionCodec.Key.Instructions,
+        limit: 3 * SpaceSettings.MaximumInstructions, standIn: _ => null);
     /// A split's name; a split without one shows its default name.
     public static readonly SyncedText SplitTitle = new(field: StoredSessionCodec.Key.CustomTitle, limit: 2_048, standIn: _ => null);
     /// A split's icon, which is an emoji or none.
@@ -40,7 +43,7 @@ internal sealed class SyncedText {
     public static readonly SyncedText HistoryTitle = new(field: StoredSessionCodec.Key.Title, limit: 2_048, standIn: Host);
 
     public static IReadOnlyList<SyncedText> All { get; } = [
-        SpaceName, SpaceSymbol, SplitTitle, SplitIcon, FolderTitle, FolderSymbol, TabTitle, TabCustomTitle, TabSymbol, TabSavedTitle,
+        SpaceName, SpaceSymbol, SpaceInstructions, SplitTitle, SplitIcon, FolderTitle, FolderSymbol, TabTitle, TabCustomTitle, TabSymbol, TabSavedTitle,
         HistoryTitle
     ];
 

@@ -583,17 +583,18 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
 
     static let needsInput = Self(
         id: "needsInput", title: String(localized: "Needs input"), pluralSuffix: String(localized: "need input"),
-        symbol: "exclamationmark.circle.fill", tone: .warning, shellRank: 0)
+        symbol: "exclamationmark.circle.fill", tone: .warning, shellRank: 0,
+        settleBlocker: String(localized: "Answer it before settling"))
     static let working = Self(
         id: "working", title: String(localized: "Working"), pluralSuffix: String(localized: "working"),
-        tone: .working, shellRank: 1)
+        tone: .working, shellRank: 1, settleBlocker: String(localized: "Stop it before settling"))
     static let failed = Self(
         id: "failed", title: String(localized: "Failed"), pluralSuffix: String(localized: "failed"),
-        symbol: "exclamationmark.triangle.fill", tone: .danger, shellRank: 2, canSettle: true)
+        symbol: "exclamationmark.triangle.fill", tone: .danger, shellRank: 2)
     static let unreadDone = Self(
         id: "unreadDone", title: String(localized: "Done"), pluralSuffix: String(localized: "done"),
-        symbol: "checkmark.circle.fill", tone: .positive, shellRank: 3, canSettle: true)
-    static let active = Self(id: "active", canSettle: true)
+        symbol: "checkmark.circle.fill", tone: .positive, shellRank: 3)
+    static let active = Self(id: "active")
     static let settled = Self(id: "settled", title: String(localized: "Settled"))
     static let draft = Self(id: "draft")
 
@@ -605,7 +606,8 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
     var symbol: String?
     var tone = Tone.neutral
     var shellRank: Int?
-    var canSettle = false
+    /// Why the chat can't be settled now, or nil when nothing keeps it.
+    var settleBlocker: String?
 
     var showsSpinner: Bool { self == .working }
 
@@ -680,7 +682,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     /// Settled only when idle and not awaiting approval.
     var isSettled: Bool { lifecycleState == .settled }
     /// Whether the user can settle this thread right now.
-    var canSettle: Bool { lifecycleState.canSettle }
+    var canSettle: Bool { !isSettled && lifecycleState.settleBlocker == nil }
     /// Whether the thread has at least one finished turn and is currently idle.
     var hasCompletedRun: Bool {
         !isRunning && turns.contains { $0.state == .done || $0.state.failureMessage != nil }
@@ -690,8 +692,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var lifecycleState: BrowserAskLifecycleState {
         if pendingApproval != nil { return .needsInput }
         if isRunning { return .working }
-        if turns.isEmpty { return .draft }
         if settledAt != nil { return .settled }
+        if turns.isEmpty { return .draft }
         if turns.last?.state.failureMessage != nil { return .failed }
         if hasUnread { return .unreadDone }
         return .active
@@ -747,6 +749,15 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         if weeks < 8 { return "\(weeks)w" }
         let months = max(1, days / 30)
         return "\(months)mo"
+    }
+
+    /// What was said, as Markdown.
+    var transcript: String {
+        let you = String(localized: "**You**")
+        return turns.flatMap { turn in
+            let reply = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
+            return ["\(you)\n\(turn.displayPrompt)"] + (reply.isEmpty ? [] : [reply])
+        }.joined(separator: "\n\n---\n\n")
     }
 
     /// Quiet context label shown beside a task title in the sidebar: project
@@ -1044,6 +1055,8 @@ enum BrowserAskEvent: Sendable {
     case actionReceiptsSynced([BrowserAskActionReceipt])
     /// Syncs the bound workspace path from a paired Mac without synthesizing a duplicate receipt.
     case workspacePathSynced(String)
+    /// The Space the paired Mac keeps the chat in.
+    case spaceSynced(UUID)
     /// A workspace folder was created or bound mid-turn by Ohm's host tools.
     case workspaceBound(path: String, created: Bool)
     /// The Space the turn runs in and the memory notes its agent received,

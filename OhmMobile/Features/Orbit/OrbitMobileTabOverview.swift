@@ -179,6 +179,7 @@ struct OrbitMobileOverviewBar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Namespace private var selection
+    @State private var editedSpace: SpaceSheet.Subject?
 
     private var browser: BrowserStore { model.browser }
 
@@ -253,6 +254,7 @@ struct OrbitMobileOverviewBar: View {
         .frame(height: Self.controlSize)
         .clipShape(.capsule)
         .glassEffect(.regular, in: .capsule)
+        .sheet(item: $editedSpace) { SpaceSheet($0, browser: browser, access: model.spaceAccess) }
     }
 
     private var spaceNames: some View {
@@ -281,6 +283,15 @@ struct OrbitMobileOverviewBar: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(verbatim: space.settings.name))
                 .accessibilityAddTraits(isShown ? .isSelected : [])
+                .contextMenu {
+                    Group {
+                        if !browser.isPrivateBrowsing, !model.spaceAccess.isLocked(space) {
+                            Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) }
+                        }
+                        Button("New Space…", systemImage: "plus") { editedSpace = .new }
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
                 .id(space.id)
             }
         }

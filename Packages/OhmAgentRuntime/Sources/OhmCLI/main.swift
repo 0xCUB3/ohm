@@ -69,7 +69,8 @@ struct OhmCLI {
           ohm open <url> [--background]
           ohm space [<name|id> [--name <new>] [--symbol <sf-symbol>] [--color indigo|orange|teal|rose]
                     [--pin <url|file>]... [--folder <name>] [--save <url|file>]... [--open <url|file>]...
-                    [--chat] [--cwd <folder>] [--message <text>] [--note <text>]]
+                    [--chat] [--cwd <folder>] [--message <text>] [--note <text>]
+                    [--instructions <text>] [--project-folder <folder>] [--tracker <file>] [--separate]]
           ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]
           ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text] [--tab <id>] [--json]
           ohm repl <js-code>
@@ -158,7 +159,7 @@ struct OhmCLI {
                 # Ohm CLI Guide (`ohm`)
                 - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
-                - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
+                - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. `--project-folder` is where its new chats work, `--tracker` the Markdown or text file in it that tracks the work, `--separate` keeps a new Space's sign-ins to itself, and `--instructions` what every chat there follows, which the person always reads first. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
                 - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`.
                 - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
                 - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
@@ -273,6 +274,31 @@ struct OhmCLI {
         } catch {
             fail("ohm space: \(error)")
         }
+    }
+
+    /// What an agent working in the Space named `space` is told, as the running app holds it. A Space that is locked,
+    /// gone or one of several by that name is refused, never guessed.
+    private static func spaceContext(of space: String, from live: OhmSocketClient) throws -> String? {
+        struct Held: Decodable {
+            let instructions: String?
+            let projectFolder: String?
+            let tracker: String?
+        }
+        let open = try JSONDecoder().decode(
+            [AgentSpaceSummary].self, from: Data(live.callTool("browser_spaces").utf8)
+        ).filter { $0.id == UUID(uuidString: space) || $0.name.localizedCaseInsensitiveCompare(space) == .orderedSame }
+        guard open.count == 1 else {
+            throw AgentSessionRegistryError.invalidInput(
+                open.isEmpty
+                    ? "No open Space is named “\(space)”. It may be locked."
+                    : "Several Spaces are named “\(space)”. Pass an ID.")
+        }
+        let held = try JSONDecoder().decode(
+            Held.self,
+            from: Data(live.callTool("browser_spaces", arguments: ["space": open[0].id.uuidString]).utf8))
+        return SpaceFolder.agentContext(
+            instructions: held.instructions ?? "",
+            folder: held.projectFolder.map { SpaceFolder(path: $0, note: held.tracker) })
     }
 
     private static func handleSnapshot(_ args: [String], target: OhmLiveTarget) {
@@ -1533,13 +1559,20 @@ struct OhmCLI {
                 isPrivateSpace: opts.isPrivate, permissionMode: effectivePermissionMode,
                 workingDirectory: workingDirectoryURL)
         ]
-        if let space = opts.space, !space.isEmpty, !opts.isPrivate {
-            systemPromptParts.append("Target Ohm Space: \(space)")
-        }
         systemPromptParts.append("Reasoning Effort: \(opts.effortLabel)")
         let live = OhmSocketClient(target: target)
         let liveSocketPath =
             (!opts.isPrivate && FileManager.default.fileExists(atPath: live.socketPath)) ? live.socketPath : nil
+        if let space = opts.space, !space.isEmpty, !opts.isPrivate {
+            systemPromptParts.append("Target Ohm Space: \(space)")
+            if liveSocketPath != nil {
+                do {
+                    if let context = try spaceContext(of: space, from: live) { systemPromptParts.append(context) }
+                } catch {
+                    fail("ohm exec: \(OhmSocketClient.plainMessage("\(error)"))")
+                }
+            }
+        }
         let req = HarnessRequest(
             sessionID: sessionID,
             prompt: opts.prompt,

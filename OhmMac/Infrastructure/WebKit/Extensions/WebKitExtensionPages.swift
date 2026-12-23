@@ -17,6 +17,8 @@ final class WebKitExtensionPages: NSObject, NSWindowDelegate, WKUIDelegate, WKNa
     private unowned let store: WebKitExtensionStore
     private var windows: [ObjectIdentifier: NSWindow] = [:]
     private var lastAction = Date.distantPast
+    /// Whether the person is using an extension.
+    var hasPersonActed: Bool { Date.now.timeIntervalSince(lastAction) < Self.actionLifetime }
 
     // MARK: - Initializers
 
@@ -30,7 +32,7 @@ final class WebKitExtensionPages: NSObject, NSWindowDelegate, WKUIDelegate, WKNa
 
     /// An extension asked for the page itself, which it may only while the person is using it.
     func showIfPersonActed(_ url: URL, of context: WKWebExtensionContext) {
-        guard Date.now.timeIntervalSince(lastAction) < Self.actionLifetime else { return }
+        guard hasPersonActed else { return }
         show(url, of: context)
     }
 

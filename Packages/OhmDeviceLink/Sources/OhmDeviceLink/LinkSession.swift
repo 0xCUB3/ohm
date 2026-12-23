@@ -400,6 +400,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public let updatedAt: Date
     public let isRunning: Bool
     public let messageCount: Int
+    /// The Space the host keeps the chat in. Nil for none, and from a host that predates it.
+    public let spaceID: UUID?
 
     public init(
         id: UUID,
@@ -411,7 +413,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
         workspacePath: String? = nil,
         updatedAt: Date = Date(),
         isRunning: Bool = false,
-        messageCount: Int = 0
+        messageCount: Int = 0,
+        spaceID: UUID? = nil
     ) {
         self.id = id
         self.title = title
@@ -423,6 +426,7 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
         self.updatedAt = updatedAt
         self.isRunning = isRunning
         self.messageCount = messageCount
+        self.spaceID = spaceID
     }
 }
 
@@ -721,7 +725,8 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
             workspacePath: session.workspacePath,
             updatedAt: session.updatedAt,
             isRunning: session.isRunning,
-            messageCount: session.messageCount
+            messageCount: session.messageCount,
+            spaceID: session.spaceID
         )
     }
 
@@ -775,6 +780,9 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     /// Fingerprints of the pages the person took out of the chat, which its agent doesn't read on the host either.
     /// Nil from a device that doesn't say.
     public let takenOutPages: [String]?
+    /// The Space the chat belongs to, which the host refuses while it is locked or unknown there. Nil from a device
+    /// that doesn't say.
+    public let spaceID: UUID?
 
     public init(
         sessionID: UUID? = nil,
@@ -788,7 +796,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         providerID: String? = nil,
         modelID: String? = nil,
         effortID: String? = nil,
-        takenOutPages: [String]? = nil
+        takenOutPages: [String]? = nil,
+        spaceID: UUID? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -802,6 +811,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.modelID = modelID
         self.effortID = effortID
         self.takenOutPages = takenOutPages
+        self.spaceID = spaceID
     }
 
     public init(from decoder: Decoder) throws {
@@ -818,6 +828,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         modelID = try c.decodeIfPresent(String.self, forKey: .modelID)
         effortID = try c.decodeIfPresent(String.self, forKey: .effortID)
         takenOutPages = try c.decodeIfPresent([String].self, forKey: .takenOutPages)
+        spaceID = try c.decodeIfPresent(UUID.self, forKey: .spaceID)
     }
 }
 

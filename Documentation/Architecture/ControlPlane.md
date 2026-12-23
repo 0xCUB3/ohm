@@ -254,11 +254,20 @@ collections that are never saved or staged, and close when the source Space
 goes or its group changes. A borrowed workspace never edits its Space's
 settings; the core refuses with `BorrowedProfileRequiresOwner`.
 
+A Space's instructions, what every agent chat in it is told, are one of its
+settings (`SetSpaceInstructions`) and merge by when someone wrote or cleared
+them; a record without that time holds no opinion. The folder a Space's chats
+work in and the note that tracks the work are each Mac's own
+(`BrowserSpaceFolders`) and never sync. `SpaceFolder.agentContext` words both
+for an agent, once per turn and for every provider, from an unlocked Space
+only. Instructions an agent proposes always wait for the person
+(`AgentActionGate`).
+
 The session model covers tab lifecycle and placement, folders, splits,
 multi-selection batches, cross-Space and cross-workspace moves, Quick Window
 and Peek promotion, history and archive with their retention, sidebar outlines
 and drop targets, imports, and Space creation, identity, appearance,
-preferences, access policy and deletion.
+preferences, instructions, access policy and deletion.
 
 ### Locked Spaces
 
@@ -833,11 +842,11 @@ core no longer hosts, or that another engine hosts, changes nothing.
   Mac, or the only one there is. A person's install goes there first, once
   they answer its question (`ExtensionInstallRequested`). Any other engine
   follows. The core asks nothing of an engine that has no page of the
-  profile, so changing an extension never starts one; when a page opens there,
-  `ListEngineExtensions` has it say what it keeps, and the core asks only for
-  what differs: site access first, then on or off, then what it lacks, which
-  it installs from the package the lead engine left (`DownloadExtension`'s
-  `Package`) under the consent already given. An engine that refuses a version
+  profile, so changing an extension never starts one; once it has made a page
+  there, `ListEngineExtensions` has it say what it keeps, and the core asks
+  only for what differs: site access first, then on or off, then what it
+  lacks, which it installs from the package the lead engine left
+  (`DownloadExtension`'s `Package`) under the consent already given. An engine that refuses a version
   is not asked for it again, and the list says so (`UnavailableEngines`).
 
   For each engine the list also holds what that engine last said. A report
@@ -851,8 +860,12 @@ core no longer hosts, or that another engine hosts, changes nothing.
   in `OhmKernel/proofs/extensions`.
 
   What an extension stores itself, such as its settings and sign-ins, stays in
-  each engine. Icons, badges and popups stay page requests, which the core
-  never sees.
+  each engine. An extension that reaches another engine therefore starts there
+  as one just added. The person has seen its first-run page, so the core
+  refuses what it opens by itself for ten seconds after (`PageOffered`). One
+  they added while that engine ran opens it once, unless the lead engine's
+  copy already did. Icons, badges and popups stay page requests, which the
+  core never sees.
 - **Erasure.** Deleting a Space saves a core-owned deletion intent first; the
   Space becomes unavailable across its windows, and launch resumes a saved
   intent until the engines confirm. Final removal and its sync tombstones share

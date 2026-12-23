@@ -7,6 +7,7 @@ enum OrbitSettingsMetrics {
     static let paneWidth: CGFloat = 836
     static let margin: CGFloat = 20
     static let popUpWidth: CGFloat = 299
+    static let fieldWidth: CGFloat = 260
     /// What separates two groups of rows beyond the space between any two rows.
     static let groupSpacing: CGFloat = 14
     static let captionWidth: CGFloat = 356
@@ -21,13 +22,14 @@ enum OrbitSettingsMetrics {
 
 /// A pane's rows: right-aligned labels, and controls in one shared column, with the block centered in the window.
 struct OrbitSettingsForm<Content: View>: View {
+    var margin = OrbitSettingsMetrics.margin
     @ViewBuilder let content: Content
 
     var body: some View {
         Form { content }
             .formStyle(.columns)
             .fixedSize()
-            .padding(OrbitSettingsMetrics.margin)
+            .padding(margin)
             .frame(maxWidth: .infinity)
     }
 }
@@ -206,7 +208,6 @@ private struct OrbitSettingsListButtonLabel: LabelStyle {
 
 /// A bordered list on the left, what it selects in a bordered area on the right, and controls below.
 struct OrbitSettingsListDetail<Items: View, Detail: View, Footer: View>: View {
-    var height = OrbitSettingsMetrics.listHeight
     @ViewBuilder let items: Items
     @ViewBuilder let detail: Detail
     @ViewBuilder let footer: Footer
@@ -222,7 +223,7 @@ struct OrbitSettingsListDetail<Items: View, Detail: View, Footer: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .orbitSettingsBorder()
             }
-            .frame(height: height)
+            .frame(height: OrbitSettingsMetrics.listHeight)
             HStack { footer }
         }
         .padding(OrbitSettingsMetrics.margin)
@@ -298,10 +299,12 @@ struct OrbitSettingsSearchField: NSViewRepresentable {
     }
 }
 
-/// A list too long for its pane, in a sheet with its own actions and Done.
+/// A list too long for its pane, or its less common settings, in a sheet with its own actions and Done.
 struct OrbitSettingsSheet<Content: View, Actions: View>: View {
     // MARK: - Variables
 
+    /// Nil for rows, which take the height they need.
+    let height: CGFloat?
     @ViewBuilder let content: Content
     @ViewBuilder let actions: Actions
 
@@ -309,7 +312,10 @@ struct OrbitSettingsSheet<Content: View, Actions: View>: View {
 
     // MARK: - Initializers
 
-    init(@ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions) {
+    init(
+        height: CGFloat? = 420, @ViewBuilder content: () -> Content, @ViewBuilder actions: () -> Actions
+    ) {
+        self.height = height
         self.content = content()
         self.actions = actions()
     }
@@ -324,12 +330,39 @@ struct OrbitSettingsSheet<Content: View, Actions: View>: View {
             }
         }
         .padding(OrbitSettingsMetrics.margin)
-        .frame(width: 560, height: 420)
+        .frame(width: 560, height: height)
     }
 }
 
 extension OrbitSettingsSheet where Actions == EmptyView {
-    init(@ViewBuilder content: () -> Content) {
-        self.init(content: content) {}
+    init(height: CGFloat? = 420, @ViewBuilder content: () -> Content) {
+        self.init(height: height, content: content) {}
+    }
+}
+
+/// Rows to fill in, in a sheet that Cancel leaves as it was and `action` carries out.
+struct OrbitSettingsFormSheet<Content: View>: View {
+    // MARK: - Variables
+
+    let title: LocalizedStringResource
+    let isReady: Bool
+    let action: () -> Void
+    @ViewBuilder let content: Content
+
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: OrbitSettingsMetrics.margin) {
+            OrbitSettingsForm(margin: 0) { content }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(action: action) { Text(title) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!isReady)
+            }
+        }
+        .padding(OrbitSettingsMetrics.margin)
+        .frame(minWidth: 420)
     }
 }

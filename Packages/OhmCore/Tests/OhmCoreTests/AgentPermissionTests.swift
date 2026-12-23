@@ -7,8 +7,8 @@ import Testing
 struct AgentPermissionTests {
     private func disposition(
         _ kind: ProposedBrowserAction.Kind, _ mode: TrustDialMode, questions: FullAccessQuestions = .standard,
-        newSite: Bool = false,
-        signedInText: String? = nil, isSwitchedOff: Bool = false, isPrivate: Bool = false
+        newSite: Bool = false, signedInText: String? = nil, isSwitchedOff: Bool = false, steers: Bool = false,
+        isPrivate: Bool = false
     ) -> BlastRadiusDisposition {
         var taint = ScopeTaintGate()
         taint.configure(attachedTabs: 1, isPrivate: isPrivate)
@@ -17,7 +17,7 @@ struct AgentPermissionTests {
         return ActionBlastRadiusGate.evaluate(
             action: ProposedBrowserAction(
                 kind: kind, origin: "https://shop.example", targetSummary: "x", opensNewSite: newSite,
-                signedInTextSource: signedInText, isSwitchedOff: isSwitchedOff),
+                signedInTextSource: signedInText, isSwitchedOff: isSwitchedOff, steersLaterChats: steers),
             taint: taint, sourceOrigin: "https://mail.example",
             permissions: AgentPermissions(mode: mode, questions: questions)
         ).disposition
@@ -27,11 +27,14 @@ struct AgentPermissionTests {
         if case .requireExplicitApproval = disposition { true } else { false }
     }
 
-    @Test("Full Access asks for payments, leaving private text and what another switch turns off, and nothing else")
+    @Test(
+        "Full Access asks for payments, leaving private text, what later chats follow and what another switch turns off, and nothing else"
+    )
     func fullAccess() {
         for kind in ProposedBrowserAction.Kind.allCases where kind != .pay {
             #expect(disposition(kind, .handsFree, newSite: true) == .allowSilently, "\(kind)")
             #expect(asks(disposition(kind, .handsFree, signedInText: "mail.example")), "\(kind)")
+            #expect(asks(disposition(kind, .handsFree, steers: true)), "\(kind)")
         }
         #expect(asks(disposition(.pay, .handsFree)))
         #expect(disposition(.pay, .handsFree, questions: .exceptPayments) == .allowSilently)
@@ -72,7 +75,8 @@ struct AgentPermissionTests {
         var gate = AgentActionGate()
         gate.propose(
             isPrivateSpace: false, isReadOnly: true, hasFullAccess: true, paysWithoutAsking: true, asksNothing: true,
-            isPayment: true, carriesSignedInText: false, isSwitchedOff: false, opensNewSite: false,
+            isPayment: true, carriesSignedInText: false, isSwitchedOff: false, steersLaterChats: false,
+            opensNewSite: false,
             changesSomething: true)
         gate.approve()
         #expect(!gate.runs)

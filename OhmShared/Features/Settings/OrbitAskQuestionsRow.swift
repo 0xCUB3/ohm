@@ -13,30 +13,27 @@
         // MARK: - Body
 
         var body: some View {
-            OrbitSettingsRow("Questions") {
-                Toggle(
-                    "Never ask in Full Access",
-                    isOn: Binding(
-                        get: { questions == .none },
-                        set: { wanted in
-                            guard wanted else {
-                                questions = OhmAskQuestions.askEverything()
-                                return
-                            }
-                            isChecking = true
-                            Task {
-                                questions = await OhmAskQuestions.askNothing()
-                                isChecking = false
-                            }
-                        })
-                )
-                .disabled(isChecking)
-                .accessibilityIdentifier("orbit-ask-no-questions")
-            }
-            .orbitSettingsGroup()
+            Toggle(
+                "Never ask in Full Access",
+                isOn: Binding(
+                    get: { questions == .none },
+                    set: { wanted in
+                        guard wanted else {
+                            questions = OhmAskQuestions.askEverything()
+                            return
+                        }
+                        isChecking = true
+                        Task {
+                            questions = await OhmAskQuestions.askNothing()
+                            isChecking = false
+                        }
+                    })
+            )
+            .disabled(isChecking)
+            .accessibilityIdentifier("orbit-ask-no-questions")
             OrbitSettingsCaption(
                 Text(
-                    "Ask won’t check with you before it pays, or before it sends text from a page you’re signed in to somewhere else. A page that tricks it could spend your money or give away something private. For this Mac only."
+                    "Ask won’t check with you before it pays, sends text from a page you’re signed in to somewhere else, or changes the instructions later chats follow. A page that tricks it could spend your money or give away something private. For this Mac only."
                 ), underCheckbox: true)
             if questions == .exceptPayments {
                 OrbitSettingsCaption(Text("You already let it pay without asking."), underCheckbox: true)

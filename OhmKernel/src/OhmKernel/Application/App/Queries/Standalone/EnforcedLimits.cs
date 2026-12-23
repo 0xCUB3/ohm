@@ -12,7 +12,7 @@ public sealed record EnforcedLimits() : StandaloneQuery<CapacityLimits> {
     internal override CapacityLimits Answer(StandaloneContext context) => new(FolderTree.MaximumCount, FolderTree.MaximumDepth,
         HistoryEntryState.MaximumEntries, SplitGroupState.MaximumMembers, SpaceBranding.MaximumColorCount,
         SpaceBranding.MaximumOhmPaletteCount, SessionState.MaximumSpaces, BrowserTabCollection.MaximumTabs, NativeSyncJournal.MaximumRecords,
-        CredentialFile.MaximumBytes, FilterLibrary.MaximumListBytes);
+        CredentialFile.MaximumBytes, FilterLibrary.MaximumListBytes, SpaceSettings.MaximumInstructions);
 
     #endregion
 }

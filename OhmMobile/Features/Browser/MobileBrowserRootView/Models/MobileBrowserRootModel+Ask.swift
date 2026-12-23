@@ -139,13 +139,35 @@ extension MobileBrowserRootModel {
         if let chat = picked ?? recent.pinned.first ?? recent.active.first { openChat(chat) }
     }
 
-    /// Marks a chat as done, or brings it back.
-    func toggleDone(_ thread: BrowserAskThread) {
-        guard offers(thread), let askStore else { return }
-        if thread.isSettled {
-            askStore.unsettleThread(thread.id)
-        } else if askStore.settleThread(thread.id), shownChat?.id == thread.id, presentation.sheet == nil {
-            startNewChat()
+    /// Does `action` to a chat this Space shows. The one on screen, once settled, makes way for a new chat, or for the
+    /// next one where the list is beside it.
+    func perform(_ action: AskChatAction, on chat: BrowserAskThread, opensNext: Bool = false) {
+        guard offers(chat), let askStore else { return }
+        switch action {
+        case .settle where chat.isSettled: askStore.unsettleThread(chat.id)
+        case .settle:
+            let isShown = shownChat?.id == chat.id && presentation.sheet == nil
+            let shelvesWorking = UserDefaults.standard.object(forKey: OrbitGeneralSettingsPane.workingShelfKey) as? Bool
+            let next = opensNext ? chats(shelvesWorking: shelvesWorking ?? true).next(after: chat.id) : nil
+            guard askStore.settleThread(chat.id) else { return }
+            if isShown { if let next { openChat(next) } else { startNewChat() } }
+            // A blank chat is gone rather than settled.
+            guard askStore.thread(chat.id) != nil else { return }
+            let undo = BrowserNoticeAction(title: String(localized: "Undo")) { [weak self] in
+                askStore.undoSettle(of: chat)
+                if isShown { self?.openChat(chat) }
+                if let notices = self?.pages.notices, let shown = notices.shown { notices.dismiss(shown) }
+            }
+            pages.notices.show(
+                BrowserNotice(message: String(localized: "Settled"), systemImage: "checkmark.circle", action: undo))
+        case .pin: askStore.togglePin(chat.id)
+        case .copy:
+            OrbitAskMarkdownView.copyString(chat.transcript)
+            pages.notices.show(.copied)
+        case .markUnread: askStore.markUnread(chat.id)
+        case .delete:
+            askStore.deleteThread(chat.id)
+            reconcileChat()
         }
     }
 

@@ -5,6 +5,8 @@ import Foundation
 struct BrowserAgentAction: Equatable, Sendable {
     let agentName: String
     let summary: String
+    /// Words the person reads whole before they answer.
+    var text: String?
     let site: String
     let isUndoable: Bool
 }

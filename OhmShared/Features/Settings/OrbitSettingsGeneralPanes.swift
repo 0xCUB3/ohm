@@ -46,20 +46,38 @@ struct OrbitGeneralSettingsPane: View {
 
     var body: some View {
         #if os(macOS)
-            OrbitSettingsForm {
+            VStack(spacing: 0) {
                 BrowserDefaultBrowserRow()
+                OrbitSettingsForm {
+                    OrbitSettingsPopUp(SettingsItem.startupBehavior.title, selection: $preferences.startupBehavior) {
+                        ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
 
-                OrbitSettingsPopUp(SettingsItem.startupBehavior.title, selection: $preferences.startupBehavior) {
-                    ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
-                }
-                Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
+                    OrbitSettingsPictures(
+                        title: "Appearance", choices: BrowserAppearanceMode.all, selection: $appearance.mode
+                    ) {
+                        String(localized: $0.title)
+                    } picture: { mode in
+                        window(in: mode.colorScheme ?? .light)
+                            .overlay {
+                                // The system's is light by day and dark by night.
+                                if mode.colorScheme == nil {
+                                    window(in: .dark).mask(alignment: .trailing) { Rectangle().frame(width: 35) }
+                                }
+                            }
+                    }
+                    .orbitSettingsGroup()
 
-                OrbitSettingsPopUp("Appearance", selection: $appearance.mode) {
-                    ForEach(BrowserAppearanceMode.all, id: \.self) { Text($0.title).tag($0) }
-                }
-                .orbitSettingsGroup()
-                OrbitSettingsPopUp("Command bar opens with", selection: $appearance.defaultCommandBarMode) {
-                    ForEach(OrbitCommandBarMode.allCases) { Text($0.title).tag($0) }
+                    OrbitSettingsPictures(
+                        title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
+                        selection: $appearance.defaultCommandBarMode
+                    ) {
+                        $0.title
+                    } picture: {
+                        commandBar($0)
+                    }
+                    .orbitSettingsGroup()
                 }
             }
         #else
@@ -100,7 +118,49 @@ struct OrbitGeneralSettingsPane: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(macOS)
+        // MARK: - Actions - Drawing
+
+        private func window(in scheme: ColorScheme) -> some View {
+            VStack(alignment: .leading, spacing: 5) {
+                OrbitSettingsPictureLights()
+                    .padding(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary)
+                Group {
+                    OrbitSettingsPictureBar(isAccent: true, width: 24)
+                    OrbitSettingsPictureBar(width: 58)
+                    OrbitSettingsPictureBar(width: 44)
+                }
+                .padding(.leading, 6)
+            }
+            .frame(width: 70, height: 48, alignment: .top)
+            .background(Color(nsColor: .textBackgroundColor))
+            .environment(\.colorScheme, scheme)
+        }
+
+        /// An address and what it finds, or a question and its answer.
+        private func commandBar(_ mode: OrbitCommandBarMode) -> some View {
+            VStack(alignment: .leading, spacing: 5) {
+                if mode == .search {
+                    HStack(spacing: 3) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 7, weight: .bold))
+                        OrbitSettingsPictureBar(isAccent: true, width: 26)
+                    }
+                    OrbitSettingsPictureBar()
+                    OrbitSettingsPictureBar()
+                    OrbitSettingsPictureBar(width: 40)
+                } else {
+                    OrbitSettingsPictureBar(isAccent: true, width: 30, height: 9)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    OrbitSettingsPictureBar(width: 46)
+                    OrbitSettingsPictureBar(width: 34)
+                    OrbitSettingsPictureBar(width: 40)
+                }
+            }
+            .padding(7)
+        }
+    #else
         // MARK: - Actions - Rows
 
         private var focusesNewTabs: Binding<Bool> {
@@ -578,16 +638,15 @@ struct OrbitSpacesSettingsPane: View {
 
     #if os(macOS)
         @State private var selectedSpaceID: UUID?
-    #else
-        @State private var renamingSpace: SpaceModel?
-        @State private var draftName = ""
+        @State private var renameError: String?
     #endif
-    @State private var renameError: String?
+    @State private var editedSpace: SpaceSheet.Subject?
     @State private var deletingSpace: SpaceModel?
     @State private var errorMessage: String?
 
     var body: some View {
         content
+            .sheet(item: $editedSpace) { SpaceSheet($0, browser: browser, access: spaceAccess) }
             .confirmationDialog(
                 "Delete “\(deletingSpace?.settings.name ?? "")”?",
                 isPresented: .isPresent($deletingSpace),
@@ -647,6 +706,7 @@ struct OrbitSpacesSettingsPane: View {
                                 OrbitSpaceNameField(name: space.settings.name) { rename(space, to: $0) }
                             }
                             OrbitSettingsCaption(failure: renameError)
+                            Button("Edit Space…") { editedSpace = .edit(space.id) }
                             OrbitSpaceBrowsingRows(browser: browser, space: space)
                         }
                     }
@@ -654,7 +714,7 @@ struct OrbitSpacesSettingsPane: View {
                     .frame(maxHeight: .infinity, alignment: .top)
                 }
             } footer: {
-                Button("New Space", systemImage: "plus", action: addSpace)
+                Button("New Space…", systemImage: "plus") { editedSpace = .new }
                     .orbitSettingsListButton()
                     .help("New Space")
                 Button("Delete Space", systemImage: "minus") { deletingSpace = selectedSpace }
@@ -693,15 +753,13 @@ struct OrbitSpacesSettingsPane: View {
                                 .tint(.red)
                             }
                             if !isLocked {
-                                Button("Rename", systemImage: "pencil") {
-                                    beginRenaming(space)
-                                }
-                                .tint(.accentColor)
+                                Button("Edit", systemImage: "pencil") { editedSpace = .edit(space.id) }
+                                    .tint(.accentColor)
                             }
                         }
                     }
 
-                    Button("New Space", systemImage: "plus", action: addSpace)
+                    Button("New Space…", systemImage: "plus") { editedSpace = .new }
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -715,33 +773,6 @@ struct OrbitSpacesSettingsPane: View {
                 }
             }
             .formStyle(.grouped)
-            .sheet(item: $renamingSpace) { space in
-                NavigationStack {
-                    Form {
-                        TextField("Space Name", text: $draftName)
-                            .onSubmit { rename(space, to: draftName) }
-                        if let renameError {
-                            Text(renameError)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
-                    }
-                    .formStyle(.grouped)
-                    .navigationTitle("Rename Space")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") {
-                                renameError = nil
-                                renamingSpace = nil
-                            }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Save") { rename(space, to: draftName) }
-                                .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                }
-            }
         }
 
         private func spaceRow(_ space: SpaceModel, isLocked: Bool) -> some View {
@@ -773,9 +804,7 @@ struct OrbitSpacesSettingsPane: View {
             let isLocked = spaceAccess.isLocked(space)
             Group {
                 if !isLocked {
-                    Button("Rename", systemImage: "pencil") {
-                        beginRenaming(space)
-                    }
+                    Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) }
                 }
                 if browser.spaceModels.count > 1 {
                     if !isLocked {
@@ -788,56 +817,35 @@ struct OrbitSpacesSettingsPane: View {
             }
             .labelStyle(.titleAndIcon)
         }
-
-        private func beginRenaming(_ space: SpaceModel) {
-            guard !spaceAccess.isLocked(space) else { return }
-            renameError = nil
-            draftName = space.settings.name
-            renamingSpace = space
-        }
     #endif
 
-    // MARK: - Actions - Spaces
+    #if os(macOS)
+        // MARK: - Actions - Spaces
 
-    private func addSpace() {
-        do {
-            try browser.addSpace()
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+        private func rename(_ space: SpaceModel, to name: String) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let current = browser.spaceModel(space.id) ?? space
+            if trimmed == current.settings.name {
+                renameError = nil
+                return
+            }
+            guard !spaceAccess.isLocked(current) else {
+                renameError = String(localized: "Unlock this Space before renaming it.")
+                return
+            }
+            if let rejection = browser.updateSpaceIdentity(
+                current.id,
+                name: trimmed,
+                symbol: current.settings.symbol,
+                accent: current.settings.accent
+            ) {
+                renameError = rejection.localizedDescription
+            } else {
+                renameError = nil
+            }
         }
-    }
-
-    private func rename(_ space: SpaceModel, to name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let current = browser.spaceModel(space.id) ?? space
-        if trimmed == current.settings.name {
-            finishRenaming()
-            return
-        }
-        guard !spaceAccess.isLocked(current) else {
-            renameError = String(localized: "Unlock this Space before renaming it.")
-            return
-        }
-        if let rejection = browser.updateSpaceIdentity(
-            current.id,
-            name: trimmed,
-            symbol: current.settings.symbol,
-            accent: current.settings.accent
-        ) {
-            renameError = rejection.localizedDescription
-        } else {
-            finishRenaming()
-        }
-    }
-
-    private func finishRenaming() {
-        renameError = nil
-        #if os(iOS)
-            renamingSpace = nil
-        #endif
-    }
+    #endif
 }
 
 extension SiteOrigin {
