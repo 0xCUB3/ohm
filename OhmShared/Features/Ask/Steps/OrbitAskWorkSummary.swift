@@ -73,6 +73,11 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "run": ToolMeta(category: .command, done: "Ran command", active: "Running", short: "Ran"),
         "exec": ToolMeta(category: .command, done: "Ran command", active: "Running", short: "Ran"),
         "terminal": ToolMeta(category: .command, done: "Ran command", active: "Running", short: "Ran"),
+        "agent": ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent"),
+        "task": ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent"),
+        "invoke_subagent": ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent"),
+        "agent_wait": ToolMeta(category: .agent, done: "Heard from an agent", active: "Waiting for an agent"),
+        "compact": ToolMeta(category: .other, done: "Compacted the chat", active: "Compacting the chat"),
         "todowrite": ToolMeta(category: .reasoning, done: "Updated plan", active: "Updating plan"),
         "todo_write": ToolMeta(category: .reasoning, done: "Updated plan", active: "Updating plan"),
     ]
@@ -87,6 +92,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         case login
         case edit
         case command
+        case agent
         case read
         case fileSearch
         case memory
@@ -97,6 +103,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         var symbol: String {
             switch self {
             case .command: "terminal"
+            case .agent: "person.2"
             case .edit: "square.and.pencil"
             case .read: "eye"
             case .search, .fileSearch: "magnifyingglass"
@@ -137,6 +144,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
                 return steps.contains { $0.intent?.localizedCaseInsensitiveContains("fill") == true }
                     ? String(localized: "filled a form") : String(localized: "worked on the page")
             case .login: return String(localized: "used a saved login")
+            case .agent: return String(localized: "asked other agents")
             case .tabs: return String(localized: "looked through tabs")
             case .memory: return String(localized: "checked memory")
             case .reasoning: return String(localized: "updated the plan")

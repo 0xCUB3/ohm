@@ -1,15 +1,5 @@
 import SwiftUI
 
-#if os(macOS)
-    import AppKit
-    typealias OrbitPlatformColor = NSColor
-    typealias OrbitPlatformFont = NSFont
-#else
-    import UIKit
-    typealias OrbitPlatformColor = UIColor
-    typealias OrbitPlatformFont = UIFont
-#endif
-
 extension NSAttributedString.Key {
     /// An `OrbitAskLineMark` drawn on every line of its paragraph.
     static let orbitLine = NSAttributedString.Key("ohm.ask.line")

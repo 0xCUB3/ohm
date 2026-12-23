@@ -1741,6 +1741,17 @@ public actor CodexHarness: WarmSessionHarness {
                 }
             return (tool, kind, target.map(HarnessToolKind.scrubURLTarget), extracted.count)
 
+        case "collabAgentToolCall":
+            let prompt = (item["prompt"] as? String)?.split(whereSeparator: \.isNewline).first.map(String.init)
+            switch item["tool"] as? String {
+            case "spawnAgent", "sendInput", "sendMessage", "followupTask": return ("agent", .agent, prompt, nil)
+            case "wait": return ("agent_wait", .agent, nil, nil)
+            default: return nil
+            }
+
+        case "contextCompaction": return ("compact", .other, nil, nil)
+        case "imageView": return ("read", .read, item["path"] as? String, nil)
+
         default:
             return nil
         }

@@ -541,6 +541,14 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 return [.modelResolved(modelID)]
             }
 
+            if type == "system", obj["subtype"] as? String == "compact_boundary" {
+                let id = obj["uuid"] as? String ?? UUID().uuidString
+                return [
+                    .toolCallStarted(name: "compact", callID: id),
+                    .toolCallFinished(name: "compact", callID: id, isError: false),
+                ]
+            }
+
             let deltaObj: [String: Any]? =
                 if type == "content_block_delta" {
                     obj["delta"] as? [String: Any]

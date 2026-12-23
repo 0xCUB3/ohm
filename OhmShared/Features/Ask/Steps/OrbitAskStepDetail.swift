@@ -147,9 +147,11 @@ struct OrbitAskStepDetail: View {
     private func toolCard(_ work: AgentStepWork) -> some View {
         OrbitAskCard {
             if let input = work.input {
+                // Other agents are asked in words.
+                let isScript = step.toolName.hasSuffix("evaluate") || step.toolName.hasSuffix("repl")
                 let isJSON = input.first == "{" || input.first == "["
                 OrbitAskFoldingText(
-                    parts: OrbitCodeText.code(input, in: .named(isJSON ? "json" : "js"), size: size),
+                    parts: OrbitCodeText.code(input, in: .named(isJSON ? "json" : isScript ? "js" : nil), size: size),
                     lineHeight: (size * 1.5).rounded(), lines: 8
                 )
                 .padding(.horizontal, 12)

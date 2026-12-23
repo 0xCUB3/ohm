@@ -37,14 +37,14 @@ struct OrbitAskText {
     // MARK: - Actions
 
     @MainActor
-    private func size(of view: OrbitAskTextView, in proposal: ProposedViewSize) -> CGSize? {
+    func size(of view: OrbitAskTextView, in proposal: ProposedViewSize) -> CGSize? {
         guard let width = proposal.width, width > 0, width.isFinite else { return nil }
         view.tallest = height ?? shape.tallest
         return CGSize(width: width, height: view.height(in: width))
     }
 
     @MainActor
-    private func update(_ view: OrbitAskTextView, in environment: EnvironmentValues) {
+    func update(_ view: OrbitAskTextView, in environment: EnvironmentValues) {
         view.openURL = { environment.openURL($0) }
         view.quote = environment.orbitAskQuote.take
         view.onCut = { [cut] in if cut?.wrappedValue != $0 { cut?.wrappedValue = $0 } }
@@ -53,47 +53,6 @@ struct OrbitAskText {
         view.mark(found)
     }
 }
-
-#if os(macOS)
-    extension OrbitAskText: NSViewRepresentable {
-        func makeNSView(context: Context) -> NSView {
-            let text = OrbitAskTextView(shape: shape)
-            return shape == .flow ? text : OrbitAskTextScroller(text)
-        }
-
-        func updateNSView(_ view: NSView, context: Context) {
-            Self.text(in: view).map { update($0, in: context.environment) }
-        }
-
-        func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
-            Self.text(in: nsView).flatMap { size(of: $0, in: proposal) }
-        }
-
-        @MainActor
-        private static func text(in view: NSView) -> OrbitAskTextView? {
-            view as? OrbitAskTextView ?? (view as? NSScrollView)?.documentView as? OrbitAskTextView
-        }
-    }
-#else
-    extension OrbitAskText: UIViewRepresentable {
-        func makeUIView(context: Context) -> UIView {
-            let text = OrbitAskTextView(shape: shape)
-            return shape.wraps ? text : OrbitAskTextScroller(text)
-        }
-
-        func updateUIView(_ view: UIView, context: Context) {
-            Self.text(in: view).map { update($0, in: context.environment) }
-        }
-
-        func sizeThatFits(_ proposal: ProposedViewSize, uiView: UIView, context: Context) -> CGSize? {
-            Self.text(in: uiView).flatMap { size(of: $0, in: proposal) }
-        }
-
-        private static func text(in view: UIView) -> OrbitAskTextView? {
-            view as? OrbitAskTextView ?? (view as? OrbitAskTextScroller)?.text
-        }
-    }
-#endif
 
 /// The words Find in Chat looks for in one text, and which of their places there it is at.
 struct OrbitAskFound: Equatable {

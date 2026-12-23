@@ -165,6 +165,12 @@ struct AgentWorkReader {
             }
         case "file_change", "fileChange":
             work.changes = (item["changes"] as? [[String: Any]] ?? []).compactMap(Self.codexChange)
+        case "collabAgentToolCall":
+            work.input = item["prompt"] as? String
+            let said = (item["agentsStates"] as? [String: [String: Any]] ?? [:]).values.compactMap {
+                $0["message"] as? String
+            }
+            if isDone, !said.isEmpty { work.append(output: said.joined(separator: "\n\n")) }
         case "web_search", "webSearch": work.links = Self.links(in: item["results"])
         case "mcp_tool_call", "mcpToolCall":
             let tool = item["tool"] as? String ?? type
