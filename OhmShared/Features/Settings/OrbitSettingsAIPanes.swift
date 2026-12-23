@@ -78,6 +78,7 @@ struct OrbitAIMemorySettingsPane: View {
                     .id(macs.scope)
                     OrbitSettingsForm {
                         permissionRows(macs)
+                        if macs.scope == .thisMac { AskChatSwipeSettings() }
                         if macs.scope == .thisMac, let memory = ohm?.intelligence?.memory { memoryRows(memory) }
                         if macs.scope == .thisMac { dangerRows(ask) }
                     }
@@ -311,6 +312,7 @@ struct OrbitAIMemorySettingsPane: View {
             Form {
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     mobileAskSection(deviceLink)
+                    AskChatSwipeSettings()
                     if let ask = ohm?.intelligence?.ask, let macID = defaultMacID(deviceLink) {
                         mobileMacSections(macScope(ask, deviceLink, defaultMacID: macID))
                     }

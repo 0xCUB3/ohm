@@ -888,8 +888,18 @@ final class AskSessionStore {
         var working: [BrowserAskThread] = []
         var settled: [BrowserAskThread] = []
 
+        /// The chats of each shelf in order, which change exactly when a row comes, goes or moves.
+        var ids: [[UUID]] { [pinned, active, working, settled].map { $0.map(\.id) } }
+
         var isEmpty: Bool {
             pinned.isEmpty && active.isEmpty && working.isEmpty && settled.isEmpty
+        }
+
+        /// The chat to open once `id` is settled: the next one down the list, or from its top again.
+        func next(after id: UUID) -> BrowserAskThread? {
+            let open = pinned + active + working
+            guard let index = open.firstIndex(where: { $0.id == id }) else { return open.first }
+            return (open[(index + 1)...] + open[..<index]).first
         }
     }
 
@@ -927,10 +937,15 @@ final class AskSessionStore {
         return buckets
     }
 
-    /// Moves an idle thread into the calm Settled shelf. Returns true if settled.
+    /// Moves an idle thread into the calm Settled shelf, or drops a blank one, which has nothing to keep. Returns
+    /// true if it did.
     @discardableResult
     func settleThread(_ id: UUID) -> Bool {
         guard let index = threads.firstIndex(where: { $0.id == id }), threads[index].canSettle else { return false }
+        guard !isBlank(threads[index]) else {
+            deleteThread(id)
+            return true
+        }
         settle(at: index, now: Date())
         save()
         return true
@@ -1006,6 +1021,15 @@ final class AskSessionStore {
         guard let thread = thread(id), thread.settledAt != nil else { return }
         update(id, touch: false) {
             $0.settledAt = nil
+        }
+    }
+
+    /// Brings `chat` back as it was before it was settled.
+    func undoSettle(of chat: BrowserAskThread) {
+        update(chat.id, touch: false) {
+            $0.settledAt = nil
+            $0.isPinned = chat.isPinned
+            $0.hasUnread = chat.hasUnread
         }
     }
 
