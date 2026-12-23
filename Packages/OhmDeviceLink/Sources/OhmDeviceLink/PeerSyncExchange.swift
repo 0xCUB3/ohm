@@ -100,9 +100,12 @@ public actor PeerSyncEngine {
         try await authorize(peer)
         await journal.hears(peer.peerID, true)
         var known: UUID?
+        var taken: Set<String>?
         if request.cursor == 0 {
             let takes = request.takes ?? PeerSyncManifest.kindsOfAnEarlierOhm
-            let entries = Self.byKey(try await journal.manifest().entries.filter { takes.contains($0.kind) })
+            let held = try await journal.manifest()
+            taken = held.takes
+            let entries = Self.byKey(held.entries.filter { takes.contains($0.kind) })
             let last = told[peer.peerID]
             if let last, last.mark == request.known, last.takes == takes,
                 last.entries.keys.allSatisfy({ entries[$0] != nil })
@@ -120,7 +123,7 @@ public actor PeerSyncEngine {
         if end == listed.count { pages[peer.peerID] = nil }
         return PeerSyncManifestResponse(
             entries: Array(listed[start..<end]), nextCursor: end < listed.count ? end : nil,
-            mark: told[peer.peerID]?.mark, since: known, takes: try await journal.manifest().takes)
+            mark: told[peer.peerID]?.mark, since: known, takes: taken)
     }
 
     public func servePull(_ request: PeerSyncPullRequest, for peer: PeerContext) async throws -> PeerSyncPullResponse {

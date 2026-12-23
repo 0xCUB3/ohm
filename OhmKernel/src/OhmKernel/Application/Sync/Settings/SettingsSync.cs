@@ -147,7 +147,9 @@ internal sealed class SettingsSync {
         if (changed) app.AnnounceSyncChanged();
     }
 
-    private static bool Waits(SettingsLedger ledger) => ledger.Settings.Values.Any(kept => !kept.IsApplied);
+    /// Whether an entry this build reads waits; one from a newer build only passes through.
+    private bool Waits(SettingsLedger ledger) =>
+        ledger.Settings.Values.Any(kept => kept is { IsApplied: false, Entry: { } entry } && areas.Any(area => area.Owns(entry.Name)));
 
     #endregion
 
@@ -216,8 +218,8 @@ internal sealed class SettingsSync {
                 var shown = Shown(area, ledger);
                 foreach (var (id, kept) in arrived)
                     ledger = ledger.With(id, kept with { IsApplied = true, Shown = shown.GetValueOrDefault(kept.Entry!.Name) });
+                if (area == adBlocker) changes.AddRange(adBlocker.RemoveDoubles());
             }
-            changes.AddRange(adBlocker.RemoveDoubles());
             Keep(ledger, before);
             return changes;
         }

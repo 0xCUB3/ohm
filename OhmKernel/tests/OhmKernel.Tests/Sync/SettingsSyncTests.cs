@@ -199,7 +199,7 @@ public sealed partial class BrowserContractsTests {
             device.Send(new KeepPlatformSettings([]));
             device.Send(new SetAppPreferences(device.Workspace, AppPreferences.Default));
         }
-        first.Send(new SetAppPreferences(first.Workspace, AppPreferences.Default with { ConfirmsQuit = true }));
+        first.Send(new SetAppPreferences(first.Workspace, AppPreferences.Default with { ConfirmsQuit = true, NewTabPosition = NewTabPosition.Bottom }));
         first.Send(new ChooseDefaultSearch(BuiltInSearchProvider.DuckDuckGo.Name));
         first.Send(new SetLinkBehavior(LinkBehavior.CleansCopiedLinks, false));
         first.Send(new AssignShortcut(ShortcutCommand.All[0], new("j", false, ShortcutModifiers.Command | ShortcutModifiers.Option | ShortcutModifiers.Shift)));
@@ -210,6 +210,7 @@ public sealed partial class BrowserContractsTests {
         var arrived = second.App.Drain().OfType<PlatformSettingsArrived>().Single().Values;
 
         Assert.True(second.App.Device.PersistentPreferences()!.ConfirmsQuit);
+        Assert.Equal(NewTabPosition.Top, second.App.Device.PersistentPreferences()!.NewTabPosition);
         Assert.Equal(BuiltInSearchProvider.DuckDuckGo.Name, second.App.Device.SearchCatalog.Default.Name);
         Assert.False(second.App.Device.Links.CleansCopiedLinks);
         Assert.True(second.App.Device.ShortcutOverrides.IsCustomized);

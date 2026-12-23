@@ -429,8 +429,9 @@ actor BrowserCloudSyncEngine {
         try await record(&fields)
         if !records.isEmpty {
             // While this device's copy overwrites the cloud's, fetched content
-            // is not merged.
-            if !transport.overwritesCloud, let skipped = try await mergeDownloadedRecords(records) {
+            // is not merged, but for the settings, which always merge.
+            let merging = transport.overwritesCloud ? records.filter(\.kind.isSetting) : records
+            if !merging.isEmpty, let skipped = try await mergeDownloadedRecords(merging) {
                 unreadable += skipped.unreadable
                 fromNewerBuild += skipped.fromNewerBuild
             }
@@ -527,7 +528,7 @@ actor BrowserCloudSyncEngine {
             case .serverRecordChanged:
                 if let serverRecord = failure.error.serverRecord {
                     fields.update(with: serverRecord)
-                    if transport.overwritesCloud {
+                    if transport.overwritesCloud, codec.reference(for: recordID)?.kind.isSetting != true {
                         syncEngine.state.add(
                             pendingRecordZoneChanges: [.saveRecord(recordID)]
                         )

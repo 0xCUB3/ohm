@@ -6,7 +6,8 @@ using OhmKernel.Domain;
 namespace OhmKernel.Application;
 
 /// How the app behaves in every Space: what it opens with, how tabs close and
-/// open, translation, spelling, video and the command palette.
+/// open, translation, spelling, video and the command palette. Where among the
+/// tabs a new one opens follows the layout of a device's windows, so it stays.
 internal sealed class BehaviorSettings(OhmApp app) : SettingsArea("app/") {
     #region Static Variables
 
@@ -28,7 +29,7 @@ internal sealed class BehaviorSettings(OhmApp app) : SettingsArea("app/") {
 
     public override void Read(Dictionary<string, JsonObject> values, HashSet<string> withheld, Func<string, bool> isKept) {
         foreach (var (key, value) in StoredSessionCodec.Encode(Preferences!))
-            if (!JsonNode.DeepEquals(value, Starting[key])) values[Prefix + key] = One(value);
+            if (key != StoredSessionCodec.Key.NewTabPosition && !JsonNode.DeepEquals(value, Starting[key])) values[Prefix + key] = One(value);
     }
 
     public override IReadOnlyList<Change> Take(IReadOnlyDictionary<string, JsonObject?> changed) {
