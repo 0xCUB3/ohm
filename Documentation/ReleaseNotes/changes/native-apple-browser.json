@@ -1194,6 +1194,12 @@
       "category": "improved",
       "message": "Reload and the other buttons in the address field light up under the pointer and when pressed.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-notification-returns",
+      "category": "improved",
+      "message": "Clicking a chat's notification goes back to the page you were on, with the chat beside it.",
+      "platforms": ["mac"]
     }
   ]
 }

@@ -1333,16 +1333,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return application.browser.isPrivateBrowsing ? nil : application.browser
     }
 
-    /// Normal non-private window models in AppKit stacking order, followed by
-    /// open models whose native views have not attached yet.
     func normalWindowModels(over space: SpaceModel? = nil) -> [BrowserMacWindowModel] {
-        let stacked = application.stackedWindowIDs
-        let pending = application.windowCoordinator.openWindowPages.map(\.windowID).filter { !stacked.contains($0) }
-        return (stacked + pending).compactMap { application.windowCoordinator.existingModel(for: $0) }
-            .filter { model in
-                guard !model.isTemporary, !model.browser.isPrivateBrowsing else { return false }
-                return space.map { model.browser.spaceModel($0.id) != nil } ?? true
-            }
+        application.normalWindowModels(over: space?.id)
     }
 
     /// The engine pages open on unless a person moves them.

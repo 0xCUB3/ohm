@@ -3,7 +3,7 @@ import Observation
 import UserNotifications
 
 /// Tells the person through macOS when a chat finishes, fails or waits for them and they aren't looking at it,
-/// in another tab as much as in another app. A click opens the chat.
+/// in another tab as much as in another app. A click goes back to where they had the chat.
 @MainActor
 final class OhmAskNotifier {
     // MARK: - Static Variables
@@ -101,16 +101,41 @@ final class OhmAskNotifier {
         center.removeDeliveredNotifications(withIdentifiers: [Self.identifierPrefix + id.uuidString])
     }
 
-    /// Opens the chat whose notification the person clicked.
+    /// Goes back to the chat whose notification the person clicked, where they had it.
     func open(identifier: String) {
-        guard let id = UUID(uuidString: String(identifier.dropFirst(Self.identifierPrefix.count))), let ask,
-            let context = windows.contextBringingBrowserWindowForward()
-        else { return }
+        guard let id = UUID(uuidString: String(identifier.dropFirst(Self.identifierPrefix.count))), let ask else {
+            return
+        }
         NSApp.activate()
+        let open = application.normalWindowModels()
+        // A window that still shows it stays as the person left it.
+        if let window = open.first(where: { shows(id, in: $0) }) {
+            windows.bringForward(window.id)
+            return
+        }
+        // Else the page it's about, with the chat beside it. A locked Space asks to be unlocked and shows no chat.
+        if let tabID = ask.thread(id)?.boundTabID, let spaceID = spaceID(forTab: tabID),
+            let window = open.first(where: { $0.browser.shownTab?.id == tabID })
+                ?? application.normalWindowModels(over: spaceID).first
+        {
+            windows.bringForward(window.id)
+            window.browser.selectSpace(spaceID)
+            window.browser.selectTab(tabID)
+            window.pages.select()
+            window.chrome.askDrawerRequest = .show(id)
+            return
+        }
+        // Else the Ask tab: the chat had no page, or it has closed.
+        guard let context = windows.contextBringingBrowserWindowForward() else { return }
         ask.selectThread(
             id, within: AskScope(isSpaceLocked: ask.isSpaceLocked ?? { _ in false }, spaceIDForTab: spaceID))
         guard ask.selectedThreadID == id else { return }
         application.openAsk(in: context.browser)
         context.pages.select()
+    }
+
+    private func shows(_ id: UUID, in window: BrowserMacWindowModel) -> Bool {
+        window.chrome.askDrawerThreadID == id
+            || window.browser.shownTab?.nativeView == .ask && ask?.selectedThreadID == id
     }
 }

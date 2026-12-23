@@ -109,6 +109,10 @@ final class BrowserMacWindows {
         controllers.contains { $0.kind == .private && $0.windowID == id }
     }
 
+    func bringForward(_ id: UUID) {
+        controllers.first { $0.kind.hasWindowModel && $0.windowID == id }?.bringForward()
+    }
+
     func contextBringingBrowserWindowForward() -> BrowserMacWindowContext? {
         if let context = activeContext { return context }
         let coordinator = application.windowCoordinator

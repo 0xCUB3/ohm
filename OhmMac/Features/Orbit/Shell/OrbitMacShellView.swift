@@ -345,8 +345,10 @@ struct OrbitMacShellView: View {
                     openAskField()
                 }
             }
-            .onChange(of: model.chrome.askDrawerToggleRequest) { _, _ in
-                guard !paletteController.isPresented else { return }
+            .onChange(of: model.chrome.askDrawerRequest, initial: true) { _, request in
+                model.chrome.askDrawerRequest = nil
+                if case .show(let threadID) = request { openAskInDrawer(threadID) }
+                guard request == .toggle, !paletteController.isPresented else { return }
                 if isReaderFocusMode {
                     // Leaving focus brings back a drawer it tucked away; only a closed one opens.
                     let wasOpen = isAskDrawerVisible
@@ -377,6 +379,7 @@ struct OrbitMacShellView: View {
             }
             // Remember the last drawer thread per web tab cleanly.
             .onChange(of: activeDrawerThreadID) { _, newID in
+                model.chrome.askDrawerThreadID = newID
                 if let newID, let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
                     lastDrawerThreadByTabID[tabID] = newID
                 }

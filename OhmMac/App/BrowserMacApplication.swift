@@ -88,6 +88,18 @@ final class BrowserMacApplication {
     /// The launch flags as the core reads them.
     let launchEnvironment: LaunchEnvironment
 
+    /// Normal, non-private window models from front to back, followed by open ones whose native views have not
+    /// attached yet, or only those that can show Space `spaceID`.
+    func normalWindowModels(over spaceID: UUID? = nil) -> [BrowserMacWindowModel] {
+        let stacked = stackedWindowIDs
+        let pending = windowCoordinator.openWindowPages.map(\.windowID).filter { !stacked.contains($0) }
+        return (stacked + pending).compactMap { windowCoordinator.existingModel(for: $0) }
+            .filter { model in
+                guard !model.isTemporary, !model.browser.isPrivateBrowsing else { return false }
+                return spaceID.map { model.browser.spaceModel($0) != nil } ?? true
+            }
+    }
+
     /// The browser windows, frontmost first, by the identity each has in the
     /// core: the order AppKit stacks them in, then any it leaves out, such as
     /// a minimized one. The core's window decisions read them in this order.

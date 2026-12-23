@@ -195,7 +195,7 @@ struct BrowserMacCommand {
                 && !$0.chrome.isCommandPalettePresented
         },
         title: { $0.chrome.isAskDrawerPresented ? "Hide Ask" : "Show Ask" },
-        run: { $0.chrome.requestToggleAskDrawer() }
+        run: { $0.chrome.askDrawerRequest = .toggle }
     )
     static let openAsk = BrowserMacCommand(
         .openAsk, isAvailable: { $0.offersAsk }, run: { $0.browser.openAsk() })

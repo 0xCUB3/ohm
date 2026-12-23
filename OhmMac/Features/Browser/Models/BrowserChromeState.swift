@@ -10,6 +10,12 @@ enum BrowserCommandPaletteMode: Equatable, Sendable {
     case ask(attachingPage: Bool)
 }
 
+/// What a window's Ask sidebar is asked to do.
+enum BrowserAskDrawerRequest: Equatable {
+    case toggle
+    case show(UUID)
+}
+
 /// Asks the open command palette to become a question for Ask.
 struct BrowserCommandPaletteAskSwitchRequest: Equatable, Sendable {
     let id: Int
@@ -37,7 +43,10 @@ final class BrowserChromeState {
     /// The download shown in Quick Look, which goes when its Space locks or another shows.
     var downloadPreviewURL: URL?
     var isAskDrawerPresented = false
-    private(set) var askDrawerToggleRequest = 0
+    /// The chat the sidebar shows beside the page now.
+    var askDrawerThreadID: UUID?
+    /// What the window's sidebar is to do next, which it takes once it can.
+    var askDrawerRequest: BrowserAskDrawerRequest?
 
     var isCommandPalettePresented: Bool { commandPaletteMode != nil }
 
@@ -56,10 +65,6 @@ final class BrowserChromeState {
 
     func showSidebar() {
         columnVisibility = .all
-    }
-
-    func requestToggleAskDrawer() {
-        askDrawerToggleRequest &+= 1
     }
 
     func openLocation(_ address: String = "") {
