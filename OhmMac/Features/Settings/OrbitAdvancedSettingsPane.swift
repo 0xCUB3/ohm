@@ -14,6 +14,9 @@ struct OrbitAdvancedSettingsPane: View {
     @State private var newRuleDomain = ""
     @State private var newRuleEngine: EngineKind?
 
+    /// The engine the person chose, or nil for the one Ohm recommends.
+    private var chosenEngine: EngineKind? { browser.core.state.enginePreferences.defaultEngine }
+
     private var defaultEngine: EngineKind {
         browser.core.state.engines?.engines.first(where: \.isDefault)?.kind
             ?? BrowserEngineRegistration.current.kind
@@ -39,9 +42,22 @@ struct OrbitAdvancedSettingsPane: View {
     var body: some View {
         OrbitSettingsForm {
             if availableEngines.count > 1 {
-                OrbitSettingsPopUp(
-                    "Default engine", selection: Binding(get: { defaultEngine }, set: { selectDefaultEngine($0) })
-                ) { engineOptions }
+                OrbitSettingsRow("Default engine") {
+                    HStack {
+                        Picker("Default engine", selection: Binding(get: { chosenEngine }, set: selectDefaultEngine)) {
+                            Text(
+                                chosenEngine == nil
+                                    ? "Recommended (\(String(localized: defaultEngine.title)))" : "Recommended"
+                            )
+                            .tag(EngineKind?.none)
+                            Divider()
+                            ForEach(availableEngines, id: \.self) { Text($0.title).tag(Optional($0)) }
+                        }
+                        .labelsHidden()
+                        .orbitSettingsPopUpWidth(200)
+                        Button("Site Rules…") { showsSiteRules = true }
+                    }
+                }
                 OrbitSettingsCaption(Text("Open pages keep their current engine."))
             } else {
                 OrbitSettingsRow("Default engine") { Text(defaultEngine.title) }
@@ -51,15 +67,7 @@ struct OrbitAdvancedSettingsPane: View {
                     OrbitEngineDownloadRow(title: String(localized: kind.title), engine: engine)
                 }
             }
-            if browser.core.state.enginePreferences.defaultEngine != nil {
-                Button("Use Recommended Engine") { selectDefaultEngine(nil) }
-            }
             if !showsSiteRules { OrbitSettingsCaption(failure: engineFailure) }
-            if availableEngines.count > 1 {
-                OrbitSettingsRow("Site rules") {
-                    Button("Manage Site Rules…") { showsSiteRules = true }
-                }
-            }
 
             OrbitCommandLineSettings(failure: commandLineFailure)
 
@@ -69,12 +77,8 @@ struct OrbitAdvancedSettingsPane: View {
         .sheet(isPresented: $showsSiteRules) { siteRulesSheet }
     }
 
-    private var engineOptions: some View {
-        ForEach(availableEngines, id: \.self) { Text($0.title).tag($0) }
-    }
-
     private func enginePicker(_ selection: Binding<EngineKind>) -> some View {
-        Picker("Engine", selection: selection) { engineOptions }
+        Picker("Engine", selection: selection) { ForEach(availableEngines, id: \.self) { Text($0.title).tag($0) } }
             .labelsHidden()
             .orbitSettingsPopUpWidth(120)
     }

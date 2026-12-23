@@ -95,8 +95,7 @@ struct OrbitDevicesSettingsPane: View {
                 OrbitSettingsForm {
                     if let cloudSync { cloudSyncRows(cloudSync) }
                     if let deviceLink = ohm?.intelligence?.deviceLink {
-                        if deviceLink.canHost { hostingRows(deviceLink) }
-                        peerSyncRows(deviceLink)
+                        linkRows(deviceLink)
                     } else {
                         OrbitSettingsProgressRow("Starting Device Link…")
                     }
@@ -123,87 +122,68 @@ struct OrbitDevicesSettingsPane: View {
         }
 
         @ViewBuilder
-        private func hostingRows(_ deviceLink: DeviceLinkSessionStore) -> some View {
+        private func linkRows(_ deviceLink: DeviceLinkSessionStore) -> some View {
             OrbitSettingsRow("This Mac") {
-                Toggle(
-                    "Allow linked devices",
-                    isOn: Binding(
-                        get: { deviceLink.isHosting },
-                        set: { isOn in Task { await deviceLink.setHosting(isOn) } }
-                    )
-                )
-            }
-            .orbitSettingsGroup()
-            if deviceLink.isHosting {
-                OrbitSettingsCaption(
-                    Text(
-                        "On an iPhone, iPad or Mac nearby, open Ohm Settings > Devices and choose this Mac. This Mac asks you before it connects."
-                    ),
-                    underCheckbox: true)
-                Button("Copy Invite Link") {
-                    Task {
-                        guard let invite = await deviceLink.makeInvite() else { return }
-                        OrbitSettingsPlatform.copyToPasteboard(invite.url.absoluteString)
-                        hasCopiedInvite = true
-                        try? await Task.sleep(for: .seconds(invite.expiresAt.timeIntervalSinceNow))
-                        hasCopiedInvite = false
+                VStack(alignment: .leading, spacing: 6) {
+                    if deviceLink.canHost {
+                        Toggle(
+                            "Allow linked devices",
+                            isOn: Binding(
+                                get: { deviceLink.isHosting },
+                                set: { isOn in Task { await deviceLink.setHosting(isOn) } }))
                     }
+                    Toggle("Sync Spaces and tabs with linked devices", isOn: syncsPeers(deviceLink))
                 }
-                .disabled(hasCopiedInvite)
-                OrbitSettingsCaption(
-                    hasCopiedInvite
-                        ? Text("Copied. The link works once, for two minutes.")
-                        : Text("For a device that isn’t nearby but shares your Tailscale network."))
-            }
-            OrbitSettingsCaption(failure: deviceLink.problem)
-        }
-
-        @ViewBuilder
-        private func peerSyncRows(_ deviceLink: DeviceLinkSessionStore) -> some View {
-            OrbitSettingsRow("Direct sync") {
-                Toggle("Sync Spaces and tabs with linked devices", isOn: syncsPeers(deviceLink))
             }
             .orbitSettingsGroup()
             OrbitSettingsCaption(
-                Text(
-                    "Uses your local network or Tailscale, and includes history. Private and locked Spaces never leave this Mac."
-                ),
-                underCheckbox: true)
-            if deviceLink.isPeerSyncEnabled {
-                OrbitSettingsCaption(failure: deviceLink.lastPeerSyncError)
-                if !deviceLink.syncEligibleMacs.isEmpty {
-                    HStack {
-                        Button(deviceLink.isSyncingPeers ? "Syncing…" : "Sync Now") {
-                            Task { _ = await deviceLink.syncNow() }
-                        }
-                        .disabled(deviceLink.isSyncingPeers)
-                        if let summary = deviceLink.lastPeerSyncSummary {
-                            Text("Last synced \(summary.syncedAt.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
+                Text("Includes history. Private and locked Spaces never leave this Mac."), underCheckbox: true)
+            OrbitSettingsCaption(failure: deviceLink.problem)
+            if deviceLink.isPeerSyncEnabled { OrbitSettingsCaption(failure: deviceLink.lastPeerSyncError) }
         }
 
         private func deviceList(_ deviceLink: DeviceLinkSessionStore) -> some View {
             VStack(alignment: .leading, spacing: OrbitSettingsMetrics.listSpacing) {
-                List {
-                    if !deviceLink.paired.isEmpty {
-                        Section("Linked Devices") {
-                            ForEach(deviceLink.paired) { linkedRow($0, over: deviceLink) }
+                List(deviceLink.paired) { linkedRow($0, over: deviceLink) }
+                    .listStyle(.bordered)
+                    .orbitSettingsList(empty: deviceLink.paired.isEmpty ? emptyList(deviceLink) : nil)
+                    .frame(height: 150)
+                HStack {
+                    Button("Connect to a Mac…", action: deviceLink.startLinking)
+                    if deviceLink.canHost, deviceLink.isHosting {
+                        Button("Copy Invite Link") { Task { await copyInvite(from: deviceLink) } }
+                            .disabled(hasCopiedInvite)
+                            .help("For a device that isn’t nearby but shares your Tailscale network.")
+                        if hasCopiedInvite {
+                            OrbitSettingsCaption(Text("Copied. The link works once, for two minutes."))
                         }
                     }
+                    Spacer()
+                    if deviceLink.isPeerSyncEnabled, !deviceLink.syncEligibleMacs.isEmpty {
+                        if let summary = deviceLink.lastPeerSyncSummary {
+                            OrbitSettingsCaption(
+                                Text("Last synced \(summary.syncedAt.formatted(date: .abbreviated, time: .shortened))"))
+                        }
+                        Button(deviceLink.isSyncingPeers ? "Syncing…" : "Sync Now") {
+                            Task { _ = await deviceLink.syncNow() }
+                        }
+                        .disabled(deviceLink.isSyncingPeers)
+                    }
                 }
-                .listStyle(.bordered)
-                .orbitSettingsBorder()
-                .frame(height: 150)
-                .overlay {
-                    if deviceLink.paired.isEmpty { Text("No linked devices").foregroundStyle(.secondary) }
-                }
-                Button("Connect to a Mac…", action: deviceLink.startLinking)
             }
+        }
+
+        private func emptyList(_ deviceLink: DeviceLinkSessionStore) -> LocalizedStringResource {
+            deviceLink.isHosting
+                ? "On another device, choose this Mac in Ohm Settings > Devices." : "No Linked Devices"
+        }
+
+        private func copyInvite(from deviceLink: DeviceLinkSessionStore) async {
+            guard let invite = await deviceLink.makeInvite() else { return }
+            OrbitSettingsPlatform.copyToPasteboard(invite.url.absoluteString)
+            hasCopiedInvite = true
+            try? await Task.sleep(for: .seconds(invite.expiresAt.timeIntervalSinceNow))
+            hasCopiedInvite = false
         }
 
         private func linkedRow(_ device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
@@ -431,6 +411,14 @@ struct OrbitPrivacySettingsPane: View {
         let isLocked: Bool
     }
 
+    #if os(macOS)
+        private enum Sheet: Identifiable {
+            case clearing, websiteData, permissions
+
+            var id: Self { self }
+        }
+    #endif
+
     let browser: BrowserStore
     let spaceAccess: BrowserSpaceAccessController
 
@@ -443,8 +431,7 @@ struct OrbitPrivacySettingsPane: View {
     @State private var pendingClearData: SettingsConfirmedCommit?
     @State private var pendingWebsiteDataRemoval: SettingsConfirmedCommit?
     #if os(macOS)
-        @State private var showsWebsiteData = false
-        @State private var showsWebsitePermissions = false
+        @State private var sheet: Sheet?
         @State private var websiteQuery = ""
         @State private var selectedSites: Set<String> = []
     #endif
@@ -455,10 +442,6 @@ struct OrbitPrivacySettingsPane: View {
 
     var body: some View {
         content
-            .confirms($pendingClearData) { confirmation in
-                guard let clear = confirmation.intent as? ClearSpaceBrowsingData else { return }
-                Task { await clearData(clear) }
-            }
             .onAppear {
                 if selectedSpaceID == nil { selectedSpaceID = browser.selectedSpaceID }
             }
@@ -472,6 +455,9 @@ struct OrbitPrivacySettingsPane: View {
                     websiteData = nil
                     pendingClearData = nil
                     pendingWebsiteDataRemoval = nil
+                    #if os(macOS)
+                        sheet = nil
+                    #endif
                     return
                 }
                 let list = BrowserWebsiteDataList(
@@ -497,29 +483,39 @@ struct OrbitPrivacySettingsPane: View {
                         )
                         .id(space.id)
                     } else {
-                        OrbitSettingsPopUp("Clear browsing data", selection: $range) { rangeOptions }
-                            .orbitSettingsGroup()
-                        categoryToggles
-                        HStack {
-                            Button("Clear Data…") { askToClear(space) }
-                                .disabled(categories.isEmpty || isClearing)
-                            if let clearOutcome { Text(verbatim: clearOutcome).foregroundStyle(.secondary) }
-                        }
-
-                        OrbitSettingsRow("Website data") {
-                            Button("Manage Website Data…") { showsWebsiteData = true }
+                        OrbitSettingsRow("Browsing data") {
+                            Button("Clear Browsing Data…") { sheet = .clearing }
                         }
                         .orbitSettingsGroup()
+                        OrbitSettingsRow("Website data") {
+                            Button("Manage Website Data…") { sheet = .websiteData }
+                        }
                         OrbitSettingsRow("Website permissions") {
-                            Button("Manage Website Permissions…") { showsWebsitePermissions = true }
+                            Button("Manage Website Permissions…") { sheet = .permissions }
                         }
                     }
                 }
             }
-            .sheet(isPresented: $showsWebsiteData) { confirmingWebsiteDataRemoval(websiteDataSheet) }
-            .sheet(isPresented: $showsWebsitePermissions) {
-                if let space = selectedSpace { OrbitWebsitePermissionsSheet(core: browser.core, space: space) }
+            .sheet(item: $sheet) { sheet in
+                if let space = selectedSpace {
+                    switch sheet {
+                    case .clearing: confirmingClear(clearingSheet(for: space))
+                    case .websiteData: confirmingWebsiteDataRemoval(websiteDataSheet)
+                    case .permissions: OrbitWebsitePermissionsSheet(core: browser.core, space: space)
+                    }
+                }
             }
+        }
+
+        private func clearingSheet(for space: SpaceModel) -> some View {
+            OrbitSettingsFormSheet(
+                title: "Clear Data…", isReady: !categories.isEmpty && !isClearing, action: { askToClear(space) }
+            ) {
+                OrbitSettingsPopUp("Clear", selection: $range, width: 200) { rangeOptions }
+                categoryToggles
+                OrbitSettingsCaption(failure: clearOutcome)
+            }
+            .onAppear { clearOutcome = nil }
         }
 
         private var websiteDataSheet: some View {
@@ -541,7 +537,7 @@ struct OrbitPrivacySettingsPane: View {
         }
     #else
         private var content: some View {
-            confirmingWebsiteDataRemoval(form)
+            confirmingClear(confirmingWebsiteDataRemoval(form))
         }
 
         private var form: some View {
@@ -674,6 +670,14 @@ struct OrbitPrivacySettingsPane: View {
         )
     }
 
+    /// Asks before clearing browsing data, over whatever chose what to clear.
+    private func confirmingClear(_ choices: some View) -> some View {
+        choices.confirms($pendingClearData) { confirmation in
+            guard let clear = confirmation.intent as? ClearSpaceBrowsingData else { return }
+            Task { await clearData(clear) }
+        }
+    }
+
     /// Asks before removing every site's data, over whatever lists the sites.
     private func confirmingWebsiteDataRemoval(_ sites: some View) -> some View {
         sites.confirms($pendingWebsiteDataRemoval) { confirmation in
@@ -703,6 +707,9 @@ struct OrbitPrivacySettingsPane: View {
             }
         }
         clearOutcome = erased ? String(localized: "Cleared") : String(localized: "Couldn’t clear everything")
+        #if os(macOS)
+            if erased { sheet = nil }
+        #endif
         await websiteData?.read()
     }
 }

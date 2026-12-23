@@ -5,6 +5,14 @@ import SwiftUI
 /// The `ohm` command line tool: whether it reaches Ohm, the skill that
 /// teaches coding agents to use it, and whether agents may use other apps.
 struct OrbitCommandLineSettings: View {
+    // MARK: - Types
+
+    private enum Sheet: Identifiable {
+        case commandLine, apps
+
+        var id: Self { self }
+    }
+
     // MARK: - Variables
 
     /// Why the running Ohm can't listen for the tool, if it can't.
@@ -13,6 +21,7 @@ struct OrbitCommandLineSettings: View {
     @AppStorage(OhmMacExternalAgentHost.enabledKey) private var isEnabled = true
     @AppStorage(OhmMacComputer.askEnabledKey) private var askUsesComputer = true
     @AppStorage(OhmMacComputer.commandLineEnabledKey) private var agentsUseComputer = false
+    @State private var sheet: Sheet?
     @State private var link = CLISymlinkStatus.missing
     @State private var linkFailure: String?
     /// Nil until the first scan answers.
@@ -32,8 +41,11 @@ struct OrbitCommandLineSettings: View {
 
     var body: some View {
         OrbitSettingsRow("Command line") {
-            Toggle("Use Ohm from the command line", isOn: Binding(get: { isEnabled }, set: setEnabled))
-                .disabled(isIsolated)
+            HStack {
+                Toggle("Use Ohm from the command line", isOn: Binding(get: { isEnabled }, set: setEnabled))
+                    .disabled(isIsolated)
+                Button("Details…") { sheet = .commandLine }
+            }
         }
         .orbitSettingsGroup()
         // The task and the notification belong to one row, so the form runs each once.
@@ -48,54 +60,72 @@ struct OrbitCommandLineSettings: View {
         ) { _ in
             refresh()
         }
-        OrbitSettingsCaption(Text(verbatim: linkSummary), underCheckbox: true)
-        OrbitSettingsCaption(failure: failure ?? linkFailure)
-
-        OrbitSettingsRow("Agent skills") {
-            HStack {
-                Button("Install or Update Skills") { Task { await installSkills() } }
-                    .disabled(isIsolated || isUpdatingSkills || skills == nil)
-                if isUpdatingSkills || skills == nil { ProgressView().controlSize(.small) }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .commandLine: commandLineSheet
+            case .apps: appsSheet
             }
         }
-        .orbitSettingsGroup()
-        if let skills, !skills.isEmpty {
-            OrbitSettingsCaption(
-                Text(
-                    verbatim: skills.map { "\($0.agentName): \(title(of: $0.state))" }.joined(separator: "\n")))
-        }
-        OrbitSettingsCaption(failure: skillFailure)
+        OrbitSettingsCaption(failure: failure ?? linkFailure)
 
         OrbitSettingsRow("Computer use") {
             VStack(alignment: .leading, spacing: 6) {
-                Toggle("Let Ask use other apps", isOn: $askUsesComputer)
-                Toggle("Let command line agents use other apps", isOn: $agentsUseComputer)
+                HStack {
+                    Toggle("Let Ask use other apps", isOn: $askUsesComputer).disabled(isIsolated)
+                    Button("Manage Apps…") { sheet = .apps }
+                }
+                Toggle("Let command line agents use other apps", isOn: $agentsUseComputer).disabled(isIsolated)
             }
-            .disabled(isIsolated)
         }
         .orbitSettingsGroup()
         OrbitSettingsCaption(
             Text("Ohm asks once for each app. Password managers and password fields are never included."),
             underCheckbox: true)
         if askUsesComputer || agentsUseComputer {
-            permissionRow("Accessibility", .accessibility, isAllowed: controlsApps)
-            permissionRow("Screen Recording", .screenRecording, isAllowed: recordsScreen)
+            if !controlsApps { permissionRow("Accessibility", .accessibility) }
+            if !recordsScreen { permissionRow("Screen Recording", .screenRecording) }
         }
-        if !appAnswers.isEmpty {
-            OrbitSettingsRow("Apps for Ask") {
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(appAnswers) { entry in
-                        Picker(entry.app.name, selection: answer(for: entry.app)) {
-                            Text("Ask First").tag(ComputerAppGrants.Answer?.none)
-                            Text("Always Allow").tag(ComputerAppGrants.Answer?.some(.always))
-                            Text("Never").tag(ComputerAppGrants.Answer?.some(.never))
+    }
+
+    private var commandLineSheet: some View {
+        OrbitSettingsSheet(height: nil) {
+            OrbitSettingsForm(margin: 0) {
+                OrbitSettingsRow("Command") { Text(verbatim: linkSummary) }
+                if let skills, !skills.isEmpty {
+                    OrbitSettingsRow("Agent skills") {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(skills) { Text(verbatim: "\($0.agentName): \(title(of: $0.state))") }
                         }
-                        .fixedSize()
                     }
+                    .orbitSettingsGroup()
                 }
-                .disabled(isIsolated)
+                OrbitSettingsCaption(failure: skillFailure)
             }
-            .orbitSettingsGroup()
+        } actions: {
+            Button("Install or Update Skills") { Task { await installSkills() } }
+                .disabled(isIsolated || isUpdatingSkills || skills == nil)
+            if isUpdatingSkills || skills == nil { ProgressView().controlSize(.small) }
+        }
+    }
+
+    /// The apps Ask has asked about, and the answer each has.
+    private var appsSheet: some View {
+        OrbitSettingsSheet {
+            List(appAnswers) { entry in
+                HStack {
+                    Text(verbatim: entry.app.name)
+                    Spacer()
+                    Picker(entry.app.name, selection: answer(for: entry.app)) {
+                        Text("Ask First").tag(ComputerAppGrants.Answer?.none)
+                        Text("Always Allow").tag(ComputerAppGrants.Answer?.some(.always))
+                        Text("Never").tag(ComputerAppGrants.Answer?.some(.never))
+                    }
+                    .labelsHidden()
+                    .orbitSettingsPopUpWidth(130)
+                    .disabled(isIsolated)
+                }
+            }
+            .orbitSettingsList(empty: appAnswers.isEmpty ? "No Apps" : nil)
         }
     }
 
@@ -112,15 +142,10 @@ struct OrbitCommandLineSettings: View {
     }
 
     private func permissionRow(
-        _ title: LocalizedStringResource, _ permission: BrowserPermissionGuide.Permission, isAllowed: Bool
+        _ title: LocalizedStringResource, _ permission: BrowserPermissionGuide.Permission
     ) -> some View {
         OrbitSettingsRow(title) {
-            if isAllowed {
-                Label("Allowed", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.secondary)
-            } else {
-                Button("Allow…") { BrowserPermissionGuide.shared.show(permission) }
-            }
+            Button("Allow…") { BrowserPermissionGuide.shared.show(permission) }
         }
     }
 
