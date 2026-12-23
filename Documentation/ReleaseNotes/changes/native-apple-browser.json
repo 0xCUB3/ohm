@@ -1934,6 +1934,12 @@
       "category": "improved",
       "message": "Ask opens on your chats on iPhone and iPad. Tap one to open it, swipe back for the list, or just type to start a new one.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-tabs-keep-up-with-your-finger",
+      "category": "fixed",
+      "message": "Swiping up to your tabs on iPhone keeps up with your finger however many are open, and each tab's close button is there as soon as the tab is.",
+      "platforms": ["ios"]
     }
   ]
 }

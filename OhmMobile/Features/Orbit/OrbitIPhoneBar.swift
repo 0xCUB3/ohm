@@ -197,7 +197,9 @@ struct OrbitIPhoneBar: View {
 
     private var addressPill: some View {
         ZStack {
-            ForEach(drag.slots(shown: browser.shownTab, neighbor: neighbor, canAdd: canAddTab)) { slot in
+            let slots = drag.slots(shown: browser.shownTab, neighbor: neighbor, canAdd: canAddTab)
+            // The address beside is made once it has room to show, which a finger on its way up never gives it.
+            ForEach(slots.filter { $0.side == 0 || abs($0.side + drag.barTravel) < 0.9 }) { slot in
                 pill(slot).transition(.identity)
             }
         }
@@ -208,7 +210,7 @@ struct OrbitIPhoneBar: View {
     /// how far each tab's page is on screen.
     private func pill(_ slot: OrbitMobilePageDrag.Slot) -> some View {
         let isShown = slot.side == 0
-        let position = max(-1, min(1, slot.side + drag.place.travel))
+        let position = max(-1, min(1, slot.side + drag.barTravel))
         let away = abs(position)
         let width = max(0, pillWidth * (1 - away) - Self.spacing * away)
         return ZStack {

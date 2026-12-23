@@ -20,7 +20,7 @@ struct OrbitMobileTabCard: View {
     let title: String
     let picture: UIImage?
     let favicons: FaviconAssets
-    let isShown: Bool
+    let browser: BrowserStore
     let frames: OrbitMobileCardFrames?
     let select: () -> Void
     let close: (() -> Void)?
@@ -34,13 +34,15 @@ struct OrbitMobileTabCard: View {
     /// swipe, which then brings back nothing.
     @State private var isLeaving = false
 
+    /// Read here, so that showing another tab makes no other card again.
+    private var isShown: Bool { tab.id == browser.shownTab?.id }
+
     // MARK: - Body
 
     var body: some View {
         VStack(spacing: 8) {
             Button(action: select) { face }
                 .buttonStyle(.plain)
-                .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
                 .accessibilityLabel(Text(verbatim: title))
                 .accessibilityAddTraits(isShown ? .isSelected : [])
                 .overlay(alignment: .topTrailing) { closeButton }
@@ -81,21 +83,21 @@ struct OrbitMobileTabCard: View {
             // The page lands on its new picture, which has to be there whole.
             .transaction(value: picture) { $0.animation = nil }
             .clipShape(.rect(cornerRadius: OrbitMobileTokens.cardCornerRadius, style: .continuous))
+            // The shape's own shadow, drawn once. The picture's would be drawn again for every frame.
+            .background(
+                Color(uiColor: .secondarySystemGroupedBackground)
+                    .shadow(.drop(color: .black.opacity(0.12), radius: 10, y: 4)),
+                in: .rect(cornerRadius: OrbitMobileTokens.cardCornerRadius, style: .continuous)
+            )
             .contentShape(.rect(cornerRadius: OrbitMobileTokens.cardCornerRadius))
     }
 
     @ViewBuilder
     private var closeButton: some View {
         if let close {
-            Button("Close \(title)", systemImage: "xmark", action: close)
-                .labelStyle(.iconOnly)
-                .font(.caption2.weight(.semibold))
-                .dynamicTypeSize(...DynamicTypeSize.large)
-                .frame(width: 22, height: 22)
-                .contentShape(.circle.inset(by: -11))
+            Button(action: close) { OrbitMobileCloseMark() }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .padding(6)
+                .accessibilityLabel(Text("Close \(title)"))
         }
     }
 
@@ -118,6 +120,19 @@ struct OrbitMobileTabCard: View {
         } else {
             withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) { drag = 0 }
         }
+    }
+}
+
+/// The cross in the corner of a card, which a page has too on its way into its own. Glass would come in after both.
+struct OrbitMobileCloseMark: View {
+    var body: some View {
+        Image(systemName: "xmark")
+            .font(.caption2.weight(.semibold))
+            .dynamicTypeSize(...DynamicTypeSize.large)
+            .frame(width: 22, height: 22)
+            .background(Color(uiColor: .secondarySystemBackground), in: .circle)
+            .contentShape(.circle.inset(by: -11))
+            .padding(6)
     }
 }
 

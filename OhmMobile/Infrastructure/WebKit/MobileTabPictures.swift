@@ -30,6 +30,9 @@ final class MobileTabPictures {
     /// The tab whose picture is being taken, which its old one can't stand in
     /// for yet.
     private(set) var pendingTabID: UUID?
+    /// The tab on its way out of its card as its picture. Bringing its page in takes more than a frame, so that waits
+    /// until it is there.
+    var landingTabID: UUID?
     /// Counts the times pictures were dropped, so one still being taken then
     /// is dropped too.
     @ObservationIgnored private var generation = 0
@@ -43,9 +46,8 @@ final class MobileTabPictures {
     /// Pictures what `page` shows now, unless it is off screen or has shown
     /// nothing yet, which would replace a good picture with a blank one.
     func capture(_ page: MobileBrowserPage) {
+        guard canPicture(page) else { return }
         let webView = page.webView
-        guard page.committedNavigationCount > 0, webView.window != nil, webView.bounds.width > 0, webView.url != nil
-        else { return }
         let configuration = WKSnapshotConfiguration()
         configuration.snapshotWidth = NSNumber(value: Self.width)
         configuration.afterScreenUpdates = false
@@ -53,15 +55,25 @@ final class MobileTabPictures {
         let spaceID = page.spaceID
         let generation = generation
         pendingTabID = tabID
-        webView.takeSnapshot(with: configuration) { [weak self] image, _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                if let image, generation == self.generation {
-                    self.keep(Picture(image: image, spaceID: spaceID), for: tabID)
-                }
-                if self.pendingTabID == tabID { self.pendingTabID = nil }
+        Task {
+            let taken = try? await webView.takeSnapshot(configuration: configuration)
+            // Made ready off the main thread, which would otherwise copy it as it first draws.
+            let image = await taken?.byPreparingForDisplay()
+            if let image, generation == self.generation {
+                keep(Picture(image: image, spaceID: spaceID), for: tabID)
             }
+            if pendingTabID == tabID { pendingTabID = nil }
         }
+    }
+
+    /// Has `page` stand in its card itself until it is pictured, since its last picture may be old.
+    func expect(_ page: MobileBrowserPage?) {
+        pendingTabID = page.flatMap { canPicture($0) ? $0.tabID : nil }
+    }
+
+    private func canPicture(_ page: MobileBrowserPage) -> Bool {
+        page.committedNavigationCount > 0 && page.webView.window != nil && page.webView.bounds.width > 0
+            && page.webView.url != nil
     }
 
     /// Drops every picture of a Space in `spaceIDs`.

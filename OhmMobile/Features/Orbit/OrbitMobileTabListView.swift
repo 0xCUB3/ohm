@@ -230,6 +230,26 @@ private struct OrbitMobileDeviceTabCard: ViewModifier {
     }
 }
 
+/// Keeps the shown tab's card in view while the cards are out of sight, for the page to go to. It alone reads what the
+/// window shows, so the cards aren't made again each time they come up.
+private struct OrbitMobileShownCardInView: ViewModifier {
+    let model: MobileBrowserRootModel
+    let scroll: ScrollViewProxy
+
+    func body(content: Content) -> some View {
+        let isShown = model.presentation.surface == .overview
+        content
+            .onAppear { model.browser.shownTab.map { scroll.scrollTo($0.id) } }
+            // Laying out other cards takes more than a frame, so it waits until the page is out of its own.
+            .task(id: isShown ? nil : model.browser.shownTab?.id) {
+                guard !isShown, let id = model.browser.shownTab?.id,
+                    (try? await Task.sleep(for: OrbitMobileTokens.landing)) != nil
+                else { return }
+                scroll.scrollTo(id)
+            }
+    }
+}
+
 /// Rounded Favorites tile grid shown only when pinned favorites exist.
 struct OrbitFavoritesGridView: View {
     // MARK: - Variables
@@ -383,7 +403,7 @@ struct OrbitUnboxedTabListView: View {
                 .contentShape(.rect)
                 .onTapGesture { model.send(.close) }
                 // The page shrinks into its card, so the card has to be there.
-                .onAppear { if let selectedTabID { scroll.scrollTo(selectedTabID, anchor: .center) } }
+                .modifier(OrbitMobileShownCardInView(model: model, scroll: scroll))
             }
             .overlay {
                 if !hasFavorites && savedRows.isEmpty && currentRows.isEmpty {
@@ -522,7 +542,7 @@ struct OrbitUnboxedTabListView: View {
             title: tabTitle(tab),
             picture: model.tabPictures[tab.id],
             favicons: favicons,
-            isShown: tab.id == selectedTabID,
+            browser: browser,
             frames: cardFrames,
             select: { onSelectTab(tab.id) },
             close: tab.placement.isDurable
