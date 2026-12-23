@@ -107,6 +107,7 @@ extension AskSessionStore {
         guard let thread = thread(id) else { return }
         guard change.isDeleted != true else { return deleteThread(id) }
         if let title = change.title { renameThread(id, to: title) }
+        if let spaceID = change.spaceID { move(id, to: spaceID) }
         if let isPinned = change.isPinned, isPinned != thread.isPinned { togglePin(id) }
         if let isSettled = change.isSettled {
             if isSettled { settleThread(id) } else { unsettleThread(id) }
@@ -175,7 +176,9 @@ extension AskSessionStore {
         let listed = Set(chats.map(\.thread.id))
         threads.removeAll {
             // One the Mac never listed, such as from when its Ohm was closed, isn't its to take away.
-            guard $0.hostDeviceID == mac, let session = $0.remoteSessionID, $0.remoteVersion != nil else { return false }
+            guard $0.hostDeviceID == mac, let session = $0.remoteSessionID, $0.remoteVersion != nil else {
+                return false
+            }
             return !listed.contains(session) && !isFollowing($0)
         }
         let known = Dictionary(
@@ -236,7 +239,7 @@ extension BrowserAskThread {
         updatedAt = chat.updatedAt
         workspacePath = chat.workspacePath
         boundTabID = chat.boundTabID ?? boundTabID
-        spaceID = chat.spaceID ?? spaceID
+        spaceID = change?.spaceID ?? chat.spaceID ?? spaceID
         providerID = chat.providerID ?? providerID
         modelID = chat.modelID ?? modelID
         effortID = chat.effortID ?? effortID

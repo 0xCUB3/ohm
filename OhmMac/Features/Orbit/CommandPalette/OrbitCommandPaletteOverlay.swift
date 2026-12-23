@@ -1088,15 +1088,14 @@ struct OrbitCommandPaletteOverlay: View {
         return sections
     }
 
-    /// This Space's chats whose title or site contains `text`, or all of them when it is empty.
+    /// Every Space's chats whose title or site contains `text`, or this one's when it is empty.
     private func askChats(matching text: String = "") -> [BrowserAskThread] {
         guard canUseAsk, let ask = ohm?.intelligence?.ask, let space = model.browser.shownSpace,
             !model.spaceAccess.isLocked(space)
         else { return [] }
-        let chats = ask.chats(in: space.id, within: model.askScope)
-        guard !text.isEmpty else { return chats }
-        return chats.filter {
-            $0.title.localizedCaseInsensitiveContains(text)
+        guard !text.isEmpty else { return ask.chats(in: space.id) }
+        return ask.visibleThreads.filter {
+            !$0.turns.isEmpty && $0.title.localizedCaseInsensitiveContains(text)
                 || $0.contextLabel?.localizedCaseInsensitiveContains(text) == true
         }
     }
@@ -1105,6 +1104,7 @@ struct OrbitCommandPaletteOverlay: View {
         let status = thread.lifecycleState
         let details = [
             activeMode == .ask && status.surfacesInShellStatus ? status.title : nil,
+            (ohm?.intelligence?.ask).flatMap { model.browser.otherSpace(of: thread, in: $0)?.settings.name },
             thread.contextLabel,
             historyDateLabel(thread.updatedAt),
         ].compactMap { $0 }.filter { !$0.isEmpty }

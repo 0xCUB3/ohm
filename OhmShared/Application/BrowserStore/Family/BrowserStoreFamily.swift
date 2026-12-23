@@ -25,6 +25,8 @@ final class BrowserStoreFamily {
     @ObservationIgnored private weak var spaceDataDeleter: (any BrowserSpaceDataDeleting)?
     @ObservationIgnored private weak var spaceCleanupStore: BrowserStore?
     @ObservationIgnored private(set) var spaceCleanupTask: Task<Void, Never>?
+    /// Told as a Space goes, with the one that takes what outlives it, or nil when it takes that along.
+    @ObservationIgnored var spaceWent: ((_ spaceID: UUID, _ heirID: UUID?) -> Void)?
     @ObservationIgnored weak var pageDismissalAuthorizer: (any BrowserPageDismissalAuthorizing)?
     /// The core that keeps this family's session in its file; nil in memory.
     @ObservationIgnored private let storage: OhmKernel?

@@ -29,11 +29,7 @@ struct OrbitMacShellView: View {
     /// What the drawer is on its way to while the page gets ready for it.
     @State private var askDrawerTarget: Bool?
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
-    /// Independent thread selection for Ask Side (never collides with the full Ask tab).
-    @State private var drawerSelectedThreadID: UUID?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
-    /// Remembers the last drawer thread per web tab so reopening on the same tab brings it right back.
-    @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
     @State private var paletteController = OrbitCommandPaletteController()
     @State private var editingTabID: UUID?
     /// Counts the passages handed to Ask Side, each of which focuses its field.
@@ -61,10 +57,9 @@ struct OrbitMacShellView: View {
         showsAskDrawer && canShowAskDrawer
     }
 
-    /// Single derived source of truth for which thread is currently open in the Ask Drawer.
-    private var activeDrawerThreadID: UUID? {
-        isAskDrawerVisible ? drawerSelectedThreadID : nil
-    }
+    /// The chat the Space shows, beside its pages or in its Ask tab.
+    private var currentChatID: UUID? { ohm?.intelligence?.ask.current(in: model.browser.shownSpace?.id)?.id }
+    private var activeDrawerThreadID: UUID? { isAskDrawerVisible ? currentChatID : nil }
 
     private var paneAnimation: Animation? {
         reduceMotion ? nil : .default
@@ -155,7 +150,6 @@ struct OrbitMacShellView: View {
                 }
             }
             .onChange(of: model.browser.shownSpace?.id) { _, _ in
-                if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
                 quickSwitcher.cancel()
                 model.chrome.downloadPreviewURL = nil
             }
@@ -196,16 +190,6 @@ struct OrbitMacShellView: View {
                         model.chrome.isDownloadsPresented = true
                         deferredDownloadsTask = nil
                     }
-                }
-            }
-            .onChange(of: model.lockedSpaceIDs, initial: true) {
-                agentBeads.scope = model.askScope
-                if let drawerID = drawerSelectedThreadID,
-                    let ask = ohm?.intelligence?.ask,
-                    ask.visibleThread(id: drawerID, within: model.askScope) == nil
-                {
-                    drawerSelectedThreadID = nil
-                    if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
                 }
             }
             .onChange(of: transientBrowsing.orphanedPeeks(in: model.browser), initial: true) {
@@ -377,16 +361,13 @@ struct OrbitMacShellView: View {
                 agentBeads.onOpenInDrawer = { openAskInDrawer($0) }
                 agentBeads.onOpenInTab = openAskInTab
             }
-            // Remember the last drawer thread per web tab cleanly.
-            .onChange(of: activeDrawerThreadID) { _, newID in
-                model.chrome.askDrawerThreadID = newID
-                if let newID, let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask {
-                    lastDrawerThreadByTabID[tabID] = newID
-                }
-            }
             // An agent's tab comes with the chat that works in it, so the person sees both at once.
-            .onChange(of: model.browser.shownTab?.id) { _, _ in
-                guard let owner = model.browser.shownTab?.agentID, activeDrawerThreadID != owner else { return }
+            .onChange(of: [model.browser.shownSpace?.id, model.browser.shownTab?.id]) { left, shown in
+                // A Space comes back as it was left, open or closed.
+                guard left[0] == shown[0], let owner = model.browser.shownTab?.agentID,
+                    activeDrawerThreadID != owner,
+                    let ask = ohm?.intelligence?.ask, ask.thread(owner).flatMap(ask.spaceID(of:)) == shown[0]
+                else { return }
                 openAskInDrawer(owner, slides: false)
             }
             // The full Ask tab owns its conversation while it is selected.
@@ -654,7 +635,6 @@ struct OrbitMacShellView: View {
         .inspector(isPresented: inspector) {
             if canShowAskDrawer {
                 OrbitAskTabView(
-                    boundThreadID: $drawerSelectedThreadID,
                     isDrawerPresented: isAskDrawerVisible,
                     focusRequest: askFocusRequest,
                     header: askHeader,
@@ -681,7 +661,7 @@ struct OrbitMacShellView: View {
     private func askAboutSelection(_ passage: BrowserAskPageContext) {
         guard canShowAskDrawer, let ask = ohm?.activate().ask else { return }
         if !isAskDrawerVisible { toggleAskDrawer() }
-        ask.setAttachedPage(passage, for: drawerSelectedThreadID)
+        ask.setAttachedPage(passage, for: currentChatID ?? model.browser.shownSpace?.id)
         askFocusRequest &+= 1
     }
 
@@ -754,61 +734,51 @@ struct OrbitMacShellView: View {
         if askDrawerTarget ?? isAskDrawerVisible {
             closeAskDrawer()
         } else {
-            let ask = ohm?.activate().ask
-            // Reopen the conversation previously associated with this web tab,
-            // or open a clean draft (`nil`) without inserting a phantom "New Chat" into the sidebar.
-            if let tabID = model.browser.shownTab?.id {
-                if let remembered = lastDrawerThreadByTabID[tabID],
-                    ask?.visibleThread(id: remembered, within: model.askScope) != nil
-                {
-                    drawerSelectedThreadID = remembered
-                } else if let bound = ask?.thread(boundToTab: tabID, within: model.askScope),
-                    !bound.turns.isEmpty
-                {
-                    drawerSelectedThreadID = bound.id
-                } else {
-                    drawerSelectedThreadID = nil
-                }
-            } else {
-                drawerSelectedThreadID = nil
-            }
+            _ = ohm?.activate()
             moveAskDrawer(toShown: true)
             agentBeads.closeChats()
         }
     }
 
     private func handleStatusThreadClick(_ threadID: UUID) {
-        guard !model.browser.isPrivateBrowsing,
-            !model.selectedSpaceIsLocked,
-            ohm?.intelligence?.ask.visibleThread(id: threadID, within: model.askScope) != nil
-        else { return }
-        if model.isShowingAskSurface {
-            ohm?.activate().ask.selectThread(threadID, within: model.askScope)
-            agentBeads.popover = nil
-            return
-        }
         if activeDrawerThreadID == threadID {
             closeAskDrawer()
-            return
+        } else {
+            openAskInDrawer(threadID)
         }
-        openAskInDrawer(threadID)
     }
 
-    /// Shows chat `threadID` beside the page, sliding in unless it comes with a page of its own.
+    /// Shows chat `threadID` in its Space, where the full Ask tab has it if that is what shows and the sidebar has it
+    /// otherwise, sliding in unless it comes with a page of its own.
     private func openAskInDrawer(_ threadID: UUID, slides: Bool = true) {
-        guard canShowAskDrawer,
-            ohm?.intelligence?.ask.visibleThread(id: threadID, within: model.askScope) != nil
-        else { return }
+        guard goToChat(threadID) else { return }
+        guard !model.isShowingAskSurface else { return }
         if isReaderFocusMode { setReaderFocusMode(false) }
-        _ = ohm?.activate()
-        model.chrome.dismissCommandPalette()
-        drawerSelectedThreadID = threadID
         if slides {
             moveAskDrawer(toShown: true)
         } else {
             withTransaction(\.disablesAnimations, true) { showsAskDrawer = true }
         }
+        askFocusRequest &+= 1
+    }
+
+    /// Makes chat `threadID` the one its Space shows and goes to that Space, on the chat's own page when it wasn't the
+    /// one on screen.
+    private func goToChat(_ threadID: UUID) -> Bool {
+        guard !model.browser.isPrivateBrowsing, let ask = ohm?.activate().ask, let chat = ask.visibleThread(threadID),
+            let spaceID = ask.spaceID(of: chat)
+        else { return false }
+        ask.show(threadID)
+        if spaceID != model.browser.shownSpace?.id {
+            model.browser.selectSpace(spaceID)
+            if let tabID = chat.boundTabID, model.browser.core.state.spaceID(forTab: tabID) == spaceID {
+                model.browser.selectTab(tabID)
+            }
+            model.pages.select()
+        }
+        model.chrome.dismissCommandPalette()
         agentBeads.popover = nil
+        return model.browser.shownSpace?.id == spaceID
     }
 
     private func isResponderInsideAskDrawer(_ responder: NSResponder?, in window: NSWindow?) -> Bool {
@@ -844,11 +814,6 @@ struct OrbitMacShellView: View {
         } else {
             shouldRestorePageFocus = false
         }
-        if let id = drawerSelectedThreadID,
-            let tabID = model.browser.shownTab?.id, model.browser.shownTab?.nativeView != .ask
-        {
-            lastDrawerThreadByTabID[tabID] = id
-        }
         if restorePageFocus {
             moveAskDrawer(toShown: false)
         } else {
@@ -863,25 +828,9 @@ struct OrbitMacShellView: View {
     private func openAskTab() {
         guard canUseAsk else { return }
         model.chrome.dismissCommandPalette()
-        if isAskDrawerVisible {
-            promoteDrawerToFullTab()
-        } else {
-            model.browser.openAsk()
-            model.pages.select()
-        }
-    }
-
-    private func promoteDrawerToFullTab() {
-        let targetID = drawerSelectedThreadID
-        closeAskDrawer(restorePageFocus: false)
-        if let targetID {
-            openAskInTab(targetID)
-        } else {
-            guard canUseAsk else { return }
-            ohm?.activate().ask.selectThread(nil, within: model.askScope)
-            model.browser.openAsk()
-            model.pages.select()
-        }
+        if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
+        model.browser.openAsk()
+        model.pages.select()
     }
 
     private func dockAskTabToSidebar(_ threadID: UUID) {
@@ -891,17 +840,11 @@ struct OrbitMacShellView: View {
         openAskInDrawer(threadID)
     }
 
+    /// Opens chat `threadID` in its Space's Ask tab, or beside its page when that Space isn't the one on screen.
     private func openAskInTab(_ threadID: UUID) {
-        guard canUseAsk,
-            ohm?.intelligence?.ask.visibleThread(id: threadID, within: model.askScope) != nil
-        else { return }
-        if showsAskDrawer { closeAskDrawer(restorePageFocus: false) }
-        ohm?.activate().ask.selectThread(threadID, within: model.askScope)
-        if !model.isShowingAskSurface {
-            model.browser.openAsk()
-            model.pages.select()
-        }
-        model.chrome.dismissCommandPalette()
+        let spaceID = model.browser.shownSpace?.id
+        guard goToChat(threadID) else { return }
+        if model.browser.shownSpace?.id == spaceID { openAskTab() } else { openAskInDrawer(threadID) }
     }
 
     private func openSettingsDestination(_ destination: BrowserSettingsDestination?) {

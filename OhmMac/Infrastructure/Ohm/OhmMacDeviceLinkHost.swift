@@ -379,9 +379,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         _ thread: BrowserAskThread, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
     ) -> Bool {
         guard thread.hostDeviceID == nil else { return false }
-        let ownership = thread.spaceOwnership { core.state.spaceID(forTab: $0) }
-        guard !ownership.hasUnresolvedReference else { return false }
-        return ownership.spaceIDs.allSatisfy { isShareableSpace($0, in: core, spaceAccess: spaceAccess) }
+        // A page whose Space isn't known may be a locked one's.
+        return thread.touchedSpaceIDs { core.state.spaceID(forTab: $0) }.allSatisfy {
+            $0.map { isShareableSpace($0, in: core, spaceAccess: spaceAccess) } ?? false
+        }
     }
 
     private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
@@ -481,7 +482,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     /// Notes the chat a linked device shows, which is read there as it would be here.
     private func view(_ id: UUID?, on deviceID: UUID) {
         guard let ask = ask() else { return }
-        ask.setViewedThread(id.flatMap(ask.thread).flatMap { isShareableThread($0) ? $0.id : nil }, forSurface: deviceID)
+        ask.setViewedThread(
+            id.flatMap(ask.thread).flatMap { isShareableThread($0) ? $0.id : nil }, forSurface: deviceID)
     }
 
     private func detail(_ id: UUID) -> RemoteChatSessionDetail? {
@@ -499,7 +501,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             if let id = request.sessionID, let chat = ask()?.thread(id), let own = chat.spaceID,
                 core.state.space(own) == nil
             {
-                ask()?.bindThread(id, toTab: chat.boundTabID, spaceID: spaceID)
+                ask()?.place(id, in: spaceID)
             }
         }
         if let existingID = request.sessionID, let existing = ask()?.thread(existingID), !isShareableThread(existing) {

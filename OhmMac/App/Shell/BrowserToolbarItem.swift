@@ -94,7 +94,7 @@ struct BrowserToolbarItem {
         help: String(localized: "New Chat"), perform: { $0.askHeader.content?.newThread() })
     static let askMore = BrowserToolbarItem(
         name: BrowserToolbarArrangement.askItems[2], title: String(localized: "More actions"), symbol: "ellipsis",
-        help: String(localized: "More actions"), isEnabled: { $0.askHeader.threadID != nil },
+        help: String(localized: "More actions"), isEnabled: { $0.activeDrawerThreadID != nil },
         menu: { $0.askHeader.content?.actions() ?? NSMenu() })
 
     static let all = [

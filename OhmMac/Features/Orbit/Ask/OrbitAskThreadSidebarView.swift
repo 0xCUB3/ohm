@@ -11,7 +11,7 @@ struct OrbitAskThreadSidebar: View {
     let onSelect: (UUID) -> Void
     let onUndoSettle: () -> Void
     let perform: (AskChatAction, BrowserAskThread) -> Void
-    let scope: AskScope
+    let browser: BrowserStore?
     let onNewThread: (() -> Void)?
     let onExitSearch: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,6 +26,7 @@ struct OrbitAskThreadSidebar: View {
     @AppStorage("orbit.ask.pinnedShelfExpanded") private var pinnedExpanded = true
     @AppStorage("orbit.ask.activeShelfExpanded") private var activeExpanded = true
     @AppStorage("orbit.ask.workingShelfExpanded") private var workingExpanded = true
+    @AppStorage("orbit.ask.otherSpacesExpanded") private var elsewhereExpanded = true
     @AppStorage("orbit.ask.settledShelfExpanded") private var settledExpanded = false
 
     private var showHost: Bool { ask.hosts.count > 1 }
@@ -34,10 +35,7 @@ struct OrbitAskThreadSidebar: View {
 
     var body: some View {
         let currentBuckets = ask.triageBuckets(
-            workingShelfEnabled: workingShelfEnabled,
-            query: searchText,
-            within: scope
-        )
+            in: browser?.shownSpace?.id, workingShelfEnabled: workingShelfEnabled, query: searchText)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 OrbitSettingsSearchField(
@@ -69,6 +67,7 @@ struct OrbitAskThreadSidebar: View {
                     threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
                     threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
                     threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
+                    threadSection("Other Spaces", isExpanded: $elsewhereExpanded, items: currentBuckets.elsewhere)
                 }
             }
             if isUndoOffered || searchText.isEmpty { settledShelf(currentBuckets.settled) }
@@ -157,7 +156,8 @@ struct OrbitAskThreadSidebar: View {
         } else {
             let isHovered = item.id == hoveredThreadID && !rowsAreMoving
             OrbitAskSidebarRowContent(
-                snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
+                snapshot: OrbitAskSidebarRowSnapshot.from(
+                    thread: item, ask: ask, space: browser?.otherSpace(of: item, in: ask)),
                 showHost: showHost,
                 isSelected: item.id == selectedThreadID,
                 hidesRelativeTime: isHovered
@@ -191,6 +191,7 @@ struct OrbitAskThreadSidebar: View {
                         renameDraft = item.title
                         renamingThreadID = item.id
                     }
+                    if let browser { AskChatSpaceMenu(chat: item, ask: ask, browser: browser) }
                     AskChatActionButton(action: .delete, chat: item, perform: perform)
                 }
                 .labelStyle(.titleAndIcon)
@@ -199,7 +200,7 @@ struct OrbitAskThreadSidebar: View {
     }
 
     private func commitRename(for item: BrowserAskThread) {
-        if ask.isThreadVisible(item, within: scope) {
+        if ask.isVisible(item) {
             ask.renameThread(item.id, to: renameDraft)
         }
         cancelRename()
