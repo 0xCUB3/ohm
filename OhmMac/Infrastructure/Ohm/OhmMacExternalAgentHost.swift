@@ -42,7 +42,8 @@ final class OhmMacExternalAgentHost {
             let repl = repl ?? OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: artifacts)
             self.repl = repl
             let result = try await repl.evaluate(code, context: policy)
-            if isOneCommand { bridge.keepOwnTabs() }
+            guard isOneCommand else { return result.reply }
+            bridge.keepOwnTabs()
             return (result.logs + [result.valueJSON]).joined(separator: "\n")
         }
 
