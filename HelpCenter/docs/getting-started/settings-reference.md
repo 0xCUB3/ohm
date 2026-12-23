@@ -13,7 +13,7 @@ On Mac, choose **Ohm → Settings…** or press **Command-,**. Settings opens in
 
 ### General
 
-Make Ohm your default browser, choose what shows when Ohm opens, and whether it asks before quitting. **Appearance** follows the system or stays light or dark. **Command bar opens with** chooses between Search and Ask.
+Make Ohm your default browser, choose what shows when Ohm opens, and whether it asks before quitting. **Appearance** follows the system or stays light or dark. **App icon** puts the icon on another background, or on the Mac any color you pick. **Command bar opens with** chooses between Search and Ask.
 
 ### Tabs
 

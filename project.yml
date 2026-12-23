@@ -213,7 +213,6 @@ targetTemplates:
         PRODUCT_MODULE_NAME: OhmChromiumUI
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: ${hostCompilationConditions}
         SWIFT_OBJC_BRIDGING_HEADER: "$(PROJECT_DIR)/OhmEngines/Chromium/Apple/OhmChromiumHost.h"
         SWIFT_INCLUDE_PATHS: "$(PROJECT_DIR)/OhmContracts/include"
@@ -291,7 +290,6 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: OhmMac/Configuration/Ohm-Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
         OHM_MAC_BUNDLE_IDENTIFIER: app.ohm.browser
         PRODUCT_BUNDLE_IDENTIFIER: "$(OHM_MAC_BUNDLE_IDENTIFIER)"
         PRODUCT_MODULE_NAME: Ohm
@@ -325,12 +323,9 @@ targets:
     platform: macOS
     sources:
       - path: OhmDockTilePlugin
-      - path: OhmMac/Features/AppIcon/BrowserMacAppIconAssets.swift
-      - path: OhmShared/Features/Settings/Models/BrowserAppearanceMode.swift
-      - path: OhmMac/Features/AppIcon/BrowserMacCustomAppIcon.swift
-      - path: OhmMac/Features/AppIcon/BrowserMacCustomAppIcon+Drawing.swift
-      - path: OhmMac/Features/AppIcon/BrowserMacCustomAppIconTile.swift
-      - path: OhmMac/Features/AppIcon/BrowserMacDockTileView.swift
+      - path: OhmMac/Features/AppIcon
+      - path: OhmShared/Features/Settings/Models/OhmIconBackground.swift
+      - path: OhmShared/Features/Settings/Models/OhmIconBackground+Drawing.swift
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.ohm.browser.docktileplugin
@@ -392,7 +387,7 @@ targets:
         PRODUCT_NAME: Ohm
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: Ohm
-        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmWinter OhmLion OhmStorm OhmDragon OhmMeadow OhmIron OhmRiver OhmSun OhmVigil"
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "OhmOchre OhmForest OhmTeal OhmIndigo OhmPlum OhmWine OhmGraphite"
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
   # The share sheet entry hands shared links to the iOS app. It compiles the
   # hand-off it shares with the app, never the core, which an extension's

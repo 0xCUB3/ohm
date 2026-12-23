@@ -31,54 +31,53 @@ public sealed class SpaceHouse {
     private const double SimpleFigureScale = 1.21;
 
     // The simple houses: a bold rounded figure raised off a soft shape, in
-    // Ohm's own colors. Each wears Ohm's own app icon.
+    // Ohm's own colors.
 
     /// Ohm's own look: ink washing down through dusk into sky, a bright
-    /// butter star on a coral shield, the colors of Ohm's mark.
-    public static readonly SpaceHouse Ohm = new("ohm", "Ohm", SpaceHouseStyle.Simple, appIconName: null, HouseLook(
+    /// butter star on a coral shield.
+    public static readonly SpaceHouse Ohm = new("ohm", "Ohm", SpaceHouseStyle.Simple, HouseLook(
         background: [Tincture.OhmInk, Tincture.OhmDusk, Tincture.OhmSky], accent: [Tincture.OhmButter],
         Tincture.OhmCoral, Simple(OhmBackplate.SoftShield, OhmSymbol.BrightStar), backgroundAngle: OhmWashAngle));
 
     /// A cream moon on a round of sky, over night running down into moonlit
     /// blue.
-    public static readonly SpaceHouse Moon = new("moon", "Moon", SpaceHouseStyle.Simple, appIconName: null, HouseLook(
+    public static readonly SpaceHouse Moon = new("moon", "Moon", SpaceHouseStyle.Simple, HouseLook(
         background: [Tincture.MoonNight, Tincture.MoonTide], accent: [Tincture.OhmCream], Tincture.OhmSky,
         Simple(OhmBackplate.Circle, OhmSymbol.Moon)));
 
     /// Ink chevrons climbing a butter hexagon, over cream warming into pale
     /// butter.
-    public static readonly SpaceHouse Summit = new("summit", "Summit", SpaceHouseStyle.Simple, appIconName: null, HouseLook(
+    public static readonly SpaceHouse Summit = new("summit", "Summit", SpaceHouseStyle.Simple, HouseLook(
         background: [Tincture.OhmCream, Tincture.SummitButter], accent: [Tincture.OhmInk], Tincture.OhmButter,
         Simple(OhmBackplate.SoftHexagon, OhmSymbol.Chevrons)));
 
     /// An ink lens on a sage ribbon, over mist running down into fern.
-    public static readonly SpaceHouse Lens = new("lens", "Lens", SpaceHouseStyle.Simple, appIconName: null, HouseLook(
+    public static readonly SpaceHouse Lens = new("lens", "Lens", SpaceHouseStyle.Simple, HouseLook(
         background: [Tincture.LensMist, Tincture.LensFern], accent: [Tincture.OhmInk], Tincture.OhmSage,
         Simple(OhmBackplate.Ribbon, OhmSymbol.Lens)));
 
     /// A butter spark on a round of coral, over twilight running down into
     /// mulberry.
-    public static readonly SpaceHouse Spark = new("spark", "Spark", SpaceHouseStyle.Simple, appIconName: null, HouseLook(
+    public static readonly SpaceHouse Spark = new("spark", "Spark", SpaceHouseStyle.Simple, HouseLook(
         background: [Tincture.SparkTwilight, Tincture.SparkMulberry], accent: [Tincture.OhmButter], Tincture.OhmCoral,
         Simple(OhmBackplate.Circle, OhmSymbol.Spark)));
 
     /// A cream sprout on a sage shield, over deep forest running down into
     /// moss.
-    public static readonly SpaceHouse Grove = new("grove", "Grove", SpaceHouseStyle.Simple, appIconName: null, HouseLook(
+    public static readonly SpaceHouse Grove = new("grove", "Grove", SpaceHouseStyle.Simple, HouseLook(
         background: [Tincture.GroveDeep, Tincture.GroveMoss], accent: [Tincture.OhmCream], Tincture.OhmSage,
         Simple(OhmBackplate.SoftShield, OhmSymbol.Sprout)));
 
-    // The heraldic houses: full arms in the colors of the house, each with an
-    // app icon in them.
+    // The heraldic houses: full arms in the colors of the house.
 
     /// An icy direwolf on steel, over slate.
-    public static readonly SpaceHouse Winter = new("winter", "Winter", SpaceHouseStyle.Heraldic, "OhmWinter", HouseLook(
+    public static readonly SpaceHouse Winter = new("winter", "Winter", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.WinterSlate], accent: [Tincture.WinterIce], Tincture.WinterSteel,
         Arms(OhmBackplate.FrenchShield, OhmSymbol.Direwolf, OhmTrim.Line, edgeWidth: 0.35)));
 
     /// A lion in burnished gold on crimson, its double border and its sheen in
     /// gold, over red running down into oxblood.
-    public static readonly SpaceHouse Lion = new("lion", "Lion", SpaceHouseStyle.Heraldic, "OhmLion", HouseLook(
+    public static readonly SpaceHouse Lion = new("lion", "Lion", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.LionGules, Tincture.LionOxblood], accent: [Tincture.LionOr, Tincture.LionGold],
         Tincture.LionCrimson,
         Arms(OhmBackplate.Shield, OhmSymbol.Lion, OhmTrim.DoubleLine, edgeWidth: 0.25, chargeScale: 1.25, trimWeight: 0.85,
@@ -87,13 +86,13 @@ public sealed class SpaceHouse {
 
     /// A brass stag on slate blue, over midnight running down into a stormy
     /// sea.
-    public static readonly SpaceHouse Storm = new("storm", "Storm", SpaceHouseStyle.Heraldic, "OhmStorm", HouseLook(
+    public static readonly SpaceHouse Storm = new("storm", "Storm", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.StormMidnight, Tincture.StormGunmetal], accent: [Tincture.StormBrass], Tincture.StormSlate,
         Arms(OhmBackplate.Hexagon, OhmSymbol.Stag, OhmTrim.DoubleLine, edgeWidth: 0.3), texture: 0.35));
 
     /// A flame-gold dragon on cinder, over a fire that burns up from the foot
     /// of the sidebar through blood red into char.
-    public static readonly SpaceHouse Dragon = new("dragon", "Dragon", SpaceHouseStyle.Heraldic, "OhmDragon", HouseLook(
+    public static readonly SpaceHouse Dragon = new("dragon", "Dragon", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.DragonChar, Tincture.DragonBlood, Tincture.DragonFire], accent: [Tincture.DragonFlame],
         Tincture.DragonCinder,
         Arms(OhmBackplate.Shield, OhmSymbol.Dragon, OhmTrim.Line, edgeWidth: 0.25, chargeScale: 1.25, depth: OhmDepth.Lifted),
@@ -101,13 +100,13 @@ public sealed class SpaceHouse {
 
     /// A rose-gold rose on fern in a wreath of laurel, over forest running
     /// down into a sunlit green.
-    public static readonly SpaceHouse Meadow = new("meadow", "Meadow", SpaceHouseStyle.Heraldic, "OhmMeadow", HouseLook(
+    public static readonly SpaceHouse Meadow = new("meadow", "Meadow", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.MeadowForest, Tincture.MeadowMoss], accent: [Tincture.MeadowRose], Tincture.MeadowVert,
         Arms(OhmBackplate.Circle, OhmSymbol.Rose, OhmTrim.Laurel, edgeWidth: 0.25), texture: 0.2));
 
     /// A kraken in gold weathering to patina on pewter, riveted round, over
     /// iron black running down into the deep.
-    public static readonly SpaceHouse Iron = new("iron", "Iron", SpaceHouseStyle.Heraldic, "OhmIron", HouseLook(
+    public static readonly SpaceHouse Iron = new("iron", "Iron", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.IronBlack, Tincture.IronTide], accent: [Tincture.IronOr, Tincture.IronPatina],
         Tincture.IronPewter,
         Arms(OhmBackplate.Octagon, OhmSymbol.Kraken, OhmTrim.Beaded, edgeWidth: 0.5, finish: OhmFinish.Embossed),
@@ -115,20 +114,20 @@ public sealed class SpaceHouse {
 
     /// A silver trout leaping over waves of azure and blue, over a bright blue
     /// running down into teal.
-    public static readonly SpaceHouse River = new("river", "River", SpaceHouseStyle.Heraldic, "OhmRiver", HouseLook(
+    public static readonly SpaceHouse River = new("river", "River", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.RiverNavy, Tincture.RiverLapis], accent: [Tincture.RiverArgent], Tincture.RiverAzure,
         Arms(OhmBackplate.Banner, OhmSymbol.Fish, OhmTrim.Line, edgeWidth: 0.2, division: OhmFieldDivision.Barry,
             divisionCount: 6)));
 
     /// A saffron sun and its burst on terracotta, over a sunset of red
     /// running through tenné into dune.
-    public static readonly SpaceHouse Sun = new("sun", "Sun", SpaceHouseStyle.Heraldic, "OhmSun", HouseLook(
+    public static readonly SpaceHouse Sun = new("sun", "Sun", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.SunGules, Tincture.SunTenne, Tincture.SunDune], accent: [Tincture.SunOr], Tincture.SunTerracotta,
         Arms(OhmBackplate.Circle, OhmSymbol.Sun, OhmTrim.Sunburst, edgeWidth: 0.25),
         backgroundAngle: 160, texture: 0.45));
 
     /// A bone raven on charcoal, sealed round, over the onyx of the Watch.
-    public static readonly SpaceHouse Vigil = new("vigil", "Vigil", SpaceHouseStyle.Heraldic, "OhmVigil", HouseLook(
+    public static readonly SpaceHouse Vigil = new("vigil", "Vigil", SpaceHouseStyle.Heraldic, HouseLook(
         background: [Tincture.VigilOnyx], accent: [Tincture.VigilBone], Tincture.VigilCharcoal,
         Arms(OhmBackplate.Seal, OhmSymbol.Raven, OhmTrim.DoubleRing, edgeWidth: 0.45, trimWeight: 0.9, depth: OhmDepth.None),
         texture: 0.3));
@@ -152,19 +151,14 @@ public sealed class SpaceHouse {
     /// The look a Space starting from the house wears.
     public SpaceBranding Look { get; }
 
-    /// The app icon in the house's colors, by its asset name, or null for a
-    /// house that wears Ohm's own icon.
-    public string? AppIconName { get; }
-
     #endregion
 
     #region Constructors
 
-    private SpaceHouse(string name, string title, SpaceHouseStyle style, string? appIconName, SpaceBranding look) {
+    private SpaceHouse(string name, string title, SpaceHouseStyle style, SpaceBranding look) {
         Name = name;
         Title = title;
         Style = style;
-        AppIconName = appIconName;
         Look = look;
     }
 

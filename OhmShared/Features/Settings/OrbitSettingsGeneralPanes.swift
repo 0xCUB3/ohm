@@ -69,6 +69,11 @@ struct OrbitGeneralSettingsPane: View {
                     }
                     .orbitSettingsGroup()
 
+                    OrbitSettingsRow(SettingsItem.appIcon.title) {
+                        OhmIconPicker(selection: $appearance.iconBackground)
+                    }
+                    .orbitSettingsGroup()
+
                     OrbitSettingsPictures(
                         title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
                         selection: $appearance.defaultCommandBarMode
@@ -89,6 +94,12 @@ struct OrbitGeneralSettingsPane: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                }
+
+                Section {
+                    OhmIconPicker(selection: $appearance.iconBackground)
+                } header: {
+                    Text(SettingsItem.appIcon.title)
                 }
 
                 Section("Tabs") {

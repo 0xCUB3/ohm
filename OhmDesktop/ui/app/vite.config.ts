@@ -8,8 +8,6 @@ const peekSample = fileURLToPath(
 );
 const fonts = fileURLToPath(new URL("../../../OhmShared/Resources/Fonts", import.meta.url));
 
-/** Ohm's app icons, which every Ohm app shares and the Start Page shows. */
-const appIcons = fileURLToPath(new URL("../../../OhmShared/Resources/AppIconPreviews.xcassets", import.meta.url));
 /** The heraldic charges a Space's ohm draws, shared with the Mac. */
 const heraldry = fileURLToPath(new URL("../../../OhmShared/Resources/OhmHeraldry.xcassets", import.meta.url));
 /** The search providers' logos the palette shows, shared with the Mac. */
@@ -55,7 +53,6 @@ export default defineConfig({
                 searchForWorkspaceRoot(process.cwd()),
                 fonts,
                 peekSample,
-                appIcons,
                 heraldry,
                 searchLogos,
                 guideLogos,

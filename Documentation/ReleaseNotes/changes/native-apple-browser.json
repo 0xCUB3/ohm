@@ -1940,6 +1940,18 @@
       "category": "new",
       "message": "Ohm has a new icon, a browser tab shaped like an Ω, in Liquid Glass.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "app-icon-background",
+      "category": "new",
+      "message": "Put Ohm's icon on another background in General settings, or on the Mac on any color you pick.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "desktop-tab-icon",
+      "category": "new",
+      "message": "Ohm's start page, menu, setup and settings wear its new icon, a browser tab shaped like an Ω.",
+      "platforms": ["windows", "linux"]
     }
   ]
 }
