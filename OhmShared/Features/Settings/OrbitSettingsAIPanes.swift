@@ -162,7 +162,7 @@ struct OrbitAIMemorySettingsPane: View {
                     .padding(.top, 4)
                 }
             }
-            if macs.scope == .thisMac, macs.ask.trust.dial == .handsFree { OrbitAskQuestionsRow() }
+            if macs.scope == .thisMac, macs.ask.givesFullAccess { OrbitAskQuestionsRow() }
         }
 
         /// A page an agent only reads, one where it asks first, and one where it presses the button itself.

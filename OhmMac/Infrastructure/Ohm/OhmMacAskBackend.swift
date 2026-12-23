@@ -115,7 +115,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// Tracks which turn currently owns each thread so canceled turns and
     /// delayed stops can never displace or halt a newer replacement turn.
     private let turns = OhmThreadTurnRegistry()
-    private lazy var approvals = OhmAskApprovalRouter { [weak self] threadID, turnID in
+    private lazy var approvals = OhmAskApprovalRouter(trust: browser.trust) { [weak self] threadID, turnID in
         self?.turns.isActive(threadID: threadID, turnID: turnID) == true
     }
 
@@ -396,9 +396,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let mcpSocketPath = await host.server.socketURL.path
         let mcpNonce = await host.server.sessionNonce
         guard let refreshedOrigin = recheckOrigin() else { return }
-        let spawnDirectoryPath = HarnessRequest.spawnDirectory(
-            for: validatedWorkspace, in: Self.mode(in: validatedWorkspace, for: refreshedOrigin.access)
-        ).path
+        let mode = mode(of: threadID, in: validatedWorkspace, for: refreshedOrigin.access)
+        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: validatedWorkspace, in: mode).path
         guard
             let active = transport(
                 for: threadID, providerID: resolvedProviderID, spawnDirectoryPath: spawnDirectoryPath)
@@ -410,7 +409,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         markTransportUsed(threadID)
         hibernateIdleTransports(excluding: [threadID])
         guard recheckOrigin() != nil else { return }
-        let trustDialMode: TrustDialMode = OhmAskTrust.saved.dial == .look ? .look : .ask
+        let trustDialMode: TrustDialMode = browser.trust(of: threadID).dial == .look ? .look : .ask
         // Keep `approvalHandler` presence identical to `run(...)` so Codex's WarmKey.approvalPolicy matches.
         let prewarmHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
             trustDialMode == .look ? nil : { @Sendable _ in false }
@@ -431,6 +430,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             effortID: effortID,
             workingDirectory: validatedWorkspace,
             policy: prewarmPolicy,
+            mode: mode,
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: savedID,
@@ -544,9 +544,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
             return
         }
-        let spawnDirectoryPath = HarnessRequest.spawnDirectory(
-            for: validatedWorkspace, in: Self.mode(in: validatedWorkspace, for: origin.access)
-        ).path
+        let mode = mode(of: request.threadID, in: validatedWorkspace, for: origin.access)
+        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: validatedWorkspace, in: mode).path
         guard
             let active = transport(
                 for: request.threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
@@ -686,6 +685,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             effortID: request.effortID,
             workingDirectory: validatedWorkspace,
             policy: policy,
+            mode: mode,
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: savedID,
@@ -790,6 +790,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         effortID: String?,
         workingDirectory: URL?,
         policy: AgentPolicyContext,
+        mode: HarnessPermissionMode,
         mcpSocketPath: String,
         mcpNonce: String,
         resumeSessionID: String?,
@@ -806,7 +807,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
             workingDirectory: workingDirectory,
             policyContext: policy,
-            permissionMode: Self.mode(in: workingDirectory, for: policy.effectiveMemoryAccess),
+            permissionMode: mode,
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: resumeSessionID,
@@ -818,10 +819,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
     }
 
-    /// How an agent runs in `folder`, the chat's.
-    private static func mode(in folder: URL?, for access: MemoryAccessContext) -> HarnessPermissionMode {
+    /// How chat `id`'s agent runs in `folder`, the chat's.
+    private func mode(of id: UUID, in folder: URL?, for access: MemoryAccessContext) -> HarnessPermissionMode {
         HarnessPermissionMode(
-            OhmAskTrust.saved.permissions.folder(folder != nil, isPrivateSpace: access.isPrivateSpace))
+            browser.trust(of: id).permissions.folder(folder != nil, isPrivateSpace: access.isPrivateSpace))
     }
 
     /// The turn's prompt, followed by the files attached to it: each one's
@@ -1261,13 +1262,18 @@ final class OhmAskApprovalRouter {
     // MARK: - Variables
 
     private let isRunning: (_ threadID: UUID, _ turnID: UUID) -> Bool
+    private let trust: @MainActor (_ threadID: UUID) -> OhmAskTrust
     private var pending: [UUID: Pending] = [:]
     private var pendingWorkspace: [UUID: PendingWorkspace] = [:]
     private var allowedFolders: Set<ChatFolder> = []
 
     // MARK: - Initializers
 
-    init(isRunning: @escaping (_ threadID: UUID, _ turnID: UUID) -> Bool) {
+    init(
+        trust: @escaping @MainActor (_ threadID: UUID) -> OhmAskTrust,
+        isRunning: @escaping (_ threadID: UUID, _ turnID: UUID) -> Bool
+    ) {
+        self.trust = trust
         self.isRunning = isRunning
     }
 
@@ -1284,7 +1290,7 @@ final class OhmAskApprovalRouter {
     ) -> AgentPolicyContext {
         AgentPolicyContext(
             isPrivateSpace: access.isPrivateSpace,
-            trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
+            trustDialMode: trust(threadID).dial == .look ? .look : .ask,
             computerUseEnabled: OhmMacComputer.isEnabled,
             memoryAccess: access,
             approvalHandler: { [weak self] request in
@@ -1300,7 +1306,7 @@ final class OhmAskApprovalRouter {
                     events.yield(.workspaceBound(path: event.path, created: event.created))
                 }
             },
-            permissions: { await OhmAskTrust.saved.permissions },
+            permissions: { [trust] in await trust(threadID).permissions },
             onUnaskedPayment: { request in
                 events.yield(.paidUnasked(summary: request.actionSummary, site: request.domain))
             },
@@ -1359,12 +1365,12 @@ final class OhmAskApprovalRouter {
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
         if let folder = request.folder {
-            let gate = OhmAskTrust.saved.permissions.folder(
+            let gate = trust(threadID).permissions.folder(
                 true, isPrivateSpace: false,
                 isAllowedInChat: allowedFolders.contains(ChatFolder(chatID: threadID, path: folder)))
             guard gate.asks else { return gate.changes }
         } else {
-            switch OhmAskTrust.saved.decision(on: request) {
+            switch trust(threadID).decision(on: request) {
             case .allow: return true
             case .block: return false
             case .ask: break
@@ -1399,7 +1405,7 @@ final class OhmAskApprovalRouter {
         guard !Task.isCancelled, isRunning(threadID, turnID) else {
             return WorkspaceApprovalDecision(allowed: false)
         }
-        if request.kind == .confirmCandidate, OhmAskTrust.saved.permissions.hasFullAccess {
+        if request.kind == .confirmCandidate, trust(threadID).permissions.hasFullAccess {
             return WorkspaceApprovalDecision(allowed: true)
         }
         let requestID = request.requestID

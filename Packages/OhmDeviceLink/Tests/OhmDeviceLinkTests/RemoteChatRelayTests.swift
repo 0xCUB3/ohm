@@ -27,6 +27,44 @@ struct RemoteChatRelayTests {
         return (host, clientSession, sPipe)
     }
 
+    @Test("A folder's settings go to its Mac with the right to run agents, and a list from an older Mac has none")
+    func folders() async throws {
+        let kept = LockedBox<[String: ChatFolderSettings]>([:])
+        var named = ChatFolderSettings()
+        named.name = "Trip"
+        let settings = named
+        func relay() -> AgentRelayCapability {
+            AgentRelayCapability(
+                onListChatSessions: {
+                    var list = RemoteChatList([])
+                    list.folders = [ChatFolder(path: "/work/trip", settings: settings)]
+                    return list
+                },
+                onChangeFolder: { path, settings in
+                    kept.mutate { $0[path] = settings }
+                    return path == "/work/trip"
+                },
+                onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        }
+        let (host, session, _) = try await connect(scope: .approve, relay())
+        let client = DeviceLinkClient(session: session)
+        #expect(try await client.listChatSessions().folders?.first?.settings.name == "Trip")
+        try await client.changeFolder("/work/trip", settings)
+        #expect(kept.value == ["/work/trip": settings])
+        await #expect(throws: (any Error).self) { try await client.changeFolder("/etc", settings) }
+        await session.close()
+        await host.close()
+
+        let (reader, readerSession, _) = try await connect(scope: .tabsOnly, relay())
+        await #expect(throws: (any Error).self) {
+            try await DeviceLinkClient(session: readerSession).changeFolder("/work/trip", settings)
+        }
+        await readerSession.close()
+        await reader.close()
+        let older = Data(#"{"chats":[],"isComplete":true,"spaceIDs":[]}"#.utf8)
+        #expect(try JSONDecoder().decode(RemoteChatList.self, from: older).folders == nil)
+    }
+
     @Test("list, read, send, steer and stop round-trip through DeviceLinkClient")
     func chatRoundTrip() async throws {
         let sessionID = UUID()

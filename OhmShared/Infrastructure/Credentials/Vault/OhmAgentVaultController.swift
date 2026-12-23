@@ -197,11 +197,11 @@ final class OhmAgentVaultController {
     /// Refuses a use that this device would ask its owner about while they are at another one: the question would wait
     /// on a screen nobody sees.
     func refuseUnseenQuestion(
-        about credentialID: UUID, in spaceID: UUID, kept: VaultAgentPolicy? = nil
+        about credentialID: UUID, in spaceID: UUID, isAsk: Bool, kept: VaultAgentPolicy? = nil
     ) async throws {
         switch policyChoice(for: credentialID, in: spaceID, kept: kept) {
         case .ask: throw OhmVaultError.ownerElsewhere
-        case nil where isInFullAccess():
+        case nil where isAsk && isInFullAccess():
             guard await fullAccess.recall() else { throw OhmVaultError.ownerElsewhere }
         default: return
         }

@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 extension BrowserAskLifecycleState.Tone {
@@ -57,8 +58,10 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     /// The Space it lives in, where that isn't the one on screen.
     let spaceName: String?
     let spaceSymbol: String?
-    /// Whether it works in a folder rather than on a website.
-    let hasWorkspace: Bool
+    /// The folder it works in, rather than on a website.
+    let folder: ChatFolder?
+    /// What it is doing or came to, for a chat under its folder's heading with nothing else to name.
+    let summary: String?
     let isPinned: Bool
     let status: BrowserAskLifecycleState
     let relativeTime: String
@@ -71,9 +74,13 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         thread: BrowserAskThread,
         ask: AskSessionStore,
         space: SpaceModel? = nil,
+        group: AskFolderGroup? = nil,
         now: Date = Date()
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: thread)
+        let folder =
+            group == nil || group?.isSplit == true
+            ? thread.workspacePath.map { AskFolder(hostID: thread.hostDeviceID, path: $0) } : nil
         let title = thread.title.trimmingCharacters(in: .whitespacesAndNewlines)
         let providerID = thread.providerID ?? thread.turns.last?.providerID
         let providerSymbol = ask.provider(providerID, for: thread.hostDeviceID)?.symbol ?? "cpu"
@@ -90,10 +97,11 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             providerID: providerID,
             providerSymbol: providerSymbol,
             agents: Array(agents.suffix(3)),
-            contextLabel: thread.contextLabel,
+            contextLabel: folder.map(ask.name) ?? thread.siteLabel,
             spaceName: space?.settings.name,
             spaceSymbol: space.map { $0.settings.symbol.isEmpty ? "circle.grid.2x2" : $0.settings.symbol },
-            hasWorkspace: thread.workspaceName?.isEmpty == false,
+            folder: folder.map(ask.entry),
+            summary: group == nil ? nil : thread.shortLiveSummary,
             isPinned: thread.isPinned,
             status: thread.lifecycleState,
             relativeTime: thread.shortRelativeTime(relativeTo: now),
@@ -198,8 +206,14 @@ struct OrbitAskRowDetails: View {
                 Text(verbatim: name).lineLimit(1).layoutPriority(1).padding(.trailing, 5)
             }
             if let context = snapshot.contextLabel, !context.isEmpty {
-                Image(systemName: snapshot.hasWorkspace ? "folder" : "globe").imageScale(.small)
+                if let folder = snapshot.folder {
+                    OrbitAskFolderIcon(entry: folder, size: 12).imageScale(.small)
+                } else {
+                    Image(systemName: "globe").imageScale(.small)
+                }
                 Text(verbatim: context).lineLimit(1).truncationMode(.middle)
+            } else if let summary = snapshot.summary {
+                Text(verbatim: summary).lineLimit(1)
             } else if host == nil, snapshot.spaceName == nil {
                 Text("No page").foregroundStyle(.tertiary)
             }

@@ -255,7 +255,12 @@ goes or its group changes. A borrowed workspace never edits its Space's
 settings; the core refuses with `BorrowedProfileRequiresOwner`.
 
 The folder a chat works in is the chat's own. A new chat starts in the one last
-used in its Space on that Mac (`AskLastFolders`), which never syncs. An earlier
+used in its Space on that Mac (`AskLastFolders`), which never syncs. What the
+person chose for a folder (`ChatFolderSettings`) is kept by the Mac that has it,
+which sends it with its chats and takes changes from linked devices. Checkouts
+of one repository match by a digest of where its origin is hosted; the address
+never leaves the Mac. A folder's looser permissions hold only for a chat the
+person put there (`AskSessionStore.dial(of:)`). An earlier
 version kept instructions with each Space; nothing reads them now, but the
 session and sync still carry them, so no text a person wrote is lost.
 

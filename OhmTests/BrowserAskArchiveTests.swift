@@ -2106,10 +2106,102 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(folders.map(\.hostID), [nil, nil, mini])
         XCTAssertEqual(folders.last?.place, "~")
         XCTAssertEqual(store.recentFolders(on: [nil]).count, 2)
+        let link = dir.appending(path: "link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: dir.appending(path: "last"))
+        store.send("Hi", in: store.startThread(in: open, workspacePath: link.path, select: false).id)
+        XCTAssertEqual(store.recentFolders(on: [nil]).map(\.name), ["last", "first"])
+        XCTAssertEqual(store.folderChoices(in: open).count { $0.folder?.name != nil }, 3)
 
         store.setFolder(AskFolder(hostID: mini, path: "/Users/them/there"), for: last)
         XCTAssertNil(store.thread(last)?.hostDeviceID)
         XCTAssertEqual(store.thread(last)?.workspaceName, "last")
+    }
+
+    /// Chats group by folder, two Macs' checkouts of one repository together, and a folder taken off the list keeps its
+    /// chats until one starts there again. A folder's own agent is what its next chat starts with.
+    func testChatsGroupByFolderAndAFolderHasChoicesOfItsOwn() async {
+        let mini = UUID()
+        let backend = StubEventStreamBackend()
+        backend.hosted = [mini: [hostedChat("There", on: mini, at: 1, folder: "/Users/them/app")]]
+        backend.hostedFolders = [ChatFolder(path: "/Users/them/app", repository: "same")]
+        let store = makeStore(local: StubEventStreamBackend(), remote: backend)
+        store.isSpaceLocked = { _ in false }
+        let space = UUID()
+        func start(in path: String?) -> UUID {
+            let id = store.startThread(in: space, workspacePath: path, select: false).id
+            store.setFolder(AskFolder(path: path), for: id)
+            store.send("Hi", in: id)
+            return id
+        }
+        func groups() -> [[String?]] {
+            store.folderGroups(of: store.threads).map { $0.chats.map(\.workspacePath) }
+        }
+        _ = start(in: nil)
+        _ = start(in: "/work/app")
+        _ = start(in: "/work/trip")
+        XCTAssertEqual(store.folderChoices(in: space).count, 3)
+        XCTAssertEqual(groups(), [["/work/trip"], ["/work/app"], [nil]])
+
+        store.folders["/work/app"] = ChatFolder(path: "/work/app", repository: "same")
+        await store.hearFolders(of: mini)
+        let there = store.startThread(in: space, on: mini, workspacePath: "/Users/them/app", select: false)
+        XCTAssertEqual(store.folderKey(of: there), "same")
+        XCTAssertEqual(groups().first, ["/Users/them/app", "/work/app"])
+
+        store.shownFolder = "same"
+        defer { store.shownFolder = nil }
+        let shown = store.triageBuckets(in: space, workingShelfEnabled: false)
+        XCTAssertEqual(Set((shown.active + shown.pinned).map(\.workspacePath)), ["/Users/them/app", "/work/app"])
+        XCTAssertEqual(store.triageBuckets(in: UUID(), workingShelfEnabled: false).active.count, 0)
+
+        var settings = ChatFolderSettings()
+        (settings.providerID, settings.modelID, settings.isRemoved) = ("codex", "own", true)
+        let isKept = await store.change(settings, of: AskFolder(path: "/work/trip"))
+        XCTAssertTrue(isKept)
+        XCTAssertEqual(groups().last, ["/work/trip", nil])
+        XCTAssertEqual(store.thread(start(in: "/work/trip"))?.modelID, "own")
+        XCTAssertNil(store.folders["/work/trip"]?.settings.isRemoved)
+        XCTAssertEqual(makeStore().folders["/work/trip"]?.settings.modelID, "own")
+    }
+
+    /// A folder's own permissions hold for a chat the person put there. One an agent moved there keeps to the stricter of
+    /// the folder's and this Mac's, whatever a linked device sends back.
+    func testAFolderLetsAgentsDoMoreOnlyWhereThePersonChoseIt() async throws {
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: backend)
+        store.isSpaceLocked = { _ in false }
+        let before = store.trust
+        defer { store.trust = before }
+        store.trust.dial = .ask
+        func keep(_ dial: TrustDialMode?) {
+            var settings = ChatFolderSettings()
+            settings.dial = dial
+            store.keep(settings, for: "/work/app")
+        }
+        let chat = store.startThread(in: UUID(), workspacePath: "/work/app", select: false).id
+        let moved = store.startThread(in: UUID(), select: false).id
+        store.send("Hi", in: moved)
+        await backend.waitForRun()
+        backend.emit(.workspaceBound(path: "/work/app", created: false))
+        while store.thread(moved)?.workspacePath == nil { await Task.yield() }
+        for (own, chosen, agents) in [
+            (TrustDialMode?.none, TrustDialMode.ask, TrustDialMode.ask), (.handsFree, .handsFree, .ask),
+            (.look, .look, .look),
+        ] {
+            keep(own)
+            XCTAssertEqual(store.dial(of: chat), chosen)
+            XCTAssertEqual(store.dial(of: moved), agents)
+        }
+        keep(.handsFree)
+        store.setWorkspace("/work/app", for: moved)
+        XCTAssertEqual(store.dial(of: moved), .ask)
+        XCTAssertNil(store.startingFolder(in: store.thread(moved)?.spaceID))
+        store.setWorkspace(nil, for: moved)
+        store.setWorkspace("/work/app", for: moved)
+        XCTAssertEqual(store.dial(of: moved), .handsFree)
+        store.trust.dial = .handsFree
+        keep(.ask)
+        XCTAssertEqual(store.dial(of: chat), .ask)
     }
 
     func testDeleteThreadForgetsBackendAndClearsPerThreadState() {
@@ -2638,13 +2730,14 @@ private final class StubEventStreamBackend: BrowserAskBackend {
 
     /// What each paired Mac lists, and none for one out of reach.
     var hosted: [UUID: [BrowserAskHostedChat]] = [:]
+    var hostedFolders: [ChatFolder] = []
     var hostedState = BrowserAskTurnState.done
     var takesChanges = true
     private(set) var changes: [UUID: ChatChange] = [:]
 
     func chats(on mac: UUID) async throws -> BrowserAskHostedChats {
         guard let chats = hosted[mac] else { throw CancellationError() }
-        return .init(chats: chats)
+        return .init(chats: chats, folders: hostedFolders)
     }
     func turns(of sessionID: UUID, on mac: UUID) async throws -> [BrowserAskTurn] {
         guard let chat = hosted[mac]?.first(where: { $0.thread.id == sessionID }) else { throw CancellationError() }

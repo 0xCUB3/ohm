@@ -60,6 +60,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var isAsk: Bool { agentClient == nil }
     /// Whether a question this Mac asks its owner reaches the person the agent works for.
     private var isPersonHere: Bool { application.ohm.intelligence?.ask.isPersonHere(for: agentID) ?? true }
+    /// Whether the vault may take this Mac's Full Access for this bridge's chat, whose folder may hold it back.
+    private var isFullAccessChat: Bool { isAsk && trust(of: agentID).dial == .handsFree }
     /// The refs and outline of each tab's latest snapshot observed by this bridge.
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
@@ -421,7 +423,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             in: space.id,
             browser: browser,
             originFilter: origin,
-            isAsk: isAsk
+            isAsk: isFullAccessChat
         )
         await audit(
             .list, .allowed, in: space.id, origin: Self.sanitizedAuditOrigin(origin), detail: "count=\(items.count)")
@@ -539,7 +541,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         // The person may have left Full Access, or chosen Never, since this was allowed.
         guard
             application.vault.stillAllows(
-                credentialID, in: spaceID, under: policy, isAsk: isAsk, kept: kept)
+                credentialID, in: spaceID, under: policy, isAsk: isFullAccessChat, kept: kept)
         else {
             throw OhmVaultError.deniedByPolicy(.never)
         }
@@ -581,6 +583,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return credential
     }
 
+    /// Refuses a sign-in this Mac would ask its owner about while they write from another device.
+    private func refuseUnseenQuestion(about id: UUID, in spaceID: UUID, kept: VaultAgentPolicy? = nil) async throws {
+        guard isAsk, !isPersonHere else { return }
+        try await application.vault.refuseUnseenQuestion(about: id, in: spaceID, isAsk: isFullAccessChat, kept: kept)
+    }
+
     /// Fills one secret of `credential` into the target's page once its policy allows it. `secret` makes it only
     /// then, since a code lasts seconds, and `script` types it.
     private func fill(
@@ -590,10 +598,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let id = credential.descriptor.id
         let (page, spaceID) = (target.page, target.space.id)
         try await rejectIfCustomScriptRan(on: target, origin: target.origin, credentialID: id, action: action)
-        if isAsk, !isPersonHere { try await application.vault.refuseUnseenQuestion(about: id, in: spaceID) }
+        try await refuseUnseenQuestion(about: id, in: spaceID)
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: spaceID, origin: target.origin, actionDescription: asking,
-            actor: agentClient ?? agentName, action: action, isAsk: isAsk)
+            actor: agentClient ?? agentName, action: action, isAsk: isFullAccessChat)
         try await verifyVaultTargetAfterApproval(target, credentialID: id, action: action, under: policy)
 
         let secret = secret()
@@ -667,10 +675,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             var isVerified: Bool { verified.load(ordering: .acquiring) }
         }
         let kept = record.metadata.agentPolicy
-        if isAsk, !isPersonHere {
-            try await application.vault.refuseUnseenQuestion(about: credentialID, in: space.id, kept: kept)
-        }
-        let policy = await application.vault.agentPolicy(for: credentialID, in: space.id, isAsk: isAsk, kept: kept)
+        try await refuseUnseenQuestion(about: credentialID, in: space.id, kept: kept)
+        let policy = await application.vault.agentPolicy(
+            for: credentialID, in: space.id, isAsk: isFullAccessChat, kept: kept)
         let didVerifyUser = VerificationFlag()
         let context = VirtualAuthenticatorContext(
             spaceID: space.id,
@@ -713,7 +720,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 origin: expectedOrigin,
                 preAuthorized: true,
                 preAuthorizedUserVerified: didVerifyUser.isVerified,
-                isAsk: isAsk,
+                isAsk: isFullAccessChat,
                 under: policy
             )
         else {
@@ -744,11 +751,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard form?["ok"] as? Bool == true else {
             throw OhmVaultError.fillFailed("No visible new password field found on the active page.")
         }
-        if isAsk, !isPersonHere { try await application.vault.refuseUnseenQuestion(about: id, in: space.id) }
+        try await refuseUnseenQuestion(about: id, in: space.id)
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: space.id, origin: expectedOrigin,
             actionDescription: String(localized: "Allow \(agentName) to save a new password for \(expectedOrigin)"),
-            actor: agentClient ?? agentName, action: .savePassword, isAsk: isAsk)
+            actor: agentClient ?? agentName, action: .savePassword, isAsk: isFullAccessChat)
         guard
             let password = try browser.core.query(StrongPassword(requirements: .none, style: .grouped)).drawPassword()
         else { throw OhmVaultError.fillFailed("No password could be made.") }
@@ -818,6 +825,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func keptPages(in space: SpaceModel) -> [String] {
         (space.shownPins + space.tabs.models.filter { $0.placement == .saved })
             .compactMap { $0.nativeView == nil ? $0.savedURL ?? $0.url : nil }.map(SpaceSetup.path(of:))
+    }
+
+    /// What agents may do on their own in chat `id`.
+    func trust(of id: UUID) -> OhmAskTrust {
+        var trust = OhmAskTrust.saved
+        if let ask = application.ohm.intelligence?.ask { trust.dial = ask.dial(of: id) }
+        return trust
     }
 
     /// Metadata for an unlocked, non-private web tab without loading or reading its page.

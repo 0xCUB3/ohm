@@ -99,6 +99,7 @@ struct OrbitMobilePromptOptions: View {
 
     @State private var showsModels = false
     @State private var showsFolders = false
+    @State private var editedFolder: AskFolder?
 
     private var ask: AskSessionStore? { model.askStore }
     private var isRunning: Bool { model.shownChat?.isRunning == true }
@@ -111,7 +112,7 @@ struct OrbitMobilePromptOptions: View {
     private var selection: (provider: BrowserAskProvider, model: BrowserAskModel?, effortID: String?)? {
         guard let ask else { return nil }
         let chat = model.shownChat
-        let defaults = ask.defaultSelection(for: model.askMac?.id)
+        let defaults = ask.defaultSelection(for: model.askFolder)
         guard
             let provider = ask.provider(chat?.providerID ?? defaults.providerID, for: model.askMac?.id)
                 ?? providers.first(where: \.isReady) ?? providers.first
@@ -183,7 +184,7 @@ struct OrbitMobilePromptOptions: View {
         } label: {
             Label {
                 HStack(spacing: 6) {
-                    if folder.path != nil { Text(verbatim: folder.name) }
+                    if folder.path != nil { Text(verbatim: ask.name(of: folder)) }
                     Text(verbatim: mac?.name ?? String(localized: "Mac"))
                         .foregroundStyle(folder.path == nil ? .primary : .secondary)
                 }
@@ -198,6 +199,12 @@ struct OrbitMobilePromptOptions: View {
             )
             .presentationCompactAdaptation(.popover)
         }
+        .contextMenu {
+            if folder.path != nil {
+                Button("Folder Settings…", systemImage: "gearshape") { editedFolder = folder }
+            }
+        }
+        .sheet(item: $editedFolder) { OrbitAskFolderSettings($0, ask: ask) }
         .accessibilityLabel(Text("Folder"))
         .accessibilityValue(Text(verbatim: [folder.name, mac?.name].compactMap(\.self).joined(separator: ", ")))
     }

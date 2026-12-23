@@ -53,6 +53,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onSendChatMessage: @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail?
     private let onStopChatSession: @Sendable (UUID, String?, PeerContext) async -> Bool
     private let onChangeChat: @Sendable (UUID, ChatChange) async -> Bool
+    private let onChangeFolder: @Sendable (String, ChatFolderSettings) async -> Bool
     private let onViewChat: @Sendable (UUID?, PeerContext) async -> Void
     private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
     private let onUpdateProviderSettings:
@@ -68,6 +69,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             { _, _ in nil },
         onStopChatSession: @escaping @Sendable (UUID, String?, PeerContext) async -> Bool = { _, _, _ in false },
         onChangeChat: @escaping @Sendable (UUID, ChatChange) async -> Bool = { _, _ in false },
+        onChangeFolder: @escaping @Sendable (String, ChatFolderSettings) async -> Bool = { _, _ in false },
         onViewChat: @escaping @Sendable (UUID?, PeerContext) async -> Void = { _, _ in },
         onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
         onUpdateProviderSettings:
@@ -92,6 +94,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onSendChatMessage = onSendChatMessage
         self.onStopChatSession = onStopChatSession
         self.onChangeChat = onChangeChat
+        self.onChangeFolder = onChangeFolder
         self.onViewChat = onViewChat
         self.onFetchProviderSettings = onFetchProviderSettings
         self.onUpdateProviderSettings = onUpdateProviderSettings
@@ -102,7 +105,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
         case "list", "sessions", "session", "work", "settings", "requestAccess", "view": return .tabsOnly
-        case "send", "stop", "change", "updateSettings", "title": return .approve
+        case "send", "stop", "change", "changeFolder", "updateSettings", "title": return .approve
         default: return .fullControl
         }
     }
@@ -137,6 +140,12 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "change":
             let request = try JSONDecoder().decode(RemoteChatChangeRequest.self, from: call.payload)
             guard await onChangeChat(request.sessionID, request.change) else {
+                return .failure(callID: call.callID, message: Self.unavailable)
+            }
+            return LinkReply(callID: call.callID)
+        case "changeFolder":
+            let request = try JSONDecoder().decode(RemoteFolderChangeRequest.self, from: call.payload)
+            guard await onChangeFolder(request.path, request.settings) else {
                 return .failure(callID: call.callID, message: Self.unavailable)
             }
             return LinkReply(callID: call.callID)

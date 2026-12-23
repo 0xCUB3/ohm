@@ -135,6 +135,7 @@ private struct OrbitAskTabContent: View {
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
     @State private var showsFolders = false
+    @State private var editedFolder: AskFolder?
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @State private var liveHistoryWidth: Double?
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
@@ -209,7 +210,7 @@ private struct OrbitAskTabContent: View {
             header.content = OrbitAskHeader.Content(
                 history: { BrowserToolbarHost(rootView: part { historyButton }) },
                 threads: { NSHostingController(rootView: part { threadPopover }) },
-                newThread: newThread,
+                newThread: { newThread() },
                 actions: { NSHostingMenu(rootView: part { threadActions }) })
         }
         .onChange(of: [spaceID, thread?.id], initial: true) { ask.settleOnCurrent(in: spaceID) }
@@ -337,11 +338,15 @@ private struct OrbitAskTabContent: View {
             focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused,
             showsFolders: $showsFolders,
+            onEditFolder: { editedFolder = $0 },
             onOpenSettings: onOpenSettings,
             onCloseDrawer: onCloseDrawer,
             composerID: { activeThreadID ?? spaceID },
             ensureActiveThread: { targetThread ?? startFreshThread() }
         )
+        .sheet(item: $editedFolder) { folder in
+            OrbitAskFolderSettings(folder, ask: ask, openFile: model.map { model in { model.openFile($0) } })
+        }
     }
 
     private var chatItems: [OrbitAskPageCards.Item] {
@@ -520,14 +525,17 @@ private struct OrbitAskTabContent: View {
         return nil
     }
 
-    private func newThread() {
-        ask.startThread(in: spaceID, adoptsUnsavedComposer: false)
+    /// Starts a chat in `folder`, or in the one last used here.
+    private func newThread(in folder: AskFolder? = nil) {
+        let created = ask.startThread(
+            in: spaceID, on: folder?.hostID, workspacePath: folder?.path, adoptsUnsavedComposer: false)
+        if let folder { ask.setFolder(folder, for: created.id) }
         header.showsThreadList = false
         requestComposerFocus()
     }
 
     private var newThreadButton: some View {
-        Button("New Chat", systemImage: "square.and.pencil", action: newThread)
+        Button("New Chat", systemImage: "square.and.pencil") { newThread() }
             .help("New Chat")
             .accessibilityIdentifier("orbit-ask-new-thread")
     }
@@ -562,7 +570,9 @@ private struct OrbitAskTabContent: View {
             onUndoSettle: undoSettle,
             perform: perform,
             browser: model?.browser,
-            onNewThread: inline ? { newThread() } : nil,
+            onNewThread: newThread,
+            onEditFolder: { editedFolder = $0 },
+            showsNewThread: inline,
             onExitSearch: {
                 header.showsThreadList = false
                 requestComposerFocus()
@@ -596,6 +606,11 @@ private struct OrbitAskTabContent: View {
                 if let model { AskChatSpaceMenu(chat: thread, ask: ask, browser: model.browser) }
                 Divider()
                 Button("Folder…", systemImage: "folder") { showsFolders = true }
+                if thread.workspacePath != nil {
+                    Button("Folder Settings…", systemImage: "gearshape") {
+                        editedFolder = AskFolder(hostID: thread.hostDeviceID, path: thread.workspacePath)
+                    }
+                }
                 if thread.hostDeviceID == nil, let workspacePath = thread.workspacePath {
                     Button("Reveal in Finder", systemImage: "arrow.up.forward.square") {
                         NSWorkspace.shared.activateFileViewerSelecting([
@@ -606,7 +621,7 @@ private struct OrbitAskTabContent: View {
                 Divider()
                 Button("Delete Chat", systemImage: "trash", role: .destructive) { threadPendingDeletion = thread }
             } else {
-                Button("New Chat", systemImage: "square.and.pencil", action: newThread)
+                Button("New Chat", systemImage: "square.and.pencil") { newThread() }
             }
         }
         .labelStyle(.titleAndIcon)

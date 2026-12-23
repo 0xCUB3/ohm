@@ -161,6 +161,12 @@ extension MobileBrowserRootModel {
         send(.attachPage(attachesPageByDefault))
     }
 
+    /// Starts a chat that works in `folder`, or in none on the Mac a new chat goes to.
+    func startNewChat(in folder: AskFolder) {
+        startNewChat()
+        chooseFolder(AskFolder(hostID: folder.hostID ?? askMac?.id, path: folder.path))
+    }
+
     /// Opens the Ask tab in the shown Space, on the chat picked elsewhere or
     /// the latest one.
     func openAskTab() {

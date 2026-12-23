@@ -717,6 +717,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var remoteVersion: String?
     /// Whether the paired Mac keeps the thread in a Space that takes unlocking, which this device may not know of.
     var takesUnlocking = false
+    /// Whether an agent chose the folder rather than the person, so the folder can't let it do more than elsewhere.
+    var isFolderAgents = false
     /// The folder the agent works in, or nil for browsing only.
     var workspacePath: String?
     var providerID: String?
@@ -818,6 +820,11 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     /// folder name if bound, else page host if attached.
     var contextLabel: String? {
         if let workspaceName, !workspaceName.isEmpty { return workspaceName }
+        return siteLabel
+    }
+
+    /// The site of the page it was last asked about.
+    var siteLabel: String? {
         guard let address = turns.last(where: { $0.attachedPage?.address != nil })?.attachedPage?.address,
             let host = URL(string: address)?.host(), !host.isEmpty
         else { return nil }
@@ -901,6 +908,7 @@ extension BrowserAskThread {
         remoteSessionID = try values.decodeIfPresent(UUID.self, forKey: .remoteSessionID)
         remoteVersion = try values.decodeIfPresent(String.self, forKey: .remoteVersion)
         takesUnlocking = try values.decodeIfPresent(Bool.self, forKey: .takesUnlocking) ?? false
+        isFolderAgents = try values.decodeIfPresent(Bool.self, forKey: .isFolderAgents) ?? false
         workspacePath = try values.decodeIfPresent(String.self, forKey: .workspacePath)
         providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
         modelID = try values.decodeIfPresent(String.self, forKey: .modelID)
@@ -1094,6 +1102,7 @@ struct BrowserAskTurnRequest: Sendable {
 struct BrowserAskHostedChats: Sendable {
     var chats: [BrowserAskHostedChat]
     var spaceIDs: [UUID] = []
+    var folders: [ChatFolder] = []
 }
 
 /// A chat as the paired Mac that runs it lists it.
@@ -1185,6 +1194,8 @@ protocol BrowserAskBackend: AnyObject {
     func chatChanges(on hostDeviceID: UUID) async -> AsyncStream<Void>?
     /// Has a paired Mac do what the person did to its chat here. False when it couldn't be asked.
     func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool
+    /// Has a paired Mac keep `settings` for its folder `path`. False when it couldn't be asked or said no.
+    func changeFolder(_ path: String, _ settings: ChatFolderSettings, on hostDeviceID: UUID) async -> Bool
     /// Tells a paired Mac which of its chats the person reads here.
     func view(_ sessionID: UUID?, on hostDeviceID: UUID) async
     /// Ends every turn and frees what the backend holds.
@@ -1234,6 +1245,7 @@ extension BrowserAskBackend {
     func work(_: UUID, of _: UUID, on _: UUID) async -> AgentStepWork? { nil }
     func chatChanges(on _: UUID) async -> AsyncStream<Void>? { nil }
     func change(_: UUID, _: ChatChange, on _: UUID) async -> Bool { false }
+    func changeFolder(_: String, _: ChatFolderSettings, on _: UUID) async -> Bool { false }
     func view(_: UUID?, on _: UUID) async {}
     func keepAnswer(approvalID: UUID, always: Bool) {}
     func forget(threadID: UUID) {}
