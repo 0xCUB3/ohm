@@ -1904,6 +1904,12 @@
       "category": "fixed",
       "message": "In Full Access, a chat with no folder can use your files and commands too, starting from your home folder.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "visit-a-site-with-a-bad-certificate",
+      "category": "new",
+      "message": "When Ohm can't verify a site's certificate, Visit Website lets you go on, as in Safari.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

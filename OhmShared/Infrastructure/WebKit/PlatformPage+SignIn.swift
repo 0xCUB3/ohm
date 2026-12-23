@@ -26,6 +26,19 @@ extension BrowserPlatformPage {
         answerSignIn(challenge, from: webKitEnginePage, completionHandler: completionHandler)
     }
 
+    /// Opens the site whose certificate couldn't be verified, for the person who chose to. Nil when the page failed for
+    /// anything else. Another certificate asks again.
+    var visitUnverifiedSite: (() -> Void)? {
+        guard let failure = live.failure, failure.error == .secureConnectionFailed,
+            let identity = pendingServerTrustIdentity,
+            failure.url.flatMap(URL.init(string:))?.host()?.lowercased() == identity.host.lowercased()
+        else { return nil }
+        return { [self] in
+            serverTrustOverrides.approve(identity, for: profileID)
+            retryAfterNavigationFailure()
+        }
+    }
+
     /// Answers `challenge` for a load of this page. A challenge the core's
     /// rules prompt for goes to the core as a question about `webKitPage`,
     /// which the page's Space's saved sign-in or the person answers; one the
