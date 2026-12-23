@@ -410,6 +410,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var isPinned: Bool?
     public var settledAt: Date?
     public var isUnread: Bool?
+    /// Whether the chat is in a Space that takes unlocking, so its words stay off a locked screen.
+    public var takesUnlocking: Bool?
     /// Whether the chat is there and the host won't show it now, as in a locked Space. Nothing else about it is said.
     public var isWithheld: Bool?
 
@@ -1075,7 +1077,9 @@ public struct DeviceLinkClient: Sendable {
         let raw = await session.subscribeEvents(capability: RemoteAgentStreamEvent.capabilityID)
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let task = Task {
-                for await frame in raw where frame.kind == RemoteAgentStreamEvent.chatsChangedKind { continuation.yield() }
+                for await frame in raw where frame.kind == RemoteAgentStreamEvent.chatsChangedKind {
+                    continuation.yield()
+                }
                 continuation.finish()
             }
             continuation.onTermination = { _ in task.cancel() }

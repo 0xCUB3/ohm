@@ -44,7 +44,8 @@ internal sealed class NativeSessionCheckpoint {
 
     private byte[] Encode(string part) {
         JsonNode value = part == CorePart
-            ? StoredSessionCodec.Encode(session with { Spaces = session.Spaces.Select(space => space with { History = [] }).ToArray() })
+            ? StoredSessionCodec.Encode(session with { Spaces = session.Spaces.Select(space => space with { History = [] }).ToArray() },
+                keepsAgentTabs: true)
             : StoredSessionCodec.EncodeHistory(session.Spaces.Single(space => space.Id == Guid.Parse(part)).History);
         return Encoding.UTF8.GetBytes(value.ToJsonString());
     }

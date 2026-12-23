@@ -254,15 +254,6 @@ struct OhmAskTrust: Hashable, Sendable {
     var dial: TrustDialMode
     /// Hosts where agents act without asking, sorted.
     private(set) var trustedSites: [String]
-    /// Whether Ask itself acts, whose chats say what was paid. Turning its questions off is for it alone.
-    private(set) var isAsks = true
-
-    /// The same for agents that reach Ohm from the command line.
-    static var commandLine: OhmAskTrust {
-        var trust = saved
-        trust.isAsks = false
-        return trust
-    }
 
     // MARK: - Actions
 
@@ -271,7 +262,7 @@ struct OhmAskTrust: Hashable, Sendable {
 
     @MainActor func permissions(asking questions: FullAccessQuestions) -> AgentPermissions {
         AgentPermissions(
-            mode: dial, questions: isAsks ? questions : .standard,
+            mode: dial, questions: questions,
             runsCommands: UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey))
     }
 

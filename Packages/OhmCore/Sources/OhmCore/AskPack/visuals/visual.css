@@ -108,3 +108,52 @@ span.ohm-moment { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+@layer ohm {
+  .stats { display: flex; gap: .6em 1.8em; flex-wrap: wrap; margin-bottom: 1.55em; padding-inline-end: 3.5em; }
+  .stats > * { display: flex; align-items: baseline; gap: .48em; color: var(--muted); line-height: 1.25; }
+  .stats b, .stats strong { color: var(--fg); font-size: 1.9em; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.035em; }
+  .stats .lead b, .stats .lead strong { color: var(--accent); font-size: 2.2em; }
+  [data-spark] { display: inline-block; width: 7em; vertical-align: middle; color: var(--accent); }
+  .rows > label { display: flex; align-items: center; justify-content: space-between; gap: .75em; padding: .35em 0; }
+  .rows > label input[type=number] { width: 9em; text-align: end; font-variant-numeric: tabular-nums; }
+  .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17em), 1fr)); gap: 1.4em 2.2em; }
+  .columns > * { min-width: 0; }
+  .columns h3 { font-size: 1.06em; margin: 0 0 .7em; }
+  .rows > article { padding: .72em 0; border-top: .5px solid var(--border); line-height: 1.45; }
+  .rows > article:last-child { padding-bottom: 0; }
+  .rows > article > p { margin: .18em 0; color: var(--muted); }
+  .rows > article > p:last-child { margin-bottom: 0; }
+  .timeline { display: grid; grid-template-columns: fit-content(30%) 1fr; gap: 1em; line-height: 1.45; }
+  .timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .timeline article { position: relative; padding-inline-start: 1.15em; }
+  .timeline article::before { content: ""; position: absolute; inset: .7em auto -1.7em 0; border-left: 1px solid var(--border); }
+  .timeline article:last-child::before { display: none; }
+  .timeline article::after { content: ""; position: absolute; left: -.21em; top: .49em; width: .48em; height: .48em; border-radius: 50%; background: var(--accent); }
+  .walkthrough { display: flex; gap: .8em; align-items: center; }
+  .sequence { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .7em; font-weight: 600; }
+  .sequence span { color: var(--muted); font-weight: 400; }
+  .sequence .done { color: var(--fg); }
+  .sequence [aria-current=step] { color: var(--accent); font-weight: 700; }
+  .stepper { flex: none; display: flex; align-items: center; border-radius: 99px; background: var(--surface); }
+  .stepper button { min-width: 2.3em; padding: .3em .5em; background: none; font-size: 1.1em; line-height: 1.1; }
+  .slots { display: grid; grid-auto-columns: minmax(3.25em, 1fr); grid-auto-flow: column; gap: .45em; margin: .95em 0 .65em; overflow-x: auto; }
+  .slots > div { position: relative; text-align: center; padding: .75em .15em; border-radius: .8em; background: var(--surface); border: 1px solid transparent; }
+  .slots .active, .slots .new { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+  .slots .new { color: var(--good); border-color: var(--good); }
+  .slots .empty { border: 1px dashed var(--border); background: transparent; color: var(--muted); }
+  .slots b { display: block; font-size: 1.6em; font-weight: 600; line-height: 1.3; }
+  .slots .leaving { position: absolute; inset: .45em 0 auto; color: var(--bad); }
+  .slots small { display: block; text-wrap: balance; }
+  .change { margin-bottom: .85em; line-height: 1.45; }
+  .stepper small { min-width: 4em; text-align: center; font-variant-numeric: tabular-nums; }
+  .stepper button:disabled { opacity: .45; }
+  canvas { display: block; height: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #ohm-root *, #ohm-root *::before, #ohm-root *::after { animation: none !important; transition: none !important; }
+}
+.ohm-bar { display: grid; grid-template-columns: minmax(0, 30%) 1fr auto; align-items: center; gap: .75em; margin-top: .55em; font-variant-numeric: tabular-nums; }
+.ohm-bar > div { height: .72em; border-radius: .16em; }
+[data-drag], canvas { touch-action: none; }
+.ohm-icon { display: inline-block; width: 1.1em; height: 1.1em; vertical-align: -.17em; }

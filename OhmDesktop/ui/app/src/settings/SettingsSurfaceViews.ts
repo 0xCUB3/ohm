@@ -1,10 +1,4 @@
-import {
-    FilterListGroup,
-    SettingsSurface,
-    type SettingsSurfaceVisitor,
-    type SpaceState,
-    visitSettingsSurface,
-} from "@ohm/contracts";
+import { SettingsSurface, type SettingsSurfaceVisitor, type SpaceState, visitSettingsSurface } from "@ohm/contracts";
 
 import type { Session } from "../Session";
 import type { CoreMenuPresenter } from "../shell/ContextMenu/CoreMenuPresenter";
@@ -26,8 +20,9 @@ import DefaultBrowserSurface from "./DefaultBrowserSurface.svelte";
 import DownloadLocationSurface from "./DownloadLocationSurface.svelte";
 import EngineFeatureFlagsSurface from "./EngineFeatureFlagsSurface.svelte";
 import ExtensionsTab from "./ExtensionsTab.svelte";
-import FilterListGroupSurface from "./FilterListGroupSurface.svelte";
+import FilterKindsSurface from "./FilterKindsSurface.svelte";
 import { FilterListsModel } from "./FilterListsModel";
+import FilterListsSurface from "./FilterListsSurface.svelte";
 import FilterListUpdatesSurface from "./FilterListUpdatesSurface.svelte";
 import { LinkRoutes } from "./LinkRoutes";
 import LinkRoutesSurface from "./LinkRoutesSurface.svelte";
@@ -73,7 +68,7 @@ export class SettingsSurfaceViews implements SettingsSurfaceVisitor<SettingsCont
     private readonly defaultBrowserCheck: DefaultBrowserCheck;
     private readonly routes: LinkRoutes;
     private readonly paletteSectionList: PaletteSections;
-    private readonly filterLists: FilterListsModel;
+    private readonly lists: FilterListsModel;
     private readonly addressBarCards: AddressBarPlacementCards;
     private readonly spaceIconCards: SpaceIconDisplayCards;
     private readonly accent: AppearanceAccent;
@@ -105,7 +100,7 @@ export class SettingsSurfaceViews implements SettingsSurfaceVisitor<SettingsCont
         this.defaultBrowserCheck = DefaultBrowserCheck.of(session);
         this.routes = new LinkRoutes(session);
         this.paletteSectionList = new PaletteSections(session);
-        this.filterLists = new FilterListsModel(session);
+        this.lists = new FilterListsModel(session);
         this.addressBarCards = new AddressBarPlacementCards(session);
         this.spaceIconCards = new SpaceIconDisplayCards(session);
         this.accent = new AppearanceAccent(session, spaceOf);
@@ -180,25 +175,14 @@ export class SettingsSurfaceViews implements SettingsSurfaceVisitor<SettingsCont
         return SettingsControlView.unframed(SearchProvidersSurface, { providers: this.searchProviderList });
     }
 
-    public adsAndTrackersFilterLists(): SettingsControlView {
-        return SettingsControlView.row(FilterListGroupSurface, {
-            lists: this.filterLists,
-            group: FilterListGroup.ads,
-        });
+    /** A switch for each kind of thing the filter lists keep off a page. */
+    public filterKinds(): SettingsControlView {
+        return SettingsControlView.row(FilterKindsSurface, { lists: this.lists });
     }
 
-    public regionalFilterLists(): SettingsControlView {
-        return SettingsControlView.row(FilterListGroupSurface, {
-            lists: this.filterLists,
-            group: FilterListGroup.regional,
-        });
-    }
-
-    public annoyancesFilterLists(): SettingsControlView {
-        return SettingsControlView.row(FilterListGroupSurface, {
-            lists: this.filterLists,
-            group: FilterListGroup.annoyances,
-        });
+    /** The built-in filter lists by group. */
+    public filterLists(): SettingsControlView {
+        return SettingsControlView.row(FilterListsSurface, { lists: this.lists });
     }
 
     public filterListUpdates(): SettingsControlView {

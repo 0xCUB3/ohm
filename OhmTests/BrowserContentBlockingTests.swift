@@ -294,6 +294,8 @@ final class BrowserContentBlockingTests: XCTestCase {
         let asked = expectation(description: "Answered every batch that asks")
         asked.expectedFulfillmentCount = 5
         let core = OhmKernel()
+        // Off, so each ask is answered at once rather than once the filter compiles.
+        _ = try? core.send(SetContentBlocking(isOn: false))
         let session = BrowserCosmeticFilterSession(
             core: core, spaceID: UUID(), picker: picker,
             siteURL: { URL(string: "https://site.example/") },

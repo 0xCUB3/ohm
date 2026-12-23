@@ -284,6 +284,57 @@ struct RuntimeEdgeCaseTests {
         #expect(waitpid(child.pid, nil, WNOHANG) == -1, "leader was reaped")
     }
 
+    @Test("A program started from a thread that blocks signals still hears that its own children ended")
+    func spawnedProgramsHearTheirChildrenEnd() throws {
+        // Swift's worker threads block SIGCHLD. A program that inherited that would wait forever on what it ran.
+        var childEnded = sigset_t()
+        var before = sigset_t()
+        sigemptyset(&childEnded)
+        sigaddset(&childEnded, SIGCHLD)
+        pthread_sigmask(SIG_BLOCK, &childEnded, &before)
+        defer { pthread_sigmask(SIG_SETMASK, &before, nil) }
+        let child = try SubprocessLifecycle.spawnChild(
+            arguments: [
+                "/usr/bin/perl", "-MPOSIX", "-e",
+                "my $now = POSIX::SigSet->new; sigprocmask(SIG_BLOCK, POSIX::SigSet->new, $now);"
+                    + "print $now->ismember(SIGCHLD) ? qq(blocked\n) : qq(open\n)",
+            ],
+            environment: [:],
+            workingDirectory: nil
+        ).get()
+        defer {
+            close(child.stdout)
+            SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+        }
+        var lines = LineBuffer()
+        let line = lines.next(from: child.stdout, clock: ActivityClock())
+        #expect(line.map { String(decoding: $0, as: UTF8.self) } == "open")
+    }
+
+    @Test("Codex plugins that stand in for Ohm's own tools are off in its chats, and the others stay")
+    func rivalCodexPluginsAreOff() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-codex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let served = home.appendingPathComponent("plugins/cache/shop/mailer/1.0")
+        try FileManager.default.createDirectory(at: served, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: served.appendingPathComponent(".mcp.json"))
+        try """
+        [plugins."unified-computer-use@openai-bundled"]
+        enabled = true
+
+        [plugins."browser@openai-bundled"]
+        enabled = true
+        [plugins."pdf@openai-primary-runtime"]
+        enabled = true
+        [plugins."mailer@shop"]
+        [plugins."mailer@shop".mcp_servers.mail]
+        """.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+
+        #expect(
+            CodexHarness.rivalPlugins(codexHome: home)
+                == ["unified-computer-use@openai-bundled", "browser@openai-bundled", "mailer@shop"])
+    }
+
     @Test("isRunning after leader exit leaves the zombie unreaped so terminateProcessGroup kills grandchildren")
     func isRunningPreservesProcessGroupCleanupAfterLeaderExit() throws {
         let child = try SubprocessLifecycle.spawnChild(

@@ -8,8 +8,9 @@ import Synchronization
 /// or any custom ACP-compliant agent binary, attaching Ohm's `AF_UNIX` MCP server via `session/new`.
 public actor ACPHarness: WarmSessionHarness {
     public nonisolated let kind: HarnessKind = .acp
+    public nonisolated let offers = HarnessOffers()
 
-    struct WarmKey: Equatable, Sendable {
+    struct WarmKey: WarmSessionKey {
         let workingDirectoryPath: String
         let mcpSocketPath: String?
         let mcpNonce: String?
@@ -66,6 +67,10 @@ public actor ACPHarness: WarmSessionHarness {
         var appliedEffortValue: String?
 
         var child: SubprocessLifecycle.PersistentChild { connection.child }
+        var readBuffer: LineBuffer {
+            get { connection.readBuffer }
+            set { connection.readBuffer = newValue }
+        }
 
         init(
             key: WarmKey, connection: Connection, sessionID: String, reply: [String: Any],
@@ -261,10 +266,16 @@ public actor ACPHarness: WarmSessionHarness {
                     {
                         promptText = "## User Request\n\(promptText)"
                     }
+                    var parts = [promptText]
+                    if let command = request.commandParts {
+                        // A command has to come first.
+                        let instructions = session.hasInstructions ? nil : request.staticResolvedSystemInstructions
+                        parts = [command.words, instructions, command.context].compactMap(\.self)
+                    }
                     var updates = SessionUpdates()
                     let result = try await self.call(
                         "session/prompt",
-                        ["sessionId": session.sessionID, "prompt": [["type": "text", "text": promptText]]],
+                        ["sessionId": session.sessionID, "prompt": parts.map { ["type": "text", "text": $0] }],
                         on: &session.connection, in: turn
                     ) { notification in
                         for event in updates.events(from: notification) { continuation.yield(event) }
@@ -359,6 +370,7 @@ public actor ACPHarness: WarmSessionHarness {
                 "clientInfo": ["name": "ohm", "version": "1.0.0"],
                 "clientCapabilities": [
                     "fs": ["readTextFile": false, "writeTextFile": false], "terminal": false,
+                    "session": request.asksForSuggestion ? ["promptSuggestions": [String: Any]()] : [:],
                 ],
             ],
             on: &connection, in: turn
@@ -495,6 +507,26 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     // MARK: - Actions - ACP Protocol & Stream Helpers
+
+    nonisolated func offer(
+        in message: [String: Any], from _: SubprocessLifecycle.PersistentChild
+    ) -> HarnessOffer? {
+        guard message["method"] as? String == "session/update",
+            let update = (message["params"] as? [String: Any])?["update"] as? [String: Any]
+        else { return nil }
+        switch update["sessionUpdate"] as? String {
+        case "available_commands_update":
+            return .commands(from: update["availableCommands"] as? [[String: Any]] ?? [])
+        case "prompt_suggestions_update":
+            // Best first. One that is more than text can't be offered in part.
+            let prompts = (update["suggestions"] as? [[String: Any]] ?? []).compactMap {
+                $0["prompt"] as? [[String: Any]]
+            }
+            let texts = prompts.map { $0.map { $0["type"] as? String == "text" ? $0["text"] as? String : nil } }
+            return .suggestion(from: texts.first { !$0.contains(nil) }?.compactMap(\.self).joined())
+        default: return nil
+        }
+    }
 
     static func childEnvironment(
         nonce: String?,
@@ -1071,7 +1103,7 @@ public actor ACPHarness: WarmSessionHarness {
                         hasOhmMCP: request.hasOhmMCP, clock: turn.clock)
                     if reply.deniedPermission { turn.deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(reply.payload, to: child.inWriteFD)
-                } else {
+                } else if !hears(obj, from: child, in: turn.request.effectivePermissionMode) {
                     onNotification(obj)
                 }
             } else if Self.matchesRPCID(obj["id"], expected: id) {

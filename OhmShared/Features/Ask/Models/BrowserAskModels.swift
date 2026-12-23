@@ -341,6 +341,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     private(set) var id: UUID
     var prompt: String
     var reply = ""
+    var visualStates: [String: OrbitAskVisualState]?
     var reasoning = ""
     var steps: [BrowserAskStep] = []
     /// Queued pending approvals for this turn so concurrent MCP tool calls
@@ -478,7 +479,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var hasWorkLog: Bool { !steps.isEmpty || !reasoning.isEmpty }
 
     enum CodingKeys: String, CodingKey {
-        case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
+        case id, prompt, reply, visualStates, reasoning, steps, approval, pendingApprovals, state, providerID, modelID,
+            modelTitle,
             startedAt
         case host, finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered,
             attachments, readPage, endedByQuit, waited
@@ -508,6 +510,7 @@ extension BrowserAskTurn {
         id = try values.decode(UUID.self, forKey: .id)
         prompt = try values.decode(String.self, forKey: .prompt)
         reply = try values.decodeIfPresent(String.self, forKey: .reply) ?? ""
+        visualStates = try values.decodeIfPresent([String: OrbitAskVisualState].self, forKey: .visualStates)
         reasoning = try values.decodeIfPresent(String.self, forKey: .reasoning) ?? ""
         steps = try values.decodeIfPresent([BrowserAskStep].self, forKey: .steps) ?? []
         var queue = try values.decodeIfPresent([BrowserAskApproval].self, forKey: .pendingApprovals) ?? []
@@ -541,6 +544,7 @@ extension BrowserAskTurn {
         try container.encode(id, forKey: .id)
         try container.encode(prompt, forKey: .prompt)
         try container.encode(reply, forKey: .reply)
+        try container.encodeIfPresent(visualStates, forKey: .visualStates)
         try container.encode(reasoning, forKey: .reasoning)
         try container.encode(steps, forKey: .steps)
         try container.encodeIfPresent(pendingApprovals.first, forKey: .approval)
@@ -647,6 +651,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var remoteSessionID: UUID?
     /// What the paired Mac said of the thread when its turns were last read there, which changes with them.
     var remoteVersion: String?
+    /// Whether the paired Mac keeps the thread in a Space that takes unlocking, which this device may not know of.
+    var takesUnlocking = false
     /// The folder the agent works in, or nil for browsing only.
     var workspacePath: String?
     var providerID: String?
@@ -711,36 +717,12 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         !isArchived && lifecycleState.surfacesInShellStatus
     }
 
-    /// Every Space referenced by this thread and whether any bound/attached
-    /// tab or source lacks a persisted `spaceID` and could not be resolved
-    /// through `spaceIDForTab` (for example after that tab was closed).
-    func spaceOwnership(
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
-    ) -> (spaceIDs: Set<UUID>, hasUnresolvedReference: Bool) {
-        var ids = Set<UUID>()
-        var hasUnresolvedReference = false
-        if let spaceID { ids.insert(spaceID) }
-        if let boundTabID {
-            if let boundSpaceID = spaceIDForTab(boundTabID) {
-                ids.insert(boundSpaceID)
-            } else if spaceID == nil {
-                hasUnresolvedReference = true
-            }
-        }
-        for turn in turns {
-            if let turnSpaceID = turn.spaceID { ids.insert(turnSpaceID) }
-            if let page = turn.attachedPage?.spaceOwnership(spaceIDForTab: spaceIDForTab) {
-                ids.formUnion(page.spaceIDs)
-                hasUnresolvedReference = hasUnresolvedReference || page.hasUnresolvedReference
-            }
-        }
-        return (ids, hasUnresolvedReference)
-    }
-
-    /// Every Space referenced by this thread: its owning Space, each turn's
-    /// Space, and any bound or attached tab resolved through `spaceIDForTab`.
-    func referencedSpaceIDs(spaceIDForTab: (UUID) -> UUID? = { _ in nil }) -> Set<UUID> {
-        spaceOwnership(spaceIDForTab: spaceIDForTab).spaceIDs
+    /// Every Space the chat lives in, was asked in or holds a page or tab of, which keep it out of sight while any is
+    /// locked. Nil stands for a page whose Space isn't known, such as after its tab closed.
+    func touchedSpaceIDs(spaceIDForTab: (UUID) -> UUID? = { _ in nil }) -> Set<UUID?> {
+        var spaceIDs = Set(([spaceID, boundTabID.flatMap(spaceIDForTab)] + turns.map(\.spaceID)).filter { $0 != nil })
+        for turn in turns { turn.attachedPage.map { spaceIDs.formUnion($0.spaceIDs(spaceIDForTab: spaceIDForTab)) } }
+        return spaceIDs
     }
 
     /// Compact relative timestamp matching the sidebar cadence ("now", "2m", "3h", "4d").
@@ -854,6 +836,7 @@ extension BrowserAskThread {
         hostDeviceID = try values.decodeIfPresent(UUID.self, forKey: .hostDeviceID)
         remoteSessionID = try values.decodeIfPresent(UUID.self, forKey: .remoteSessionID)
         remoteVersion = try values.decodeIfPresent(String.self, forKey: .remoteVersion)
+        takesUnlocking = try values.decodeIfPresent(Bool.self, forKey: .takesUnlocking) ?? false
         workspacePath = try values.decodeIfPresent(String.self, forKey: .workspacePath)
         providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
         modelID = try values.decodeIfPresent(String.self, forKey: .modelID)
@@ -920,15 +903,15 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
         SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Every Space the page and the tabs with it are in, and whether one has neither a Space of its own nor a tab
-    /// `spaceIDForTab` knows (for example after that tab was closed).
-    func spaceOwnership(spaceIDForTab: (UUID) -> UUID?) -> (spaceIDs: Set<UUID>, hasUnresolvedReference: Bool) {
+    /// Every Space the page and the tabs with it are in. Nil stands for one that has neither a Space of its own nor a
+    /// tab `spaceIDForTab` knows, such as after that tab closed.
+    func spaceIDs(spaceIDForTab: (UUID) -> UUID?) -> Set<UUID?> {
         let places = (sources ?? []).map { (tabID: $0.id, spaceID: $0.spaceID) } + (tabID.map { [($0, spaceID)] } ?? [])
-        let resolved = places.map { (spaceIDForTab($0.tabID), $0.spaceID) }
-        return (
-            Set(resolved.flatMap { [$0, $1].compactMap(\.self) } + [spaceID].compactMap(\.self)),
-            resolved.contains { $0 == nil && $1 == nil }
-        )
+        let found = places.flatMap { place in
+            let known = [spaceIDForTab(place.tabID), place.spaceID].filter { $0 != nil }
+            return known.isEmpty ? [nil] : known
+        }
+        return Set(found + [spaceID].filter { $0 != nil })
     }
 
     /// Tabs the person attached, which the agent reads itself.
@@ -1029,6 +1012,8 @@ struct BrowserAskTurnRequest: Sendable {
     /// Prior finished turns of this thread (oldest first), used to construct an in-memory
     /// handoff packet whenever a fresh harness or paired Mac takes over mid-conversation.
     var priorTurns: [BrowserAskTurn] = []
+    /// The words `prompt` starts with, when they run one of the agent's commands.
+    var command: String?
     /// What the person wrote in the chat, with no page's text in it.
     var personWords = ""
     /// The last of those words: what the person asks for now.
@@ -1161,6 +1146,8 @@ protocol BrowserAskBackend: AnyObject {
     /// Has a small model name a chat from its first exchange, or returns nil
     /// when it can't.
     func title(for request: ChatTitleRequest, hostDeviceID: UUID?) async -> String?
+    /// Tells `listener` what the agent of each chat offers whoever writes there, whenever that changes.
+    func listenForOffers(_ listener: @escaping @MainActor (UUID, HarnessOffer) -> Void)
 }
 
 extension BrowserAskBackend {
@@ -1194,6 +1181,7 @@ extension BrowserAskBackend {
     func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }
     func applyProviderSettingsPatch(_: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? { nil }
     func title(for _: ChatTitleRequest, hostDeviceID _: UUID?) async -> String? { nil }
+    func listenForOffers(_: @escaping @MainActor (UUID, HarnessOffer) -> Void) {}
 }
 
 /// Which Mac(s) the Providers settings pane currently targets.

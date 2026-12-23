@@ -78,6 +78,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var gates: [UUID: VisiblePageGate] = [:]
     private var lastMoved: [UUID: ContinuousClock.Instant] = [:]
     private var lastNotice: ContinuousClock.Instant?
+    /// The tabs its pointer shows in.
+    private var marked: Set<UUID> = []
     /// The turn is over, and nothing it left running reaches a page.
     private var isReleased = false
     /// Whether what it opens is the person's, as with an `ohm` command they ran, which is over before the next one
@@ -137,6 +139,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         personActivity.stop()
         gates.removeAll()
         lastMoved.removeAll()
+        for tabID in marked { OhmPageMarks.shared.marks[tabID] = nil }
+        marked.removeAll()
         onWork = nil
     }
 
@@ -386,9 +390,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         var use = use
         use.agent = agentName
         OhmComputerUseBar.shared.show(use)
+        let stop = use.stop
+        OhmUsedApps.shared.use(use.app, by: agentID) { Task { await stop() } }
     }
 
-    func endComputerUse(chatID: UUID) async { OhmComputerUseBar.shared.end(chatID) }
+    func endComputerUse(chatID: UUID) async {
+        OhmComputerUseBar.shared.end(chatID)
+        OhmUsedApps.shared.rest(agentID)
+    }
 
     /// Stops the chat `threadID`'s turn, as its own Stop button does.
     func stopChat(_ threadID: UUID) { application.intelligence?.ask.stop(threadID) }
@@ -1114,9 +1123,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     return native
                 }
                 try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
-                return (
-                    try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin, point: place.at), true
-                )
+                let result = try await probe.act(
+                    ref: target, action: kind, expectedOrigin: known?.origin, point: place.at)
+                if let rect = result.rect { await mark(kind, at: rect, on: page, tabID: tabID) }
+                return (result, true)
             }
         }
         guard let (result, trusted) = outcome else {
@@ -1493,6 +1503,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let prepared = try await probe.act(
             ref: ref, action: preparing, expectedOrigin: origin, prepareOnly: true, point: point)
         guard prepared.succeeded, let rect = prepared.rect else { return (prepared, true) }
+        await mark(kind, at: rect, on: page, tabID: tabID)
+        // The person sees where it goes before anything changes there.
+        if Self.isOnScreen(page) { try await Task.sleep(for: OhmAgentPointerView.lead) }
         if case .type = kind, let point {
             // Another site's frame takes the keyboard once it is pressed.
             _ = await deliver([.click(at: PagePoint(x: point.x, y: point.y))], to: page)
@@ -1508,6 +1521,20 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let point = PagePoint(x: rect.midX, y: rect.midY)
         guard let trusted = await deliver(inputs(point), to: page, paced: kind.isPress) else { return nil }
         return (PageActionResult(succeeded: true, rect: rect, navigatedURL: page.live.url), trusted)
+    }
+
+    /// Moves the agent's pointer over the page to `rect`, for the person to see.
+    private func mark(_ kind: PageActionKind, at rect: CGRect, on page: BrowserPage, tabID: UUID) async {
+        guard hiddenCopies.page(tabID) == nil, let size = await viewportSize(of: page) else { return }
+        let gesture: ComputerGesture =
+            switch kind {
+            case .type, .press: .type
+            case .hover: .move
+            default: .press
+            }
+        guard let mark = OhmAgentMark(gesture, at: rect, in: size) else { return }
+        OhmPageMarks.shared.marks[tabID] = mark
+        marked.insert(tabID)
     }
 
     /// Delivers `inputs` to `page` in order; answers whether all were
@@ -1640,6 +1667,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         if let question = desk(tabID, page).question { throw BrowserBridgeError.scriptError(question.agentPrompt) }
         if hiddenCopies.page(tabID) == nil { onWork?(tabID) }
+        // It works in one thing at a time.
+        OhmUsedApps.shared.rest(agentID)
         let enginePage = page.enginePage
         if held[tabID] != enginePage.id, !(reading && Self.isOnScreen(page)),
             enginePage.holdRendering(

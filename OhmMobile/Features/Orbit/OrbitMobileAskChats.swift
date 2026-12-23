@@ -42,6 +42,7 @@ struct OrbitMobileAskChatList: View {
             section("Pinned", shelves.pinned)
             section("Active", shelves.active)
             section("Working", shelves.working)
+            section("Other Spaces", shelves.elsewhere)
             if !shelves.settled.isEmpty {
                 Section(isExpanded: query.isEmpty ? $showsSettled : .constant(true)) {
                     ForEach(shelves.settled, content: row)
@@ -71,7 +72,7 @@ struct OrbitMobileAskChatList: View {
             presenting: dialog?.renaming
         ) { chat in
             TextField("Chat title", text: $newTitle)
-            Button("Save") { if model.offers(chat) { model.askStore?.renameThread(chat.id, to: newTitle) } }
+            Button("Save") { model.askStore?.renameThread(chat.id, to: newTitle) }
             Button("Cancel", role: .cancel) {}
         }
         .onChange(of: model.presentation.surface == .locked) { _, isLocked in
@@ -93,7 +94,8 @@ struct OrbitMobileAskChatList: View {
     @ViewBuilder
     private func row(_ chat: BrowserAskThread) -> some View {
         if let ask = model.askStore {
-            let snapshot = OrbitAskSidebarRowSnapshot.from(thread: chat, ask: ask)
+            let snapshot = OrbitAskSidebarRowSnapshot.from(
+                thread: chat, ask: ask, space: model.browser.otherSpace(of: chat, in: ask))
             let isShown = chat.id == model.shownChat?.id
             Button {
                 model.openChat(chat)
@@ -262,7 +264,7 @@ struct OrbitMobileAskChatMenu: View {
     var opensNext = false
 
     var body: some View {
-        if model.offers(chat), let ask = model.askStore {
+        if let ask = model.askStore, ask.isVisible(chat) {
             ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                 AskChatActionButton(action: action, chat: chat) { model.perform($0, on: $1, opensNext: opensNext) }
             }
@@ -274,6 +276,7 @@ struct OrbitMobileAskChatMenu: View {
                     if chat.leaseHeldByUser { ask.handBack(chat.id) } else { ask.takeOver(chat.id) }
                 }
             }
+            AskChatSpaceMenu(chat: chat, ask: ask, browser: model.browser)
         }
     }
 }

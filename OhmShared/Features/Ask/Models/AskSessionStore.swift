@@ -35,10 +35,10 @@ struct AskComposer {
     var takenOut = BrowserAskTakenOut()
 }
 
-/// Which chats a window may show: the Spaces it can't, and the Space of each tab a chat names.
-struct AskScope {
-    let isSpaceLocked: (UUID) -> Bool
-    var spaceIDForTab: (UUID) -> UUID? = { _ in nil }
+/// What a chat's agent offers whoever writes there, as it last said.
+struct AskOffer {
+    var suggestion: String?
+    var commands: [HarnessCommand] = []
 }
 
 /// Ohm's Ask: its threads and their turns, the agents and models it can ask,
@@ -69,9 +69,11 @@ final class AskSessionStore {
 
     /// Optional observer invoked for live local-thread turn events (used by `OhmMacDeviceLinkHost` for direct streaming).
     @ObservationIgnored var onTurnEvent: ((UUID, UUID, BrowserAskEvent) -> Void)?
-    /// Optional Space lock-state hooks consulted before auto-dispatching queued follow-ups.
+    /// Whether a Space is locked, which keeps every chat of it out of sight. Without it, every Space is.
     @ObservationIgnored var isSpaceLocked: ((UUID) -> Bool)?
     @ObservationIgnored var spaceIDForTab: ((UUID) -> UUID?)?
+    /// The Space given while it is there, or else the default one.
+    @ObservationIgnored var homeSpaceID: ((UUID?) -> UUID?)?
     /// Opens a link in a reply about the page given, where every window shares
     /// one way to; false for one only the system opens.
     @ObservationIgnored var openLink: ((URL, BrowserAskReadPage?) -> Bool)?
@@ -81,9 +83,11 @@ final class AskSessionStore {
     /// Every thread, most recently used first.
     var threads: [BrowserAskThread]
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
-    var selectedThreadID: UUID?
+    /// What each Space shows, once someone looked there.
+    var shown: [UUID: Shown] = [:]
     /// What each thread's next prompt carries, under nil before a thread exists.
     var composers: [UUID?: AskComposer] = [:]
+    private var offers: [UUID: AskOffer] = [:]
     /// The agents this Mac can run, empty on a device that only asks Macs.
     private(set) var providers: [BrowserAskProvider] = []
     /// What each paired Mac last said it offers, this launch or an earlier one, and what was chosen of it.
@@ -182,8 +186,6 @@ final class AskSessionStore {
             }
     }
 
-    var selectedThread: BrowserAskThread? { selectedThreadID.flatMap { thread($0) } }
-
     @ObservationIgnored private let local: (any BrowserAskBackend)?
     @ObservationIgnored let remote: any BrowserAskBackend
     @ObservationIgnored let deviceLink: DeviceLinkSessionStore
@@ -215,6 +217,17 @@ final class AskSessionStore {
     /// Threads currently visible on screen per Ask surface (full tab, drawer), so
     /// completions mark unread iff no surface is showing the thread.
     @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
+    /// The thread each linked device has on its screen, which is read there as it would be here.
+    @ObservationIgnored private var viewedThreadByDevice: [UUID: UUID] = [:]
+    /// Whether the person can see this device's windows. What they show isn't read while Ohm is behind another app or
+    /// the screen is off, and is once they are back.
+    var isPersonHere = true {
+        didSet { if isPersonHere { for id in Set(viewedThreadBySurface.values) { markRead(id) } } }
+    }
+    /// The paired Macs whose chats are here as they are now, rather than as they last were.
+    var heardMacs: Set<UUID> = []
+    /// The chat a notification or a link asks for, by its Mac's ID, until a window shows it.
+    var requestedChatID: UUID?
     /// Pending thread UUID reserved by an unsaved draft composer pre-warm so
     /// `startThread` adopts the exact pre-warmed socket and harness session.
     @ObservationIgnored private var reservedDraft: (threadID: UUID, spaceID: UUID?)?
@@ -274,17 +287,25 @@ final class AskSessionStore {
                 Self.settleUnfinishedSteps(of: &thread.turns[index], as: .interrupted)
             }
             thread.isQueuePaused = !thread.queue.isEmpty
+            // One from before chats had a Space is in the one it was last used in.
+            thread.spaceID =
+                thread.spaceID
+                ?? thread.turns.reversed().lazy.compactMap { $0.spaceID ?? $0.attachedPage?.spaceID }.first
             return thread
         }.sorted { $0.updatedAt > $1.updatedAt }
         // A chat nobody wrote in goes when it closes, and one still here comes from before that. Drafts aren't kept.
         let count = threads.count
         threads.removeAll(where: isBlank)
         if threads.count != count { scrubbedLegacyExcerpts = true }
-        // Start on a clean Hybrid New Tab canvas on launch rather than reopening an old/settled thread.
-        selectedThreadID = nil
         macModels = macArchive.read() ?? [:]
         if scrubbedLegacyExcerpts { save() }
         for thread in threads where thread.lifecycleState == .unreachable { rejoin(thread.id) }
+        local?.listenForOffers { [weak self] id, offer in
+            switch offer {
+            case .suggestion(let text): self?.offers[id, default: .init()].suggestion = text
+            case .commands(let commands): self?.offers[id, default: .init()].commands = commands
+            }
+        }
     }
 
     // MARK: - Actions - Providers
@@ -544,7 +565,10 @@ final class AskSessionStore {
     func saveMacModels() {
         let paired = Set(deviceLink.pairedMacs.map(\.id))
         macArchive.write(
-            macModels.filter { paired.contains($0.key) && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil) })
+            macModels.filter {
+                paired.contains($0.key)
+                    && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil)
+            })
     }
 
     static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
@@ -609,7 +633,7 @@ final class AskSessionStore {
     /// Retry both wait on it.
     func sendBlocker(in thread: BrowserAskThread?) -> String? {
         if let blocker = blocker(in: thread) { return blocker.guidance ?? blocker.title }
-        if hasLockedAttachedPage(for: thread?.id) || thread.map({ !hasAuthorizedSpaces(for: $0, page: nil) }) == true {
+        if hasLockedAttachedPage(for: thread?.id) || thread.map(isVisible) == false {
             return String(localized: "Unlock the Space this chat uses to go on.")
         }
         guard let host = host(of: thread) else { return String(localized: "Pair a Mac to use Ask on this device.") }
@@ -620,33 +644,6 @@ final class AskSessionStore {
 
     func thread(_ id: UUID) -> BrowserAskThread? {
         threads.first { $0.id == id }
-    }
-
-    /// Returns whether `thread` may be surfaced within `scope`.
-    /// Threads referencing any locked Space (owning Space, turn Space, bound tab,
-    /// or attached page tab/source) are hidden.
-    func isThreadVisible(_ thread: BrowserAskThread, within scope: AskScope) -> Bool {
-        thread.referencedSpaceIDs(spaceIDForTab: scope.spaceIDForTab).allSatisfy { !scope.isSpaceLocked($0) }
-    }
-
-    /// Returns all non-archived threads that do not reference a locked Space.
-    func visibleThreads(within scope: AskScope) -> [BrowserAskThread] {
-        threads.filter { !$0.isArchived && isThreadVisible($0, within: scope) }
-    }
-
-    /// The chats that belong wholly to Space `spaceID`, most recent first.
-    /// Leaves out a chat that touches another Space, or a page whose Space is
-    /// unknown, so one Space never lists another's work.
-    func chats(in spaceID: UUID, within scope: AskScope) -> [BrowserAskThread] {
-        visibleThreads(within: scope).filter {
-            let ownership = $0.spaceOwnership(spaceIDForTab: scope.spaceIDForTab)
-            return !$0.turns.isEmpty && !ownership.hasUnresolvedReference && ownership.spaceIDs == [spaceID]
-        }.sorted { $0.updatedAt > $1.updatedAt }
-    }
-
-    /// Returns thread `id` only when it does not reference a locked Space.
-    func visibleThread(id: UUID, within scope: AskScope) -> BrowserAskThread? {
-        thread(id).flatMap { isThreadVisible($0, within: scope) ? $0 : nil }
     }
 
     /// Starts a chat with what thread `id` holds up to its turn `turnID`, and
@@ -662,17 +659,15 @@ final class AskSessionStore {
         branch.omitsPage = thread.omitsPage
         branch.takenOut = thread.takenOut
         threads.insert(branch, at: 0)
-        selectedThreadID = branch.id
+        show(branch.id)
         save()
     }
 
-    /// Starts an empty thread on `hostDeviceID`, or this Mac, working in
-    /// `workspacePath`. Pass `select: false` for drawer or background tasks so
-    /// the full Ask tab's selected thread is never overwritten. Pass
-    /// `adoptsUnsavedComposer: true` only when promoting the active composer's
-    /// staged draft, attached page, and files onto the new thread.
+    /// Starts an empty chat in Space `spaceID`, on `hostDeviceID` or this Mac, working in `workspacePath` if any.
+    /// `select` makes it the one the Space shows, with what was already written for a new one there.
     @discardableResult
     func startThread(
+        in spaceID: UUID?,
         on hostDeviceID: UUID? = nil,
         workspacePath: String? = nil,
         select: Bool = true,
@@ -680,7 +675,7 @@ final class AskSessionStore {
     ) -> BrowserAskThread {
         let shouldAdopt = adoptsUnsavedComposer ?? select
         let threadID: UUID
-        if shouldAdopt, runsLocally, hostDeviceID == nil, let reservedDraft {
+        if shouldAdopt, runsLocally, hostDeviceID == nil, let reservedDraft, reservedDraft.spaceID == spaceID {
             threadID = reservedDraft.threadID
             self.reservedDraft = nil
         } else {
@@ -692,8 +687,8 @@ final class AskSessionStore {
             id: threadID, title: String(localized: "New Chat"),
             hostDeviceID: resolvedHostID,
             workspacePath: workspacePath, providerID: defaults.providerID, modelID: defaults.modelID,
-            effortID: defaults.effortID, awaitsTitle: true)
-        if shouldAdopt, let composer = composers.removeValue(forKey: nil) {
+            effortID: defaults.effortID, spaceID: spaceID, awaitsTitle: true)
+        if shouldAdopt, let composer = composers.removeValue(forKey: spaceID) {
             thread.omitsPage = composer.omitsPage
             thread.takenOut = composer.takenOut
             composers[threadID] = composer
@@ -702,9 +697,7 @@ final class AskSessionStore {
         if let resolvedHostID, macModels[resolvedHostID]?.snapshot == nil {
             Task { [weak self] in await self?.refreshRemoteProviders(for: resolvedHostID) }
         }
-        if select {
-            selectedThreadID = thread.id
-        }
+        if select, let spaceID { shown[spaceID] = .chat(threadID) }
         save()
         return thread
     }
@@ -726,12 +719,7 @@ final class AskSessionStore {
         let targetThread = threadID.flatMap { thread($0) }
         if let targetThread {
             guard targetThread.hostDeviceID == nil, !targetThread.isRunning else { return }
-            if let hook = self.isSpaceLocked,
-                !isThreadVisible(
-                    targetThread, within: AskScope(isSpaceLocked: hook, spaceIDForTab: spaceIDForTab ?? { _ in nil }))
-            {
-                return
-            }
+            if self.isSpaceLocked != nil, !isVisible(targetThread) { return }
         } else if threadID != nil {
             return
         }
@@ -753,7 +741,7 @@ final class AskSessionStore {
         let effortID = targetThread != nil ? targetThread?.effortID : defaultEffortID
         let workspacePath = targetThread == nil ? folders[spaceID]?.path : targetThread?.workspacePath
         let fullAccess = grantsFullAccess
-        let page = attachedPage(for: threadID)
+        let page = attachedPage(for: threadID ?? spaceID)
         let boundTabID = targetThread.flatMap(Self.sharedTab)
         let effectiveSpaceID = targetThread?.spaceID ?? spaceID
         prewarmTask = Task { @MainActor [weak self] in
@@ -785,6 +773,8 @@ final class AskSessionStore {
         if clearDraftReservation { reservedDraft = nil }
     }
 
+    // What is written for a chat is kept under its ID, and for a Space's new one under the Space's.
+
     func draft(for id: UUID?) -> String {
         composers[id]?.draft ?? ""
     }
@@ -792,6 +782,14 @@ final class AskSessionStore {
     func setDraft(_ draft: String, for id: UUID?) {
         composers[id, default: .init()].draft = draft
     }
+
+    /// What chat `id`'s agent offers, or before there is a chat, the one started ahead for it.
+    func offer(for id: UUID?) -> AskOffer {
+        let offers = offers
+        return (id ?? reservedDraft?.threadID).flatMap { offers[$0] } ?? .init()
+    }
+
+    func dismissSuggestion(for id: UUID) { offers[id]?.suggestion = nil }
 
     func attachedPage(for id: UUID?) -> BrowserAskPageContext? {
         guard let page = composers[id]?.page, hasAuthorizedPage(page) else { return nil }
@@ -824,16 +822,16 @@ final class AskSessionStore {
     /// Whether the person took the page out of thread `id`, which then says nothing about it, its title and
     /// address included.
     func omitsPage(for id: UUID?) -> Bool {
-        id.flatMap { thread($0) }?.omitsPage ?? composers[nil]?.omitsPage ?? false
+        id.flatMap(thread)?.omitsPage ?? composers[id]?.omitsPage ?? false
     }
 
     /// Takes the page out of thread `id`, or puts it back: the tab `tabID` on this device, and at `address` for a
     /// paired Mac that runs the chat. Putting back no page in particular puts back every one.
     func setOmitsPage(_ omits: Bool, tabID: UUID? = nil, address: String? = nil, for id: UUID?) {
-        if let id {
+        if let id = id.flatMap(thread)?.id {
             update(id, touch: false) { $0.omitsPage = omits }
         } else {
-            composers[nil, default: .init()].omitsPage = omits
+            composers[id, default: .init()].omitsPage = omits
         }
         let page = address.map(BrowserAskPageContext.fingerprint)
         changeTakenOut(of: id) {
@@ -851,7 +849,7 @@ final class AskSessionStore {
 
     /// The pages the person took out of thread `id`.
     func takenOut(of id: UUID?) -> BrowserAskTakenOut {
-        (id.map { thread($0)?.takenOut } ?? composers[nil]?.takenOut) ?? .init()
+        id.flatMap(thread)?.takenOut ?? composers[id]?.takenOut ?? .init()
     }
 
     /// Lets thread `id` read `page` and the tabs with it again, now that the person attached them. A passage of a
@@ -869,10 +867,10 @@ final class AskSessionStore {
         var takenOut = takenOut(of: id)
         change(&takenOut)
         guard takenOut != self.takenOut(of: id) else { return }
-        if let id {
+        if let id = id.flatMap(thread)?.id {
             update(id, touch: false) { $0.takenOut = takenOut }
         } else {
-            composers[nil, default: .init()].takenOut = takenOut
+            composers[id, default: .init()].takenOut = takenOut
         }
     }
 
@@ -890,30 +888,19 @@ final class AskSessionStore {
         composers[id, default: .init()].files = attachments
     }
 
-    /// Selects thread `id` and clears any unread badge on it, ignoring threads referencing locked Spaces.
-    func selectThread(_ id: UUID?, within scope: AskScope) {
-        guard let id else {
-            selectedThreadID = nil
-            return
-        }
-        guard visibleThread(id: id, within: scope) != nil else { return }
-        selectedThreadID = id
-        markRead(id)
-    }
-
     /// Triage buckets for the Pinned / Active / Working / Settled flow.
     struct TriageBuckets: Sendable {
         var pinned: [BrowserAskThread] = []
         var active: [BrowserAskThread] = []
         var working: [BrowserAskThread] = []
         var settled: [BrowserAskThread] = []
+        /// Other Spaces' chats that are running or need an answer.
+        var elsewhere: [BrowserAskThread] = []
 
         /// The chats of each shelf in order, which change exactly when a row comes, goes or moves.
-        var ids: [[UUID]] { [pinned, active, working, settled].map { $0.map(\.id) } }
+        var ids: [[UUID]] { [pinned, active, working, settled, elsewhere].map { $0.map(\.id) } }
 
-        var isEmpty: Bool {
-            pinned.isEmpty && active.isEmpty && working.isEmpty && settled.isEmpty
-        }
+        var isEmpty: Bool { ids.allSatisfy(\.isEmpty) }
 
         /// The chat to open once `id` is settled: the next one down the list, or from its top again.
         func next(after id: UUID) -> BrowserAskThread? {
@@ -923,27 +910,29 @@ final class AskSessionStore {
         }
     }
 
-    func triageBuckets(
-        workingShelfEnabled: Bool,
-        query: String = "",
-        within scope: AskScope
-    ) -> TriageBuckets {
+    /// The chats of Space `spaceID` by shelf, or those of every Space that match `query`.
+    func triageBuckets(in spaceID: UUID?, workingShelfEnabled: Bool, query: String = "") -> TriageBuckets {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let hostNamesByID: [UUID?: String] = Dictionary(
             hosts.map { ($0.id, $0.name.lowercased()) },
             uniquingKeysWith: { first, _ in first }
         )
-        let visible = visibleThreads(within: scope).filter { thread in
+        let visible = visibleThreads.filter { thread in
             guard !trimmed.isEmpty else { return true }
             if thread.title.lowercased().contains(trimmed) { return true }
             if let context = thread.contextLabel?.lowercased(), context.contains(trimmed) { return true }
             if let host = hostNamesByID[thread.hostDeviceID], host.contains(trimmed) { return true }
-            return false
+            return thread.turns.contains { turn in
+                turn.visualStates?.values.contains { $0.text?.localizedStandardContains(trimmed) == true } == true
+                    || turn.prompt.localizedStandardContains(trimmed) || turn.reply.localizedStandardContains(trimmed)
+            }
         }
 
         var buckets = TriageBuckets()
         for thread in visible {
-            if thread.isSettled {
+            if trimmed.isEmpty, self.spaceID(of: thread) != spaceID {
+                if [.needsInput, .working].contains(thread.lifecycleState) { buckets.elsewhere.append(thread) }
+            } else if thread.isSettled {
                 buckets.settled.append(thread)
             } else if thread.isPinned {
                 buckets.pinned.append(thread)
@@ -978,7 +967,7 @@ final class AskSessionStore {
         for index in threads.indices {
             let thread = threads[index]
             guard !thread.isArchived, !thread.isPinned, thread.canSettle else { continue }
-            guard spaceID == nil || thread.spaceID == nil || thread.spaceID == spaceID else { continue }
+            guard spaceID == nil || self.spaceID(of: thread) == spaceID else { continue }
             guard thread.lifecycleState == .unreadDone || thread.lifecycleState == .failed else { continue }
             settle(at: index, now: now)
             changed = true
@@ -997,6 +986,7 @@ final class AskSessionStore {
         }
         threads[index].hasUnread = false
         threads[index].isPinned = false
+        shown = shown.filter { $0.value != .chat(id) }
         tellMac(of: id) { $0.isSettled = true }
     }
 
@@ -1006,7 +996,7 @@ final class AskSessionStore {
         let left = viewedThreadBySurface.removeValue(forKey: surfaceID).flatMap(thread)
         if let threadID {
             viewedThreadBySurface[surfaceID] = threadID
-            markRead(threadID)
+            if isPersonHere { markRead(threadID) }
         }
         guard !runsLocally else { return }
         let shown = threadID.flatMap(thread)
@@ -1016,23 +1006,23 @@ final class AskSessionStore {
         }
     }
 
+    /// Notes the thread linked device `deviceID` has on screen, or that it has none.
+    func setViewedThread(_ threadID: UUID?, onDevice deviceID: UUID) {
+        viewedThreadByDevice[deviceID] = threadID
+        if let threadID { markRead(threadID) }
+    }
+
+    /// Whether the person has thread `id` in front of them, here or on a linked device.
     func isViewedOnScreen(_ id: UUID) -> Bool {
-        if !viewedThreadBySurface.isEmpty {
-            return viewedThreadBySurface.values.contains(id)
-        }
-        return id == selectedThreadID
+        viewedThreadByDevice.values.contains(id) || isPersonHere && viewedThreadBySurface.values.contains(id)
     }
 
     /// Threads that should surface in the browser shell's compact status pill
     /// (`needsInput`, `working`, `failed`, or `unreadDone` — never settled or empty drafts).
-    func shellStatusThreads(
-        in spaceID: UUID? = nil,
-        within scope: AskScope
-    ) -> [BrowserAskThread] {
+    func shellStatusThreads(in spaceID: UUID? = nil) -> [BrowserAskThread] {
         threads
             .filter {
-                $0.surfacesInShellStatus && isThreadVisible($0, within: scope)
-                    && (spaceID == nil || $0.spaceID == nil || $0.spaceID == spaceID)
+                $0.surfacesInShellStatus && isVisible($0) && (spaceID == nil || self.spaceID(of: $0) == spaceID)
             }
             .sorted { lhs, rhs in
                 let lr = lhs.lifecycleState.shellStatusRank
@@ -1118,6 +1108,7 @@ final class AskSessionStore {
         onThreadOver?(id)
         threads.removeAll { $0.id == id }
         composers[id] = nil
+        offers[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
         titleTasks.removeValue(forKey: id)?.cancel()
@@ -1133,7 +1124,7 @@ final class AskSessionStore {
         } else {
             remote.forget(threadID: id)
         }
-        if selectedThreadID == id { selectedThreadID = threads.first?.id }
+        shown = shown.filter { $0.value != .chat(id) }
         save()
     }
 
@@ -1143,9 +1134,9 @@ final class AskSessionStore {
         guard let thread = thread(id), isBlank(thread),
             !viewedThreadBySurface.contains(where: { $0.key != surfaceID && $0.value == id })
         else { return }
-        let wasSelected = selectedThreadID == id
+        let space = shown.first { $0.value == .chat(id) }?.key
         deleteThread(id)
-        if wasSelected { selectedThreadID = nil }
+        showNew(in: space)
     }
 
     private func isBlank(_ thread: BrowserAskThread) -> Bool {
@@ -1174,8 +1165,8 @@ final class AskSessionStore {
         prompt: String, page: BrowserAskPageContext? = nil, tabID: UUID? = nil, spaceID: UUID? = nil,
         hostDeviceID: UUID? = nil, select: Bool = true
     ) -> BrowserAskThread {
-        let thread = startThread(on: hostDeviceID, select: select, adoptsUnsavedComposer: false)
-        bindThread(thread.id, toTab: tabID, spaceID: spaceID)
+        let thread = startThread(in: spaceID, on: hostDeviceID, select: select, adoptsUnsavedComposer: false)
+        bindThread(thread.id, toTab: tabID)
         send(prompt, in: thread.id, page: page)
         return self.thread(thread.id) ?? thread
     }
@@ -1248,6 +1239,7 @@ final class AskSessionStore {
             activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
             endTurn(replaced.id, in: id, as: .redirected, steps: .interrupted)
         }
+        dismissSuggestion(for: id)
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
         let hostDefaults = defaultSelection(for: thread.hostDeviceID)
         let turnProviderID = thread.providerID ?? hostDefaults.providerID
@@ -1280,6 +1272,7 @@ final class AskSessionStore {
                 remoteSessionID: thread.remoteSessionID, page: page,
                 boundTabID: Self.sharedTab(of: thread),
                 spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
+                command: offer(for: id).commands.contains { $0.isRun(by: prompt) } ? prompt : nil,
                 personWords: (priorTurns.map(\.displayPrompt) + [turn.displayPrompt]).joined(separator: "\n"),
                 // Going on with a task is still about what the person asked before.
                 personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [turn.displayPrompt])
@@ -1352,6 +1345,7 @@ final class AskSessionStore {
             history.state = .stopped
             history.endedByQuit = true
             request.prompt = BrowserAskTurn.reconnectPrompt
+            request.command = nil
             request.priorTurns = request.priorTurns.filter { $0.id != turn.id } + [history]
         }
         setTurn(turn.id, in: request.threadID) {
@@ -1404,7 +1398,7 @@ final class AskSessionStore {
     /// Fails closed when any referenced Space is locked or unresolved.
     func visibleQueuedFollowUps(in threadID: UUID) -> [QueuedAskFollowUp] {
         guard let thread = thread(threadID) else { return [] }
-        return thread.queue.filter { hasAuthorizedSpaces(for: thread, page: $0.page) }
+        return thread.queue.filter { mayRead($0.page, in: thread) }
     }
 
     /// Unified prompt submission used by both macOS and iOS composers.
@@ -1418,17 +1412,16 @@ final class AskSessionStore {
         in threadID: UUID,
         page: BrowserAskPageContext? = nil,
         attachments: [BrowserAskAttachment] = [],
-        boundTabID: UUID? = nil,
-        spaceID: UUID? = nil
+        boundTabID: UUID? = nil
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
             let existing = thread(threadID),
-            canSubmit(in: existing, page: page, boundTabID: boundTabID, spaceID: spaceID)
+            canSubmit(in: existing, page: page, boundTabID: boundTabID)
         else { return false }
-        if boundTabID != nil || spaceID != nil {
-            bindThread(threadID, toTab: boundTabID ?? existing.boundTabID, spaceID: spaceID)
-        }
+        // One whose Space is gone goes on in the one it is shown in.
+        if let home = spaceID(of: existing), home != existing.spaceID { place(threadID, in: home) }
+        if let boundTabID { bindThread(threadID, toTab: boundTabID) }
         putBack(page, in: threadID)
         if existing.isRunning && !steer {
             return enqueue(trimmed, in: threadID, page: page, attachments: attachments)
@@ -1437,17 +1430,17 @@ final class AskSessionStore {
         return true
     }
 
-    /// Returns whether a prompt targeting `thread`, `page`, `boundTabID`, and `spaceID`
-    /// is authorized under the installed Space-lock hooks. Fails closed when any
-    /// Space is locked, or the page's or tab's is unknown.
+    /// Whether a prompt may go to `thread` with `page`, about tab `boundTabID`. Not when any Space is locked, or the
+    /// page's is unknown.
     func canSubmit(
-        in thread: BrowserAskThread,
-        page: BrowserAskPageContext? = nil,
-        boundTabID: UUID? = nil,
-        spaceID: UUID? = nil
+        in thread: BrowserAskThread, page: BrowserAskPageContext? = nil, boundTabID: UUID? = nil
     ) -> Bool {
-        let effectivePage = page ?? composers[thread.id]?.page
-        return hasAuthorizedSpaces(for: thread, page: effectivePage, boundTabID: boundTabID, spaceID: spaceID)
+        mayRead(page ?? composers[thread.id]?.page, in: thread)
+            && areUnlocked([boundTabID.flatMap { spaceIDForTab?($0) }])
+    }
+
+    private func mayRead(_ page: BrowserAskPageContext?, in thread: BrowserAskThread) -> Bool {
+        isVisible(thread) && page.map(hasAuthorizedPage) != false
     }
 
     /// Queues `prompt` while `threadID` is running, or sends it immediately when idle.
@@ -1527,41 +1520,12 @@ final class AskSessionStore {
 
     /// Returns whether a queued follow-up may auto-dispatch when the active turn completes.
     func canAutoDispatchQueued(_ queued: QueuedAskFollowUp, in thread: BrowserAskThread) -> Bool {
-        sendBlocker(in: thread) == nil && hasAuthorizedSpaces(for: thread, page: queued.page)
-    }
-
-    private func hasAuthorizedSpaces(
-        for thread: BrowserAskThread,
-        page: BrowserAskPageContext?,
-        boundTabID: UUID? = nil,
-        spaceID: UUID? = nil
-    ) -> Bool {
-        let tabLookup = spaceIDForTab ?? { _ in nil }
-        // A tab the chat used that has closed keeps nothing back: the chat itself is in reach.
-        var spaceIDs = thread.referencedSpaceIDs(spaceIDForTab: tabLookup)
-        if let spaceID { spaceIDs.insert(spaceID) }
-        if let boundTabID {
-            if let resolved = tabLookup(boundTabID) {
-                spaceIDs.insert(resolved)
-            } else if spaceID == nil && thread.spaceID == nil {
-                return false
-            }
-        }
-        if let page = page?.spaceOwnership(spaceIDForTab: tabLookup) {
-            guard !page.hasUnresolvedReference else { return false }
-            spaceIDs.formUnion(page.spaceIDs)
-        }
-        return areUnlocked(spaceIDs)
+        sendBlocker(in: thread) == nil && mayRead(queued.page, in: thread)
     }
 
     private func hasAuthorizedPage(_ page: BrowserAskPageContext) -> Bool {
-        let ownership = page.spaceOwnership(spaceIDForTab: spaceIDForTab ?? { _ in nil })
-        return !ownership.hasUnresolvedReference && areUnlocked(ownership.spaceIDs)
-    }
-
-    private func areUnlocked(_ spaceIDs: Set<UUID>) -> Bool {
-        guard let isSpaceLocked else { return spaceIDs.isEmpty }
-        return spaceIDs.allSatisfy { !isSpaceLocked($0) }
+        let spaceIDs = page.spaceIDs(spaceIDForTab: spaceIDForTab ?? { _ in nil })
+        return !spaceIDs.contains(nil) && areUnlocked(spaceIDs)
     }
 
     /// Sends the queue's first message once nothing runs, or pauses the queue when that message can't go now.
@@ -1755,14 +1719,13 @@ final class AskSessionStore {
 
     // MARK: - Actions - Memory
 
-    /// Finished turns asked in Space `spaceID` whose prompt or reply holds
-    /// words of `query`, those holding the most first, then the newest. A
-    /// turn with no Space, or another Space's, never matches.
+    /// Finished turns of Space `spaceID`'s chats whose prompt or reply holds
+    /// words of `query`, those holding the most first, then the newest.
     func finishedTurns(in spaceID: UUID, matching query: String, limit: Int) -> [BrowserAskTurn] {
         let words = Set(query.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init))
         guard !words.isEmpty, limit > 0 else { return [] }
-        let scored = threads.flatMap(\.turns).compactMap { turn -> (turn: BrowserAskTurn, score: Int)? in
-            guard turn.spaceID == spaceID, turn.state == .done else { return nil }
+        let scored = chats(in: spaceID).flatMap(\.turns).compactMap { turn -> (turn: BrowserAskTurn, score: Int)? in
+            guard turn.state == .done else { return nil }
             let text = (turn.prompt + " " + turn.reply).lowercased()
             let score = words.count { text.contains($0) }
             return score > 0 ? (turn, score) : nil
@@ -1826,11 +1789,6 @@ final class AskSessionStore {
 
     // MARK: - Actions - Meniscus
 
-    /// The thread whose hand works in tab `tabID`, most recent first.
-    func thread(boundToTab tabID: UUID, within scope: AskScope) -> BrowserAskThread? {
-        threads.first { $0.boundTabID == tabID && isThreadVisible($0, within: scope) }
-    }
-
     /// The person takes the page back from thread `id`'s hand: its running
     /// turn stops and nothing it asked to do stays allowed, as
     /// `OhmHandLeaseGate.userTakeOver()` proves, and the backend revokes
@@ -1873,19 +1831,17 @@ final class AskSessionStore {
         tellMac(of: id) { $0.isPinned = isPinned }
     }
 
-    /// Binds thread `id` to tab `tabID`, or to none, and to Space `spaceID`
-    /// when given. A new chat joining a Space works in the Space's folder on
-    /// this Mac, unless the person chose another folder or none for it.
-    func bindThread(_ id: UUID, toTab tabID: UUID?, spaceID: UUID? = nil) {
-        let choseNone = clearedWorkspaces.contains(id)
+    /// Has chat `id` work in tab `tabID`, or in none.
+    func bindThread(_ id: UUID, toTab tabID: UUID?) {
+        update(id, touch: false) { $0.boundTabID = tabID }
+    }
+
+    /// Makes Space `spaceID` the one chat `id` lives in. It leaves behind a tab of another.
+    func place(_ id: UUID, in spaceID: UUID) {
+        guard let chat = thread(id), chat.spaceID != spaceID else { return }
+        shown = shown.filter { $0.value != .chat(id) }
         update(id, touch: false) {
-            $0.boundTabID = tabID
-            guard let spaceID, spaceID != $0.spaceID else { return }
-            if $0.turns.isEmpty, $0.hostDeviceID == nil, !choseNone,
-                $0.workspacePath == nil || $0.workspacePath == folders[$0.spaceID]?.path
-            {
-                $0.workspacePath = folders[spaceID]?.path
-            }
+            if let tabID = $0.boundTabID, spaceIDForTab?(tabID) != spaceID { $0.boundTabID = nil }
             $0.spaceID = spaceID
         }
     }
@@ -1932,9 +1888,7 @@ final class AskSessionStore {
             threads.insert(thread, at: 0)
             id = thread.id
         }
-        if let spaceID, thread(id)?.spaceID == nil {
-            bindThread(id, toTab: thread(id)?.boundTabID, spaceID: spaceID)
-        }
+        if let spaceID, thread(id)?.spaceID == nil { place(id, in: spaceID) }
         if clearWorkspace {
             setWorkspace(nil, for: id)
         } else if let workspacePath {
@@ -1966,7 +1920,7 @@ final class AskSessionStore {
         threads[index].awaitsTitle = false
         let thread = threads[index]
         guard settingsSnapshot(for: thread.hostDeviceID)?.titleChoice != .off,
-            hasAuthorizedSpaces(for: thread, page: nil)
+            isVisible(thread)
         else { return }
         let request = ChatTitleRequest(
             sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.reply,
@@ -1976,7 +1930,7 @@ final class AskSessionStore {
             let answer = await backend.title(for: request, hostDeviceID: thread.hostDeviceID)
             guard let self, self.titleTasks.removeValue(forKey: id) != nil,
                 let title = answer.flatMap(ChatTitle.cleaned),
-                let current = self.thread(id), self.hasAuthorizedSpaces(for: current, page: nil)
+                let current = self.thread(id), self.isVisible(current)
             else { return }
             self.update(id, touch: false) { $0.title = title }
         }
@@ -2107,8 +2061,7 @@ final class AskSessionStore {
         case .actionReceiptsSynced(let receipts):
             setTurn(turnID, in: id) { $0.actionReceipts = receipts }
         case .spaceSynced(let spaceID):
-            guard thread(id)?.spaceID == nil else { return }
-            bindThread(id, toTab: thread(id)?.boundTabID, spaceID: spaceID)
+            if thread(id)?.spaceID == nil { place(id, in: spaceID) }
         case .workspacePathSynced(let path):
             update(id, touch: false) { $0.workspacePath = path }
         case .workspaceBound(let path, let created):
@@ -2264,6 +2217,15 @@ final class AskSessionStore {
         if touch {
             threads[index].updatedAt = Date()
             if index != 0 { threads.insert(threads.remove(at: index), at: 0) }
+        }
+        save()
+    }
+
+    /// Keep controls with their reply, subject to the chat's own retention and deletion.
+    func rememberVisual(_ state: OrbitAskVisualState, key: String, turnID: UUID, threadID: UUID) {
+        setTurn(turnID, in: threadID) { turn in
+            if turn.visualStates == nil { turn.visualStates = [:] }
+            turn.visualStates?[key] = state
         }
         save()
     }

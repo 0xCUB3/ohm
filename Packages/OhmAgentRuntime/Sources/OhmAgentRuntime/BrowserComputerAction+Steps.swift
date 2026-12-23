@@ -4,24 +4,23 @@ import Foundation
 extension BrowserComputerAction {
     // MARK: - Static Variables
 
-    static let maximumSteps = 200
+    /// What a step can't be: a list of everything open, a picture, which is an answer of its own, or more steps.
+    private static let unstepped: Set<Self> = [.apps, .windows, .screenshot, .steps]
 
     // MARK: - Actions - Steps
 
     /// The steps of `value`, each checked as the action it is and for the app the call names, whatever a step says.
     static func validatedSteps(_ value: JSONValue?, of call: [String: JSONValue]) throws -> [JSONValue] {
         let steps = value?.arrayValue ?? []
-        guard !steps.isEmpty, steps.count <= maximumSteps else {
-            throw AgentDispatchError.invalidArguments("computer steps: needs `steps`, 1 to \(maximumSteps) of them")
-        }
+        guard !steps.isEmpty else { throw AgentDispatchError.invalidArguments("computer steps: needs `steps`") }
         let targetNames = ["app", "bundleId", "pid", "windowId"]
         let target = call.filter { targetNames.contains($0.key) }
         return try steps.map { step in
             guard case .object(let given) = step, let action = Self.step(given),
-                [.click, .type, .key, .tree].contains(action)
+                !unstepped.contains(action)
             else {
-                throw AgentDispatchError.invalidArguments(
-                    "computer steps: each step needs an `action` of click, type, key or tree")
+                let known = allCases.filter { !unstepped.contains($0) }.map(\.rawValue).joined(separator: ", ")
+                throw AgentDispatchError.invalidArguments("computer steps: each step needs an `action` of \(known)")
             }
             var arguments = try action.validatedArguments(
                 given.filter { !targetNames.contains($0.key) }.merging(target) { $1 })
@@ -42,7 +41,8 @@ extension BrowserComputerAction {
 
     /// What a call types: its text, or each step's and all of theirs in a row, which can say what none says alone.
     static func texts(typedBy call: [String: JSONValue]) -> [String] {
-        let texts = ([call] + steps(in: call).map(\.arguments)).compactMap { $0["text"]?.stringValue }
+        let typed = steps(in: call).filter(\.action.entersText).map(\.arguments)
+        let texts = ([call] + typed).compactMap { $0["text"]?.stringValue }
         return texts.count > 1 ? texts + [texts.joined()] : texts
     }
 

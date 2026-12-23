@@ -124,17 +124,33 @@ internal sealed class DevicePart {
         (records, other) => records.LaunchedRelease == other.LaunchedRelease,
         (store, records, _) => store.WriteLaunchedRelease(records.LaunchedRelease));
 
-    public static readonly DevicePart ContentBlockingLevel = new(
-        ["CREATE TABLE IF NOT EXISTS device_content_blocking (id INTEGER PRIMARY KEY CHECK (id = 0), level TEXT NOT NULL)"],
-        (records, other) => records.ContentBlockingLevel == other.ContentBlockingLevel,
-        (store, records, _) => store.WriteContentBlockingLevel(records.ContentBlockingLevel));
-
-    public static readonly DevicePart FilterListChoices = new(
-        ["CREATE TABLE IF NOT EXISTS device_filter_list (name TEXT PRIMARY KEY, is_on INTEGER NOT NULL)"],
-        (records, other) => records.FilterListChoices.Count == other.FilterListChoices.Count
+    /// Whether Ohm blocks, and the lists that differ from what they start as.
+    /// They are written together: a store an earlier build kept at its Strict
+    /// level says so in both, and reads as the lists that turned on.
+    public static readonly DevicePart ContentBlocking = new(
+        [
+            "CREATE TABLE IF NOT EXISTS device_content_blocking (id INTEGER PRIMARY KEY CHECK (id = 0), level TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS device_filter_list (name TEXT PRIMARY KEY, is_on INTEGER NOT NULL)"
+        ],
+        (records, other) => records.BlocksContent == other.BlocksContent
+            && records.FilterListChoices.Count == other.FilterListChoices.Count
             && records.FilterListChoices.All(entry =>
                 other.FilterListChoices.TryGetValue(entry.Key, out bool isOn) && isOn == entry.Value),
-        (store, records, _) => store.WriteFilterListChoices(records.FilterListChoices));
+        (store, records, _) => store.WriteContentBlocking(records.BlocksContent, records.FilterListChoices));
+
+    public static readonly DevicePart FilterUpdates = new(
+        [
+            "CREATE TABLE IF NOT EXISTS device_filter_schedule (id INTEGER PRIMARY KEY CHECK (id = 0), schedule TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS device_filter_list_held (id TEXT PRIMARY KEY)"
+        ],
+        (records, other) => records.FilterSchedule == other.FilterSchedule && records.HeldFilterLists.SetEquals(other.HeldFilterLists),
+        (store, records, _) => store.WriteFilterUpdates(records.FilterSchedule, records.HeldFilterLists));
+
+    public static readonly DevicePart FilterListScopes = new(
+        ["CREATE TABLE IF NOT EXISTS device_filter_list_scope (id TEXT PRIMARY KEY, reach TEXT NOT NULL, sites TEXT NOT NULL)"],
+        (records, other) => records.FilterListScopes.Count == other.FilterListScopes.Count
+            && records.FilterListScopes.All(entry => other.FilterListScopes.TryGetValue(entry.Key, out var scope) && scope == entry.Value),
+        (store, records, _) => store.WriteFilterListScopes(records.FilterListScopes));
 
     public static readonly DevicePart BlockingSites = new(
         [
@@ -147,7 +163,8 @@ internal sealed class DevicePart {
     public static readonly DevicePart CustomFilterLists = new(
         [
             "CREATE TABLE IF NOT EXISTS device_custom_filter_list (id TEXT PRIMARY KEY, url TEXT NOT NULL, is_on INTEGER NOT NULL, "
-                + "position INTEGER NOT NULL)"
+                + "position INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS device_custom_filter_list_info (id TEXT PRIMARY KEY, name TEXT, summary TEXT, category TEXT NOT NULL)"
         ],
         (records, other) => records.CustomFilterLists.SequenceEqual(other.CustomFilterLists),
         (store, records, _) => store.WriteCustomFilterLists(records.CustomFilterLists));
@@ -219,7 +236,7 @@ internal sealed class DevicePart {
 
     public static IReadOnlyList<DevicePart> All { get; } = [
         Windows, Reopening, SitePermissions, SiteEngines, DefaultEngine, Shortcuts, Links, SetupDraft, SetupCompleted, Adoptions,
-        TabGroups, PaletteMemories, SearchCatalog, ReopeningPages, LaunchedRelease, ContentBlockingLevel, FilterListChoices,
+        TabGroups, PaletteMemories, SearchCatalog, ReopeningPages, LaunchedRelease, ContentBlocking, FilterUpdates, FilterListScopes,
         BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, PrivacyReport,
         Extensions, Appearance
     ];

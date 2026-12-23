@@ -175,6 +175,11 @@ struct MobileBrowserWindowScene: View {
             pendingPairInviteURL = url
             return
         }
+        if let chatID = AgentRun.chatID(in: url) {
+            ohm.activate().ask.requestedChatID = chatID
+            workspaceKind = .persistent
+            return
+        }
         let link = BrowserSharedLink(handOffURL: url)?.url ?? url
         Task {
             guard await model.routeExternalURL(link) else { return }

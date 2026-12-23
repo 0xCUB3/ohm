@@ -73,55 +73,86 @@ extension MobileBrowserRootModel {
 
     // MARK: - Actions - Chats
 
-    /// Whether this Space may show `thread`: one that touches no other Space of this device's. One that is in none of
-    /// them, such as a Space only its Mac has, shows in each.
+    /// Whether the Space on screen may show `thread`, which lives in it.
     func offers(_ thread: BrowserAskThread) -> Bool {
-        guard let spaceID = browser.shownSpace?.id, !selectedSpaceIsLocked, !browser.isPrivateBrowsing else {
-            return false
-        }
-        let ownership = thread.spaceOwnership(spaceIDForTab: askScope.spaceIDForTab)
-        return !thread.isArchived && !ownership.hasUnresolvedReference && known(ownership.spaceIDs).isSubset(of: [spaceID])
-    }
-
-    private func known(_ spaceIDs: Set<UUID>) -> Set<UUID> {
-        spaceIDs.filter { browser.core.state.space($0) != nil }
+        guard let askStore, let spaceID = browser.shownSpace?.id, !browser.isPrivateBrowsing else { return false }
+        return !thread.isArchived && askStore.isVisible(thread) && askStore.spaceID(of: thread) == spaceID
     }
 
     /// What the list calls itself: the Mac it is narrowed to, or plainly Chats.
     var chatListTitle: String { askStore?.shownMac?.name ?? String(localized: "Chats") }
 
-    /// This Space's chats in the shelves the thread list shows.
+    /// This Space's chats in the shelves the thread list shows, with other Spaces' that need attention, or every
+    /// Space's that match `query`.
     func chats(matching query: String = "", shelvesWorking: Bool = true) -> AskSessionStore.TriageBuckets {
-        guard let askStore, let spaceID = browser.shownSpace?.id, !selectedSpaceIsLocked, !browser.isPrivateBrowsing
-        else { return .init() }
-        let state = browser.core.state
+        guard let askStore, !selectedSpaceIsLocked, !browser.isPrivateBrowsing else { return .init() }
         var buckets = askStore.triageBuckets(
-            workingShelfEnabled: shelvesWorking, query: query,
-            within: AskScope(
-                isSpaceLocked: { $0 != spaceID && state.space($0) != nil }, spaceIDForTab: askScope.spaceIDForTab))
-        let mac = askStore.shownMac
-        for shelf in [\AskSessionStore.TriageBuckets.pinned, \.active, \.working, \.settled] {
-            buckets[keyPath: shelf].removeAll { !offers($0) || mac != nil && $0.hostDeviceID != mac?.id }
+            in: browser.shownSpace?.id, workingShelfEnabled: shelvesWorking, query: query)
+        guard let mac = askStore.shownMac else { return buckets }
+        for shelf in [\AskSessionStore.TriageBuckets.pinned, \.active, \.working, \.settled, \.elsewhere] {
+            buckets[keyPath: shelf].removeAll { $0.hostDeviceID != mac.id }
         }
         return buckets
     }
 
-    /// Shows `thread` here, switching to its own Space first when it has one.
+    /// Shows `thread` in its own Space, over its page when that isn't the Space on screen.
     func openChat(_ thread: BrowserAskThread) {
-        if !offers(thread), let spaceID = thread.spaceID, let space = browser.spaceModel(spaceID),
-            !spaceAccess.isLocked(space)
-        {
+        guard let askStore, askStore.isVisible(thread), let spaceID = askStore.spaceID(of: thread) else { return }
+        let goesThere = spaceID != browser.shownSpace?.id
+        if goesThere {
             selectSpace(spaceID)
+            if let tabID = thread.boundTabID, browser.core.state.spaceID(forTab: tabID) == spaceID {
+                browser.selectTab(tabID)
+                pages.select()
+                followSelection()
+            }
         }
         guard offers(thread) else { return }
-        send(.openThread(.init(id: thread.id, spaceIDs: known(thread.referencedSpaceIDs()))))
+        send(.openThread(.init(id: thread.id, spaceID: spaceID)))
         send(.attachPage(attachesPageByDefault))
-        askStore?.selectThread(thread.id, within: askScope)
+        askStore.show(thread.id)
+        // Leaving a Space puts away what was over its page.
+        if goesThere, browser.shownTab?.nativeView != .ask { startAsking() }
+    }
+
+    /// The chat a notification or the Live Activity asks for, once its Mac's list has it, and whether its Space is
+    /// locked, which the person sees to first.
+    var requestedChat: [String]? {
+        guard let ask = askStore, let chat = ask.requestedChatID.flatMap(ask.chat) else { return nil }
+        return [chat.id.uuidString, String(lockedSpace(of: chat) != nil)]
+    }
+
+    private func lockedSpace(of chat: BrowserAskThread) -> SpaceModel? {
+        let spaceIDs = chat.touchedSpaceIDs { self.browser.core.state.spaceID(forTab: $0) }
+        return (spaceIDs + [askStore?.spaceID(of: chat)]).compactMap(\.self).compactMap(browser.spaceModel)
+            .first(where: spaceAccess.isLocked)
+    }
+
+    /// Shows the chat asked for over the page it is about, or in the Ask tab when that page isn't open here.
+    func openRequestedChat() {
+        guard !browser.isPrivateBrowsing, let ask = askStore, let chat = ask.requestedChatID.flatMap(ask.chat) else {
+            return
+        }
+        if let space = lockedSpace(of: chat) { return selectSpace(space.id) }
+        ask.requestedChatID = nil
+        send(.close)
+        if let tabID = chat.boundTabID, let spaceID = browser.core.state.spaceID(forTab: tabID) {
+            selectSpace(spaceID)
+            selectTab(tabID)
+            openChat(chat)
+            send(.ask(attachingPage: nil))
+            // The person came to read.
+            send(.focusChanged(false))
+        } else {
+            openChat(chat)
+            openAskTab()
+        }
     }
 
     /// Leaves the chat on screen for a new one, which has the page unless the person prefers otherwise.
     func startNewChat() {
         send(.newThread)
+        askStore?.showNew(in: browser.shownSpace?.id)
         send(.attachPage(attachesPageByDefault))
     }
 
@@ -138,15 +169,13 @@ extension MobileBrowserRootModel {
     /// Settles what an Ask tab shows when it appears with nothing chosen.
     func resumeChat() {
         guard presentation.conversation?.topic == .unchosen else { return }
-        let recent = chats(shelvesWorking: false)
-        let picked = askStore?.selectedThread.flatMap { offers($0) ? $0 : nil }
-        if let chat = picked ?? recent.pinned.first ?? recent.active.first { openChat(chat) }
+        if let chat = askStore?.current(in: browser.shownSpace?.id) { openChat(chat) }
     }
 
     /// Does `action` to a chat this Space shows. The one on screen, once settled, makes way for a new chat, or for the
     /// next one where the list is beside it.
     func perform(_ action: AskChatAction, on chat: BrowserAskThread, opensNext: Bool = false) {
-        guard offers(chat), let askStore else { return }
+        guard let askStore, askStore.isVisible(chat) else { return }
         switch action {
         case .settle where chat.isSettled: askStore.unsettleThread(chat.id)
         case .settle:
@@ -207,13 +236,13 @@ extension MobileBrowserRootModel {
         let isSubmitted = askStore.submit(
             prompt: prompt.text, steer: prompt.steers, in: thread.id,
             page: context,
-            boundTabID: isAskTab ? nil : prompt.tabID, spaceID: thread.spaceID ?? prompt.spaceID)
+            boundTabID: isAskTab ? nil : prompt.tabID)
         guard isSubmitted else {
             send(.refused(prompt.id))
             return
         }
         send(.accepted(prompt.id, threadID: thread.id))
-        askStore.selectThread(thread.id, within: askScope)
+        askStore.show(thread.id)
     }
 
     func stopReply() {
@@ -265,10 +294,7 @@ extension MobileBrowserRootModel {
 
     /// Starts a chat that belongs to this Space from the beginning.
     private func startChat(in askStore: AskSessionStore, on macID: UUID) -> BrowserAskThread {
-        let thread = askStore.startThread(on: macID, select: false)
-        askStore.bindThread(thread.id, toTab: nil, spaceID: browser.shownSpace?.id)
-        moveAttachedTabs(to: thread.id, in: askStore)
-        return askStore.thread(thread.id) ?? thread
+        askStore.startThread(in: browser.shownSpace?.id, on: macID, select: false, adoptsUnsavedComposer: true)
     }
 
     private func pageContext(for page: MobileBrowserPage, in space: SpaceModel) -> BrowserAskPageContext? {

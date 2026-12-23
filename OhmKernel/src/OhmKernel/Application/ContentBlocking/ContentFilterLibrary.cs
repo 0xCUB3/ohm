@@ -155,6 +155,10 @@ internal static unsafe partial class ContentFilterLibrary {
     [LibraryImport(Library)]
     public static partial int ohm_content_filter_hidden_selectors(FilterHandle filter, Text query, Allocation* buffer);
 
+    /// Only the core calls this, so the header the engine shares leaves it out.
+    [LibraryImport(Library)]
+    public static partial int ohm_content_filter_problems(Text text, Allocation* buffer);
+
     [LibraryImport(Library)]
     private static partial void ohm_content_filter_buffer_free(Allocation* buffer);
 

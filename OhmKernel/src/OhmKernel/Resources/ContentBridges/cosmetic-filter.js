@@ -41,6 +41,10 @@
   const procedural = [];
   const isTop = globalThis.top === globalThis;
   let stopped = false, first = true, blocking = false, surveying = false;
+  // Until when the page opens: what it shows first is asked about at once, so
+  // it is hidden before it is seen, and later names are gathered for a moment.
+  const openingTime = 1000;
+  let openUntil = 0;
   let sendTimer = 0, proceduralTimer = 0, sweepTimer = 0, sheet = null, observer = null, inserted = 0;
   // Whether the survey looked at an element, saw one or text removed,
   // or saw an ad label arrive since it last asked for a sweep.
@@ -350,14 +354,15 @@
     const fresh = () => { sawHidden(); wake(); };
     addEventListener("popstate", fresh);
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
-    wake();
+    openUntil = performance.now() + openingTime;
+    survey();
   }
 
   function schedule() {
-    if (!sendTimer && !stopped) {
-      const gather = pace().gather;
-      sendTimer = setTimeout(() => whenIdle(send, gather), gather);
-    }
+    if (sendTimer || stopped) return;
+    if (performance.now() < openUntil) { send(); return; }
+    const gather = pace().gather;
+    sendTimer = setTimeout(() => whenIdle(send, gather), gather);
   }
 
   function send() {
@@ -563,7 +568,9 @@
       for (const declaration of String(action.arg).split(";")) {
         const colon = declaration.indexOf(":");
         if (colon > 0) {
-          element.style.setProperty(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim(), "important");
+          // The value alone: one that says !important itself is none.
+          const value = declaration.slice(colon + 1).replace(/!\s*important\s*$/i, "").trim();
+          element.style.setProperty(declaration.slice(0, colon).trim(), value, "important");
         }
       }
     } else if (action.type === "remove-attr") {
@@ -772,22 +779,35 @@
     clearTimeout(sweepTimer);
   }
 
-  // A later batch sent while the filter was rebuilding gets `pending`:
-  // once the timer fires, re-survey the live document in budgeted slices
-  // so no element's classes, ids or resources are lost.
+  // Looks at the whole live document again, in budgeted slices, so every
+  // name and resource it shows is asked about afresh.
+  function lookAgain() {
+    seenClasses.clear();
+    seenIds.clear();
+    seenResources.clear();
+    const root = document.documentElement;
+    if (root) { look(root); roots.push(root); }
+    wake();
+  }
+
+  // The app has a new filter, as after a list arrived: the document asks
+  // for its site's rules and about everything it shows again.
+  function refresh() {
+    if (stopped) return;
+    first = true;
+    firstAsks = Math.max(firstAsks, 1);
+    send();
+    if (surveying) lookAgain();
+  }
+
+  // A later batch sent while the filter was rebuilding gets `pending`.
   function retryPending() {
     if (pendingRetry || stopped) return;
     const delay = firstRetryDelays[Math.min(pendingRetries, firstRetryDelays.length - 1)];
     pendingRetries++;
     pendingRetry = setTimeout(() => {
       pendingRetry = 0;
-      if (stopped || !surveying) return;
-      seenClasses.clear();
-      seenIds.clear();
-      seenResources.clear();
-      const root = document.documentElement;
-      if (root) { look(root); roots.push(root); }
-      wake();
+      if (!stopped && surveying) lookAgain();
     }, delay);
   }
 
@@ -1301,7 +1321,7 @@
 
   function command(name, selector) { picker?.command(name, selector ?? undefined); }
 
-  globalThis.__ohmCosmetics = Object.freeze({ apply, pick, command, reveal, describe });
+  globalThis.__ohmCosmetics = Object.freeze({ apply, refresh, pick, command, reveal, describe });
 
   // The first ask names only the document, so the site's filters can
   // apply before it renders; the survey of what it shows starts with

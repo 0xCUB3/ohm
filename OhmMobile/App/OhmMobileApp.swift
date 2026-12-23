@@ -1,9 +1,11 @@
 import AuthenticationServices
 import OhmCore
 import SwiftUI
+import UIKit
 
 @main
 struct OhmMobileApp: App {
+    @UIApplicationDelegateAdaptor private var delegate: OhmMobileDelegate
     @State private var launch = BrowserApplicationLaunch { try BrowserMobileApplication() }
     @Environment(\.scenePhase) private var scenePhase
 
@@ -38,6 +40,8 @@ struct OhmMobileApp: App {
             MobileWindowRequest()
         }
         .onChange(of: followedMacs, initial: true) { _, macs in launch.value?.follow(macs) }
+        .onChange(of: scenePhase, initial: true) { _, phase in launch.value?.agentRuns.setOnScreen(phase == .active) }
+        .backgroundTask(.appRefresh(MobileAgentRuns.refreshTask)) { await MobileAgentRuns.current?.refresh() }
         .commands {
             if let application = launch.value {
                 MobileBrowserCommands(shortcuts: application.shortcuts)
@@ -59,6 +63,7 @@ private final class BrowserMobileApplication {
     let pageStoreRegistry: MobileBrowserPageStoreRegistry
     let mediaSessions: BrowserMediaSessionStore
     let ohm: OhmIntelligenceHost
+    let agentRuns: MobileAgentRuns
     let downloads: MobileBrowserDownloads
     let privateDownloads: MobileBrowserDownloads
     let downloadNotices: BrowserDownloadNotices
@@ -90,6 +95,12 @@ private final class BrowserMobileApplication {
             intelligence.ask.spaceIDForTab = { [weak core] tabID in
                 core?.state.spaceID(forTab: tabID)
             }
+            intelligence.ask.homeSpaceID = { [weak core] spaceID in
+                core.flatMap { core in
+                    spaceID.flatMap { core.state.space($0) }?.id
+                        ?? core.state.workspaces.values.first { $0.kind == .persistent }?.defaultSpaceID
+                }
+            }
             if let core, let spaceAccess {
                 intelligence.deviceLink.attachPeerSync(core: core, spaceAccess: spaceAccess)
             }
@@ -103,6 +114,7 @@ private final class BrowserMobileApplication {
         _ = try? core.send(legacyDevice.preferences)
         BrowserDefaultPageZoomStore.configure(core: core)
         let browser = try BrowserStore.production(core: core, launchEnvironment: launchEnvironment)
+        browser.family.spaceWent = { [weak ohm] in ohm?.activate().ask.spaceWent($0, to: $1) }
         BrowserSearchCatalog.restore(into: core)
         BrowserAppPreferenceStore.shared.bind(
             to: browser, legacy: LegacyAppPreferences.read(for: launchEnvironment))
@@ -139,6 +151,11 @@ private final class BrowserMobileApplication {
 
         self.browser = browser
         self.cloudSync = cloudSync
+        agentRuns = MobileAgentRuns(
+            ohm: ohm, isIsolated: usesIsolatedLaunch, usesCloud: { [weak cloudSync] in cloudSync?.isEnabled == true },
+            requiresUnlocking: { [weak core] spaceID in
+                core?.state.space(spaceID)?.settings.requiresAuthentication ?? false
+            })
         filterLists = BrowserFilterListUpdater(core: core)
         _ = try? core.send(AdoptSetupCompletion(completed: true))
         BrowserReleasePage.noteLaunch(in: core, environment: launchEnvironment)

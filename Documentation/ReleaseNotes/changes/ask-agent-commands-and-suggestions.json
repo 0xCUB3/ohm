@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-next-prompt-suggestions",
+      "category": "new",
+      "message": "When Claude Code suggests what to say next, Ask shows it in gray in the empty message field. Press Tab or Right Arrow to take it, or Escape to dismiss it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-agent-slash-commands",
+      "category": "new",
+      "message": "Type / in Ask to find and run your agent’s own commands and skills, in chats where it can work in a project folder.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-name-project-files",
+      "category": "new",
+      "message": "Type @ in Ask to name a file in the chat’s project folder, as well as to attach a tab.",
+      "platforms": ["mac"]
+    }
+  ]
+}

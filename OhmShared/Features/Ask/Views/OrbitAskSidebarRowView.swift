@@ -54,7 +54,10 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     /// Every agent that answered, the latest last.
     let agents: [Agent]
     let contextLabel: String?
-    /// Whether it works in a project folder rather than on a website.
+    /// The Space it lives in, where that isn't the one on screen.
+    let spaceName: String?
+    let spaceSymbol: String?
+    /// Whether it works in a folder rather than on a website.
     let hasWorkspace: Bool
     let isPinned: Bool
     let status: BrowserAskLifecycleState
@@ -67,6 +70,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     static func from(
         thread: BrowserAskThread,
         ask: AskSessionStore,
+        space: SpaceModel? = nil,
         now: Date = Date()
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: thread)
@@ -87,6 +91,8 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             providerSymbol: providerSymbol,
             agents: Array(agents.suffix(3)),
             contextLabel: thread.contextLabel,
+            spaceName: space?.settings.name,
+            spaceSymbol: space.map { $0.settings.symbol.isEmpty ? "circle.grid.2x2" : $0.settings.symbol },
             hasWorkspace: thread.workspaceName?.isEmpty == false,
             isPinned: thread.isPinned,
             status: thread.lifecycleState,
@@ -187,10 +193,14 @@ struct OrbitAskRowDetails: View {
                     Text(verbatim: host.name).lineLimit(1).padding(.trailing, 5)
                 }
             #endif
+            if let name = snapshot.spaceName, let symbol = snapshot.spaceSymbol {
+                Image(systemName: symbol).imageScale(.small)
+                Text(verbatim: name).lineLimit(1).layoutPriority(1).padding(.trailing, 5)
+            }
             if let context = snapshot.contextLabel, !context.isEmpty {
                 Image(systemName: snapshot.hasWorkspace ? "folder" : "globe").imageScale(.small)
                 Text(verbatim: context).lineLimit(1).truncationMode(.middle)
-            } else if host == nil {
+            } else if host == nil, snapshot.spaceName == nil {
                 Text("No page").foregroundStyle(.tertiary)
             }
             Spacer(minLength: 6)

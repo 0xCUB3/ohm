@@ -8,7 +8,7 @@ extension MobileBrowserRootModel {
     /// The mention being written. The caret is at the end of what is typed.
     private var mention: BrowserAskMention? {
         let draft = presentation.draft
-        return BrowserAskMention(in: draft, caret: draft.utf16.count)
+        return BrowserAskMention(in: draft, caret: draft.utf16.count).flatMap { $0.kind == .tabOrFile ? $0 : nil }
     }
 
     /// The tabs the mention being written could mean, best first.
@@ -22,10 +22,13 @@ extension MobileBrowserRootModel {
         }
     }
 
+    /// What is written goes by the chat, or by the Space while it has a new one.
+    private var composerID: UUID? { shownChat?.id ?? browser.shownSpace?.id }
+
     /// The tabs that go with the next prompt. Ones attached in another Space
     /// stay out of it.
     var attachedTabs: [TabStateModel] {
-        askStore?.attachedTabs(for: shownChat?.id).compactMap(attachableTab) ?? []
+        askStore?.attachedTabs(for: composerID).compactMap(attachableTab) ?? []
     }
 
     // MARK: - Actions
@@ -36,23 +39,13 @@ extension MobileBrowserRootModel {
         var draft = presentation.draft
         draft.removeSubrange(mention.range)
         send(.typedPrompt(draft))
-        let tabs = askStore.attachedTabs(for: shownChat?.id)
-        if !tabs.contains(id) { askStore.setAttachedTabs(tabs + [id], for: shownChat?.id) }
+        let tabs = askStore.attachedTabs(for: composerID)
+        if !tabs.contains(id) { askStore.setAttachedTabs(tabs + [id], for: composerID) }
     }
 
     func detachTab(_ id: UUID) {
         guard let askStore else { return }
-        askStore.setAttachedTabs(askStore.attachedTabs(for: shownChat?.id).filter { $0 != id }, for: shownChat?.id)
-    }
-
-    /// Gives a chat that starts now the tabs attached for it, and leaves any
-    /// of another Space's where they were.
-    func moveAttachedTabs(to threadID: UUID, in askStore: AskSessionStore) {
-        let waiting = askStore.attachedTabs(for: nil)
-        let mine = waiting.filter { attachableTab($0) != nil }
-        guard !mine.isEmpty else { return }
-        askStore.setAttachedTabs(mine, for: threadID)
-        askStore.setAttachedTabs(waiting.filter { !mine.contains($0) }, for: nil)
+        askStore.setAttachedTabs(askStore.attachedTabs(for: composerID).filter { $0 != id }, for: composerID)
     }
 
     /// Tabs `ids` as a prompt names them, by the address Super Copy hands out.

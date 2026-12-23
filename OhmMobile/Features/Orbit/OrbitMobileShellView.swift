@@ -218,6 +218,7 @@ private struct OrbitMobileShellObservers: ViewModifier {
             .onChange(of: model.askStore != nil && model.presentation.threadID != nil && model.shownChat == nil) {
                 model.reconcileChat()
             }
+            .onChange(of: model.requestedChat, initial: true) { model.openRequestedChat() }
             .onChange(of: scenePhase) { _, phase in if phase == .background { model.send(.sceneChanged) } }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) {
                 _ in model.tabPictures.forgetAll()

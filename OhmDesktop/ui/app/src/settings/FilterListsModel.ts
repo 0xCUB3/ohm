@@ -1,9 +1,13 @@
 import {
+    type ContentBlockKind,
+    type FilterKindState,
     type FilterList,
-    type FilterListGroup,
+    FilterListGroup,
     type FilterListState,
+    type Intent,
+    SetContentBlocking,
+    SetFilterKind,
     SetFilterList,
-    SettingsLabel,
 } from "@ohm/contracts";
 import { CoreRejection } from "@ohm/core-client";
 
@@ -18,8 +22,15 @@ export class FilterListsModel {
 
     private readonly session: Session;
 
-    /** Subtitle shown under an active list whose last update failed. */
-    public readonly failureNote = SettingsLabel.filterListUpdateFailed.text;
+    /** What each kind's switch shows. */
+    public get kinds(): readonly FilterKindState[] {
+        return this.session.state.filterLists?.kinds ?? [];
+    }
+
+    /** The groups that hold a built-in list, in the core's order. */
+    public get groups(): readonly FilterListGroup[] {
+        return FilterListGroup.all.filter((group) => this.statesIn(group).length > 0);
+    }
 
     // #endregion
 
@@ -39,18 +50,32 @@ export class FilterListsModel {
         return (this.session.state.filterLists?.lists ?? []).filter((state) => state.list.group === group);
     }
 
-    /** The failure note under `state`, or undefined when it is off or healthy. */
+    /** What the settings say under `state`, or undefined when it is off or current. */
     public noteFor(state: FilterListState): string | undefined {
-        return state.isOn && state.isFailing ? this.failureNote : undefined;
+        return state.isOn ? (state.health.note ?? undefined) : undefined;
     }
 
     // #endregion
 
     // #region Actions - Editing
 
+    /** Turns blocking on or off everywhere. */
+    public setBlocking(isOn: boolean): void {
+        this.send(SetContentBlocking({ isOn }));
+    }
+
+    /** Turns what `kind`'s switch covers on or off. */
+    public toggleKind(kind: ContentBlockKind, isOn: boolean): void {
+        this.send(SetFilterKind({ kind, isOn }));
+    }
+
     /** Turns built-in `list` on or off. */
     public toggle(list: FilterList, isOn: boolean): void {
-        void this.session.core.send(SetFilterList({ list, isOn })).catch((error: unknown) => {
+        this.send(SetFilterList({ list, isOn }));
+    }
+
+    private send(intent: Intent): void {
+        void this.session.core.send(intent).catch((error: unknown) => {
             if (!(error instanceof CoreRejection)) throw error;
         });
     }

@@ -71,6 +71,32 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
+    public void ALaunchBringsBackTheAgentsTabAWindowShowedAndNoOtherOfTheirs() {
+        using var directory = new StorageDirectory();
+        Guid window = Guid.NewGuid(), agent = Guid.NewGuid(), seen = Guid.NewGuid(), left = Guid.NewGuid();
+        Guid space;
+        {
+            var (app, workspace, spaces) = DeviceApp(directory);
+            using var disposal = app;
+            space = SpaceId(spaces[0]!);
+            app.Send(new OpenWindow(window, workspace, Saved: true, CopyingWindowId: null, ShowingSpaceId: space, ShowingTabs: [], RestoresTabs: true));
+            app.Send(new OpenAgentTab(workspace, space, seen, agent, "https://seen.example/"));
+            app.Send(new OpenAgentTab(workspace, space, left, agent, "https://left.example/"));
+            app.Send(new ShowTab(window, space, seen));
+        }
+
+        var (again, relaunched, _) = DeviceApp(directory);
+        using var closing = again;
+        var opened = Shown(again.Send(new OpenWindow(window, relaunched, Saved: true, CopyingWindowId: null, ShowingSpaceId: null,
+            ShowingTabs: [], RestoresTabs: true)));
+        Assert.Equal(seen, ShownTab(opened, space));
+        var tabs = AgentSpace(again, relaunched, space).Tabs;
+        var back = tabs.Single(tab => tab.Id == seen);
+        Assert.Equal((TabPlacement.Agent, agent, "https://seen.example/"), (back.Placement, back.AgentId, back.Url));
+        Assert.DoesNotContain(tabs, tab => tab.Id == left);
+    }
+
+    [Fact]
     public void ClosingAnAgentsTabsSparesWhatThePersonTookAndWhatAWindowShows() {
         var (app, _, workspace, window, space, mine, agent, agents, other) = AgentTabs();
         using (app) {
