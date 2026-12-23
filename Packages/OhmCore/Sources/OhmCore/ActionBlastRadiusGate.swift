@@ -38,6 +38,9 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
     public var opensNewSite: Bool
     /// The site another signed-in page belongs to, when the action carries text from it here.
     public var signedInTextSource: String?
+    /// The permission mode doesn't cover the action, such as a saved sign-in while only the chat's folder is in Full
+    /// Access.
+    public var needsOwnYes: Bool
 
     public init(
         kind: Kind,
@@ -47,6 +50,7 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         isUndoable: Bool = false,
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
+        needsOwnYes: Bool = false
     ) {
         self.kind = kind
         self.origin = origin
@@ -55,6 +59,7 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         self.isUndoable = isUndoable
         self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
+        self.needsOwnYes = needsOwnYes
     }
 
     public var tier: ActionBlastRadiusTier { kind.tier }
@@ -140,7 +145,7 @@ public enum ActionBlastRadiusGate {
             hasFullAccess: permissions.hasFullAccess, paysWithoutAsking: permissions.questions == .exceptPayments,
             asksNothing: permissions.asksNothing, isPayment: action.kind == .pay,
             carriesSignedInText: action.signedInTextSource != nil,
-            opensNewSite: action.opensNewSite,
+            needsOwnYes: action.needsOwnYes, opensNewSite: action.opensNewSite,
             changesSomething: tier == .tier2Irreversible)
 
         if taint.isPrivateSpace {

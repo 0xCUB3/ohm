@@ -114,6 +114,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let kind: ProposedBrowserAction.Kind?
     public let opensNewSite: Bool
     public let signedInTextSource: String?
+    public let needsOwnYes: Bool
     /// Why the person is asked, in one sentence.
     public private(set) var reason: String?
     /// What the person is asked about another Mac app, for `computer`.
@@ -138,6 +139,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         kind: ProposedBrowserAction.Kind? = nil,
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
+        needsOwnYes: Bool = false,
         reason: String? = nil
     ) {
         self.requestID = requestID
@@ -154,6 +156,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         self.kind = kind
         self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
+        self.needsOwnYes = needsOwnYes
         self.reason = reason
     }
 
@@ -194,7 +197,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             ?? domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ProposedBrowserAction(
             kind: kind, origin: canonicalTarget, targetSummary: actionSummary, opensNewSite: opensNewSite,
-            signedInTextSource: signedInTextSource)
+            signedInTextSource: signedInTextSource, needsOwnYes: needsOwnYes)
     }
 
     private static func canonicalOriginString(from raw: String) -> String? {
@@ -2776,7 +2779,7 @@ public actor AgentToolDispatcher {
                     AgentApprovalRequest(
                         toolName: "browser_sign_in", domain: site, actionSummary: way.request(to: site),
                         reversibility: .siteCanUndo, tabID: tabID, targetOrigin: "https://\(site)", kind: .fill,
-                        isSwitchedOff: await context.currentPermissions().hasFullAccess),
+                        needsOwnYes: await context.currentPermissions().hasFullAccess),
                     asksAlways: true, context: context)
                 guard isAllowed else { throw OhmVaultError.deniedByPolicy(.never) }
                 turn = .allowed(id)

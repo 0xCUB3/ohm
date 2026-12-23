@@ -6,7 +6,8 @@ import Foundation
 /// - Ask reads and browses freely, and waits before anything that changes something and before a new site once the turn
 ///   read a signed-in page.
 /// - Full Access does everything on its own, new sites after a signed-in page included. It waits for a payment, for text
-///   from a signed-in page on its way to another site, unless the person turned those questions off for this Mac.
+///   from a signed-in page on its way to another site, and for what the mode doesn't cover, such as a saved sign-in
+///   while only the chat's folder is in Full Access, unless the person turned those questions off for this Mac.
 ///
 /// Only the person's answer to an action's own card, or to an earlier one for the same site in the same turn, counts as
 /// an approval; nothing a page says does.
@@ -18,6 +19,7 @@ public struct AgentActionGate: Sendable, Equatable {
     public private(set) var asksNothing = false
     public private(set) var isPayment = false
     public private(set) var carriesSignedInText = false
+    public private(set) var needsOwnYes = false
     public private(set) var opensNewSite = false
     public private(set) var changesSomething = false
     public private(set) var waitsForPerson = false
@@ -31,9 +33,10 @@ public struct AgentActionGate: Sendable, Equatable {
     // gdp: law Outside Full Access a payment needs an approval: (runs && isPayment && !hasFullAccess) implies isApproved
     // gdp: law In Full Access a payment needs an approval unless that question is off: (runs && isPayment && hasFullAccess && !paysWithoutAsking && !asksNothing) implies isApproved
     // gdp: law Signed-in text goes to another site only with an approval, or in Full Access with every question off: (runs && carriesSignedInText) implies (isApproved || (hasFullAccess && asksNothing))
+    // gdp: law What the mode doesn't cover needs an approval, or Full Access with every question off: (runs && needsOwnYes) implies (isApproved || (hasFullAccess && asksNothing))
     // gdp: law Outside Full Access a new site after a signed-in page needs an approval: (runs && opensNewSite && !hasFullAccess) implies isApproved
     // gdp: law Outside Full Access a change needs an approval: (runs && changesSomething && !hasFullAccess) implies isApproved
-    // gdp: law Full Access waits for nothing else, new sites included: (hasFullAccess && !isPayment && !carriesSignedInText) implies !waitsForPerson
+    // gdp: law Full Access waits for nothing else, new sites included: (hasFullAccess && !isPayment && !carriesSignedInText && !needsOwnYes) implies !waitsForPerson
     // gdp: law Full Access with every question off waits for nothing: (hasFullAccess && asksNothing) implies !waitsForPerson
     // gdp: law Read only never has Full Access: isReadOnly implies !hasFullAccess
     // gdp: law Nothing waits in a private Space: isPrivateSpace implies !waitsForPerson
@@ -64,7 +67,7 @@ public struct AgentActionGate: Sendable, Equatable {
     /// Weighs one action. Nothing carries over from the last one.
     public mutating func propose(
         isPrivateSpace: Bool, isReadOnly: Bool, hasFullAccess: Bool, paysWithoutAsking: Bool, asksNothing: Bool,
-        isPayment: Bool, carriesSignedInText: Bool, opensNewSite: Bool, changesSomething: Bool
+        isPayment: Bool, carriesSignedInText: Bool, needsOwnYes: Bool, opensNewSite: Bool, changesSomething: Bool
     ) {
         self.isPrivateSpace = isPrivateSpace
         self.isReadOnly = isReadOnly
@@ -73,6 +76,7 @@ public struct AgentActionGate: Sendable, Equatable {
         self.asksNothing = asksNothing
         self.isPayment = isPayment
         self.carriesSignedInText = carriesSignedInText
+        self.needsOwnYes = needsOwnYes
         self.opensNewSite = opensNewSite
         self.changesSomething = changesSomething
         isApproved = false
@@ -82,7 +86,7 @@ public struct AgentActionGate: Sendable, Equatable {
         } else if hasFullAccess && !isReadOnly && asksNothing {
             waitsForPerson = false
             runs = true
-        } else if carriesSignedInText || (isPayment && !paysWithoutAsking) {
+        } else if carriesSignedInText || needsOwnYes || (isPayment && !paysWithoutAsking) {
             waitsForPerson = true
             runs = false
         } else if (isPayment || opensNewSite || changesSomething) && (!hasFullAccess || isReadOnly) {
