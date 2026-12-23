@@ -1338,6 +1338,30 @@
       "category": "improved",
       "message": "Ask renames a Space or changes its icon and color right away when you ask, with Undo.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "iphone-every-macs-chats",
+      "category": "new",
+      "message": "On iPhone and iPad, the chats of all your Macs are in one list, with whatever their agents are doing now. Tap the title to see one Mac’s.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-new-chat-picks-its-mac",
+      "category": "improved",
+      "message": "A new chat on iPhone and iPad picks the Mac you last used there that’s online. You can change it above the prompt.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-chats-change-on-the-mac",
+      "category": "improved",
+      "message": "Pinning, renaming, settling, reading or deleting a chat on iPhone or iPad does the same on its Mac.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-offline-mac-keeps-chats",
+      "category": "fixed",
+      "message": "A chat on iPhone and iPad no longer says it failed when its Mac goes offline. You can read it, and it catches up when the Mac is back.",
+      "platforms": ["ios"]
     }
   ]
 }

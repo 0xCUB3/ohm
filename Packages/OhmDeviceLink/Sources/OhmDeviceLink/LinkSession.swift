@@ -393,15 +393,25 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public let id: UUID
     public let title: String
     public let spaceName: String
-    public let preview: String
+    public fileprivate(set) var preview: String
     public let modelLabel: String?
     public let workspaceName: String?
     public let workspacePath: String?
-    public let updatedAt: Date
+    public var updatedAt: Date
     public let isRunning: Bool
     public let messageCount: Int
     /// The Space the host keeps the chat in. Nil for none, and from a host that predates it.
     public let spaceID: UUID?
+    public var providerID: String?
+    public var modelID: String?
+    public var effortID: String?
+    /// The tab the chat's agent works in, which synced devices know by the same ID.
+    public var tabID: UUID?
+    public var isPinned: Bool?
+    public var settledAt: Date?
+    public var isUnread: Bool?
+    /// Whether the chat is there and the host won't show it now, as in a locked Space. Nothing else about it is said.
+    public var isWithheld: Bool?
 
     public init(
         id: UUID,
@@ -427,6 +437,21 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
         self.isRunning = isRunning
         self.messageCount = messageCount
         self.spaceID = spaceID
+    }
+}
+
+/// The chats a host has.
+public struct RemoteChatList: Codable, Sendable, Equatable {
+    public var chats: [RemoteChatSessionSummary]
+    /// Whether a chat not listed is gone. Ohm says so; its daemon knows only the chats it runs itself.
+    public var isComplete: Bool
+    /// The Spaces a chat may start in there now.
+    public var spaceIDs: [UUID]
+
+    public init(_ chats: [RemoteChatSessionSummary], isComplete: Bool = false, spaceIDs: [UUID] = []) {
+        self.chats = chats
+        self.isComplete = isComplete
+        self.spaceIDs = spaceIDs
     }
 }
 
@@ -533,6 +558,9 @@ public struct RemoteChatMessage: Identifiable, Codable, Sendable, Equatable, Has
     public let pendingApprovals: [RemoteChatApproval]?
     /// Confirmed factual receipts for resolved actions and bound workspaces.
     public let actionReceipts: [RemoteChatActionReceipt]?
+    /// The reply's turn as the host's own archive keeps it, its steps and page included, without the words the
+    /// messages already carry. The link never reads it. Nil from a host that predates it.
+    public var record: Data?
 
     public init(
         id: UUID = UUID(),
@@ -586,17 +614,17 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
             return self
         }
 
-        let boundedSession =
-            session.preview.count > 160
-            ? Self.summary(session, preview: String(session.preview.prefix(160)))
-            : session
+        var boundedSession = session
+        boundedSession.preview = String(session.preview.prefix(160))
+        var bareSession = session
+        bareSession.preview = ""
         let clampedSelf = RemoteChatSessionDetail(session: boundedSession, messages: messages)
         if encodedSize(clampedSelf) <= maxEncodedBytes {
             return clampedSelf
         }
 
         guard let last = messages.last else {
-            return RemoteChatSessionDetail(session: Self.summary(boundedSession, preview: ""), messages: [])
+            return RemoteChatSessionDetail(session: bareSession, messages: [])
         }
 
         let singleLast = RemoteChatSessionDetail(session: boundedSession, messages: [last])
@@ -707,26 +735,10 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
         if encodedSize(stripped) <= maxEncodedBytes { return stripped }
 
         return build(
-            session: Self.summary(boundedSession, preview: ""),
+            session: bareSession,
             text: "",
             routeLabel: nil,
             errorMessage: nil
-        )
-    }
-
-    private static func summary(_ session: RemoteChatSessionSummary, preview: String) -> RemoteChatSessionSummary {
-        RemoteChatSessionSummary(
-            id: session.id,
-            title: session.title,
-            spaceName: session.spaceName,
-            preview: preview,
-            modelLabel: session.modelLabel,
-            workspaceName: session.workspaceName,
-            workspacePath: session.workspacePath,
-            updatedAt: session.updatedAt,
-            isRunning: session.isRunning,
-            messageCount: session.messageCount,
-            spaceID: session.spaceID
         )
     }
 
@@ -760,6 +772,16 @@ public struct RemoteChatSessionRequest: Codable, Sendable, Equatable {
     public init(sessionID: UUID, turnID: String? = nil) {
         self.sessionID = sessionID
         self.turnID = turnID
+    }
+}
+
+public struct RemoteChatChangeRequest: Codable, Sendable, Equatable {
+    public let sessionID: UUID
+    public let change: ChatChange
+
+    public init(sessionID: UUID, change: ChatChange) {
+        self.sessionID = sessionID
+        self.change = change
     }
 }
 
@@ -918,6 +940,7 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
 
     public static let capabilityID = "agents"
     public static let wireKind = "agent.stream"
+    public static let chatsChangedKind = "chats.changed"
 
     public func toLinkEvent(
         sessionID: UUID,
@@ -1015,10 +1038,10 @@ public struct DeviceLinkClient: Sendable {
         return try JSONDecoder().decode(RemoteAskResponse.self, from: reply.payload)
     }
 
-    public func listChatSessions() async throws -> [RemoteChatSessionSummary] {
+    public func listChatSessions() async throws -> RemoteChatList {
         let reply = try await session.invoke(capability: "agents", method: "sessions")
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.sessions failed") }
-        return try JSONDecoder().decode([RemoteChatSessionSummary].self, from: reply.payload)
+        return try JSONDecoder().decode(RemoteChatList.self, from: reply.payload)
     }
 
     public func fetchChatSession(_ sessionID: UUID) async throws -> RemoteChatSessionDetail {
@@ -1033,6 +1056,30 @@ public struct DeviceLinkClient: Sendable {
         let reply = try await session.invoke(capability: "agents", method: "send", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.send failed") }
         return try JSONDecoder().decode(RemoteChatSessionDetail.self, from: reply.payload)
+    }
+
+    /// Has the host do to a chat what the person did to it here.
+    public func changeChat(_ sessionID: UUID, _ change: ChatChange) async throws {
+        let data = try JSONEncoder().encode(RemoteChatChangeRequest(sessionID: sessionID, change: change))
+        let reply = try await session.invoke(capability: "agents", method: "change", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.change failed") }
+    }
+
+    /// Tells the host which of its chats the person reads here, or that they read none.
+    public func viewChat(_ sessionID: UUID?) async throws {
+        _ = try await session.invoke(capability: "agents", method: "view", payload: try JSONEncoder().encode(sessionID))
+    }
+
+    /// Yields when the host's list of chats changed. Changes nobody has read yet count as one.
+    public func subscribeChatsChanged() async -> AsyncStream<Void> {
+        let raw = await session.subscribeEvents(capability: RemoteAgentStreamEvent.capabilityID)
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task {
+                for await frame in raw where frame.kind == RemoteAgentStreamEvent.chatsChangedKind { continuation.yield() }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 
     public func stopChatSession(_ sessionID: UUID, turnID: String? = nil) async throws -> Bool {

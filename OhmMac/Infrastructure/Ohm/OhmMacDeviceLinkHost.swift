@@ -28,6 +28,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var streamSequenceByThread: [UUID: (turnID: UUID, sequence: Int)] = [:]
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
     private var eventBroadcastTask: Task<Void, Never>?
+    private var chatsTask: Task<Void, Never>?
     private var trustDialObserver: NSObjectProtocol?
     private var trustDialTask: Task<Void, Never>?
     private var lastTrustDial: TrustDialMode = .ask
@@ -57,6 +58,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             self.server = server
         }
         startEventBroadcaster(for: server)
+        installEventForwarder()
+        announceChats(on: server)
         await server.startHosting()
         listeningPort = await server.waitUntilListeningPortReady(timeout: .seconds(2))
         isHosting = true
@@ -70,6 +73,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         pendingAccessRequests.removeAll()
         removeTrustDialObserver()
         stopEventBroadcaster()
+        chatsTask?.cancel()
         await server?.stopHosting()
     }
 
@@ -118,6 +122,27 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     self.isShareableThread(thread)
                 else { continue }
                 await server.broadcastEvent(item.event, requiredScope: .approve)
+            }
+        }
+    }
+
+    /// Tells connected devices whenever what they would list changed. Several changes at once are told once.
+    private func announceChats(on server: DeviceLinkHostServer) {
+        chatsTask?.cancel()
+        let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        continuation.yield()
+        chatsTask = Task { [weak self] in
+            var told: RemoteChatList?
+            for await _ in changes {
+                try? await Task.sleep(for: .milliseconds(250))
+                let chats = withObservationTracking {
+                    self?.chats()
+                } onChange: {
+                    continuation.yield()
+                }
+                guard let chats, chats != told else { continue }
+                told = chats
+                await server.broadcastChatsChanged()
             }
         }
     }
@@ -178,6 +203,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 await self?.bridge.remember(device)
                 await self?.bridge.peerSyncEngine?.reauthorizePeer(device.id, syncGranted: device.syncGranted)
             },
+            onPeerLeft: { [weak self] id in await self?.view(nil, on: id) },
             onLinkRequest: { [weak self] id, request in await self?.ask(about: request, id: id) })
         await server.register(
             TabsLinkCapability(
@@ -189,10 +215,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         Task.detached(priority: .utility) { _ = providerSettings.latestSnapshot() }
         await server.register(
             AgentRelayCapability(
-                onListChatSessions: { [weak self] in await self?.sessions() ?? [] },
+                onListChatSessions: { [weak self] in
+                    await self?.chats() ?? RemoteChatList([])
+                },
                 onFetchChatSession: { [weak self] id in await self?.detail(id) },
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
+                onChangeChat: { [weak self] id, change in await self?.change(id, change) ?? false },
+                onViewChat: { [weak self] id, peer in await self?.view(id, on: peer.peerID) },
                 onFetchProviderSettings: { [weak self] forceRefresh in
                     let snapshot = await Task.detached(priority: .userInitiated) {
                         providerSettings.latestSnapshot(forceRefresh: forceRefresh).redactedForRemote()
@@ -358,7 +388,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         Self.isShareableThread(thread, in: application.browser.core, spaceAccess: application.spaceAccess)
     }
 
-    private func installEventForwarderIfNeeded() {
+    private func installEventForwarder() {
         guard let store = ask(), store.onTurnEvent == nil else { return }
         store.onTurnEvent = { [weak self] threadID, turnID, event in
             guard let self, self.isHosting,
@@ -420,13 +450,38 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .stopped: return .stopped
         case .reply, .approvalResolved, .approvalExpired, .approvalsSynced, .actionReceiptsSynced,
             .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed, .memoryUsed, .pageRead,
-            .remoteSession:
+            .remoteSession, .lost:
             return nil
         }
     }
 
-    private func sessions() -> [RemoteChatSessionSummary] {
-        ask()?.threads.filter { isShareableThread($0) }.map(summary) ?? []
+    private func chats() -> RemoteChatList {
+        let core = application.browser.core
+        let spaceIDs = core.state.workspaces.values.flatMap(\.spaces.models).map(\.id).filter {
+            Self.isShareableSpace($0, in: core, spaceAccess: application.spaceAccess)
+        }
+        let chats = (ask()?.threads ?? []).filter { $0.hostDeviceID == nil && !$0.turns.isEmpty }.map { thread in
+            guard isShareableThread(thread) else {
+                var withheld = RemoteChatSessionSummary(id: thread.id, title: "", spaceName: "", preview: "")
+                withheld.updatedAt = .distantPast
+                withheld.isWithheld = true
+                return withheld
+            }
+            return summary(thread)
+        }
+        return RemoteChatList(chats, isComplete: true, spaceIDs: spaceIDs.sorted { $0.uuidString < $1.uuidString })
+    }
+
+    private func change(_ id: UUID, _ change: ChatChange) -> Bool {
+        guard let ask = ask(), let thread = ask.thread(id), isShareableThread(thread) else { return false }
+        ask.apply(change, to: id)
+        return true
+    }
+
+    /// Notes the chat a linked device shows, which is read there as it would be here.
+    private func view(_ id: UUID?, on deviceID: UUID) {
+        guard let ask = ask() else { return }
+        ask.setViewedThread(id.flatMap(ask.thread).flatMap { isShareableThread($0) ? $0.id : nil }, forSurface: deviceID)
     }
 
     private func detail(_ id: UUID) -> RemoteChatSessionDetail? {
@@ -435,7 +490,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
-        installEventForwarderIfNeeded()
         let core = application.browser.core
         if let spaceID = request.spaceID {
             guard Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess) else {
@@ -513,7 +567,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func run(_ request: RemoteAskRequest) -> RemoteAskResponse? {
-        installEventForwarderIfNeeded()
         guard
             let thread = ask()?.hostTurn(
                 sessionID: nil, prompt: request.prompt, steer: false, workspacePath: request.workspacePath,
@@ -564,12 +617,33 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     }
 
     private func summary(_ thread: BrowserAskThread) -> RemoteChatSessionSummary {
-        RemoteChatSessionSummary(
+        var summary = RemoteChatSessionSummary(
             id: thread.id, title: thread.title, spaceName: "",
-            preview: String((thread.turns.last?.reply ?? "").prefix(160)),
+            // A reply still being written changes all the time, and streams to whoever reads it.
+            preview: thread.isRunning ? "" : String((thread.turns.last?.reply ?? "").prefix(160)),
             modelLabel: thread.turns.last?.modelTitle, workspaceName: thread.workspaceName,
             workspacePath: thread.workspacePath, updatedAt: thread.updatedAt, isRunning: thread.isRunning,
-            messageCount: thread.turns.count * 2, spaceID: thread.spaceID)
+            messageCount: thread.turns.count * 2,
+            spaceID: thread.spaceID ?? thread.boundTabID.flatMap { application.browser.core.state.spaceID(forTab: $0) })
+        summary.providerID = thread.providerID
+        summary.modelID = thread.modelID
+        summary.effortID = thread.effortID
+        summary.tabID = thread.boundTabID
+        summary.isPinned = thread.isPinned
+        summary.settledAt = thread.settledAt
+        summary.isUnread = thread.hasUnread
+        return summary
+    }
+
+    /// `turn` as this Mac's archive keeps it, without what its messages already say, the notes it used, or where the
+    /// person's files are.
+    static func record(of turn: BrowserAskTurn) -> Data? {
+        var turn = turn
+        turn.prompt = ""
+        turn.reply = ""
+        turn.memoryReceipts = []
+        for file in turn.attachments.indices { turn.attachments[file].path = "" }
+        return try? JSONEncoder().encode(turn)
     }
 
     /// The thread as the paired device reads it: each turn's prompt, then its
@@ -578,16 +652,18 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     /// and which names the memory notes the turn's agent received.
     private func detail(_ thread: BrowserAskThread) -> RemoteChatSessionDetail {
         let messages = thread.turns.flatMap { turn in
-            [
+            var reply = RemoteChatMessage(
+                id: turn.id, role: "assistant", text: turn.linkingPlaces(in: turn.reply), timestamp: turn.startedAt,
+                isStreaming: turn.state.isRunning, routeLabel: turn.modelTitle,
+                errorMessage: turn.state.failureMessage, wasStopped: turn.state.endedEarly,
+                memoryReceipts: turn.memoryReceipts.isEmpty ? nil : turn.memoryReceipts.map(Self.receipt),
+                pendingApprovals: turn.pendingApprovals.isEmpty ? nil : turn.pendingApprovals.map(Self.approval),
+                actionReceipts: turn.actionReceipts.isEmpty ? nil : turn.actionReceipts.map(Self.actionReceipt))
+            reply.record = Self.record(of: turn)
+            return [
                 RemoteChatMessage(
                     id: Self.promptID(turn.id), role: "user", text: turn.prompt, timestamp: turn.startedAt),
-                RemoteChatMessage(
-                    id: turn.id, role: "assistant", text: turn.linkingPlaces(in: turn.reply), timestamp: turn.startedAt,
-                    isStreaming: turn.state.isRunning, routeLabel: turn.modelTitle,
-                    errorMessage: turn.state.failureMessage, wasStopped: turn.state.endedEarly,
-                    memoryReceipts: turn.memoryReceipts.isEmpty ? nil : turn.memoryReceipts.map(Self.receipt),
-                    pendingApprovals: turn.pendingApprovals.isEmpty ? nil : turn.pendingApprovals.map(Self.approval),
-                    actionReceipts: turn.actionReceipts.isEmpty ? nil : turn.actionReceipts.map(Self.actionReceipt)),
+                reply,
             ]
         }
         return RemoteChatSessionDetail(session: summary(thread), messages: messages).boundedForTransport()

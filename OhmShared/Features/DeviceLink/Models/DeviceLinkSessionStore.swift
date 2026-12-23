@@ -46,6 +46,8 @@ final class DeviceLinkSessionStore {
     var syncEligibleMacs: [BrowserLinkedDevice] { pairedMacs.filter(\.syncGranted) }
     var tailscaleEndpoint: String? { tailscaleDNSName ?? tailscaleIPv4 }
 
+    /// Told once the person unlinked a device.
+    @ObservationIgnored var onRevoke: ((UUID) -> Void)?
     @ObservationIgnored let bridge: OhmDeviceLinkBridge
     @ObservationIgnored private let hosting: (any BrowserDeviceLinkHosting)?
     @ObservationIgnored private var browsing: Task<Void, Never>?
@@ -327,6 +329,7 @@ final class DeviceLinkSessionStore {
         let persistenceError = bridge.lastError
         await hosting?.revoke(id)
         await closing?.value
+        onRevoke?(id)
         if let persistenceError {
             problem = persistenceError.localizedDescription
         }
