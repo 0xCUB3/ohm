@@ -55,9 +55,9 @@ final class OrbitAskQuoting {
         /// What was said before, and what is being written.
         let kept: String
         var words: String
-        /// Where a quote just made is, which goes again when its comment is canceled. Nil for one in the message field.
-        var place: CGRect?
-        var isBackward = false
+        /// Whether the quote was just made, which goes again when its comment is canceled. What the selection offered
+        /// stays until then, for the comment to hang from.
+        var isNew = false
     }
 
     // MARK: - Static Variables
@@ -128,6 +128,9 @@ final class OrbitAskQuoting {
     }
 
     func clear() { begin(in: nil) }
+
+    /// The person pressed somewhere else, which keeps a comment and takes a selection back.
+    func leave() { if comment == nil { clear() } else { save() } }
 
     /// Runs the selection that began in `text` on to `point`, in the window, over the texts between.
     func extend(from text: OrbitAskTextView, to point: CGPoint) {
@@ -217,12 +220,12 @@ final class OrbitAskQuoting {
     func quote(from text: OrbitAskTextView) {
         settle(in: text, isBackward: picked?.isBackward ?? false)
         guard let ask, let quote = picked?.quote ?? quote(in: text) else { return }
-        let place = picked
+        let offer = picked
         clear()
         ask.setQuotes(ask.quotes(for: chatID) + [quote], for: chatID)
-        guard let place else { return write() }
-        comment = Comment(
-            quoteID: quote.id, kept: "", words: "", place: place.end, isBackward: place.isBackward)
+        guard let offer else { return write() }
+        picked = offer
+        comment = Comment(quoteID: quote.id, kept: "", words: "", isNew: true)
         mark(quote, 1)
     }
 
@@ -237,7 +240,7 @@ final class OrbitAskQuoting {
     /// Whether the comment on quote `id`, or on one just made, is open. Closing it any way but Cancel keeps it.
     func isCommenting(on id: UUID? = nil) -> Binding<Bool> {
         Binding(
-            get: { [self] in comment.map { id == nil ? $0.place != nil : $0.place == nil && $0.quoteID == id } == true
+            get: { [self] in comment.map { id == nil ? $0.isNew : !$0.isNew && $0.quoteID == id } == true
             },
             set: { [self] in if !$0 { save() } })
     }
@@ -259,7 +262,7 @@ final class OrbitAskQuoting {
     /// Closes the comment as it was, which takes a quote just made out again.
     func cancel() {
         guard let comment, let ask else { return }
-        if comment.place != nil {
+        if comment.isNew {
             ask.setQuotes(ask.quotes(for: chatID).filter { $0.id != comment.quoteID }, for: chatID)
         }
         close()
@@ -267,7 +270,7 @@ final class OrbitAskQuoting {
     }
 
     private func close() {
-        comment = nil
+        (comment, picked) = (nil, nil)
         for text in texts.allObjects { text.layout.quoted = nil }
     }
 
@@ -281,18 +284,6 @@ final class OrbitAskQuoting {
     func go(to turnID: UUID) {
         clear()
         goal = Goal(turnID: turnID)
-    }
-
-    /// Where each of `turns` starts in the chat's content.
-    func tops(of turns: [BrowserAskTurn]) -> [CGFloat] {
-        guard let space else { return [] }
-        var tops: [UUID: CGFloat] = [:]
-        for text in texts.allObjects where text.window != nil {
-            guard let id = text.source?.turnID else { continue }
-            tops[id] = min(tops[id] ?? .infinity, space.place(of: text.bounds, in: text).minY - 12)
-        }
-        // A turn not laid out yet is above everything that is.
-        return turns.map { tops[$0.id] ?? -.infinity }
     }
 
     /// Whether `quote` leads into the part `source` shows.

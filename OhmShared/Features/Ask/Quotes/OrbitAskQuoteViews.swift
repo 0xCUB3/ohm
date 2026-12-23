@@ -136,6 +136,7 @@ struct OrbitAskSpace {
 final class OrbitAskSpaceView: OrbitPlatformView {
     #if os(macOS)
         override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     #else
         var visibleRect: CGRect { bounds }
     #endif

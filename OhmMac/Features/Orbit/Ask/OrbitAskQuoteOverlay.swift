@@ -23,7 +23,7 @@ struct OrbitAskQuoteOverlay: View {
     var body: some View {
         let picked = quoting.picked
         ZStack(alignment: .topLeading) {
-            if picked != nil { OrbitAskPressMonitor(offer: offer, onPressElsewhere: quoting.clear) }
+            if picked != nil { OrbitAskPressMonitor(offer: offer, onPressElsewhere: quoting.leave) }
             OrbitSelectionActionsLayout(page: picked?.window ?? .zero) {
                 if let picked {
                     OrbitSelectionActionsBar {
@@ -46,6 +46,10 @@ struct OrbitAskQuoteOverlay: View {
                             }
                         }
                     }
+                    .allowsHitTesting(quoting.comment == nil)
+                    .ohmPopover(
+                        isPresented: quoting.isCommenting(), arrowEdge: picked.isBackward ? .top : .bottom
+                    ) { OrbitAskQuoteCommentView(quoting: quoting) }
                     .onGeometryChange(for: CGRect.self) {
                         $0.frame(in: .named(Self.space))
                     } action: {
@@ -56,21 +60,11 @@ struct OrbitAskQuoteOverlay: View {
                     .accessibilityIdentifier("orbit-ask-selection-actions")
                 }
             }
-            // Always there, since a popover opens only from what was there before.
-            let place = quoting.comment?.place ?? .zero
-            Color.clear
-                .frame(width: 1, height: max(1, place.height))
-                .ohmPopover(
-                    isPresented: quoting.isCommenting(),
-                    arrowEdge: quoting.comment?.isBackward == true ? .top : .bottom
-                ) { OrbitAskQuoteCommentView(quoting: quoting) }
-                .offset(x: place.minX, y: place.minY)
-                .allowsHitTesting(false)
         }
         .coordinateSpace(.named(Self.space))
         .animation(picked != nil ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring, value: picked != nil)
         .onChange(of: activeState) { quoting.come(toFront: activeState == .key) }
-        .orbitEscapeMonitor(isActive: picked != nil) { quoting.clear() }
+        .orbitEscapeMonitor(isActive: picked != nil && quoting.comment == nil) { quoting.clear() }
     }
 
     // MARK: - Actions

@@ -96,6 +96,7 @@ extension OrbitAskTextView {
 
     override func mouseDown(with event: NSEvent) {
         press = event.locationInWindow
+        wasScrolled = true
         quoting?.begin(in: self)
         // Comes back once the button is up.
         super.mouseDown(with: event)
@@ -129,11 +130,14 @@ extension OrbitAskTextView {
     }
 
     func redraw() { needsDisplay = true }
-    func reveal(_ rect: CGRect) { scrollToVisible(rect) }
+    func reveal(_ rect: CGRect) {
+        wasScrolled = true
+        scrollToVisible(rect)
+    }
 
     /// Scrolls the chat until `rect` is near its top, `margin` below it or with what came before it still in view.
     func bring(_ rect: CGRect, below margin: CGFloat?, animated: Bool) {
-        if scroller != nil { scrollToVisible(rect) }
+        if scroller != nil { reveal(rect) }
         guard let chat = (scroller ?? self).superview?.enclosingScrollView, let content = chat.documentView else {
             return
         }
@@ -142,6 +146,11 @@ extension OrbitAskTextView {
         let insets = chat.contentInsets
         let last = content.frame.height - clip.bounds.height + insets.bottom
         let origin = CGPoint(x: clip.bounds.minX, y: max(-insets.top, min(top, last)))
+        // From far away only the last bit is a movement, since nothing between is there to see.
+        let way = origin.y - clip.bounds.minY
+        if animated, abs(way) > 2 * clip.bounds.height {
+            clip.setBoundsOrigin(CGPoint(x: origin.x, y: origin.y - copysign(clip.bounds.height / 2, way)))
+        }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = animated ? 0.35 : 0
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -231,7 +240,13 @@ final class OrbitAskTextScroller: NSScrollView {
 
     // MARK: - Actions
 
-    @objc private func moved() { text.tellCut() }
+    @objc private func moved() {
+        // The system scrolls to where a text was as it gets narrower. Only the person, or a place gone to, moves it.
+        if !text.wasScrolled, contentView.bounds.minX > 0 {
+            contentView.scroll(to: NSPoint(x: 0, y: contentView.bounds.minY))
+        }
+        text.tellCut()
+    }
     @objc private func scrolledLive() { text.personScrolled() }
 
     override func setFrameSize(_ size: NSSize) {
