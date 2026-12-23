@@ -12,7 +12,7 @@ final class OrbitAskPace: NSObject {
     /// How long a word takes to come in.
     nonisolated static let fade = 0.24
     /// The fewest seconds between two changes of what shows, which the fade makes one movement of.
-    private static let step = 1.0 / 30
+    private static let step = 1.0 / 15
 
     // MARK: - Variables
 
