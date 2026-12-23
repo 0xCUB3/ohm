@@ -1940,6 +1940,12 @@
       "category": "new",
       "message": "Ohm has a new icon, a browser tab shaped like an Ω, in Liquid Glass.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-checks-itself",
+      "category": "fixed",
+      "message": "Ask and the ohm command click and type in apps behind other windows without bringing them forward, check that it did something, and say so when it didn't.",
+      "platforms": ["mac"]
     }
   ]
 }

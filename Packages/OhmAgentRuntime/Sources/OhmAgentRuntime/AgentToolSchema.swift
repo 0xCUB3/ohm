@@ -461,7 +461,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "computer",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","open","tree","click","type","key","scroll","drag","set","select","menu","read","wait","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes"},"bundleId":{"type":"string"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"From the outline, or the control's exact name"},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","description":"2 double-clicks"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"text":{"type":"string"},"replace":{"type":"boolean"},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s"},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"direction":{"type":"string","enum":["up","down","left","right","top","bottom"]},"pages":{"type":"integer"},"path":{"type":"array","items":{"type":"string"},"description":"Menu names, e.g. File, Save"},"gone":{"type":"boolean"},"seconds":{"type":"number"},"front":{"type":"boolean"},"full":{"type":"boolean"},"picture":{"type":"boolean"},"inPicture":{"type":"boolean","description":"x and y are pixels of the last screenshot"},"region":{"type":"array","items":{"type":"number"},"description":"x, y, width, height in the last screenshot, to see it closer"},"steps":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}}},"required":["action"]}"#,
+                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","open","tree","click","type","key","scroll","drag","set","select","menu","read","wait","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes"},"bundleId":{"type":"string"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"From the outline, or the control's exact name"},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","description":"2 double-clicks"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"text":{"type":"string"},"replace":{"type":"boolean"},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s"},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"direction":{"type":"string","enum":["up","down","left","right","top","bottom"]},"pages":{"type":"integer"},"path":{"type":"array","items":{"type":"string"},"description":"Menu names, e.g. File, Save"},"gone":{"type":"boolean"},"seconds":{"type":"number"},"full":{"type":"boolean"},"picture":{"type":"boolean"},"inPicture":{"type":"boolean","description":"x and y are pixels of the last screenshot"},"region":{"type":"array","items":{"type":"number"},"description":"x, y, width, height in the last screenshot, to see it closer"},"steps":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}}},"required":["action"]}"#,
             isReadOnly: false,
             isDestructive: true,
             isIdempotent: false
@@ -2083,13 +2083,11 @@ public actor AgentToolDispatcher {
             try? await Task.sleep(for: .milliseconds(80))
         }
         guard let last else { return payload }
-        let hasChanged = !computerTrees.isShown(last, of: app, windowID: windowID)
         scopeTaintGate.markReadUntrusted()
         scopeTaintGate.markReadCredentialed()
         let seen = computerTrees.answer(last, of: app, windowID: windowID, isFull: false)
         reply.merge(OhmJSON.parseObject(seen) ?? [:]) { $1 }
-        // What changed says that it arrived, and how is only news when the app came forward.
-        if hasChanged { reply["note"] = nil }
+        // How it was done is only news when the app came forward.
         if reply["method"] as? String != ComputerOutcome.Method.front.rawValue { reply["method"] = nil }
         reply["unchanged"] = nil
         return encodeJSON(reply)
@@ -2230,6 +2228,9 @@ public actor AgentToolDispatcher {
                 // Only what a step has to tell is worth its words, and the outline that follows tells what opened.
                 if step.action == .open { continue }
                 let result = OhmJSON.parseObject(payload) ?? ["reply": payload]
+                if result["ok"] as? Bool == false {
+                    throw BrowserBridgeError.scriptError(result["note"] as? String ?? "It did not happen.")
+                }
                 if result.count > 2 || result["ok"] == nil { results.append(result.filter { $0.key != "ok" }) }
             } catch AgentDispatchError.sessionStopped {
                 throw AgentDispatchError.sessionStopped
