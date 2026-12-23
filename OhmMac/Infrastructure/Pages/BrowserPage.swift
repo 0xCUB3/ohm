@@ -142,15 +142,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @ObservationIgnored var hasCommittedNavigationAwaitingCompletion = false
     var blockedPopupState = BrowserBlockedPopupPageState()
     var engineInfoBars: [BrowserEngineInfoBar] = []
-    /// The engine's offer of tabs to share, while the person chooses.
-    var shareSourceOffer: BrowserShareSourceOffer?
-    /// Whether another page shares this one as a tab now.
-    var isSharedAsTab = false
-    /// Whether this page shares another tab now.
-    var isSharingTab = false
-    /// The pages of the tabs this page chose to share in the picker, while
-    /// it shares any.
-    var sharedTabPageIDs: Set<UUID> = []
     /// The bars the person hid until they come back to the page.
     var minimizedInfoBarIDs: Set<Int> = []
     var pendingServerTrustIdentity: BrowserServerTrustIdentity?
@@ -656,11 +647,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         sitePermissionSession = BrowserPageSitePermissionSession(
             page: adapter.enginePage, permissionCenter: permissionCenter, spaceID: spaceID)
         engineInfoBars = []
-        shareSourceOffer = nil
         isRegionCapturePresented = false
-        isSharedAsTab = false
-        isSharingTab = false
-        sharedTabPageIDs = []
         minimizedInfoBarIDs = []
         webContentFailureMessage = nil
         // Whether an extension handles passwords was the old engine's to say;
@@ -787,25 +774,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// come back to it.
     func restoreMinimizedInfoBars() {
         minimizedInfoBarIDs = []
-    }
-
-    // MARK: - Actions - Screen sharing
-
-    /// The person's answer to the engine's offer of tabs to share. The page
-    /// takes the offer down at once; the engine refuses the request when it
-    /// cannot carry the answer out.
-    func answer(_ offer: BrowserShareSourceOffer, with choice: BrowserShareSourceOffer.Choice) {
-        guard shareSourceOffer?.id == offer.id else { return }
-        shareSourceOffer = nil
-        if let tabPageID = choice.tabPageID { sharedTabPageIDs.insert(tabPageID) }
-        enginePage.chooseShareSource(
-            offer.id, choice: choice.kind, tabPageID: choice.tabPageID, audio: choice.sharesAudio)
-    }
-
-    /// Stops every tab sharing the page takes part in, as the shared tab or
-    /// as the page that shares one.
-    func stopTabSharing() {
-        enginePage.stopTabSharing()
     }
 
     // MARK: - Actions - Credentials

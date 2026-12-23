@@ -838,15 +838,12 @@ final class BrowserPagePool:
         activateHostedNotificationSource(page.spaceID, tabID)
     }
 
-    /// Ends focus restoration, Picture in Picture and any unanswered share
-    /// request for a Space's live pages before relocking it.
+    /// Ends focus restoration and Picture in Picture for a Space's live pages
+    /// before relocking it.
     func prepareRelock(of space: SpaceModel) {
         for page in host.livePages where page.spaceID == space.id {
             page.focusRestoration.invalidate()
             page.pictureInPicture?.invalidate()
-            // An unanswered share request is refused, as a newer request
-            // refuses one, so no picker lists a locked Space's tabs.
-            if let offer = page.shareSourceOffer { page.answer(offer, with: .cancel) }
         }
     }
 

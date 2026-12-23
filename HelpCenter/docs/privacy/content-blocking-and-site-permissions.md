@@ -50,7 +50,7 @@ On iPhone and iPad, a site that wants your location, camera or microphone asks i
 
 An answer that isn’t saved lasts until the page reloads, goes to another page or closes. Another tab asks for itself. On pages that run in Chromium, a page that lets another site inside it use a permission shares its own answer with that site. On pages that run in WebKit, locking the Space ends it too.
 
-Screen sharing asks what to share each time. You can block it for a site, but cannot preapprove a tab, screen or window. On pages that run in Chromium on Mac, Ohm first lists the tabs in the same Space, and can share a tab's audio. Choose Window or Screen to use the macOS picker instead, which shares no audio. While a tab is shared, it and the sharing page show a bar with Stop sharing, and the shared tab is outlined in the sidebar. Minimize a bar to hide it until you come back to that tab. To stop from the sidebar, right-click either tab and choose Stop Sharing. Clicking the sharing symbol on a shared tab also offers to go to the tab it is shared to.
+Screen sharing asks what to share each time. You can block it for a site, but cannot preapprove a screen or window. On Mac, the macOS picker lists your windows and screens, and choosing nothing tells the site no. While you share a window, macOS replaces its red, yellow and green buttons with a purple one, whose menu stops the sharing.
 
 ## Notifications
 

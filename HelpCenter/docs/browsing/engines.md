@@ -82,7 +82,7 @@ Tabs, Spaces, Split View, Peek, Ohm Passwords, site permissions, Picture in Pict
 ## Current Chromium limits
 
 - Ohm Passwords handles saved passwords. Built-in address and payment-card autofill are not available.
-- Screen sharing offers your tabs in the same Space first, with their audio when the site asks for it. A window or your screen goes through the macOS picker, which shares no audio.
+- Screen sharing goes through the macOS picker in both, for a window or your screen. It shares no audio in Chromium.
 - Local service-worker and extension notifications work while Ohm runs. Remote Web Push is not available.
 
 See [Site permissions and notifications](../privacy/content-blocking-and-site-permissions.md) for permission controls and the Chromium engine's site and download protection limits.
