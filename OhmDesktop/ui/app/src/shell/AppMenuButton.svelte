@@ -1,7 +1,7 @@
 <script lang="ts">
     import SymbolIcon from "../SymbolIcon.svelte";
+    import AppIcon from "./AppIcon.svelte";
     import { ChromeButtonPress } from "./ChromeButtonPress";
-    import OhmMark from "./OhmMark.svelte";
     import type { WindowAppMenu } from "./WindowAppMenu.svelte";
 
     /**
@@ -25,7 +25,7 @@
     onkeydown={(event) => menu.keyDown(event)}
     {@attach ChromeButtonPress.surface}
 >
-    <OhmMark size={18} />
+    <AppIcon size={18} />
     <span class="app-menu-chevron" aria-hidden="true">
         <SymbolIcon name="chevron.down" size={11} strokeWidth={2.25} />
     </span>

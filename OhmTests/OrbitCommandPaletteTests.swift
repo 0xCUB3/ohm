@@ -25,6 +25,23 @@ final class OrbitCommandPaletteTests: XCTestCase {
         controller.dismiss(restoreFocus: false)
     }
 
+    func testKeepsTheAppIconsBackgroundAndGivesARetiredIconTheDefault() throws {
+        let suite = "app-icon-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for background in [OhmIconBackground.named("OhmWine"), OhmIconBackground(color: [0.2, 0.6, 1])] {
+            BrowserDeviceAppearanceStore(defaults: defaults).iconBackground = background
+            let kept = BrowserDeviceAppearanceStore(defaults: defaults).iconBackground
+            XCTAssertEqual(kept, background)
+            XCTAssertEqual(kept.color, background.color)
+            XCTAssertNotEqual(kept, .ember)
+        }
+        for retired in ["OhmDragon", "OhmCustom", ""] {
+            defaults.set(retired, forKey: OhmIconBackground.preferenceKey)
+            XCTAssertEqual(BrowserDeviceAppearanceStore(defaults: defaults).iconBackground, .ember)
+        }
+    }
+
     func testDefaultCommandBarModePersistence() {
         let suiteName = "ohm.tests.commandbar.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!

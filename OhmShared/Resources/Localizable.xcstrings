@@ -6201,6 +6201,9 @@
         }
       }
     },
+    "Graphite" : {
+
+    },
     "Gray" : {
 
     },
@@ -8069,6 +8072,9 @@
 
     },
     "Ocean" : {
+
+    },
+    "Ochre" : {
 
     },
     "Octagon" : {
@@ -13984,6 +13990,9 @@
     },
     "Windows, open tabs, and pinned tabs" : {
       "comment" : "What importing from another browser brings. Keep product names as they are."
+    },
+    "Wine" : {
+
     },
     "Winter" : {
       "extractionState" : "stale",

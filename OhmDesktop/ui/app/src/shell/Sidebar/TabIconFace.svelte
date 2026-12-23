@@ -1,6 +1,6 @@
 <script lang="ts">
-    import ohmIcon from "../../../../../../OhmShared/Resources/AppIconPreviews.xcassets/OhmPreview.imageset/icon.png";
     import SymbolIcon from "../../SymbolIcon.svelte";
+    import ohmIcon from "../ohm-light.png";
     import { TabIconFaceModel } from "./TabIconFaceModel.svelte";
 
     /**

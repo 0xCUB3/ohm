@@ -2,13 +2,12 @@ namespace OhmKernel.Contracts;
 
 /// The house colors of Ohm's identity, shared by its public brand and its
 /// first-party surfaces: cream, paper and ink for grounds and text, Ohm blue
-/// for anything a person can press or select, and butter, coral and sky, the
-/// three paper banners of the mark, kept for the mark, ohms, gradients and
-/// marketing, never for actions. `All` is append-only.
+/// for anything a person can press or select, and butter, coral and sky, kept
+/// for ohms, gradients and marketing, never for actions. `All` is append-only.
 public sealed class DesignBrandPalette {
     #region Static Variables
 
-    /// Deep brand navy used for light-mode display text and the mark's ground.
+    /// Deep brand navy used for light-mode display text.
     public static readonly DesignBrandPalette Ink = new(name: "ink", color: new(Red: 23, Green: 34, Blue: 56));
 
     /// Blue-gray ground used to soften setup rooms in dark appearance.
@@ -36,13 +35,13 @@ public sealed class DesignBrandPalette {
     /// Ohm copper, in the slot and under the name Ohm blue held.
     public static readonly DesignBrandPalette OhmBlue = new(name: "ohmBlue", color: new(Red: 190, Green: 78, Blue: 32));
 
-    /// Front paper banner yellow of the Ohm mark and dark-mode small caps labels.
+    /// Warm yellow of ohms and dark-mode small caps labels.
     public static readonly DesignBrandPalette Butter = new(name: "butter", color: new(Red: 242, Green: 193, Blue: 78));
 
-    /// Middle paper banner coral of the Ohm mark.
+    /// Coral of ohms and gradients.
     public static readonly DesignBrandPalette Coral = new(name: "coral", color: new(Red: 233, Green: 96, Blue: 75));
 
-    /// Back paper banner sky blue of the Ohm mark.
+    /// Sky blue of ohms and gradients.
     public static readonly DesignBrandPalette Sky = new(name: "sky", color: new(Red: 98, Green: 169, Blue: 216));
 
     /// Soft brand sage used in ohms and editorial accents.
@@ -51,7 +50,7 @@ public sealed class DesignBrandPalette {
     /// Small caps label gold on cream.
     public static readonly DesignBrandPalette Gold = new(name: "gold", color: new(Red: 138, Green: 106, Blue: 34));
 
-    /// Near-black shadow cast by the Ohm mark's paper banners.
+    /// Near-black shadow.
     public static readonly DesignBrandPalette MarkShadow = new(name: "markShadow", color: new(Red: 6, Green: 10, Blue: 20));
 
     /// Every brand palette color, in wire tag order.

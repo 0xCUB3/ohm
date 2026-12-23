@@ -81,7 +81,6 @@ DESKTOP_SHARED_ASSETS = Area(
     name="desktop shared assets",
     folders=(
         "OhmShared/Resources/Fonts/",
-        "OhmShared/Resources/AppIconPreviews.xcassets/",
         "OhmShared/Resources/OhmHeraldry.xcassets/",
         "OhmShared/Resources/SearchProviderLogos.xcassets/",
         "OhmShared/Resources/GettingStartedLogos.xcassets/",

@@ -107,7 +107,7 @@ struct OrbitSettingsView: View {
                 case .general:
                     [
                         "appearance", "theme", "dark", "light", "search", "search engine",
-                        "suggestions", "working", "thread rows", "startup", "new tab", "private",
+                        "suggestions", "working", "thread rows", "startup", "new tab", "private", "icon",
                     ]
                 case .adBlocker:
                     [

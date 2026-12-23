@@ -1,0 +1,37 @@
+{
+  "fill": {
+    "automatic-gradient": "srgb:0.04000,0.33000,0.31000,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "fill-specializations": [
+            {
+              "appearance": "dark",
+              "value": {
+                "automatic-gradient": "srgb:0.52000,0.92000,0.86000,1.00000"
+              }
+            }
+          ],
+          "image-name": "Tab.svg",
+          "name": "Tab"
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

@@ -4,8 +4,8 @@
     import { LayoutMotion } from "../animation/LayoutMotion.svelte";
     import { Presence } from "../animation/Presence";
     import type { Session } from "../Session";
+    import AppIcon from "../shell/AppIcon.svelte";
     import type { MenuLayer } from "../shell/ContextMenu/MenuLayer.svelte";
-    import OhmMark from "../shell/OhmMark.svelte";
     import { RovingFocus } from "../shell/RovingFocus";
     import SymbolIcon from "../SymbolIcon.svelte";
     import Fits from "./Fits.svelte";
@@ -95,7 +95,7 @@
 >
     <div class="guide-column" style:padding="{layout.padding}px" style:max-width="1240px">
         <header class="guide-masthead">
-            <OhmMark size={24} />
+            <AppIcon size={24} />
             <h1 class="guide-masthead-title">{guide.title}</h1>
             <button type="button" class="guide-plain-button" data-testid="guide-reset" onclick={() => guide.reset()}>
                 <SymbolIcon name="arrow.counterclockwise" size={13} />{guide.resetPracticeTitle}
