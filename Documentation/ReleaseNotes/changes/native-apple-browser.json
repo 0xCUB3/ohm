@@ -1934,6 +1934,12 @@
       "category": "fixed",
       "message": "A window you close and open again comes back on the tab you left, without a new one.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-tab-icon",
+      "category": "new",
+      "message": "Ohm has a new icon, a browser tab shaped like an Ω, in Liquid Glass.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
