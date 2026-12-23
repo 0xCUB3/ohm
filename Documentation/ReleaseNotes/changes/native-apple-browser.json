@@ -1652,6 +1652,24 @@
       "category": "fixed",
       "message": "Codex uses Ohm's own computer use, browser and visuals in Ask instead of its own.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "iphone-agent-notifications",
+      "category": "new",
+      "message": "iPhone and iPad tell you when an agent on your Mac finishes, fails or needs an answer, even with Ohm closed. Allow or Don’t Allow right from the notification.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-agent-live-activity",
+      "category": "new",
+      "message": "A Live Activity shows what your agents are doing on the Lock Screen and in the Dynamic Island.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mac-chats-unread-behind-other-apps",
+      "category": "fixed",
+      "message": "A chat that finishes while Ohm is behind another app or the screen is locked stays unread until you’re back.",
+      "platforms": ["mac"]
     }
   ]
 }

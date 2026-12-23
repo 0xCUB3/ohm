@@ -1,0 +1,91 @@
+import Foundation
+import OSLog
+import OhmCore
+
+/// Keeps this Mac's runs in the person's iCloud while an iPhone or iPad is linked, so they are told of them wherever
+/// they are, and takes the answers that come back when the device couldn't reach this Mac itself.
+@MainActor
+final class OhmAgentRunSender {
+    // MARK: - Static Variables
+
+    private static let logger = Logger(subsystem: "app.ohm.browser", category: "AgentRuns")
+    private static let retryDelay: Duration = .seconds(30)
+    /// How often to look for an answer: at first, when one is likely, and after `eagerLooks`.
+    private static let lookDelays: (eager: Duration, patient: Duration) = (.seconds(5), .seconds(30))
+    private static let eagerLooks = 24
+
+    // MARK: - Variables
+
+    private let cloud: AgentRunCloud
+    private let bridge: OhmDeviceLinkBridge
+    private let answer: (_ questionID: UUID, _ isAllowed: Bool) -> Void
+    private var told: [AgentRun]?
+    private var waiting: (runs: [AgentRun], rings: Bool)?
+    private var sending: Task<Void, Never>?
+    private var asked: Set<UUID> = []
+    private var looking: Task<Void, Never>?
+
+    // MARK: - Initializers
+
+    /// Nil where this build may not use iCloud, or the launch keeps to itself.
+    init?(bridge: OhmDeviceLinkBridge, answer: @escaping (_ questionID: UUID, _ isAllowed: Bool) -> Void) {
+        guard !BrowserLaunchEnvironment.current.requiresIsolation, BrowserCloudSyncConfiguration.configured() != nil,
+            let cloud = AgentRunCloud()
+        else { return nil }
+        self.cloud = cloud
+        self.bridge = bridge
+        self.answer = answer
+    }
+
+    // MARK: - Actions
+
+    /// Tells the person's devices of `runs` when they say something new, ringing there for one just come due. What
+    /// comes while the last is on its way goes next, at once. With iCloud turned off it takes back what it said, and
+    /// says nothing more.
+    func tell(_ runs: [AgentRun], rings: Bool, isOn: Bool) {
+        guard isOn || told?.isEmpty == false else { return }
+        let outline = runs.map(\.outline)
+        guard rings || outline != told, bridge.pairedDevices.contains(where: { !$0.isMac }) else { return }
+        told = outline
+        waiting = (runs, rings || waiting?.rings == true)
+        look(for: Set(runs.compactMap { $0.question?.takesYesOrNo == true ? $0.question?.id : nil }))
+        guard sending == nil else { return }
+        sending = Task {
+            let mac = await bridge.identity()
+            while let next = waiting {
+                waiting = nil
+                let runs = next.runs.map { run in
+                    var run = run
+                    (run.macID, run.macName) = (mac.deviceID, mac.name)
+                    return run
+                }
+                do {
+                    try await cloud.write(runs, of: mac.deviceID, rings: next.rings)
+                } catch {
+                    Self.logger.error("Couldn't write runs: \(error.localizedDescription, privacy: .public)")
+                    try? await Task.sleep(for: Self.retryDelay)
+                    waiting = waiting.map { ($0.runs, $0.rings || next.rings) } ?? next
+                }
+            }
+            sending = nil
+        }
+    }
+
+    /// Looks for answers to `questions` for as long as they wait.
+    private func look(for questions: Set<UUID>) {
+        guard questions != asked else { return }
+        asked = questions
+        looking?.cancel()
+        guard !questions.isEmpty else { return }
+        looking = Task {
+            for look in 0... {
+                try? await Task.sleep(for: look < Self.eagerLooks ? Self.lookDelays.eager : Self.lookDelays.patient)
+                guard !Task.isCancelled else { return }
+                for given in (try? await cloud.takeAnswers(to: Array(questions))) ?? []
+                where questions.contains(given.questionID) && bridge.hasSigned(given) {
+                    answer(given.questionID, given.isAllowed)
+                }
+            }
+        }
+    }
+}

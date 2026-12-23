@@ -63,6 +63,31 @@ final class OhmDeviceLinkBridgeTests: XCTestCase {
         XCTAssertNil(OhmDeviceLinkBridge.inviteHostName(from: pastURL, now: now))
     }
 
+    func testAnAnswerByICloudCountsOnlyAsItsLinkedDeviceSignedIt() async throws {
+        let bridge = OhmDeviceLinkBridge()
+        let identity = await bridge.identity()
+        let device = { (scope: DeviceLinkScope) in
+            LinkedDevice(
+                id: identity.deviceID, name: "iPhone", kind: .iPhone, publicKeyFingerprint: identity.fingerprint,
+                publicKeyData: identity.publicKeyData, grantedScope: scope)
+        }
+        let signed = await bridge.sign(UUID(), isAllowed: false)
+        let answer = try XCTUnwrap(signed)
+        XCTAssertFalse(bridge.hasSigned(answer), "A device that isn't linked")
+
+        bridge.remember(device(.approve))
+        XCTAssertTrue(bridge.hasSigned(answer))
+        for (question, isAllowed) in [(answer.questionID, true), (UUID(), false)] {
+            let forged = AgentAnswer(
+                questionID: question, isAllowed: isAllowed, deviceID: answer.deviceID, signature: answer.signature)
+            XCTAssertFalse(bridge.hasSigned(forged))
+        }
+
+        bridge.remember(device(.tabsOnly))
+        XCTAssertFalse(bridge.hasSigned(answer), "A device that may not run Ask")
+        _ = bridge.detach(identity.deviceID)
+    }
+
     private func makeInviteURL(hostName: String, expiresAt: Date) throws -> URL {
         let payload = WireInvite(
             version: 1,

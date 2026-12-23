@@ -105,7 +105,7 @@ APPLE_ONLY = Area(
     name="Apple only",
     folders=(
         "OhmShared/", "OhmMac/", "OhmMobile/", "OhmMobileTests/", "OhmTests/", "OhmEngines/",
-        "OhmNative/", "OhmShareExtension/", "OhmDockTilePlugin/",
+        "OhmNative/", "OhmShareExtension/", "OhmNoticeExtension/", "OhmWidgetExtension/", "OhmDockTilePlugin/",
         "Ohm.xcodeproj/", "Config/", "ci_scripts/",
         *APPLE_PACKAGES_AND_EXTENSIONS,
     ),
@@ -121,7 +121,7 @@ NOT_WINDOWS = Area(
     name="not Windows",
     folders=(
         "OhmShared/", "OhmMac/", "OhmMobile/", "OhmMobileTests/", "OhmTests/", "OhmNative/",
-        "OhmShareExtension/", "OhmDockTilePlugin/", "Ohm.xcodeproj/",
+        "OhmShareExtension/", "OhmNoticeExtension/", "OhmWidgetExtension/", "OhmDockTilePlugin/", "Ohm.xcodeproj/",
         "Config/", "ci_scripts/", "OhmEngines/Chromium/Apple/", ".github/",
         *APPLE_PACKAGES_AND_EXTENSIONS,
     ),

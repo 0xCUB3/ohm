@@ -651,6 +651,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var remoteSessionID: UUID?
     /// What the paired Mac said of the thread when its turns were last read there, which changes with them.
     var remoteVersion: String?
+    /// Whether the paired Mac keeps the thread in a Space that takes unlocking, which this device may not know of.
+    var takesUnlocking = false
     /// The folder the agent works in, or nil for browsing only.
     var workspacePath: String?
     var providerID: String?
@@ -858,6 +860,7 @@ extension BrowserAskThread {
         hostDeviceID = try values.decodeIfPresent(UUID.self, forKey: .hostDeviceID)
         remoteSessionID = try values.decodeIfPresent(UUID.self, forKey: .remoteSessionID)
         remoteVersion = try values.decodeIfPresent(String.self, forKey: .remoteVersion)
+        takesUnlocking = try values.decodeIfPresent(Bool.self, forKey: .takesUnlocking) ?? false
         workspacePath = try values.decodeIfPresent(String.self, forKey: .workspacePath)
         providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
         modelID = try values.decodeIfPresent(String.self, forKey: .modelID)
