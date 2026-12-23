@@ -1263,7 +1263,8 @@ class Shader {
         ohm_seed = ohm_mix(uint(gl_FragCoord.x) + ohm_mix(uint(gl_FragCoord.y) + ohm_mix(uint(iFrame))));
         vec4 color = vec4(0., 0., 0., 1.);
         mainImage(color, gl_FragCoord.xy);
-        ohm_color = vec4(color.rgb, 1.);
+        // One sample that isn’t a number would keep its pixel black for good.
+        ohm_color = vec4(any(isnan(color.rgb)) || any(isinf(color.rgb)) ? vec3(0.) : color.rgb, 1.);
       }`);
     if (!this.#average) return;
     // Light adds up in even steps, and is told in the eye's only once it is shown.
@@ -1323,7 +1324,9 @@ class Shader {
     gl.viewport(0, 0, width, height);
     if (this.#average && !this.#count) {
       gl.texImage2D(gl.TEXTURE_2D, 0, this.#format[0], width, height, 0, gl.RGBA, this.#format[1], null);
+      // A texture this precise can’t be smoothed, and one that asks to be reads as black.
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.#light);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0);
     }
