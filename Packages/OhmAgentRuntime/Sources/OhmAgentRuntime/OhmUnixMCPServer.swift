@@ -405,6 +405,8 @@ public actor OhmUnixMCPServer {
             guard let self else { return }
             Task { await self.acceptPendingClients() }
         }
+        // The descriptor may go only once nothing watches it, which `cancel` alone doesn't wait for.
+        source.setCancelHandler { close(fd) }
         source.resume()
         self.acceptSource = source
     }
@@ -417,10 +419,7 @@ public actor OhmUnixMCPServer {
     public func stop() {
         acceptSource?.cancel()
         acceptSource = nil
-        if serverFD >= 0 {
-            close(serverFD)
-            serverFD = -1
-        }
+        serverFD = -1
         registry.shutdownAllAndAdvanceGeneration()
         unlinkBoundSocket()
     }

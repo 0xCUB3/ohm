@@ -199,6 +199,12 @@
       "platforms": ["mac"]
     },
     {
+      "id": "command-line-off-crash",
+      "category": "fixed",
+      "message": "Ohm no longer closes now and then as you turn the command line off or quit.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "memory-index-rebuilt",
       "category": "fixed",
       "message": "Ask finds your memory notes again after their search index is damaged.",
