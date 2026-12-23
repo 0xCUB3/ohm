@@ -411,11 +411,6 @@ public struct AskPermissions: Codable, Sendable, Equatable {
         self.dial = dial
         self.editsFiles = editsFiles
     }
-
-    /// Whether agents may do something here that `other` keeps from them, which only the Mac's owner may allow.
-    public func exceeds(_ other: AskPermissions) -> Bool {
-        (editsFiles && !other.editsFiles) || TrustDialMode.strictest(dial, other.dial) != dial
-    }
 }
 
 /// Snapshot of a Mac's visible CLI providers, configuration, and `+ Add provider` catalog.

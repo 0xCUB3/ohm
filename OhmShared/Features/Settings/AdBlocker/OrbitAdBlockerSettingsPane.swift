@@ -1,11 +1,18 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// The Ad Blocker's settings: whether it is on and what it blocks, each kind
-/// with a switch of its own, and one step in, every list behind them, the
-/// person's own filters and the sites it is paused on.
+/// The Ad Blocker's settings. Simple is whether it is on, what it blocks and
+/// hides, and updating. Advanced is what's behind that: every list, the
+/// person's own filters, the sites it is paused on and a backup. Both show the
+/// same choices, so nothing depends on which one is open.
 struct OrbitAdBlockerSettingsPane: View {
     // MARK: - Types
+
+    private enum Page: CaseIterable {
+        case simple, advanced
+
+        var title: LocalizedStringKey { self == .simple ? "Simple" : "Advanced" }
+    }
 
     /// Where an update the person asked for has come to.
     private enum Update {
@@ -27,6 +34,7 @@ struct OrbitAdBlockerSettingsPane: View {
     let spaceAccess: BrowserSpaceAccessController
     let filterListUpdater: BrowserFilterListUpdater?
 
+    @State private var page = Page.simple
     @State private var update = Update.idle
     @State private var newExceptionDomain = ""
     @State private var exceptionError: String?
@@ -98,6 +106,23 @@ struct OrbitAdBlockerSettingsPane: View {
 
     #if os(macOS)
         private func content(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
+            VStack(spacing: 0) {
+                pages.fixedSize().padding(.top, 16)
+                switch page {
+                case .simple: simple(lists, active: active)
+                case .advanced: advanced(lists, active: active)
+                }
+            }
+            .sheet(item: $sheet) { sheet in
+                switch sheet {
+                case .lists: OrbitFilterListsView(core: core)
+                case .filters: myFilters
+                case .pausedSites: pausedSitesSheet
+                }
+            }
+        }
+
+        private func simple(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
             OrbitSettingsForm {
                 OrbitSettingsRow("Ad Blocker") {
                     Toggle("Enable Ad Blocker", isOn: isOn)
@@ -105,27 +130,40 @@ struct OrbitAdBlockerSettingsPane: View {
                 OrbitSettingsRow("Block") { switches(for: lists.kinds.filter { $0.kind.group != .annoyances }) }
                     .disabled(!lists.isOn)
                     .orbitSettingsGroup()
-                OrbitSettingsRow("Hide") { switches(for: lists.kinds.filter { $0.kind.group == .annoyances }) }
-                    .disabled(!lists.isOn)
+                OrbitSettingsRow("Hide") {
+                    let kinds = lists.kinds.filter { $0.kind.group == .annoyances }
+                    let half = (kinds.count + 1) / 2
+                    HStack(alignment: .top, spacing: 24) {
+                        switches(for: Array(kinds.prefix(half)))
+                        switches(for: Array(kinds.dropFirst(half)))
+                    }
+                }
+                .disabled(!lists.isOn)
+                .orbitSettingsGroup()
                 if lists.isCustomized {
                     Button("Restore Defaults", action: restoreDefaults)
                 }
+                OrbitSettingsRow("Filters") {
+                    HStack {
+                        Button("Update Now") { Task { await updateNow() } }.disabled(update == .running || !lists.isOn)
+                        if update == .running { ProgressView().controlSize(.small) }
+                    }
+                }
+                .orbitSettingsGroup()
+                let status = status(active)
+                OrbitSettingsCaption(Text(verbatim: status.text), isError: status.isFailure)
+            }
+        }
 
+        private func advanced(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
+            OrbitSettingsForm {
                 OrbitSettingsRow("Filter lists") {
                     HStack {
                         Button("Edit Filter Lists…") { sheet = .lists }
                         Text("\(active.count) on").foregroundStyle(.secondary)
                     }
                 }
-                .orbitSettingsGroup()
                 OrbitSettingsPopUp("Update lists", selection: schedule) { schedules }
-                HStack {
-                    Button("Update Now") { Task { await updateNow() } }.disabled(update == .running || !lists.isOn)
-                    if update == .running { ProgressView().controlSize(.small) }
-                }
-                let status = status(active)
-                OrbitSettingsCaption(Text(verbatim: status.text), isError: status.isFailure)
-
                 OrbitSettingsRow("My filters") {
                     Button("Edit My Filters…") { sheet = .filters }
                 }
@@ -141,13 +179,6 @@ struct OrbitAdBlockerSettingsPane: View {
                 }
                 .orbitSettingsGroup()
                 OrbitSettingsCaption(failure: backupFailure)
-            }
-            .sheet(item: $sheet) { sheet in
-                switch sheet {
-                case .lists: OrbitFilterListsView(core: core)
-                case .filters: myFilters
-                case .pausedSites: pausedSitesSheet
-                }
             }
         }
 
@@ -186,53 +217,68 @@ struct OrbitAdBlockerSettingsPane: View {
     #else
         private func content(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
             Form {
-                Section { Toggle("Ad Blocker", isOn: isOn) }
-                Section("Block") { switches(for: lists.kinds.filter { $0.kind.group != .annoyances }) }
-                    .disabled(!lists.isOn)
-                Section("Hide") { switches(for: lists.kinds.filter { $0.kind.group == .annoyances }) }
-                    .disabled(!lists.isOn)
-                if lists.isCustomized {
-                    Section { Button("Restore Defaults", action: restoreDefaults) }
-                }
-                Section {
-                    NavigationLink {
-                        OrbitFilterListsView(core: core)
-                    } label: {
-                        LabeledContent("Filter Lists") { Text("\(active.count) On") }
-                    }
-                    NavigationLink {
-                        pausedSitesPage
-                    } label: {
-                        LabeledContent("Paused Sites") { Text(blockingSites.count, format: .number) }
-                    }
-                    Button("Edit My Filters") { editsFilters = true }
-                }
-                let status = status(active)
-                Section {
-                    Picker("Update Lists", selection: schedule) { schedules }
-                    Button {
-                        Task { await updateNow() }
-                    } label: {
-                        HStack {
-                            Text("Update Now")
-                            Spacer()
-                            if update == .running { ProgressView() }
-                        }
-                    }
-                    .disabled(update == .running || !lists.isOn)
-                } footer: {
-                    Text(verbatim: status.text).foregroundStyle(
-                        status.isFailure ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                }
-                Section {
-                    Button("Export Backup…", action: exportBackup)
-                    Button("Import Backup…") { choosesBackup = true }
-                } footer: {
-                    if let backupFailure { Text(verbatim: backupFailure).foregroundStyle(.red) }
+                Section { pages.listRowBackground(Color.clear).listRowInsets(EdgeInsets()) }
+                switch page {
+                case .simple: simple(lists, active: active)
+                case .advanced: advanced(active: active)
                 }
             }
             .formStyle(.grouped)
             .sheet(isPresented: $editsFilters) { myFilters }
+        }
+
+        @ViewBuilder
+        private func simple(_ lists: FilterLists, active: [OrbitFilterListEntry]) -> some View {
+            Section { Toggle("Ad Blocker", isOn: isOn) }
+            Section("Block") { switches(for: lists.kinds.filter { $0.kind.group != .annoyances }) }
+                .disabled(!lists.isOn)
+            Section("Hide") { switches(for: lists.kinds.filter { $0.kind.group == .annoyances }) }
+                .disabled(!lists.isOn)
+            if lists.isCustomized {
+                Section { Button("Restore Defaults", action: restoreDefaults) }
+            }
+            let status = status(active)
+            Section {
+                Button {
+                    Task { await updateNow() }
+                } label: {
+                    HStack {
+                        Text("Update Now")
+                        Spacer()
+                        if update == .running { ProgressView() }
+                    }
+                }
+                .disabled(update == .running || !lists.isOn)
+            } footer: {
+                Text(verbatim: status.text).foregroundStyle(
+                    status.isFailure ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            }
+        }
+
+        @ViewBuilder
+        private func advanced(active: [OrbitFilterListEntry]) -> some View {
+            Section {
+                NavigationLink {
+                    OrbitFilterListsView(core: core)
+                } label: {
+                    LabeledContent("Filter Lists") { Text("\(active.count) On") }
+                }
+                Picker("Update Lists", selection: schedule) { schedules }
+            }
+            Section {
+                Button("Edit My Filters") { editsFilters = true }
+                NavigationLink {
+                    pausedSitesPage
+                } label: {
+                    LabeledContent("Paused Sites") { Text(blockingSites.count, format: .number) }
+                }
+            }
+            Section {
+                Button("Export Backup…", action: exportBackup)
+                Button("Import Backup…") { choosesBackup = true }
+            } footer: {
+                if let backupFailure { Text(verbatim: backupFailure).foregroundStyle(.red) }
+            }
         }
 
         private func switches(for kinds: [FilterKindState]) -> some View {
@@ -269,6 +315,14 @@ struct OrbitAdBlockerSettingsPane: View {
             .toolbar { if !blockingSites.isEmpty { EditButton() } }
         }
     #endif
+
+    private var pages: some View {
+        Picker("Ad Blocker Settings", selection: $page) {
+            ForEach(Page.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
 
     private var schedules: some View {
         ForEach(FilterUpdateSchedule.all, id: \.self) { Text($0.title).tag($0) }

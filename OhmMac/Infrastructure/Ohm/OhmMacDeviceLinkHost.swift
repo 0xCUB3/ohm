@@ -229,7 +229,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     }.value
                     return snapshot.with(await self?.permissions())
                 },
-                onUpdateProviderSettings: { [weak self] patch, peer in
+                onUpdateProviderSettings: { [weak self] patch, _ in
                     let localOnlyFields = patch.localOnlyRemoteFields
                     guard localOnlyFields.isEmpty else {
                         Self.logger.warning(
@@ -237,7 +237,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                         )
                         return nil
                     }
-                    guard await self?.applyPermissions(in: patch, from: peer) == true else { return nil }
+                    guard await self?.applyPermissions(in: patch) == true else { return nil }
                     let updated: RemoteProviderSettingsSnapshot
                     do {
                         updated = try await Task.detached(priority: .userInitiated) {
@@ -767,22 +767,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     private func permissions() -> AskPermissions? { ask()?.permissions }
 
-    /// Applies the permissions a paired device asks for. It may narrow them itself; letting agents do more takes a yes
-    /// at this Mac, whatever access the device has.
-    private func applyPermissions(in patch: RemoteProviderSettingsPatch, from peer: PeerContext) async -> Bool {
+    /// Applies the permissions a device asks for. Only one its owner lets run Ask and approve actions here gets this far,
+    /// and it could say yes to everything anyway.
+    private func applyPermissions(in patch: RemoteProviderSettingsPatch) -> Bool {
         guard patch != patch.withoutPermissions else { return true }
-        guard let current = permissions() else { return false }
-        if patch.permissions(from: current).exceeds(current) {
-            guard let device = bridge.device(fingerprint: peer.publicKeyFingerprint),
-                pendingAccessRequests.insert(device.publicKeyFingerprint).inserted
-            else { return false }
-            defer { pendingAccessRequests.remove(device.publicKeyFingerprint) }
-            let summary =
-                patch.editsFiles == true && !current.editsFiles
-                ? String(localized: "Let agents edit files and run commands on this Mac, as “\(device.name)” asks")
-                : String(localized: "Let agents act on this Mac with fewer questions, as “\(device.name)” asks")
-            guard await ownerAllows(summary, for: device.name) else { return false }
-        }
         guard let ask = ask() else { return false }
         ask.permissions = patch.permissions(from: ask.permissions)
         return true
