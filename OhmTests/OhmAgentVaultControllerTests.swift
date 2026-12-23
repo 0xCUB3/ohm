@@ -575,37 +575,44 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(fixture.owner.asked, 2)
     }
 
-    func testSummariesMatchSecondarySitesAndTellACodeFromAPassword() async throws {
+    /// Which saved ways in an agent finds for a page: the site's own, on any of its hosts, that the person didn't keep
+    /// from it, and what they used last first. Only Ask may ask for one they chose nothing for.
+    func testAnAgentFindsOnlyTheSitesOwnSignInsItMayUse() async throws {
         let controller = OhmAgentVaultController(isolated: true, defaults: try preferences())
-        let vault = KeychainCredentialVault.inMemory()
-        let browser = BrowserStore(seed: SessionState.Seed.preview, credentialVault: vault)
-        let spaceID = try XCTUnwrap(browser.selectedSpaceID)
+        controller.isInFullAccess = { false }
+        let browser = BrowserStore(
+            seed: SessionState.Seed.preview, credentialVault: KeychainCredentialVault.inMemory())
+        let spaceID = browser.selectedSpaceID
+        func save(_ username: String, at address: String) async throws -> CredentialDescriptor {
+            try await browser.saveCredential(
+                username: username, password: "test-only", for: try XCTUnwrap(URL(string: address)), in: spaceID)
+        }
+        let ada = try await save("ada", at: "https://login.shop.example")
+        _ = try await save("ada", at: "https://shop.example.evil.test")
+        let page = try XCTUnwrap(URL(string: "https://www.shop.example/"))
+        func found(named account: String? = nil, isAsk: Bool = true) async throws -> [UUID] {
+            try await controller.signIns(toSiteOf: page, named: account, isAsk: isAsk, browser: browser).map(\.id)
+        }
 
-        let primaryOrigin = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://primary.example"))))
-        let secondaryOrigin = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://alt.example"))))
-        let descriptor = CredentialDescriptor(
-            spaceID: spaceID,
-            origin: primaryOrigin,
-            username: "totp-only",
-            displayName: "TOTP Only",
-            sites: [secondaryOrigin]
-        )
-        try await vault.save(BrowserCredential(descriptor: descriptor, password: ""))
-        let otpauth = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example"
-        try await vault.saveExtras(
-            BrowserCredentialExtras(notes: "Recovery note", codeLink: otpauth),
-            for: descriptor
-        )
+        let asks = try await found()
+        XCTAssertEqual(asks, [ada.id])
+        XCTAssertTrue(controller.asksFirst(for: .login(ada)))
+        let others = try await found(isAsk: false)
+        XCTAssertEqual(others, [], "Another agent can't ask.")
+        controller.allow(ada.id)
+        XCTAssertFalse(controller.asksFirst(for: .login(ada)))
 
-        // Summaries must match secondary origins and report `hasPassword: false` for TOTP-only logins.
-        let secondarySummaries = try await controller.listSummaries(
-            browser: browser,
-            originFilter: "https://alt.example/signin"
-        )
-        XCTAssertEqual(secondarySummaries.count, 1)
-        XCTAssertEqual(secondarySummaries[0].id, descriptor.id)
-        XCTAssertFalse(secondarySummaries[0].hasPassword)
-        XCTAssertTrue(secondarySummaries[0].hasTOTP)
+        let bob = try await save("bob", at: "https://shop.example")
+        do {
+            _ = try await found()
+            XCTFail("Nothing says which account.")
+        } catch { XCTAssertEqual(error as? OhmVaultError, .severalAccounts(["ada", "bob"])) }
+        let named = try await found(named: "BOB")
+        XCTAssertEqual(named, [bob.id])
+
+        controller.setOwnPolicy(.never, of: ada.id)
+        let kept = try await found()
+        XCTAssertEqual(kept, [bob.id])
     }
 
     func testOhmAskTrustFollowsThePermissionMode() {

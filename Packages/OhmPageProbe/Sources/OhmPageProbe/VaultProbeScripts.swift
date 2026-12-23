@@ -289,7 +289,8 @@ extension ProbeScript {
         """
 
     /// Fills `password` into a form's new password fields, its repeat included, and leaves the current one
-    /// alone. With no password it only says whether there are any, and the account the form names.
+    /// alone. With no password it only says whether there are any, whether the form asks for
+    /// the current one too, and the account it names.
     public static func vaultNewPasswordScript(password: String?, expectedOrigin: String) -> String {
         """
         (() => {
@@ -313,7 +314,7 @@ extension ProbeScript {
           const named = [...scope.querySelectorAll('input')].find((el) =>
             ['text', 'email', 'tel', ''].includes((el.type || 'text').toLowerCase())
               && says(el, /user|email|login|account/i) && el.value);
-          if (PASSWORD === null) return { ok: true, account: named?.value || '' };
+          if (PASSWORD === null) return { ok: true, account: named?.value || '', asksForCurrent: all.length > fields.length };
           if (window.__ohmVaultDocumentFilled !== true) {
             Object.defineProperty(window, '__ohmVaultDocumentFilled', { value: true, writable: false, configurable: false });
           }

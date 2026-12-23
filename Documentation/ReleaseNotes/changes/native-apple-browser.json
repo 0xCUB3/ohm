@@ -1488,6 +1488,18 @@
       "category": "improved",
       "message": "Every Space uses the same passwords, passkeys and codes, and nothing that happens to a Space can remove them.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-signs-in-by-itself",
+      "category": "improved",
+      "message": "Ask signs in to a website the way you last did, with a password and its code, a passkey, or an account such as Google. It starts from any page of the site and asks you only for what it can't do itself.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-asks-before-signing-in",
+      "category": "new",
+      "message": "Outside Full Access, Ask can use a saved sign-in after asking you, and you can always allow it for that website.",
+      "platforms": ["mac"]
     }
   ]
 }

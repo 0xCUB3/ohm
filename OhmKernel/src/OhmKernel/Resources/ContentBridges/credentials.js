@@ -397,6 +397,10 @@
     "로그인", "đăng nhập", "masuk", "log masuk", "เข้าสู่ระบบ", "تسجيل الدخول", "התחברות", "लॉग इन करें"
   ]);
 
+  // "Continue with Google" and the like: an account elsewhere, and going in.
+  const elsewhere = /(^|[^a-z0-9])(google|apple|microsoft|facebook|github|gitlab|twitter|x|linkedin|amazon|slack|discord|okta|yahoo|paypal|sso|id)([^a-z0-9]|$)/i;
+  const goingIn = /(^|[^a-z])(continue|sign ?in|sign ?on|log ?in|continuer|se connecter|connexion|s'identifier|continuar|iniciar|inicia|entrar|acceder|fazer login|continua|accedi)([^a-z]|$)|anmelden|einloggen|fortfahren|inloggen|doorgaan|logga in|fortsätt|logg inn|fortsett|log ind|fortsæt|kirjaudu|jatka|zaloguj|kontynuuj|přihlásit|pokračovat|войти|продолжить|увійти|продовжити|σύνδεση|συνέχεια|giriş|oturum|devam|ログイン|サインイン|続行|続ける|登录|登入|继续|繼續|로그인|계속|đăng nhập|tiếp tục|masuk|lanjutkan|เข้าสู่ระบบ|ดำเนินการต่อ|تسجيل الدخول|متابعة|התחברות|המשך|जारी रखें|साइन इन/i;
+
   const addressOf = (element) => element.getAttribute("href") || element.getAttribute("formaction")
     || (element.matches("button, input") && element.form?.getAttribute("action")) || "";
   const nameOf = (element) => controlLabelOf(element).toLowerCase();
@@ -407,20 +411,35 @@
   // A control that leads to signing in: one named so, or a link to an
   // address that says so. A long text that links there, such as a news
   // story's, is none.
-  const isWayIn = (element) => {
+  const leadsToSignIn = (element) => {
     const name = nameOf(element);
     return wayInNames.has(name) || (name.length <= 40 && element.hasAttribute("href")
       && wayInAddress.test(element.getAttribute("href").split(/[?#]/)[0]));
   };
 
+  // Either that, or a button that goes in with an account elsewhere.
+  const isWayIn = (element) => {
+    const name = nameOf(element);
+    return leadsToSignIn(element) || (name.length <= 60 && elsewhere.test(name) && goingIn.test(name));
+  };
+
   const emailIn = (text) => /[^\s<>()"',:;]+@[^\s<>()"',:;]+\.[^\s<>()"',:;.]+/.exec(text || "")?.[0] || null;
+
+  // The addresses `element` names, each from a text of its own: a name set
+  // right before one would otherwise run into it.
+  const emailsIn = (element) => {
+    const texts = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const emails = [];
+    while (texts.nextNode()) emails.push(emailIn(texts.currentNode.data));
+    return emails.filter(Boolean);
+  };
 
   // The account the page names: the one just pressed, the one typed, or the
   // only one shown on a page as small as a sign-in's.
   const accountShown = (pressed) => {
     const row = pressed?.closest(`${pressable}, li, [role='option'], [role='listitem'], [data-identifier]`);
-    const text = row?.textContent || "";
-    if (row && text.length <= 400 && emailIn(text)) return emailIn(text);
+    const pressedEmail = row && row.textContent.length <= 400 && emailsIn(row)[0];
+    if (pressedEmail) return pressedEmail;
     const typed = Array.from(document.querySelectorAll("input")).find((input) => !isPassword(input) && isVisible(input)
       && input.value.trim() && (input.type === "email" || /\b(username|email)\b/.test(autocompleteOf(input))));
     if (typed) return textOf(typed.value);
@@ -467,6 +486,48 @@
       (element) => nameOf(element).length <= 60 && named.test(nameOf(element)),
       (element) => nameOf(element).length <= 60 && named.test(`${marks(element)} ${addressOf(element)}`)
     ].reduce((found, test) => found || controls.find(test), null) || null;
+  };
+
+  const checks = "iframe[src*='recaptcha/api2/bframe'], iframe[src*='recaptcha/enterprise/bframe'], iframe[src*='hcaptcha.com'][src*='challenge'], iframe[src*='challenges.cloudflare.com'], iframe[src*='arkoselabs'], iframe[src*='funcaptcha']";
+  // What a check keeps its answer in once the person passed it.
+  const checkAnswers = "[name='cf-turnstile-response'], [name^='g-recaptcha-response'], [name='h-captcha-response'], [name='fc-token']";
+  const passkeyNames = /passkey|security key|face id|touch id|windows hello|パスキー|密钥登录|通行密钥|패스키|clé d.accès|llave de acceso|clave de acceso|chave de acesso|passkey|zugangsschlüssel/i;
+  // Whether this document was told to go on once already.
+  let hasReturned = false;
+  const goOnNames = new Set(["continue", "weiter", "continuer", "continuar", "continua", "doorgaan", "fortsätt", "fortsæt", "fortsett", "jatka", "kontynuuj", "pokračovat", "devam", "devam et", "продолжить", "продовжити", "συνέχεια", "続行", "次へ", "继续", "繼續", "계속", "tiếp tục", "lanjutkan", "ดำเนินการต่อ", "متابعة", "המשך", "जारी रखें"]);
+
+  const isCodeField = (input) => input instanceof HTMLInputElement && isVisible(input) && (/\bone-time-code\b/.test(autocompleteOf(input))
+    || !isPassword(input) && ["text", "tel", "number"].includes(input.type)
+      && /(^|[^a-z])(otp|mfa|totp|2fa)([^a-z]|$)|one.?time|two.?factor|authenticator|passcode|(verification|verify|auth|security).?code/i.test(
+        [input.name, input.id, input.placeholder, labelOf(input)].join(" ")));
+
+  const passkeyButton = () => everywhere(pressable).find((element) => isShown(element) && passkeyNames.test(nameOf(element)));
+
+  // What the page asks for to sign in, one thing or several.
+  const signInStep = () => {
+    const { asks, offersWayOut } = signInSight(null);
+    const inputs = everywhere("input").filter(isVisible);
+    const password = inputs.some((input) => isPassword(input) && isSignInField(input));
+    const code = inputs.some(isCodeField);
+    const username = inputs.some((input) => !isPassword(input) && !isCodeField(input) && (isSignInField(input)
+      || asks && (input.type === "email" || /user|email|login|account|identifier/i.test([input.name, input.id].join(" ")))));
+    return { asks: asks || username && password, offersWayOut, username, password, code,
+      check: !Array.from(document.querySelectorAll(checkAnswers)).some((field) => field.value)
+        && Array.from(document.querySelectorAll(checks)).some((frame) => isShown(frame) && frame.offsetHeight > 40),
+      passkey: Boolean(passkeyButton()) };
+  };
+
+  // The button that sends the sign-in form the page shows.
+  const submitButton = () => {
+    const field = everywhere("input").find((input) => isCodeField(input) || isSignInField(input))
+      || everywhere("input").find((input) => isVisible(input) && input.type === "email");
+    const root = field && rootFor(field);
+    if (!root) return null;
+    const controls = Array.from(root.querySelectorAll("button, input[type='submit'], input[type='image'], [role='button']"))
+      .filter((control) => isShown(control) && !control.disabled && control.getAttribute("aria-disabled") !== "true");
+    return controls.find((control) => control.type === "submit" && !passkeyNames.test(nameOf(control)))
+      || controls.find((control) => wayInNames.has(nameOf(control)) || goOnNames.has(nameOf(control)) || nameOf(control) === "next")
+      || null;
   };
 
   const reportDocumentState = () => post({
@@ -759,6 +820,28 @@
     signInSight() {
       return document.readyState === "loading" ? null : signInSight(null);
     },
+    signInStep() {
+      return document.readyState === "loading" ? null : signInStep();
+    },
+    // Presses what leads on from here: to the page's sign-in, past the form
+    // it shows, to a passkey, or through what a provider asks again of a
+    // site the person already signed in to with it.
+    pressWayIn(clicks) {
+      return press(everywhere(pressable).find((element) => isShown(element) && leadsToSignIn(element)
+        && !elsewhere.test(nameOf(element))), clicks);
+    },
+    pressSubmit(clicks) {
+      return press(submitButton(), clicks);
+    },
+    pressPasskey(clicks) {
+      return press(passkeyButton(), clicks);
+    },
+    pressReturning(clicks) {
+      const isAskedAgain = location.hostname === "accounts.google.com" && location.pathname.startsWith("/signin/oauth/id");
+      if (!isAskedAgain || hasReturned) return null;
+      hasReturned = true;
+      return press(everywhere("button, [role='button']").find((element) => isShown(element) && goOnNames.has(nameOf(element))), clicks);
+    },
     // Presses the page's button for a provider. In the provider's own
     // frame, which is nothing but its button, that is the one there is.
     pressProvider(provider, clicks) {
@@ -770,7 +853,9 @@
       if (location.hostname === "accounts.google.com" && !/choose/i.test(location.pathname)) return null;
       const rows = everywhere(`${pressable}, li, [role='option'], [data-identifier]`).filter((row) =>
         isShown(row) && row.textContent.length <= 400);
-      const named = rows.filter((row) => row.textContent.toLowerCase().includes(account.toLowerCase()));
+      const wanted = account.toLowerCase();
+      const named = rows.filter((row) => emailIn(account)
+        ? emailsIn(row).some((email) => email.toLowerCase() === wanted) : row.textContent.toLowerCase().includes(wanted));
       const row = named.find((candidate) => !named.some((other) => other !== candidate && candidate.contains(other)));
       return row && rows.some((other) => !other.contains(row) && !row.contains(other)) ? press(row, clicks) : null;
     },

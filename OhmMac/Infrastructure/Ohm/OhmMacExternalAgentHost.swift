@@ -430,7 +430,9 @@ final class OhmMacExternalAgentHost {
 
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
         guard !Task.isCancelled else { return false }
+        let signsIn = request.toolName == AgentToolDispatcher.signInTool
         switch OhmAskTrust.commandLine.decision(on: request) {
+        case _ where signsIn: break
         case .allow: return true
         case .block: return false
         case .ask: break
@@ -438,9 +440,10 @@ final class OhmMacExternalAgentHost {
         let action = BrowserAgentAction(
             agentName: askingAgent,
             summary: request.computer?.agentPrompt
-                ?? [request.actionSummary, request.reason].compactMap(\.self).joined(separator: "\n\n"),
+                ?? [request.actionSummary, signsIn ? nil : request.reason].compactMap(\.self)
+                .joined(separator: "\n\n"),
             text: request.steersLaterChats ? request.detail : nil, site: request.domain,
-            isUndoable: request.proposedAction.tier < .tier2Irreversible)
+            isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible, isThePersons: signsIn)
         let question = Question()
         let isAllowed = await withTaskCancellationHandler {
             await approvals.allows(action, for: ObjectIdentifier(question)) { [weak self] in
@@ -455,6 +458,11 @@ final class OhmMacExternalAgentHost {
             }
         } onCancel: {
             Task { @MainActor [approvals] in approvals.withdraw(ObjectIdentifier(question)) }
+        }
+        if isAllowed, signsIn, let tabID = request.tabID {
+            _ = await OhmOhmBrowserBridge(application: application).focusTab(id: tabID)
+            // The page itself says when they are done, which ends this wait.
+            while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
         }
         if isAllowed, let question = request.computer { ComputerAppGrants.saved.allowInChat(question) }
         return isAllowed

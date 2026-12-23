@@ -24,11 +24,16 @@ public struct VaultAccountCandidate: Equatable, Sendable {
         guard !matching.isEmpty else {
             throw OhmVaultError.noSavedAccount(others: Array(Set(candidates.map(\.account))).sorted())
         }
-        if matching.count == 1 { return matching[0] }
+        // Several ways in to one account are no choice between accounts.
+        let isOneAccount = Set(matching.map { $0.account.lowercased() }).count == 1
         let used = matching.filter { $0.lastUsedAt != nil }.sorted {
             ($0.lastUsedAt ?? .distantPast) > ($1.lastUsedAt ?? .distantPast)
         }
-        guard let last = used.first, used.count == 1 || used[0].lastUsedAt != used[1].lastUsedAt else {
+        guard let last = used.first else {
+            if isOneAccount { return matching[0] }
+            throw OhmVaultError.severalAccounts(Array(Set(matching.map(\.account))).sorted())
+        }
+        guard isOneAccount || used.count == 1 || used[0].lastUsedAt != used[1].lastUsedAt else {
             throw OhmVaultError.severalAccounts(matching.map(\.account).sorted())
         }
         return last
@@ -37,7 +42,10 @@ public struct VaultAccountCandidate: Equatable, Sendable {
 
 /// One use of a saved sign-in, in words for the chat. It names the site and the account, never a secret.
 public struct VaultUse: Equatable, Sendable {
-    public enum Kind: Sendable { case password, code, passkey, newPassword }
+    public enum Kind: Equatable, Sendable {
+        case signIn(method: String)
+        case newPassword
+    }
 
     public let kind: Kind
     public let site: String

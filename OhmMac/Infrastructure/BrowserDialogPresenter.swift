@@ -487,7 +487,10 @@ final class BrowserDialogPresenter {
     {
         await withCheckedContinuation { continuation in
             let alert = NSAlert()
-            alert.messageText = String(localized: "Let “\(Self.shown(action.agentName))” do this?")
+            let agent = Self.shown(action.agentName)
+            alert.messageText =
+                action.isThePersons
+                ? String(localized: "“\(agent)” needs you to sign in") : String(localized: "Let “\(agent)” do this?")
             let site = Self.shown(address: action.site)
             // A setup lists all it does, a line each.
             let lines = action.summary.split(separator: "\n").map { Self.printable(String($0)) }
@@ -496,8 +499,10 @@ final class BrowserDialogPresenter {
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
             if let text = action.text { alert.accessoryView = Self.scrolling(text) }
             alert.alertStyle = .warning
-            alert.addButton(withTitle: String(localized: "Don’t Allow"))
-            alert.addButton(withTitle: String(localized: "Allow"))
+            alert.addButton(
+                withTitle: action.isThePersons ? String(localized: "Not Now") : String(localized: "Don’t Allow"))
+            alert.addButton(
+                withTitle: action.isThePersons ? String(localized: "Show Page") : String(localized: "Allow"))
             let canAlwaysAllow = action.isUndoable && !action.site.isEmpty && !site.isEmpty
             if canAlwaysAllow {
                 alert.showsSuppressionButton = true

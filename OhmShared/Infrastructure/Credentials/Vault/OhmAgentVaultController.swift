@@ -54,6 +54,7 @@ final class OhmAgentVaultController {
     private static let spacePolicyPrefix = "ohm.vault.policy.space."
     private static let secretTTL: TimeInterval = 600
     private static let armedPasskeyTTL: TimeInterval = 45
+    private static let allowanceLifetime: TimeInterval = 600
 
     /// Active shared controller bound by the running app (used by WebAuthn page bridges).
     static weak var active: OhmAgentVaultController?
@@ -69,6 +70,8 @@ final class OhmAgentVaultController {
     /// cannot supply `BrowserSpaceAccessController` directly.
     @ObservationIgnored var spaceLockChecker: (@MainActor (UUID) -> Bool)?
     @ObservationIgnored private var agentTabs: [UUID: AgentTab] = [:]
+    /// The sign-ins the person said yes to, and until when each may be used.
+    @ObservationIgnored private var allowed: [UUID: Date] = [:]
     /// Changes as the person chooses a policy, so a view sees what `defaults` keeps.
     private var policyChanges = 0
     /// Whether the choices Spaces made in earlier builds are yet to go to their logins.
@@ -169,9 +172,11 @@ final class OhmAgentVaultController {
     }
 
     /// The policy an agent's use of a login or passkey follows now. Where the person chose none, Ask in Full
-    /// Access may use it while the device is unlocked, once its owner approved that; anyone else may not.
+    /// Access may use it while the device is unlocked, once its owner approved that, and in Ask one the person
+    /// said yes to; anyone else may not.
     func agentPolicy(for id: UUID, isAsk: Bool, kept: VaultAgentPolicy? = nil) async -> VaultAgentPolicy {
         if let choice = policyChoice(for: id, kept: kept) { return choice }
+        if isAsk, isAllowed(id), isDeviceUnlocked() { return .whileUnlocked }
         guard isAsk, await fullAccess.ensure() else { return .never }
         // The person may have chosen while the owner was asked.
         return policyChoice(for: id, kept: kept) ?? .whileUnlocked
@@ -186,7 +191,7 @@ final class OhmAgentVaultController {
         if let choice = policyChoice(for: id, kept: kept) {
             return choice != .never && (choice != .ask || allowed == .ask)
         }
-        return isAsk && fullAccess.stands && isDeviceUnlocked()
+        return isAsk && (fullAccess.stands || isAllowed(id)) && isDeviceUnlocked()
     }
 
     func ownPolicy(of id: UUID) -> VaultAgentPolicy? {
@@ -430,116 +435,54 @@ final class OhmAgentVaultController {
                 outcome: .denied, detail: detail))
     }
 
-    // MARK: - Actions - Inventory & Summaries
+    // MARK: - Actions - Inventory
 
-    /// Lists secret-free metadata for all logins (with password/TOTP flags) and passkeys.
-    func listSummaries(
-        browser: BrowserStore,
-        originFilter: String? = nil,
-        isAsk: Bool = false
-    ) async throws -> [VaultCredentialSummary] {
+    /// The saved ways in to the site of `page` an agent may use or ask for: those of the account named, of the only
+    /// one, or of the one used last, and of these the last used first.
+    func signIns(
+        toSiteOf page: URL, named account: String?, isAsk: Bool, browser: BrowserStore
+    ) async throws -> [SavedSignIn] {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
-        let inventory = try await browser.credentialVault.inventory()
-        let passkeys = try await passkeyStore.passkeys()
-
-        // What an agent may do where the person chose nothing.
-        let unchosen: VaultAgentPolicy = isAsk && isInFullAccess() ? .whileUnlocked : .never
-        let filterURL = originFilter.flatMap(URL.init(string:))
-        var summaries: [VaultCredentialSummary] = []
-        for descriptor in inventory.descriptors where descriptor.scope.provider == nil {
-            let originStr = descriptor.origin.description
-            if let originFilter {
-                let matches = descriptor.origins.contains { origin in
-                    let candidate = origin.description
-                    if let filterURL, let credentialURL = URL(string: candidate) {
-                        return VaultOriginMatcher.matchesForAgentFill(credentialURL: credentialURL, pageURL: filterURL)
-                    }
-                    return VaultOriginMatcher.originsMatch(originFilter, candidate)
-                }
-                if !matches { continue }
-            }
-            let hasTOTP = inventory.extras[descriptor.id]?.hasCode ?? false
-            let hasPassword: Bool
-            if hasTOTP, let credential = try? await browser.credentialVault.credential(id: descriptor.id) {
-                hasPassword = !credential.password.isEmpty
-            } else {
-                hasPassword = true
-            }
-            summaries.append(
-                VaultCredentialSummary(
-                    id: descriptor.id,
-                    spaceID: descriptor.spaceID,
-                    origin: originStr,
-                    rpId: nil,
-                    username: descriptor.username,
-                    displayName: descriptor.displayName,
-                    hasPassword: hasPassword,
-                    hasTOTP: hasTOTP,
-                    hasPasskey: false,
-                    policy: policyChoice(for: descriptor.id) ?? unchosen
-                )
-            )
+        let logins = try await browser.credentialVault.descriptors().compactMap { login -> SavedSignIn? in
+            login.scope == .webForm ? .login(login) : login.scope.provider == nil ? nil : .provider(login)
         }
-
-        for passkey in passkeys {
-            let originStr = "https://\(passkey.rpId)"
-            if let originFilter {
-                let valid =
-                    (try? VaultOriginMatcher.validateRPID(passkey.rpId, forTabOrigin: originFilter)) != nil
-                if !valid { continue }
-            }
-            summaries.append(
-                VaultCredentialSummary(
-                    id: passkey.id,
-                    spaceID: passkey.spaceID,
-                    origin: originStr,
-                    rpId: passkey.rpId,
-                    username: passkey.userName,
-                    displayName: passkey.userDisplayName,
-                    hasPassword: false,
-                    hasTOTP: false,
-                    hasPasskey: true,
-                    policy: policyChoice(for: passkey.id, kept: passkey.agentPolicy) ?? unchosen,
-                    passkeyCredentialID: passkey.credentialIDBase64URL
-                )
-            )
+        let usable = ((try await passkeyStore.passkeys()).map(SavedSignIn.passkey) + logins).filter {
+            guard $0.signsIn(toSiteOf: page) else { return false }
+            // Only Ask can ask for what the person chose nothing for.
+            return policyChoice(for: $0.id, kept: $0.keptPolicy).map { $0 != .never } ?? isAsk
         }
-
-        return summaries
+        guard !usable.isEmpty else { return [] }
+        let first = try await choice(of: usable, named: account)
+        return [first]
+            + usable.filter { $0.id != first.id && $0.account.caseInsensitiveCompare(first.account) == .orderedSame }
     }
 
-    /// The sign-ins an agent could use at `origin`, without their secrets: passwords, codes or passkeys. Ones
-    /// the person set to Never aren't among them.
-    func candidates(
-        for kind: VaultUse.Kind, at origin: URL, browser: BrowserStore
-    ) async throws -> [VaultAccountCandidate] {
-        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+    /// The one of `signIns` to use: the account named, the only one, or the one used last.
+    private func choice(of signIns: [SavedSignIn], named account: String?) async throws -> SavedSignIn {
         let uses = await auditLog.recent(limit: 500).filter { $0.outcome == .allowed && $0.action != .list }
-        func lastUse(of id: UUID, _ known: Date?) -> Date? {
-            [known, uses.first { $0.credentialID == id }?.timestamp].compactMap { $0 }.max()
+        let candidates = signIns.map { signIn in
+            VaultAccountCandidate(
+                id: signIn.id, account: signIn.account,
+                lastUsedAt: [signIn.lastUsedAt, uses.first { $0.credentialID == signIn.id }?.timestamp]
+                    .compactMap { $0 }.max())
         }
-        if case .passkey = kind {
-            return try await passkeyStore.passkeys().filter { passkey in
-                (try? VaultOriginMatcher.validateRPID(passkey.rpId, forTabOrigin: origin.absoluteString)) != nil
-                    && policyChoice(for: passkey.id, kept: passkey.agentPolicy) != .never
-            }.map {
-                VaultAccountCandidate(
-                    id: $0.id, account: $0.userName, lastUsedAt: lastUse(of: $0.id, $0.lastUsedAt))
-            }
+        let chosen = try VaultAccountCandidate.choice(from: candidates, named: account)
+        guard let signIn = signIns.first(where: { $0.id == chosen.id }) else {
+            throw OhmVaultError.credentialNotFound(chosen.id)
         }
-        let inventory = try await browser.credentialVault.inventory()
-        return inventory.descriptors.filter { login in
-            login.scope.provider == nil
-                && login.origins.contains {
-                    URL(string: $0.description).map {
-                        VaultOriginMatcher.matchesForAgentFill(credentialURL: $0, pageURL: origin)
-                    } ?? false
-                } && (kind != .code || inventory.extras[login.id]?.hasCode == true)
-                && policyChoice(for: login.id) != .never
-        }.map {
-            VaultAccountCandidate(id: $0.id, account: $0.username, lastUsedAt: lastUse(of: $0.id, $0.lastUsedAt))
-        }
+        return signIn
     }
+
+    /// Whether Ask has to ask the person before it signs in with `signIn`: outside Full Access, where they chose
+    /// nothing for it.
+    func asksFirst(for signIn: SavedSignIn) -> Bool {
+        policyChoice(for: signIn.id, kept: signIn.keptPolicy) == nil && !isInFullAccess() && !isAllowed(signIn.id)
+    }
+
+    /// The person said yes to one sign-in with `id`, which stands for as long as one takes.
+    func allow(_ id: UUID) { allowed[id] = Date().addingTimeInterval(Self.allowanceLifetime) }
+
+    private func isAllowed(_ id: UUID) -> Bool { allowed[id].map { $0 > Date() } ?? false }
 
     /// When Ask last used a login or passkey, from the activity Ohm keeps.
     func lastAgentUse(of credentialID: UUID) async -> Date? {
@@ -683,7 +626,8 @@ final class OhmAgentVaultController {
                     // The one approval of Full Access is the owner's word for each sign-in it covers, so the
                     // page hears that they were verified only while it stands.
                     preAuthorizedUserVerified: armed.map {
-                        $0.preAuthorizedUserVerified || ($0.isAsk && fullAccess.stands && isDeviceUnlocked())
+                        $0.preAuthorizedUserVerified
+                            || ($0.isAsk && (fullAccess.stands || isAllowed($0.credentialID)) && isDeviceUnlocked())
                     } ?? false,
                     userVerification: userVerification,
                     context: context

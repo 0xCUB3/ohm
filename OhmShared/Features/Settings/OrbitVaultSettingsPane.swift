@@ -118,7 +118,7 @@ struct OrbitVaultSettingsPane: View {
     private func policySummary(of vault: OhmAgentVaultController) -> Text {
         if let choice = vault.defaultPolicy { return Text(verbatim: choice.summary) }
         return Text(
-            "Only Ask in \(TrustDialMode.handsFree.title) can use saved passwords, codes and passkeys. You confirm that once."
+            "Only Ask can sign in for you. It asks first, or in \(TrustDialMode.handsFree.title) goes ahead once you confirm that."
         )
     }
 
@@ -193,6 +193,7 @@ extension VaultAuditEntry.Action {
         case .importCXF: String(localized: "Imported passwords")
         case .exportCXF: String(localized: "Exported passwords")
         case .savePassword: String(localized: "Saved new password")
+        case .useAccount: String(localized: "Used account")
         }
     }
 }

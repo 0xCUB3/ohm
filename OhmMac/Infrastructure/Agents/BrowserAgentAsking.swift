@@ -9,6 +9,8 @@ struct BrowserAgentAction: Equatable, Sendable {
     var text: String?
     let site: String
     let isUndoable: Bool
+    /// Whether the agent waits for the person to do it on the page, rather than for a yes.
+    var isThePersons = false
 }
 
 /// How the person answered an agent's question: no, yes this once, or yes

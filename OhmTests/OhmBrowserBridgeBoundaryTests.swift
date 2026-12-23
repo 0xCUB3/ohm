@@ -293,7 +293,6 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         await assertRefused("openTab") {
             _ = try await bridge.openTab(url: try Self.url("https://opened.ohm.test/"), background: false)
         }
-        await assertRefused("vaultList") { _ = try await bridge.vaultList(origin: nil) }
         XCTAssertEqual(space.tabs.models.map(\.id), before)
     }
 
@@ -702,35 +701,31 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let (tabID, page) = try await signInPage(in: space, of: app)
         let site = "https://login.ohm.test"
 
-        let result = try await bridge.vaultFill(tabID: tabID, credentialID: own.id)
-        XCTAssertEqual(result.filled, ["username", "password"])
-        XCTAssertEqual(result.account, "person@example.com")
+        let target = try bridge.committedVaultTarget(tabID: tabID)
+        let filled = try await bridge.fillLogin(own.id, into: target)
+        XCTAssertTrue(filled)
         let typed = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
         XCTAssertEqual(typed as? String, "test-only")
         // The password field still has focus, and no code goes there.
-        await assertThrows(
-            OhmVaultError.fillFailed(
-                "The page shows no field for a one-time code, so the code wasn't filled in anywhere. "
-                    + "Go to the step that asks for it first.")
-        ) { _ = try await bridge.vaultTOTP(tabID: tabID, credentialID: own.id) }
+        let filledCode = try await bridge.fillCode(own.id, into: target)
+        XCTAssertFalse(filledCode)
         let kept = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
         XCTAssertEqual(kept as? String, "test-only")
-        for fill in [bridge.vaultFill, bridge.vaultTOTP] {
-            await assertThrows(OhmVaultError.originMismatch(tabOrigin: site, expectedOrigin: "https://other.test")) {
-                _ = try await fill(tabID, other.id)
-            }
+        await assertThrows(OhmVaultError.originMismatch(tabOrigin: site, expectedOrigin: "https://other.test")) {
+            _ = try await bridge.fillLogin(other.id, into: target)
         }
         app.vault.setOwnPolicy(.never, of: own.id)
         await assertThrows(OhmVaultError.deniedByPolicy(.never)) {
-            _ = try await bridge.vaultFill(tabID: tabID, credentialID: own.id)
+            _ = try await bridge.fillLogin(own.id, into: target)
         }
         app.vault.setOwnPolicy(.always, of: own.id)
         let (scriptedTabID, _) = try await signInPage(in: space, of: app)
         _ = try await bridge.evaluateScript(tabID: scriptedTabID, expression: "1")
+        let scriptedTarget = try bridge.committedVaultTarget(tabID: scriptedTabID)
         let scripted = OhmVaultError.fillFailed(
             "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first.")
-        for fill in [bridge.vaultFill, bridge.vaultTOTP] {
-            await assertThrows(scripted) { _ = try await fill(scriptedTabID, own.id) }
+        for fill in [bridge.fillLogin, bridge.fillCode] {
+            await assertThrows(scripted) { _ = try await fill(own.id, scriptedTarget) }
         }
 
         let log = await app.vault.auditLog.recent()
@@ -739,7 +734,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             log.reversed().map { "\($0.action.rawValue) \($0.outcome.rawValue) \($0.detail ?? "")" },
             [
                 "fill_password allowed filled=username,password", "fill_totp failed filled=",
-                "fill_password denied Origin mismatch", "fill_totp denied Origin mismatch",
+                "fill_password denied Origin mismatch",
                 "fill_password denied Policy is never",
                 "fill_password denied Custom script previously ran in document",
                 "fill_totp denied Custom script previously ran in document",
@@ -821,7 +816,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
                         tabID: tabID, statusMin: nil, urlContains: nil, limit: 10, clear: false)
                 }
             ),
-            ("vaultFill", { _ = try await bridge.vaultFill(tabID: tabID, credentialID: UUID()) }),
+            ("signIn", { _ = try await bridge.signIn(tabID: tabID, .begin(account: nil)) }),
         ]
         for (name, run) in tools { await assertRefused(name, file: file, line: line, run) }
     }

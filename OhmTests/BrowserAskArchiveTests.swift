@@ -219,7 +219,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.emit(.stepStarted(id: "1", toolName: "browser_read"))
         backend.emit(.stepDetail(id: "1", detail: "example.com/fares"))
         backend.emit(.stepFinished(id: "1", isError: false))
-        backend.emit(.signInUsed(VaultUse(kind: .password, site: "example.com", account: "me@example.com")))
+        backend.emit(
+            .signInUsed(VaultUse(kind: .signIn(method: "password"), site: "example.com", account: "me@example.com")))
         backend.emit(.stepStarted(id: "2", toolName: "browser_act"))
         await waitUntil { store.thread(thread.id)?.turns.last?.steps.count == 3 }
         // Saved while the turn still runs, which is all a crash leaves.
@@ -1843,7 +1844,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testALinkedDeviceIsNotToldOfSignInsAndPayments() {
-        let use = VaultUse(kind: .password, site: "example.com", account: "name")
+        let use = VaultUse(kind: .signIn(method: "password"), site: "example.com", account: "name")
         XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .signInUsed(use)))
         XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .paidUnasked(summary: "Pay", site: "example.com")))
         XCTAssertNotNil(OhmMacDeviceLinkHost.streamEvent(from: .textDelta("Hi")))
