@@ -968,7 +968,9 @@ struct RemoteChatRelayTests {
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: {
-                    RemoteChatList([RemoteChatSessionSummary(id: UUID(), title: "unblocked", spaceName: "Work", preview: "ok")])
+                    RemoteChatList([
+                        RemoteChatSessionSummary(id: UUID(), title: "unblocked", spaceName: "Work", preview: "ok")
+                    ])
                 },
                 onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
             )
@@ -1355,7 +1357,9 @@ struct RemoteChatRelayTests {
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: {
-                    RemoteChatList([RemoteChatSessionSummary(id: UUID(), title: "alive", spaceName: "Work", preview: "ok")])
+                    RemoteChatList([
+                        RemoteChatSessionSummary(id: UUID(), title: "alive", spaceName: "Work", preview: "ok")
+                    ])
                 },
                 onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
             )

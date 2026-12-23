@@ -1147,7 +1147,8 @@ public struct HarnessRequest: Sendable {
         let rules = read.contains(where: has) ? nil : ["AGENTS.md", "CLAUDE.md"].first(where: has)
         let notes = [
             rules.map { "This folder's rules are in \($0). Read it before anything else and follow it." },
-            effectivePermissionMode == .readFolder ? "You can read this folder and can't change or run anything in it." : nil,
+            effectivePermissionMode == .readFolder
+                ? "You can read this folder and can't change or run anything in it." : nil,
         ].compactMap(\.self)
         return notes.isEmpty ? nil : notes.joined(separator: " ")
     }

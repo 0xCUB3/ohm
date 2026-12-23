@@ -414,7 +414,8 @@ public actor ACPHarness: WarmSessionHarness {
 
         let sessionParams: [String: Any] = [
             "cwd": cwd,
-            "permissionMode": (request.effectivePermissionMode == .fullAccess
+            "permissionMode":
+                (request.effectivePermissionMode == .fullAccess
                 ? HarnessPermissionMode.fullAccess : .guardMode).rawValue,
             "mcpServers": mcpServers,
         ]

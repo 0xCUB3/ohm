@@ -734,7 +734,8 @@ public actor CodexHarness: WarmSessionHarness {
         let mode = request.effectivePermissionMode
         let asks =
             mode == .askInFolder
-            || mode == .guardMode && !request.policyContext.isPrivateSpace && request.policyContext.trustDialMode != .look
+            || mode == .guardMode && !request.policyContext.isPrivateSpace
+                && request.policyContext.trustDialMode != .look
         return asks && request.policyContext.approvalHandler != nil ? "on-request" : "never"
     }
 

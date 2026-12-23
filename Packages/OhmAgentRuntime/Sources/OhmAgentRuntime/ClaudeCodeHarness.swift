@@ -277,7 +277,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
 
     /// Answers Claude Code when `line` asks whether it may use a tool of its own.
     private nonisolated func answersQuestion(
-        in line: Data, from child: SubprocessLifecycle.PersistentChild, for request: HarnessRequest, clock: ActivityClock
+        in line: Data, from child: SubprocessLifecycle.PersistentChild, for request: HarnessRequest,
+        clock: ActivityClock
     ) async -> Bool {
         guard let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
             message["type"] as? String == "control_request", let id = message["request_id"] as? String,

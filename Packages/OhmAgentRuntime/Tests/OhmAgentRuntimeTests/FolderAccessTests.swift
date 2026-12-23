@@ -10,13 +10,15 @@ import Testing
 struct FolderAccessTests {
     // MARK: - Variables
 
-    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-folder-\(UUID().uuidString)")
+    private let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+        "ohm-folder-\(UUID().uuidString)")
 
     // MARK: - Actions - Tests
 
     @Test("Claude Code reads in Read only, and in Ask waits for each change over any rule that would let it through")
     func claudeArguments() {
-        let look = arguments(for: .look), ask = arguments(for: .ask)
+        let look = arguments(for: .look)
+        let ask = arguments(for: .ask)
         #expect(value(of: "--tools", in: look) == "Read,Glob,Grep")
         #expect(!look.contains("--permission-prompt-tool"))
         #expect(value(of: "--tools", in: ask)?.contains("Bash") == true)

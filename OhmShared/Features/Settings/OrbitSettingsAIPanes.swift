@@ -275,7 +275,8 @@ struct OrbitAIMemorySettingsPane: View {
                         }
                     }
                 }
-                .orbitSettingsList(empty: proposals.isEmpty && memoryNotes.isEmpty && forgotten == nil ? "No Memory Notes" : nil)
+                .orbitSettingsList(
+                    empty: proposals.isEmpty && memoryNotes.isEmpty && forgotten == nil ? "No Memory Notes" : nil)
             } actions: {
                 if let vaultURL = memory.summary?.vaultURL {
                     Button("Show in Finder") { OrbitSettingsPlatform.revealInFinder(vaultURL) }
