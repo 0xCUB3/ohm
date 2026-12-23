@@ -77,7 +77,7 @@ final class OhmAskNotifier {
     /// Whether chat `id` touches a private window's Space, which nothing outside this Mac hears of.
     private func isPrivate(_ id: UUID) -> Bool {
         let state = application.browser.core.state
-        let spaceIDs = ask?.thread(id)?.referencedSpaceIDs { state.spaceID(forTab: $0) } ?? []
+        let spaceIDs = ask?.thread(id)?.touchedSpaceIDs { state.spaceID(forTab: $0) } ?? []
         return state.workspaces.values.contains { workspace in
             workspace.kind.isPrivate && workspace.spaces.models.contains { spaceIDs.contains($0.id) }
         }
@@ -136,10 +136,7 @@ final class OhmAskNotifier {
         let content = UNMutableNotificationContent()
         content.threadIdentifier = Self.identifierPrefix + run.id.uuidString
         content.sound = .default
-        let isHidden =
-            ask.isSpaceLocked.map {
-                ask.visibleThread(id: run.id, within: AskScope(isSpaceLocked: $0, spaceIDForTab: spaceID)) == nil
-            } ?? false
+        let isHidden = !ask.isVisible(thread)
         content.title = isHidden ? String(localized: "Ask") : OrbitAgentBeadsController.taskTag(for: thread)
         content.body =
             switch run.state {
@@ -157,8 +154,6 @@ final class OhmAskNotifier {
         return text.isEmpty ? String(localized: "Done") : String(text.prefix(160))
     }
 
-    private func spaceID(forTab tabID: UUID) -> UUID? { ask?.spaceIDForTab?(tabID) }
-
     private func remove(_ id: UUID) {
         center.removeDeliveredNotifications(withIdentifiers: [Self.identifierPrefix + id.uuidString])
     }
@@ -175,29 +170,23 @@ final class OhmAskNotifier {
             windows.bringForward(window.id)
             return
         }
-        // Else the page it's about, with the chat beside it. A locked Space asks to be unlocked and shows no chat.
-        if let tabID = ask.thread(id)?.boundTabID, let spaceID = spaceID(forTab: tabID),
-            let window = open.first(where: { $0.browser.shownTab?.id == tabID })
-                ?? application.normalWindowModels(over: spaceID).first
-        {
-            windows.bringForward(window.id)
-            window.browser.selectSpace(spaceID)
-            window.browser.selectTab(tabID)
-            window.pages.select()
-            window.chrome.askDrawerRequest = .show(id)
-            return
-        }
-        // Else the Ask tab: the chat had no page, or it has closed.
-        guard let context = windows.contextBringingBrowserWindowForward() else { return }
-        ask.selectThread(
-            id, within: AskScope(isSpaceLocked: ask.isSpaceLocked ?? { _ in false }, spaceIDForTab: spaceID))
-        guard ask.selectedThreadID == id else { return }
-        application.openAsk(in: context.browser)
-        context.pages.select()
+        // Else its Space, on the page it's about if that is still open, with the chat beside it. A locked Space asks to
+        // be unlocked and shows no chat.
+        guard let chat = ask.thread(id), let spaceID = ask.spaceID(of: chat),
+            let window = open.first(where: {
+                $0.browser.shownTab?.id != nil && $0.browser.shownTab?.id == chat.boundTabID
+            })
+                ?? application.normalWindowModels(over: spaceID).first ?? open.first
+        else { return }
+        windows.bringForward(window.id)
+        window.browser.selectSpace(spaceID)
+        if let tabID = chat.boundTabID, ask.spaceIDForTab?(tabID) == spaceID { window.browser.selectTab(tabID) }
+        window.pages.select()
+        window.chrome.askDrawerRequest = .show(id)
     }
 
     private func shows(_ id: UUID, in window: BrowserMacWindowModel) -> Bool {
-        window.chrome.askDrawerThreadID == id
-            || window.browser.shownTab?.nativeView == .ask && ask?.selectedThreadID == id
+        (window.chrome.isAskDrawerPresented || window.browser.shownTab?.nativeView == .ask)
+            && ask?.current(in: window.browser.shownSpace?.id)?.id == id
     }
 }

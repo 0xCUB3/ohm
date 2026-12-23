@@ -229,7 +229,12 @@ struct OrbitSpacesSettingsPane: View {
                 }
                 Button("Cancel", role: .cancel) { deletingSpace = nil }
             } message: {
-                Text("Its tabs, history and website data are deleted. Your passwords and passkeys are kept.")
+                if deletingSpace?.settings.requiresAuthentication == true {
+                    Text("Everything in it is deleted, with its chats, passwords and passkeys.")
+                } else {
+                    Text(
+                        "Its tabs, history and website data are deleted. Your chats, passwords and passkeys are kept.")
+                }
             }
     }
 

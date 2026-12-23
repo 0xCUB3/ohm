@@ -17,17 +17,31 @@ enum OrbitAskScrollFollow {
     private static let threshold: CGFloat = 24
 
     /// Only the person scrolling up stops a chat following, and only coming back to its end starts it again.
-    /// Text that wraps, a card that folds or an estimate that is put right moves the content too, and none of
-    /// that is the person.
-    static func follows(_ follows: Bool, from old: Metrics, to new: Metrics, phase: ScrollPhase) -> Bool {
-        let isLaidOutAlike =
-            abs(new.contentHeight - old.contentHeight) < 0.5 && abs(new.viewportHeight - old.viewportHeight) < 0.5
-        // A mouse wheel or the keyboard scrolls without a phase.
-        let isPerson = phase == .interacting || phase == .decelerating || (phase == .idle && isLaidOutAlike)
+    /// Text that wraps, a card that folds or an estimate that is put right moves the content too, sometimes a moment
+    /// after its size changed, and none of that is the person. `scrolls` says they just turned a wheel or pressed a
+    /// key that scrolls, which have no phase.
+    static func follows(
+        _ follows: Bool, from old: Metrics, to new: Metrics, phase: ScrollPhase, scrolls: Bool
+    ) -> Bool {
+        let isPerson = phase == .interacting || phase == .decelerating || (phase == .idle && scrolls)
         let movedUp = new.contentOffsetY < old.contentOffsetY - 0.5
         // Past the end, the content only springs back.
         if isPerson, movedUp, new.distanceFromBottom > 2 { return false }
         return follows || new.distanceFromBottom <= threshold
+    }
+
+    /// Whether the person turned the wheel or pressed a key a moment ago.
+    @MainActor
+    static var scrollsWithoutPhase: Bool {
+        #if os(macOS)
+            guard let event = NSApp.currentEvent else { return false }
+            // Home, Page Up and the up arrow. Any other key writes.
+            let isKey = event.type == .keyDown && [115, 116, 126].contains(event.keyCode)
+            guard isKey || event.type == .scrollWheel else { return false }
+            return ProcessInfo.processInfo.systemUptime - event.timestamp < 0.3
+        #else
+            return false
+        #endif
     }
 }
 
@@ -91,7 +105,10 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 )
             } action: { oldMetrics, newMetrics in
                 let grew = newMetrics.contentHeight > oldMetrics.contentHeight + 0.5
-                if OrbitAskScrollFollow.follows(isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase) {
+                if OrbitAskScrollFollow.follows(
+                    isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase,
+                    scrolls: OrbitAskScrollFollow.scrollsWithoutPhase)
+                {
                     place = .latest
                     // The scroll view keeps its end in view as it grows. This catches what it misses.
                     if newMetrics.distanceFromBottom > 1, scrollPhase == .idle {

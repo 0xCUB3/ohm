@@ -15,7 +15,6 @@ struct BrowserStartPage<Favorites: View>: View {
 
     let space: SpaceModel
     let access: BrowserSpaceAccessController
-    let spaceForTab: (UUID) -> UUID?
     let reopen: (UUID) -> Void
     let openAsk: () -> Void
     var editSpace: () -> Void = {}
@@ -48,8 +47,7 @@ struct BrowserStartPage<Favorites: View>: View {
 
     private var chats: [BrowserAskThread] {
         guard showsChats, !access.isLocked(space), let ask = ohm?.intelligence?.ask else { return [] }
-        return ask.chats(
-            in: space.id, within: AskScope(isSpaceLocked: access.lockedSpaceIDs.contains, spaceIDForTab: spaceForTab))
+        return ask.chats(in: space.id)
     }
 
     // MARK: - Body
@@ -97,11 +95,7 @@ struct BrowserStartPage<Favorites: View>: View {
                                         chatRow(thread)
                                     } action: {
                                         guard chats.contains(where: { $0.id == thread.id }) else { return }
-                                        ohm?.intelligence?.ask.selectThread(
-                                            thread.id,
-                                            within: AskScope(
-                                                isSpaceLocked: access.lockedSpaceIDs.contains,
-                                                spaceIDForTab: spaceForTab))
+                                        ohm?.intelligence?.ask.show(thread.id)
                                         openAsk()
                                     }
                                 }

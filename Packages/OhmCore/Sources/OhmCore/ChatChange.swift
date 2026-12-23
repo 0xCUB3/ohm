@@ -10,6 +10,8 @@ public struct ChatChange: Codable, Sendable, Hashable {
     public var isSettled: Bool?
     public var isUnread: Bool?
     public var isDeleted: Bool?
+    /// The Space the person moved it to.
+    public var spaceID: UUID?
 
     // MARK: - Initializers
 
@@ -25,6 +27,7 @@ public struct ChatChange: Codable, Sendable, Hashable {
         if isSettled == sent.isSettled { left.isSettled = nil }
         if isUnread == sent.isUnread { left.isUnread = nil }
         if isDeleted == sent.isDeleted { left.isDeleted = nil }
+        if spaceID == sent.spaceID { left.spaceID = nil }
         return left == ChatChange() ? nil : left
     }
 }

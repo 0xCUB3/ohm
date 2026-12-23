@@ -187,8 +187,8 @@ final class MobileAgentRuns {
             var run = AgentRun(
                 chat,
                 isHidden: chat.takesUnlocking
-                    || chat.referencedSpaceIDs(spaceIDForTab: ask.spaceIDForTab ?? { _ in nil })
-                        .contains(where: requiresUnlocking),
+                    || chat.touchedSpaceIDs(spaceIDForTab: ask.spaceIDForTab ?? { _ in nil })
+                        .contains { $0.map(requiresUnlocking) ?? false },
                 isWatched: ask.isViewedOnScreen(chat.id))
             run?.macID = mac.id
             run?.macName = mac.name
