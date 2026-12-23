@@ -43,12 +43,6 @@
                 SecretFieldCover(answer: #"{"width":100,"height":50,"boxes":[[10,10,20,5],[10,900,20,5]]}"#))
             #expect(cover.covers(in: CGSize(width: 200, height: 100)) == [CGRect(x: 18, y: 18, width: 44, height: 14)])
             #expect(cover.covers(in: CGSize(width: 200, height: 130)) == [CGRect(x: 18, y: 18, width: 44, height: 44)])
-
-            let focused = try #require(
-                SecretFieldCover(answer: #"{"width":100,"height":50,"boxes":[],"focus":[60,40,10,4]}"#))
-            let part = focused.closeUp(columns: 50, in: CGSize(width: 200, height: 100))
-            #expect(part == CGRect(x: 72, y: 50, width: 100, height: 50), "Inside the picture, around the control")
-            #expect(focused.closeUp(columns: 90, in: CGSize(width: 200, height: 100)).size.width == 200)
         }
     }
 #endif

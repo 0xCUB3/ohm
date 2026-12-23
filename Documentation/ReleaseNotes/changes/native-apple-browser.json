@@ -1224,6 +1224,12 @@
       "category": "fixed",
       "message": "Command-W closes Settings and other windows that aren't browser windows.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-page-cards",
+      "category": "improved",
+      "message": "The pages a chat works in are small live cards beside it, newest first. Click one to go to the tab, or close it there.",
+      "platforms": ["mac"]
     }
   ]
 }

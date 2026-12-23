@@ -198,7 +198,6 @@ private struct OrbitTabCellView: View {
                     )
                 }
                 OrbitFadingTitle(text: displayTitle)
-                    .font(centered ? .system(size: 13) : OrbitSidebarMetrics.titleFont)
                     .foregroundStyle(.primary)
                     .modifier(FadesBeforeCloseButton(isUsed: !centered, isFaded: isHovered && audioSession == nil))
             }

@@ -24,18 +24,17 @@ struct OrbitFadingTitle: View {
     // MARK: - Variables
 
     let text: String
-    @State private var textWidth: CGFloat = 0
+    var font = NSFont.systemFont(ofSize: 13)
+
+    /// Measured here rather than once it's on screen, so the first frame is already right.
+    private var textWidth: CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
 
     // MARK: - Body
 
     var body: some View {
+        let textWidth = textWidth
         Room {
-            Text(verbatim: text).lineLimit(1)
-                .onGeometryChange(for: CGFloat.self) {
-                    $0.size.width
-                } action: {
-                    textWidth = $0
-                }
+            Text(verbatim: text).font(Font(font)).lineLimit(1)
         }
         .mask {
             GeometryReader { proxy in
@@ -43,7 +42,7 @@ struct OrbitFadingTitle: View {
                 LinearGradient(
                     stops: [
                         .init(color: .black, location: max(0, 1 - Self.fade / width)),
-                        .init(color: .black.opacity(1 - min(1, max(0, textWidth - width) / Self.fade)), location: 1),
+                        .init(color: .black.opacity(1 - min(1, max(0, textWidth - width - 0.5) / 4)), location: 1),
                     ], startPoint: .leading, endPoint: .trailing)
             }
         }

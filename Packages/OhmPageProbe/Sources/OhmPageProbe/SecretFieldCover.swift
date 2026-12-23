@@ -6,7 +6,7 @@ import Foundation
 public struct SecretFieldCover: Decodable, Equatable, Sendable {
     // MARK: - Static Variables
 
-    /// Reads the viewport's size, the secrets in it and where its attention is, as `[x, y, width, height]` in CSS pixels.
+    /// Reads the viewport's size and the secrets in it, as `[x, y, width, height]` in CSS pixels.
     public static let script = """
         (() => {
           const number = /cc-?number|card.?(number|num|no\\b|[1-4]\\b)|\\bpan\\b|kartennummer|num[eé]ro de (la )?carte|n[uú]mero de (la )?tarjeta/i;
@@ -74,15 +74,7 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
           const scale = view?.scale || 1;
           const seen = ([x, y, w, h]) => [
             (x - (view?.offsetLeft || 0)) * scale, (y - (view?.offsetTop || 0)) * scale, w * scale, h * scale];
-          const inView = (el) => {
-            const rect = el?.getBoundingClientRect();
-            return rect && rect.width && rect.height && rect.bottom > 0 && rect.top < innerHeight ? rect : null;
-          };
-          const active = document.activeElement;
-          const at = (active !== document.body && inView(active))
-            || Array.from(document.querySelectorAll('h1, h2')).map(inView).find(Boolean);
-          return JSON.stringify({ width: innerWidth, height: innerHeight, boxes: boxes.map(seen),
-            focus: at ? seen([at.x, at.y, at.width, at.height]) : null });
+          return JSON.stringify({ width: innerWidth, height: innerHeight, boxes: boxes.map(seen) });
         })()
         """
 
@@ -91,8 +83,6 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
     public let width: Double
     public let height: Double
     public let boxes: [[Double]]
-    /// The control in use, or without one the page's heading.
-    public let focus: [Double]?
 
     // MARK: - Initializers
 
@@ -100,7 +90,7 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
     public init?(answer: String?) {
         guard let data = answer?.data(using: .utf8), let cover = try? JSONDecoder().decode(Self.self, from: data),
             cover.width > 0, cover.height > 0,
-            (cover.boxes + [cover.focus].compactMap(\.self)).allSatisfy({ $0.count == 4 && $0.allSatisfy(\.isFinite) })
+            cover.boxes.allSatisfy({ $0.count == 4 && $0.allSatisfy(\.isFinite) })
         else { return nil }
         self = cover
     }
@@ -119,19 +109,5 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
             .insetBy(dx: -2, dy: -2)
         }
         .filter { $0.intersects(CGRect(origin: .zero, size: size)) }
-    }
-
-    /// The part of a picture `size` large that shows `columns` CSS pixels of the page's width around its attention, so
-    /// its text stays readable where the picture is small. The whole picture when the page is hardly wider.
-    public func closeUp(columns: Double, in size: CGSize) -> CGRect {
-        guard width > columns * 1.2, let focus else { return CGRect(origin: .zero, size: size) }
-        let part = CGSize(width: size.width * columns / width, height: size.height * columns / width)
-        let scale = size.width / width
-        let x = (focus[0] - 24) * scale
-        let y = (focus[1] + focus[3] / 2) * scale - part.height / 2
-        return CGRect(
-            origin: CGPoint(
-                x: min(max(0, x), size.width - part.width), y: min(max(0, y), size.height - part.height)),
-            size: part)
     }
 }

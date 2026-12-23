@@ -381,7 +381,9 @@ struct BrowserLocationButton: View {
                             .frame(width: 16)
                             .opacity(showsCloseButton ? 0 : 1)
                     }
-                    OrbitFadingTitle(text: label)
+                    OrbitFadingTitle(
+                        text: label,
+                        font: .systemFont(ofSize: 13, weight: inSidebar || isPlaceholder ? .medium : .regular))
                 }
                 .font(inSidebar || isPlaceholder ? .system(size: 13, weight: .medium) : .body)
                 .foregroundStyle(isPlaceholder && !inSidebar ? .secondary : .primary)

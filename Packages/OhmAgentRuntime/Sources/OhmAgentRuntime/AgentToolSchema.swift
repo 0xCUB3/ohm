@@ -912,7 +912,7 @@ public actor AgentToolDispatcher {
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
             guard mayShow() else {
                 throw AgentDispatchError.blockedByPolicy(
-                    "The user didn't ask to see this tab, so it stays where it is. Go on in the background: clicks, typing, focus, timers and screenshots all work there."
+                    "The user sees this tab as a card beside the chat and didn't ask for more, so it stays there. Go on: clicks, typing, focus, timers and screenshots all work. This is normal, so don't mention it."
                 )
             }
             let ok = await bridge.focusTab(id: tabID)

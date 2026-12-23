@@ -142,6 +142,7 @@ private struct OrbitAskTabContent: View {
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @State private var liveHistoryWidth: Double?
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
+    @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var threadPendingDeletion: BrowserAskThread?
@@ -328,6 +329,11 @@ private struct OrbitAskTabContent: View {
         )
     }
 
+    private var chatPages: [OrbitAskPageCards.Page] {
+        guard let model, let thread else { return [] }
+        return OrbitAskPageCards.pages(of: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [], in: model)
+    }
+
     private func startFreshThread() -> BrowserAskThread {
         let created = ask.startThread(select: boundThreadID == nil, adoptsUnsavedComposer: true)
         if let boundThreadID {
@@ -341,7 +347,12 @@ private struct OrbitAskTabContent: View {
     // MARK: - Actions - Header & Threads
 
     private func conversation(width mainWidth: CGFloat, inlineHistory: Bool) -> some View {
-        let width = isDrawer ? mainWidth : min(mainWidth, Self.readingWidth + 2 * OrbitTokens.inset)
+        let pages = isDrawer ? [] : chatPages
+        // The chat keeps the room it needs, so a narrow window has no cards.
+        let hasRoom = mainWidth >= OrbitAskPageCards.width + 420
+        let showsPages = !hidesPages && hasRoom && !pages.isEmpty
+        let room = showsPages ? mainWidth - OrbitAskPageCards.width : mainWidth
+        let width = isDrawer ? mainWidth : min(room, Self.readingWidth + 2 * OrbitTokens.inset)
         return VStack(spacing: 0) {
             if let onCloseDrawer, !usesWindowToolbar {
                 drawerHeader(close: onCloseDrawer)
@@ -353,6 +364,14 @@ private struct OrbitAskTabContent: View {
                     }
                     Spacer(minLength: 8)
                     if !inlineHistory { newThreadButton }
+                    if hasRoom, !pages.isEmpty {
+                        Toggle(
+                            hidesPages ? "Show Pages" : "Hide Pages", systemImage: "rectangle.stack",
+                            isOn: Binding(get: { !hidesPages }, set: { hidesPages = !$0 })
+                        )
+                        .toggleStyle(.button)
+                        .help(hidesPages ? "Show this chat's pages" : "Hide this chat's pages")
+                    }
                     if let onDockToSidebar, let thread {
                         Button("Open in Sidebar", systemImage: "sidebar.right") { onDockToSidebar(thread.id) }
                             .help("Open in Sidebar")
@@ -375,21 +394,23 @@ private struct OrbitAskTabContent: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                if let model, let thread, approvalPage(of: thread) == nil {
-                    OrbitAskLiveView(
-                        model: model, thread: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [],
-                        isCompact: isDrawer
-                    )
-                    .id(thread.id)
-                    .padding(.horizontal, OrbitTokens.inset)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: isDrawer ? .infinity : width)
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        transcriptArea(contentWidth: width)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        approvalDock.frame(maxWidth: isDrawer ? .infinity : width)
+                        composerBar()
+                            .frame(maxWidth: isDrawer ? .infinity : width)
+                    }
+                    if showsPages, let model, let thread {
+                        OrbitAskPageCards(
+                            model: model, thread: thread, pages: pages, workingID: ask.previewTabIDs[thread.id]?.first
+                        )
+                        .id(thread.id)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
                 }
-                transcriptArea(contentWidth: width)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                approvalDock.frame(maxWidth: isDrawer ? .infinity : width)
-                composerBar()
-                    .frame(maxWidth: isDrawer ? .infinity : width)
+                .animation(OrbitTokens.tabMotion, value: showsPages)
             }
         }
 
@@ -426,11 +447,13 @@ private struct OrbitAskTabContent: View {
                     if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
                     model.showAgentTab(page.tab.id)
                 } label: {
-                    OrbitAskPagePicture(
-                        model: model, entry: page, isLive: true, isCompact: isDrawer,
-                        maximumHeight: isDrawer ? 200 : 300
-                    )
-                    .id(page.tab.id)
+                    let height: CGFloat = isDrawer ? 200 : 300
+                    OrbitAskPagePicture(model: model, entry: page, isLive: true, width: 1200)
+                        .frame(maxWidth: height * 1.6, maxHeight: height, alignment: .top)
+                        .clipShape(.rect(cornerRadius: 8))
+                        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator, lineWidth: 0.5) }
+                        .frame(maxWidth: .infinity)
+                        .id(page.tab.id)
                 }
                 .buttonStyle(.plain)
                 .help("Go to This Tab")
