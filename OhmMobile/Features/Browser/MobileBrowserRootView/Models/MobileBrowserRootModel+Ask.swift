@@ -123,7 +123,8 @@ extension MobileBrowserRootModel {
     }
 
     private func lockedSpace(of chat: BrowserAskThread) -> SpaceModel? {
-        askStore?.spaceID(of: chat).flatMap(browser.spaceModel).flatMap { spaceAccess.isLocked($0) ? $0 : nil }
+        chat.touchedSpaceIDs { browser.core.state.spaceID(forTab: $0) }.union([askStore?.spaceID(of: chat)])
+            .lazy.compactMap { $0.flatMap(browser.spaceModel) }.first(where: spaceAccess.isLocked)
     }
 
     /// Shows the chat asked for over the page it is about, or in the Ask tab when that page isn't open here.
