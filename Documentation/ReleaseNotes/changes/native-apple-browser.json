@@ -1939,6 +1939,9 @@
       "id": "ohm-tab-icon",
       "category": "new",
       "message": "Ohm has a new icon, a browser tab shaped like an Ω, in Liquid Glass.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "sync-ad-blocker",
       "category": "new",
       "message": "Your Ad Blocker follows you to your other devices: which lists are on, the lists you added, your own filters and the websites you paused.",
