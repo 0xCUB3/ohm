@@ -53,6 +53,32 @@ final class BrowserVisitedLinkStylerTests: XCTestCase {
         XCTAssertFalse(pageWorldMatchesVisited)
     }
 
+    /// What leaves history loses its color, and a link to a part of a page read before has it.
+    @MainActor
+    func testLinksFollowHistoryAsItGrowsAndShrinks() async throws {
+        let part = try XCTUnwrap(URL(string: "https://example.com/kept#part"))
+        let webView = try await webView(
+            html: "<a href=\"\(part)\">Part</a>", baseURL: try XCTUnwrap(URL(string: "https://news.example.org/")))
+        func entry(_ address: String) throws -> HistoryEntryState {
+            HistoryEntryState(
+                url: try XCTUnwrap(URL(string: address)), title: "", firstVisitedAt: .now, lastVisitedAt: .now)
+        }
+        let kept = try entry("https://example.com/kept")
+        let forgotten = try entry("https://example.com/forgotten")
+        func isVisited(_ entry: HistoryEntryState) throws -> Bool {
+            BrowserVisitedLinkStyler.containsVisitedURL(try XCTUnwrap(URL(string: entry.url)), in: webView)
+        }
+
+        await BrowserVisitedLinkStyler.apply(history: [forgotten], to: webView)
+        XCTAssertFalse(BrowserVisitedLinkStyler.containsVisitedURL(part, in: webView))
+        await BrowserVisitedLinkStyler.apply(history: [kept, forgotten], to: webView)
+        XCTAssertTrue(try isVisited(kept) && isVisited(forgotten))
+        XCTAssertTrue(BrowserVisitedLinkStyler.containsVisitedURL(part, in: webView))
+        await BrowserVisitedLinkStyler.apply(history: [kept], to: webView)
+        XCTAssertTrue(try isVisited(kept))
+        XCTAssertFalse(try isVisited(forgotten))
+    }
+
     @MainActor
     func testVisitedStateIsIsolatedBetweenWebViews() async throws {
         let workWebView = try await webView(

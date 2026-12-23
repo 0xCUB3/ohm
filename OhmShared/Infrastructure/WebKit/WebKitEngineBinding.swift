@@ -309,7 +309,12 @@ final class WebKitEngineBinding: EngineBinding {
             _ = WebKitMediaActivityBridge.install(in: configuration.userContentController) { [weak self] message in
                 self?.mediaActivityMayHaveChanged(in: message.webView)
             }
-            if !creation.isPrivate { extensions?.prepare(configuration, for: creation.profileID, store: store) }
+            if !creation.isPrivate {
+                extensions?.prepare(configuration, for: creation.profileID, store: store)
+                #if os(macOS)
+                    if let space { BrowserVisitedLinkStyler.share(in: space.id, configuration) }
+                #endif
+            }
         }
         let spaceID = space?.id
         return WebKitEnginePage(
