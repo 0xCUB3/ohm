@@ -72,7 +72,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let spawnDirectoryPath: String
         let transport: any HarnessTransport
         var handoffDelivered: Bool
-        var lastPrefetchedPage: (tabID: UUID, url: String)?
+        /// The excerpt its last turns went with, which one like it need not repeat.
+        var lastPrefetchedPage: (tabID: UUID, page: PrefetchedPageExcerpt)?
     }
 
     private struct SavedSession: Codable, Equatable, Sendable {
@@ -606,15 +607,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
             else {
                 return nil
             }
-            if !needsHandoff,
-                let kept = transports[request.threadID],
-                kept.sessionID == active.sessionID,
-                let lastPage = kept.lastPrefetchedPage,
-                lastPage.tabID == pageTabID,
-                lastPage.url == request.page?.address
-            {
-                return nil
-            }
             return pageTabID
         }()
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID),
@@ -646,7 +638,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         else {
             return
         }
-        if let prefetched = pageExcerpt,
+        // The page may read differently at the same address, so only one that reads the same goes without saying.
+        let kept = transports[request.threadID].flatMap {
+            $0.sessionID == active.sessionID ? $0.lastPrefetchedPage : nil
+        }
+        if let prefetched = pageExcerpt, kept?.tabID != prefetchTabID || kept?.page != prefetched,
             let block = OhmContextLayer.userPageExcerptBlock(
                 url: prefetched.url,
                 title: prefetched.title,
@@ -750,7 +746,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 if transports[request.threadID]?.sessionID == active.sessionID {
                     transports[request.threadID]?.handoffDelivered = true
                     if let prefetched = pageExcerpt, let prefetchTabID {
-                        transports[request.threadID]?.lastPrefetchedPage = (tabID: prefetchTabID, url: prefetched.url)
+                        transports[request.threadID]?.lastPrefetchedPage = (tabID: prefetchTabID, page: prefetched)
                     }
                 }
                 let isSaved = await saveSession(
@@ -1135,8 +1131,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             await dispatcher.setOnComputerStopped { [weak hand] in await hand?.stopChat(threadID) }
             await dispatcher.setREPLEvaluator { [weak host] code, policy in
                 guard let repl = await host?.makeREPL() else { throw AgentDispatchError.replUnavailable }
-                let result = try await repl.evaluate(code, context: policy)
-                return (result.logs + [result.valueJSON]).joined(separator: "\n")
+                return try await repl.evaluate(code, context: policy).reply
             }
             SubprocessLifecycle.trackSocketDirectory(directory)
             do {
@@ -1171,7 +1166,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func prepareDispatcher(
         _ dispatcher: AgentToolDispatcher, for tabIDs: [UUID], request: BrowserAskTurnRequest
     ) async {
-        await dispatcher.replaceAttachedTab(tabIDs.first, with: Array(tabIDs.dropFirst()))
+        await dispatcher.replaceAttachedTab(
+            tabIDs.first, with: Array(tabIDs.dropFirst()), isShown: request.page?.tabID != nil)
         await dispatcher.resetScopeForNewRun(
             personWords: request.personWords, personRequest: request.personRequest,
             attachedTabs: Set(tabIDs))

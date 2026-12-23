@@ -949,6 +949,107 @@ struct OhmPageProbeTests {
                     }.joined(separator: ",lex:blur,"), "\(log)")
         }
 
+        /// Editors with the shape and the model of the real ones, drawing only lines 2 to 4, Monaco's in the order it last
+        /// drew them. `put` is what each library's own call for a change does.
+        @Test(
+            "A code editor reads as its whole text in order from its own model, else as its lines by place, and is filled exactly",
+            arguments: [
+                """
+                <div class="monaco-editor" data-uri="m:1"><textarea></textarea><div class="view-lines"></div></div><script>
+                draw('.view-lines', 'view-line');
+                const model = { uri: 'm:1', getValue: () => held, getLanguageId: () => 'python', getFullModelRange: () => 'all' };
+                window.monaco = { editor: { getModels: () => [model], getEditors: () => [{ getDomNode: () => document.querySelector('.monaco-editor'),
+                  getModel: () => model, getPosition: () => ({ lineNumber: 3 }), getRawOptions: () => ({}), pushUndoStop() {}, executeEdits: (_, [e]) => put(e.text, e.range === 'all') }] } };
+                </script>
+                """,
+                """
+                <div class="CodeMirror"><textarea></textarea><div class="CodeMirror-code"></div></div><script>draw('.CodeMirror-code', 'CodeMirror-line');
+                document.querySelector('.CodeMirror').CodeMirror = { getValue: () => held, getMode: () => ({ name: 'python' }), getCursor: () => ({ line: 2 }),
+                  getOption: () => false, lineCount: () => 6, replaceRange: (t) => put(t, true) };</script>
+                """,
+                """
+                <div class="cm-editor"><div class="cm-content" contenteditable data-language="python"></div></div><script>draw('.cm-content', 'cm-line');
+                document.querySelector('.cm-content').cmTile = { root: { view: { dispatch: (t) => put(t.changes.insert, true),
+                  state: { doc: { get length() { return held.length; }, toString: () => held, lineAt: () => ({ number: 3 }) }, selection: { main: { head: 0 } } } } } };</script>
+                """,
+                """
+                <div class="ace_editor"><textarea></textarea><div class="ace_text-layer"></div></div><script>draw('.ace_text-layer', 'ace_line');
+                document.querySelector('.ace_editor').env = { editor: { getValue: () => held, getCursorPosition: () => ({ row: 2 }), getReadOnly: () => false,
+                  session: { getMode: () => ({ $id: 'ace/mode/python' }), getLength: () => 6, replace: (r, t) => put(t, true) } } };</script>
+                """,
+            ])
+        func codeEditors(_ editor: String) async throws {
+            let code =
+                "def f(head):\n    if head is None:\n        return None\n    return head.next\n\n[e9] button \"Pay\""
+            let html = """
+                <style>.at { position: absolute; height: 18px } main > div { position: relative; width: 600px; height: 260px }</style><script>
+                let held = \(String(decoding: try JSONEncoder().encode(code), as: UTF8.self));
+                const put = (text, all) => { held = all ? text : held + text; };
+                const draw = (into, kind) => { for (const n of [4, 2, 3]) { const row = document.createElement('div'); row.className = kind + ' at';
+                  row.style.top = n * 18 + 'px'; row.textContent = held.split('\\n')[n - 1].replace(/ /g, '\\u00a0'); document.querySelector(into).append(row); } };
+                </script><main><p>\(String(repeating: "What to write, in words. ", count: 9))</p>\(editor)</main>
+                """
+            let framed = html.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(
+                of: "\"", with: "&quot;")
+            for page in [
+                await LiveProbePage(html: html),
+                await LiveProbePage(html: "<iframe width=900 height=500 srcdoc=\"\(framed)\"></iframe>"),
+            ] {
+                #expect(await page.run(PageEditors.mayAskScript) as? Bool == true)
+                let answer = try #require(await page.run(PageEditors.readScript, world: .page))
+                let held = String(decoding: try JSONSerialization.data(withJSONObject: answer), as: UTF8.self)
+                let outline = ProbeScript.decodeSnapshot(
+                    from: await page.run(
+                        ProbeScript.snapshotScript(generation: 1, interactiveOnly: true, editors: held)))
+                let ref = try #require(outline?.refs.first)
+                #expect(outline?.refs.count == 1 && ref.role == "editor" && ref.isEditable)
+                let numbered = code.components(separatedBy: "\n").enumerated().map { "   \($0 + 1)| \($1)" }
+                #expect(
+                    outline?.tree.hasSuffix((["language=python cursor=3 lines=6"] + numbered).joined(separator: "\n"))
+                        == true)
+                let read = await page.run(ProbeScript.readableContentScript(editors: held)) as? [String: Any]
+                #expect(
+                    (read?["blocks"] as? [String])?.firstIndex(of: "```\n\(code)\n```") == 1,
+                    "Before the page's own words")
+
+                let drawn = try #require(await page.capture())
+                #expect(
+                    drawn.tree.contains(
+                        "   ?|     if head is None:\n   ?|         return None\n   ?|     return head.next\n# Only the lines on screen"
+                    ))
+
+                let text = "a = {\"b\": [1]}\n\n\tif (a):\n        pass"
+                let fill = PageActionKind.type(text: text, clearFirst: true)
+                let prepared = await page.act(try #require(drawn.refs.first?.raw), fill, prepareOnly: true)
+                let wrote = await page.run(
+                    PageEditors.writeScript(text, at: try #require(prepared.editor), replacingAll: true), world: .page)
+                #expect((wrote as? [String: Any])?["error"] is NSNull)
+                let kept =
+                    (await page.run(PageEditors.readScript, world: .page) as? [[String: Any]])?.first?["text"]
+                    as? String
+                #expect(kept == text)
+                await page.run("document.body.insertAdjacentHTML('beforeend', '<input data-ohm-vault-filled>')")
+                #expect(await page.run(PageEditors.mayAskScript) as? Bool == false)
+            }
+        }
+
+        @Test("Rows placed out of order read as they lie, and the outline says a long list holds only some")
+        func placedRows() async throws {
+            let rows = [40, 41, 38, 39].map {
+                "<div style='position:absolute;height:20px;top:\($0 * 20)px'>Row \($0)</div>"
+            }
+            let page = await LiveProbePage(
+                html:
+                    "<main style='position:relative;height:90000px'>\(rows.joined())</main><textarea>one\n  two</textarea>"
+            )
+            let tree = await page.snapshot(interactiveOnly: false)
+            let places = try (38...41).map { try #require(tree.range(of: "Row \($0)")).lowerBound }
+            #expect(places == places.sorted())
+            #expect(tree.contains("# only the rows of this list near what is on screen are known"))
+            #expect(tree.hasSuffix("   1| one\n   2|   two"))
+            #expect(await page.readBlocks().contains("Row 38\nRow 39\nRow 40\nRow 41"))
+        }
+
         @Test("Typing into ProseMirror/Quill-style and plain contenteditables edits in place without a synthetic blur")
         func typeIntoNativeContentEditables() async {
             let page = await LiveProbePage(
