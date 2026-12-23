@@ -4,8 +4,8 @@ import OhmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Ask-only composer card, `>` for browser commands, `@` for tabs, chips for the page and everything attached,
-/// and workspace / model / effort controls.
+/// Ask-only composer card, `>` for browser commands, `/` for the agent's, `@` for tabs and files, chips for the page
+/// and everything attached, and workspace / model / effort controls.
 struct OrbitAskComposerView: View {
     // MARK: - Static Variables
 
@@ -60,6 +60,8 @@ struct OrbitAskComposerView: View {
     @State private var isDropTargeted = false
     @State private var selectedRowID: String?
     @State private var suggestionsDismissed = false
+    /// The files the `@` being typed could mean.
+    @State private var files: [String] = []
     @State private var showsModels = false
     @State private var caret = 0
     /// The earlier prompt the field shows, counted from the newest.
@@ -99,6 +101,25 @@ struct OrbitAskComposerView: View {
             provider?.id ?? pid, provider, model, provider?.symbol ?? "cpu", model?.title ?? provider?.title ?? "Ask"
         )
     }
+    /// What the chat's agent offers, while its Space lets anything be asked there.
+    private var offer: AskOffer {
+        guard let model, !model.browser.isPrivateBrowsing, !model.selectedSpaceIsLocked,
+            ask.sendBlocker(in: thread) == nil
+        else { return .init() }
+        return ask.offer(for: thread?.id)
+    }
+    /// What the agent suggests the person says next, while they have nothing to say of their own.
+    private var suggestion: String? {
+        draftText.isEmpty && thread?.isRunning == false ? offer.suggestion : nil
+    }
+    private var ghost: OrbitAskComposerTextView.Ghost {
+        let text = draftText
+        if let suggestion { return .init(text: "", words: suggestion, takesTab: true) }
+        guard text.hasPrefix("/"), text.hasSuffix(" "), caretOffset == text.utf16.count,
+            let command = offer.commands.first(where: { text == "/\($0.name) " })
+        else { return .init(text: "", words: composerPlaceholder) }
+        return .init(text: text, words: command.hint)
+    }
     private var composerPlaceholder: String {
         if !(thread?.turns.isEmpty ?? true) {
             return String(localized: "Follow up…")
@@ -106,7 +127,9 @@ struct OrbitAskComposerView: View {
         if let host, !host.isLocal {
             return String(localized: "Ask \(host.name)…")
         }
-        return String(localized: "Ask anything, @ for tabs")
+        return offer.commands.isEmpty
+            ? String(localized: "Ask anything, @ for tabs")
+            : String(localized: "Ask anything, / for commands, @ for tabs and files")
     }
     /// The tab whose page goes with the next prompt, always shown as a chip: the one the chat works in, or in the
     /// panel, before a chat has one, the tab on screen.
@@ -135,7 +158,51 @@ struct OrbitAskComposerView: View {
         isFullTab ? nil : model?.browser.shownTab.flatMap { model?.askTab($0.id) }
     }
     private var suggestionRows: [OrbitAskSuggestion] {
-        isCommandQuery ? commandRows : mention.map { tabRows(matching: $0.query) } ?? []
+        if isCommandQuery { return commandRows }
+        guard let mention else { return [] }
+        // Before a query, the files show below the first few tabs rather than past them all.
+        return switch mention.kind {
+        case .tabOrFile:
+            tabRows(matching: mention.query).prefix(mention.query.isEmpty && !files.isEmpty ? 4 : .max) + fileRows
+        case .command: agentCommandRows(matching: mention.query)
+        }
+    }
+    private func agentCommandRows(matching query: String) -> [OrbitAskSuggestion] {
+        // An agent has its commands from the folder it works in.
+        if offer.commands.isEmpty, folder == nil, targetHostID == nil {
+            return [
+                OrbitAskSuggestion(
+                    id: "choose-folder", title: String(localized: "Choose a Folder…"),
+                    detail: String(localized: "to use its agent's commands and skills"), symbol: "folder",
+                    action: .chooseFolder)
+            ]
+        }
+        return HarnessCommand.matching(query, in: offer.commands).map {
+            OrbitAskSuggestion(
+                id: "/" + $0.name, title: "/" + $0.name, detail: $0.summary, subtitle: $0.hint, symbol: "slash.circle",
+                action: .write("/" + $0.name))
+        }
+    }
+    private var fileRows: [OrbitAskSuggestion] {
+        files.map { path in
+            let parts = path.split(separator: "/")
+            return OrbitAskSuggestion(
+                id: "@" + path, title: String(parts.last ?? ""), detail: parts.dropLast().joined(separator: "/"),
+                symbol: "doc", action: .write(path.contains(" ") ? "@\"\(path)\"" : "@" + path))
+        }
+    }
+    /// The folder on this Mac the chat works in, or a chat started here will.
+    private var folder: String? {
+        guard let thread else { return startingFolder?.path }
+        guard thread.hostDeviceID == nil, model?.browser.isPrivateBrowsing == false,
+            model?.selectedSpaceIsLocked == false
+        else { return nil }
+        return thread.workspacePath
+    }
+    /// The folder to look for a file in, and what for.
+    private var fileSearch: [String]? {
+        guard let mention, mention.kind == .tabOrFile, let folder else { return nil }
+        return [folder, mention.query]
     }
     /// The shown Space's tabs beside the page the prompt goes with already.
     private var attachableTabs: [TabStateModel] {
@@ -224,7 +291,7 @@ struct OrbitAskComposerView: View {
                 OrbitAskComposerTextView(
                     text: draftBinding,
                     caret: $caret,
-                    placeholder: composerPlaceholder,
+                    ghost: ghost,
                     fontSize: Self.composerFontSize,
                     focusRequest: focusRequest,
                     isFocused: $isComposerFocused,
@@ -232,7 +299,9 @@ struct OrbitAskComposerView: View {
                     minHeight: Self.minimumComposerTextHeight,
                     onSubmit: { steer in
                         if thread?.isRunning == true, trimmedPrompt.isEmpty, attachments.isEmpty { return }
-                        let row = showsSuggestions || isCommandQuery ? highlightedRow(in: suggestionRows) : nil
+                        var row = showsSuggestions || isCommandQuery ? highlightedRow(in: suggestionRows) : nil
+                        // One written out already is sent.
+                        if case .write(trimmedPrompt) = row?.action { row = nil }
                         submitOrStop(activeRow: row, steer: steer)
                     },
                     onEscape: handleEscape,
@@ -342,8 +411,20 @@ struct OrbitAskComposerView: View {
                 scheduleComposerPrewarm()
             }
         }
+        // Another agent, folder or permission starts another process, with commands of its own.
+        .onChange(of: [folder, resolvedModelSelection.providerID, "\(ask.permissions)"]) { _, _ in
+            if isComposerFocused { scheduleComposerPrewarm() }
+        }
         .onDisappear {
             ask.cancelScheduledPrewarm()
+        }
+        .task(id: fileSearch) {
+            guard let fileSearch else {
+                files = []
+                return
+            }
+            let found = await WorkspaceFileSearch.shared.files(matching: fileSearch[1], in: fileSearch[0])
+            if !Task.isCancelled { files = found }
         }
         .task(id: isFullTab || isVisible ? targetHostID : nil) {
             if let targetHostID { await ask.keepRemoteProvidersFresh(for: targetHostID) }
@@ -746,7 +827,13 @@ struct OrbitAskComposerView: View {
         case .left:
             return caretOffset == 0 && selectChip(by: -1)
         case .right:
-            return selectedChipID != nil && selectChip(by: 1)
+            return selectedChipID != nil ? selectChip(by: 1) : takeSuggestion()
+        case .tab:
+            guard showsSuggestions, !isCommandQuery, let row = highlightedRow(in: suggestionRows) else {
+                return takeSuggestion() || draftText.isEmpty
+            }
+            executeRow(row)
+            return true
         case .delete:
             guard caretOffset == 0 else { return false }
             guard let chip = contextChips.first(where: { $0.id == selectedChipID }) else { return selectChip(by: -1) }
@@ -754,6 +841,13 @@ struct OrbitAskComposerView: View {
             chip.remove?()
             return true
         }
+    }
+
+    private func takeSuggestion() -> Bool {
+        guard let suggestion else { return false }
+        caret = suggestion.utf16.count
+        ask.setDraft(suggestion, for: thread?.id)
+        return true
     }
 
     private func moveSuggestion(by delta: Int) -> Bool {
@@ -782,6 +876,10 @@ struct OrbitAskComposerView: View {
         if showsSuggestions, !suggestionRows.isEmpty {
             suggestionsDismissed = true
             selectedRowID = nil
+            return true
+        }
+        if let thread, suggestion != nil {
+            ask.dismissSuggestion(for: thread.id)
             return true
         }
         if let thread, let turn = thread.runningTurn, trimmedPrompt.isEmpty {
@@ -837,6 +935,14 @@ struct OrbitAskComposerView: View {
             text.removeSubrange(mention.range)
             ask.setDraft(text, for: thread?.id)
             if !ask.attachedTabs(for: thread?.id).contains(id) { toggleTab(id) }
+        case .write(let words):
+            guard let mention else { return }
+            let written = mention.replaced(with: words, in: draftText)
+            caret = written.caret
+            ask.setDraft(written.text, for: thread?.id)
+        case .chooseFolder:
+            Self.chooseWorkspaceFolder(
+                for: thread, ask: ask, currentThreadID: currentThreadID, ensureThread: ensureActiveThread)
         }
     }
 

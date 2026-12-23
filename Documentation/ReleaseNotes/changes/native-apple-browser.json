@@ -1646,6 +1646,12 @@
       "category": "improved",
       "message": "Explore interactive diagrams and simulations in Ask, pick up where you left off, or save a visual as an HTML file.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-codex-uses-ohm-tools",
+      "category": "fixed",
+      "message": "Codex uses Ohm's own computer use, browser and visuals in Ask instead of its own.",
+      "platforms": ["mac"]
     }
   ]
 }

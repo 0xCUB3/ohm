@@ -81,6 +81,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let spawnDirectoryPath: String
     }
 
+    private var offerListener: (@MainActor (UUID, HarnessOffer) -> Void)?
     /// Each thread's active agent, kept so its session stays warm between turns.
     private var transports: [UUID: ThreadTransport] = [:]
     /// Maximum number of idle warm agent transports kept resident across threads.
@@ -253,6 +254,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func title(for request: ChatTitleRequest, hostDeviceID _: UUID?) async -> String? {
         await titles.title(for: request)
     }
+
+    func listenForOffers(_ listener: @escaping @MainActor (UUID, HarnessOffer) -> Void) { offerListener = listener }
 
     func invalidateCachedTransports(for providerID: String) async {
         HarnessDiscovery.invalidateCache()
@@ -636,6 +639,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         continuation.yield(.memoryUsed(spaceID: origin.spaceID, receipts: bundle.receipts.map(Self.receipt)))
         var prompt = await promptTask
+        var besideCommand = request.command.map { String(prompt.dropFirst($0.count)) }
         guard !Task.isCancelled, turns.isLatest(threadID: request.threadID, turnID: request.turnID),
             turns.isActive(threadID: request.threadID, turnID: request.turnID),
             browser.allowsMemory(origin.access)
@@ -650,18 +654,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 isPrivateSpace: origin.access.isPrivateSpace)
         {
             prompt = "\(block)\n\n\(prompt)"
+            besideCommand = besideCommand.map { "\(block)\n\n\($0)" }
         }
         let resumeFallbackPrompt: String?
         if !request.priorTurns.isEmpty {
             let targetName = harnesses[providerID]?.displayName ?? providerID
             let activeURLs = [request.page?.address].compactMap { $0 }
-            let wrapped = OhmContextLayer.buildHandoffContext(
+            let handoff = OhmContextLayer.buildHandoffContext(
                 messages: Self.handoffTurns(from: request.priorTurns),
                 targetHarness: targetName,
                 activeURLs: activeURLs,
-                isPrivateSpace: origin.access.isPrivateSpace
-            )?.wrapping(prompt)
+                isPrivateSpace: origin.access.isPrivateSpace)
+            let wrapped = handoff?.wrapping(prompt)
             if needsHandoff {
+                if let handoff { besideCommand = besideCommand.map(handoff.wrapping) }
                 if let wrapped { prompt = wrapped }
                 resumeFallbackPrompt = nil
             } else {
@@ -681,6 +687,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let harnessRequest = makeHarnessRequest(
             sessionID: active.sessionID,
             prompt: prompt,
+            command: request.command.flatMap { words in besideCommand.map { (words, $0) } },
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: OhmContextLayer.turnContext(
                 pageTitle: contextIsPrivate ? nil : (request.page?.title ?? tabMetadata.title),
@@ -759,7 +766,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
                     return
                 }
-                continuation.yield(.completed(checked))
+                // Many commands end without a word.
+                let isSilent = checked.isEmpty && request.command != nil
+                continuation.yield(.completed(isSilent ? String(localized: "Done.") : checked))
             case .failed(let message):
                 sawTerminal = true
                 if active.transport.kind == .acp, !sawOutput,
@@ -775,6 +784,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func makeHarnessRequest(
         sessionID: UUID,
         prompt: String,
+        command: (words: String, rest: String)? = nil,
         resumeFallbackPrompt: String? = nil,
         dynamicContextPrompt: String?,
         modelID: String?,
@@ -803,6 +813,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
             mcpNonce: mcpNonce,
             resumeSessionID: resumeSessionID,
             persistSession: true,
+            command: command,
+            showsSuggestions: true,
             pack: pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
@@ -1008,6 +1020,14 @@ final class OhmMacAskBackend: BrowserAskBackend {
             spawnDirectoryPath: spawnDirectoryPath, transport: transport,
             handoffDelivered: false)
         transports[threadID] = entry
+        offerListener?(threadID, .suggestion(nil))
+        offerListener?(threadID, .commands([]))
+        transport.offers.listen { [weak self, weak transport] offer in
+            Task { @MainActor in
+                guard let self, let transport, self.transports[threadID]?.transport === transport else { return }
+                self.offerListener?(threadID, offer)
+            }
+        }
         return (entry.transport, entry.sessionID, true)
     }
 
