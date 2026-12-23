@@ -12,7 +12,7 @@ public enum OhmSocketClientError: Error, Sendable, Equatable, CustomStringConver
     public var description: String {
         switch self {
         case .notRunning:
-            "Ohm isn't running or Command Line access is off. Open Ohm Settings -> AI & Memory -> Command Line and turn on 'Use Ohm from the Command Line'."
+            "Ohm isn't running or Command Line access is off. Open Ohm Settings → Advanced → Command Line and turn on 'Use Ohm from the Command Line'."
         case .needsSessionKey:
             "Ohm requires its local session key (mcp.key or --nonce)."
         case .rejectedSessionKey:
@@ -616,7 +616,7 @@ private final class StdioSession {
         if error["code"] as? Int == -32001 {
             return ConnectFailure(
                 message: options.nonce == nil
-                    ? "Ohm rejected this Mac's agent key. In Ohm Settings -> AI & Memory -> Command Line, toggle 'Use Ohm from the Command Line' off and on, then try again."
+                    ? "Ohm rejected this Mac's agent key. In Ohm Settings → Advanced → Command Line, toggle 'Use Ohm from the Command Line' off and on, then try again."
                     : OhmSocketClientError.rejectedSessionKey.description)
         }
         return ConnectFailure(message: (error["message"] as? String) ?? "Ohm refused the connection.")

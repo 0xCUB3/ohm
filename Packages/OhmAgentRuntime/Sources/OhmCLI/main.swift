@@ -1305,7 +1305,7 @@ struct OhmCLI {
         } catch {
             if "\(error)".contains("Browser bridge unavailable") {
                 fail(
-                    "ohm repl: browser functions need the running Ohm app. Launch Ohm (with Command Line enabled in Settings -> AI & Memory) and re-run `ohm repl <code>`."
+                    "ohm repl: browser functions need the running Ohm app. Launch Ohm (with Command Line enabled in Settings → Advanced) and re-run `ohm repl <code>`."
                 )
             }
             fail("ohm repl: \(error)")
