@@ -204,6 +204,8 @@ final class BrowserMacWindows {
             open(.reopening(id), activation: id == plan.startupWindowID ? activation : .background)
         }
         application.startPageWindowIDs = []
+        // A window the person closes and opens again later comes back on the tab it was on.
+        application.startupWindowID = nil
     }
 
     /// Whether to open the pages again. Nobody may be at a Mac that serves the person's other devices, so

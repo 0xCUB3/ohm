@@ -1928,6 +1928,12 @@
       "category": "fixed",
       "message": "Videos on YouTube's phone site start at once with ads blocked, as they do on its full site.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-reopened-window-keeps-its-tab",
+      "category": "fixed",
+      "message": "A window you close and open again comes back on the tab you left, without a new one.",
+      "platforms": ["mac"]
     }
   ]
 }
