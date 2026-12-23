@@ -99,7 +99,7 @@ private final class OrbitAskScrollKeeper {
     /// Where the content is `seconds` later on its way from `offset` to its end, or nil once it is there.
     func glide(from offset: CGFloat, room: CGFloat, start: CGFloat, seconds: Double) -> CGFloat? {
         let left = max(start, height - room) - offset
-        guard follows, left > 0.25 else {
+        guard follows, left > 0.5 else {
             speed = 0
             return nil
         }
@@ -108,7 +108,8 @@ private final class OrbitAskScrollKeeper {
         let rest = exp(-Self.stiffness * seconds)
         let still = (left + push * seconds) * rest
         speed = Self.stiffness * still - push * rest
-        return offset + min(left, max(left - still, 0.25))
+        // Less than a pixel is rounded away, and would never get there.
+        return offset + min(left, max(left - still, 1))
     }
 }
 
