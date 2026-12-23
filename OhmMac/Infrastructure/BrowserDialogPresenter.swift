@@ -518,12 +518,19 @@ final class BrowserDialogPresenter {
     private static func scrolling(_ text: String) -> NSView {
         let scroll = NSTextView.scrollableTextView()
         scroll.frame = NSRect(x: 0, y: 0, width: 360, height: 160)
-        scroll.borderType = .bezelBorder
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        scroll.wantsLayer = true
+        scroll.layer?.cornerRadius = 10
+        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
+            scroll.layer?.backgroundColor = NSColor.tertiarySystemFill.cgColor
+        }
         guard let view = scroll.documentView as? NSTextView else { return scroll }
         view.string = text
         view.isEditable = false
+        view.drawsBackground = false
         view.font = .systemFont(ofSize: NSFont.systemFontSize)
-        view.textContainerInset = NSSize(width: 4, height: 6)
+        view.textContainerInset = NSSize(width: 6, height: 8)
         if let container = view.textContainer, let layout = view.layoutManager {
             layout.ensureLayout(for: container)
             let height = layout.usedRect(for: container).height + 2 * view.textContainerInset.height + 4
@@ -592,6 +599,7 @@ final class BrowserDialogPresenter {
         if comesForward, !NSApp.isActive {
             NSApp.activate(ignoringOtherApps: true)
         }
+        Self.groundInWindowColor(alert)
         guard let window = preferred ?? hostWindow else {
             dismissal?.attach { [weak alert] in
                 guard let alert, alert.window.isVisible else { return }
@@ -605,6 +613,18 @@ final class BrowserDialogPresenter {
             window.endSheet(alert.window, returnCode: .cancel)
         }
         alert.beginSheetModal(for: window, completionHandler: completion)
+    }
+
+    /// An alert is glass, which a dark page behind it turns too dark to read its text on. This one is as solid as a sheet.
+    private static func groundInWindowColor(_ alert: NSAlert) {
+        alert.layout()
+        guard let content = alert.window.contentView else { return }
+        let ground = NSBox(frame: content.bounds)
+        ground.boxType = .custom
+        ground.borderWidth = 0
+        ground.fillColor = .windowBackgroundColor
+        ground.autoresizingMask = [.width, .height]
+        content.addSubview(ground, positioned: .below, relativeTo: nil)
     }
 
     private func present(

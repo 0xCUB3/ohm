@@ -1500,6 +1500,12 @@
       "category": "fixed",
       "message": "A chat on iPhone and iPad no longer says it failed when its Mac goes offline. You can read it, and it catches up when the Mac is back.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "mac-questions-readable",
+      "category": "fixed",
+      "message": "Questions Ohm asks stay readable over a dark page.",
+      "platforms": ["mac"]
     }
   ]
 }
