@@ -257,16 +257,20 @@ struct OrbitMobileAskChatSheet: View {
 struct OrbitMobileAskChatMenu: View {
     let model: MobileBrowserRootModel
     let chat: BrowserAskThread
-    var offersTakeOver = false
+    /// Whether it is the menu of the chat on screen, which can also be looked through and taken over.
+    var isOpen = false
     /// Whether the list is beside the chat, which moves on to the next one when it is settled.
     var opensNext = false
 
     var body: some View {
         if model.offers(chat), let ask = model.askStore {
+            if isOpen {
+                Button("Find in Chat", systemImage: "magnifyingglass") { model.askFinder.isShown = true }
+            }
             ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                 AskChatActionButton(action: action, chat: chat) { model.perform($0, on: $1, opensNext: opensNext) }
             }
-            if offersTakeOver, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
+            if isOpen, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
                 Button(
                     chat.leaseHeldByUser ? "Resume" : "Take Over",
                     systemImage: chat.leaseHeldByUser ? "play.circle" : "hand.raised"

@@ -145,9 +145,7 @@ struct OrbitMobileAskToolbar: ToolbarContent {
                 Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)
             } else if let chat = model.shownChat {
                 Menu {
-                    Button("Find in Chat", systemImage: "magnifyingglass") { model.askFinder.isShown = true }
-                        .labelStyle(.titleAndIcon)
-                    OrbitMobileAskChatMenu(model: model, chat: chat, offersTakeOver: true)
+                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
                 } label: {
                     Label("More", systemImage: "ellipsis")
                 }
