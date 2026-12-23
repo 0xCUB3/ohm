@@ -80,6 +80,9 @@ final class BrowserMacWindows {
     init(application: BrowserMacApplication, engineHost: any BrowserMacEngineHost) {
         self.application = application
         self.engineHost = engineHost
+        BrowserDialogPresenter.colorBehind = { [weak self] in
+            self?.context(showing: $0)?.pages.activePage?.sampledTopColor
+        }
     }
 
     // MARK: - Lookup

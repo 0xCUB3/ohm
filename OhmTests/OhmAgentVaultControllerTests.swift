@@ -722,12 +722,10 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertFalse(AskSessionStore.stopsAgents(for: .ask, grantsFullAccess: true))
     }
 
-    func testTurningQuestionsOffIsNotForCommandLineAgents() {
-        XCTAssertTrue(OhmAskTrust.saved.isAsks)
-        let commandLine = OhmAskTrust.commandLine
-        XCTAssertFalse(commandLine.isAsks)
-        XCTAssertEqual(commandLine.permissions(asking: .none).questions, .standard)
-        XCTAssertEqual(OhmAskTrust.saved.permissions(asking: .none).questions, .none)
+    func testNoQuestionsHoldsOnlyInFullAccess() {
+        XCTAssertTrue(OhmAskTrust(dial: .handsFree, trustedSites: []).permissions(asking: .none).asksNothing)
+        XCTAssertFalse(OhmAskTrust(dial: .ask, trustedSites: []).permissions(asking: .none).asksNothing)
+        XCTAssertFalse(OhmAskTrust(dial: .handsFree, trustedSites: []).permissions(asking: .standard).asksNothing)
     }
 
     func testPaymentsAllowedBeforeStayExactlyThat() {

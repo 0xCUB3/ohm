@@ -1504,7 +1504,13 @@
     {
       "id": "mac-questions-readable",
       "category": "fixed",
-      "message": "Questions Ohm asks stay readable over a dark page.",
+      "message": "Questions Ohm asks keep their glass and stay readable over a dark page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "never-ask-covers-command-line",
+      "category": "improved",
+      "message": "Never ask in Full Access also covers agents that use the ohm command.",
       "platforms": ["mac"]
     }
   ]

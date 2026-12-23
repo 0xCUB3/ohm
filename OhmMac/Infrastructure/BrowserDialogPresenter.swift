@@ -10,6 +10,11 @@ struct BrowserFileInputOptions {
 
 @MainActor
 final class BrowserDialogPresenter {
+    // MARK: - Static Variables
+
+    /// The color of the page a window shows, as its composition knows it.
+    static var colorBehind: (NSWindow) -> NSColor? = { _ in nil }
+
     // MARK: - Variables
 
     /// The window a question attaches to as a sheet: the key or main window,
@@ -522,9 +527,8 @@ final class BrowserDialogPresenter {
         scroll.drawsBackground = false
         scroll.wantsLayer = true
         scroll.layer?.cornerRadius = 10
-        NSApp.effectiveAppearance.performAsCurrentDrawingAppearance {
-            scroll.layer?.backgroundColor = NSColor.tertiarySystemFill.cgColor
-        }
+        // The same gray over light and dark glass.
+        scroll.layer?.backgroundColor = NSColor.gray.withAlphaComponent(0.18).cgColor
         guard let view = scroll.documentView as? NSTextView else { return scroll }
         view.string = text
         view.isEditable = false
@@ -599,8 +603,9 @@ final class BrowserDialogPresenter {
         if comesForward, !NSApp.isActive {
             NSApp.activate(ignoringOtherApps: true)
         }
-        Self.groundInWindowColor(alert)
-        guard let window = preferred ?? hostWindow else {
+        let host = preferred ?? hostWindow
+        Self.adapt(alert, to: host)
+        guard let window = host else {
             dismissal?.attach { [weak alert] in
                 guard let alert, alert.window.isVisible else { return }
                 NSApp.stopModal(withCode: .cancel)
@@ -615,16 +620,11 @@ final class BrowserDialogPresenter {
         alert.beginSheetModal(for: window, completionHandler: completion)
     }
 
-    /// An alert is glass, which a dark page behind it turns too dark to read its text on. This one is as solid as a sheet.
-    private static func groundInWindowColor(_ alert: NSAlert) {
-        alert.layout()
-        guard let content = alert.window.contentView else { return }
-        let ground = NSBox(frame: content.bounds)
-        ground.boxType = .custom
-        ground.borderWidth = 0
-        ground.fillColor = .windowBackgroundColor
-        ground.autoresizingMask = [.width, .height]
-        content.addSubview(ground, positioned: .below, relativeTo: nil)
+    /// An alert is glass, which takes on what is behind it, so its text is light over a dark page and dark over a light one.
+    private static func adapt(_ alert: NSAlert, to window: NSWindow?) {
+        guard let window, let behind = colorBehind(window)?.usingColorSpace(.sRGB) else { return }
+        let light = 0.2126 * behind.redComponent + 0.7152 * behind.greenComponent + 0.0722 * behind.blueComponent
+        alert.window.appearance = NSAppearance(named: light < 0.4 ? .darkAqua : .aqua)
     }
 
     private func present(
