@@ -134,7 +134,6 @@ private struct OrbitAskTabContent: View {
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
-    @State private var showsFolders = false
     @State private var editedFolder: AskFolder?
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @State private var liveHistoryWidth: Double?
@@ -340,7 +339,6 @@ private struct OrbitAskTabContent: View {
             presentsCommandListBelow: presentsCommandListBelow,
             focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused,
-            showsFolders: $showsFolders,
             onEditFolder: { editedFolder = $0 },
             onOpenSettings: onOpenSettings,
             onCloseDrawer: onCloseDrawer,
@@ -608,7 +606,6 @@ private struct OrbitAskTabContent: View {
                 AskChatActionButton(action: .copy, chat: thread, perform: perform)
                 if let model { AskChatSpaceMenu(chat: thread, ask: ask, browser: model.browser) }
                 Divider()
-                Button("Folder…", systemImage: "folder") { showsFolders = true }
                 if thread.workspacePath != nil {
                     Button("Folder Settings…", systemImage: "gearshape") {
                         editedFolder = AskFolder(hostID: thread.hostDeviceID, path: thread.workspacePath)
@@ -804,7 +801,13 @@ private struct OrbitAskTabContent: View {
         Task { @MainActor in
             guard let memory = host?.activate().memory else { return }
             memory.access = BrowserMemoryAccess(spaceID: spaceID, isPrivate: false)
-            await memory.forget(blockID: blockID)
+            guard let note = await memory.forget(blockID: blockID) else { return }
+            BrowserNoticeCenter.shared.post(
+                BrowserNotice(
+                    message: String(localized: "Memory Forgotten"), systemImage: "brain",
+                    action: BrowserNoticeAction(title: String(localized: "Undo")) {
+                        Task { await memory.bringBack(note) }
+                    }))
         }
     }
 }

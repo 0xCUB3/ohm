@@ -33,20 +33,12 @@ public actor LinkSession {
     public init(
         channel: SecureChannel,
         grantedScope: DeviceLinkScope,
-        hostTrustDial: TrustDialMode = .ask,
         onClosed: (@Sendable () async -> Void)? = nil
     ) {
         self.channel = channel
         self.onClosed = onClosed
         var g = DeviceLinkGate()
-        let ceiling: Int
-        switch hostTrustDial {
-        case .look: ceiling = 1
-        case .ask: ceiling = 2
-        case .handsFree: ceiling = 3
-        }
         _ = g.attemptPairing(codeMatches: true, initialScope: grantedScope.rank)
-        g.updateScope(newScope: grantedScope.rank, hostCeiling: ceiling)
         self.gate = g
     }
 
@@ -54,14 +46,8 @@ public actor LinkSession {
         capabilities[capability.id] = capability
     }
 
-    public func updateScope(_ newScope: DeviceLinkScope, hostTrustDial: TrustDialMode) {
-        let ceiling: Int
-        switch hostTrustDial {
-        case .look: ceiling = 1
-        case .ask: ceiling = 2
-        case .handsFree: ceiling = 3
-        }
-        gate.updateScope(newScope: newScope.rank, hostCeiling: ceiling)
+    public func updateScope(_ newScope: DeviceLinkScope) {
+        gate.updateScope(newScope: newScope.rank)
     }
 
     /// Starts the receive loop for incoming RPC calls and replies.
@@ -307,39 +293,30 @@ public actor LinkSession {
                 callID: call.callID, message: DeviceLinkError.unknownCapability(call.capability).localizedDescription)
         }
         let required = handler.minimumScope(for: call.method)
+        let granted: DeviceLinkScope =
+            switch gate.grantedScope {
+            case 3: .fullControl
+            case 2: .approve
+            default: .tabsOnly
+            }
         let allowed = gate.authorizeCapability(requiredScope: required.rank, targetIsPrivate: false)
         guard allowed else {
             if gate.peerRevoked || !gate.peerLinked {
                 return .failure(callID: call.callID, message: DeviceLinkError.peerRevoked.localizedDescription)
             }
-            let currentScope: DeviceLinkScope = {
-                switch gate.grantedScope {
-                case 3: return .fullControl
-                case 2: return .approve
-                default: return .tabsOnly
-                }
-            }()
             return .failure(
                 callID: call.callID,
-                message: DeviceLinkError.unauthorizedScope(required: required, granted: currentScope)
+                message: DeviceLinkError.unauthorizedScope(required: required, granted: granted)
                     .localizedDescription
             )
         }
 
-        let effectiveScope: DeviceLinkScope = {
-            let eff = min(gate.grantedScope, gate.hostCeiling)
-            switch eff {
-            case 3: return .fullControl
-            case 2: return .approve
-            default: return .tabsOnly
-            }
-        }()
         let peerCtx = PeerContext(
             peerID: channel.peer.deviceID,
             peerName: channel.peer.name,
             peerKind: channel.peer.kind,
             publicKeyFingerprint: channel.peer.fingerprint,
-            effectiveScope: effectiveScope
+            effectiveScope: granted
         )
         do {
             return try await handler.serve(call, peer: peerCtx)
@@ -501,12 +478,19 @@ public struct RemoteChatApproval: Identifiable, Codable, Sendable, Equatable, Ha
     public let fieldDiffs: [String: String]?
     public let actionVerb: String?
     public let isUndoable: Bool?
+    /// Why the person is asked. Nil from an older Mac.
+    public let reason: String?
+    /// What a yes that lasts is called, such as “Always Allow Notes”, when the Mac takes one.
+    public let alwaysTitle: String?
 
     public init(
         id: UUID, summary: String, site: String, toolName: String,
         kind: String = "action", candidatePath: String? = nil, detail: String? = nil,
-        fieldDiffs: [String: String]? = nil, actionVerb: String? = nil, isUndoable: Bool? = nil
+        fieldDiffs: [String: String]? = nil, actionVerb: String? = nil, isUndoable: Bool? = nil,
+        reason: String? = nil, alwaysTitle: String? = nil
     ) {
+        self.reason = reason
+        self.alwaysTitle = alwaysTitle
         self.id = id
         self.summary = summary
         self.site = site
@@ -724,7 +708,8 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
                 RemoteChatApproval(
                     id: $0.id, summary: $0.summary, site: $0.site, toolName: $0.toolName,
                     kind: $0.kind, candidatePath: $0.candidatePath, detail: nil,
-                    fieldDiffs: nil, actionVerb: $0.actionVerb, isUndoable: $0.isUndoable
+                    fieldDiffs: nil, actionVerb: $0.actionVerb, isUndoable: $0.isUndoable, reason: $0.reason,
+                    alwaysTitle: $0.alwaysTitle
                 )
             }
             if let fitted = fittedTruncatedText() { return fitted }
@@ -887,12 +872,18 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
 public struct RemoteApprovalDecisionRequest: Codable, Sendable, Equatable {
     public let approvalID: UUID
     public let approved: Bool
+    /// Whether a yes lasts, as the question's `alwaysTitle` offered.
+    public let always: Bool
     public let chosenWorkspacePath: String?
     public let signedAt: Date
 
-    public init(approvalID: UUID, approved: Bool, chosenWorkspacePath: String? = nil, signedAt: Date = Date()) {
+    public init(
+        approvalID: UUID, approved: Bool, always: Bool = false, chosenWorkspacePath: String? = nil,
+        signedAt: Date = Date()
+    ) {
         self.approvalID = approvalID
         self.approved = approved
+        self.always = always
         self.chosenWorkspacePath = chosenWorkspacePath
         self.signedAt = signedAt
     }
@@ -901,6 +892,7 @@ public struct RemoteApprovalDecisionRequest: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         approvalID = try c.decode(UUID.self, forKey: .approvalID)
         approved = try c.decode(Bool.self, forKey: .approved)
+        always = try c.decodeIfPresent(Bool.self, forKey: .always) ?? false
         chosenWorkspacePath = try c.decodeIfPresent(String.self, forKey: .chosenWorkspacePath)
         signedAt = try c.decodeIfPresent(Date.self, forKey: .signedAt) ?? Date()
     }
@@ -1182,10 +1174,12 @@ public struct DeviceLinkClient: Sendable {
         return try JSONDecoder().decode(RemoteProviderSettingsSnapshot.self, from: reply.payload)
     }
 
-    public func respondApproval(approvalID: UUID, approved: Bool, chosenWorkspacePath: String? = nil) async throws {
+    public func respondApproval(
+        approvalID: UUID, approved: Bool, always: Bool = false, chosenWorkspacePath: String? = nil
+    ) async throws {
         let data = try JSONEncoder().encode(
             RemoteApprovalDecisionRequest(
-                approvalID: approvalID, approved: approved, chosenWorkspacePath: chosenWorkspacePath))
+                approvalID: approvalID, approved: approved, always: always, chosenWorkspacePath: chosenWorkspacePath))
         let reply = try await session.invoke(capability: "approvals", method: "respond", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "approvals.respond failed") }
     }

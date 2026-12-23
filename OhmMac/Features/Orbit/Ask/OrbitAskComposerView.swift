@@ -36,7 +36,7 @@ struct OrbitAskComposerView: View {
         var truncation = Text.TruncationMode.middle
         /// The words in the chat it quotes, which the person may comment on.
         var quote: ChatQuote?
-        /// Opens what the chip chooses.
+        /// Goes to what it names.
         var open: (() -> Void)?
         let remove: (() -> Void)?
 
@@ -57,7 +57,6 @@ struct OrbitAskComposerView: View {
     let focusRequest: Int
     @Binding var isComposerFocused: Bool
     /// Whether the folders to choose from are open, on the folder's chip or, without one, the Add Context button.
-    @Binding var showsFolders: Bool
     let onEditFolder: (AskFolder) -> Void
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onCloseDrawer: (() -> Void)?
@@ -325,7 +324,7 @@ struct OrbitAskComposerView: View {
                 .frame(minWidth: 0, maxWidth: .infinity)
 
                 HStack(spacing: 8) {
-                    addContextMenu.popover(isPresented: folderPopover(onChip: false)) { folderPicker }
+                    addContextMenu
                     if thread?.hostDeviceID == nil {
                         OrbitAskPermissionMenu(ask: ask, chatID: thread?.id, folder: askFolder)
                     }
@@ -537,7 +536,7 @@ struct OrbitAskComposerView: View {
     }
 
     private var folderButton: some View {
-        Button("Folder…", systemImage: "folder") { showsFolders = true }
+        Menu("Folder", systemImage: "folder") { folderChoices }
     }
 
     /// Where the chat works, or one started here will.
@@ -545,20 +544,14 @@ struct OrbitAskComposerView: View {
         AskFolder(hostID: thread?.hostDeviceID, path: thread == nil ? startingFolder : thread?.workspacePath)
     }
 
-    private func folderPopover(onChip: Bool) -> Binding<Bool> {
-        let hasChip = contextChips.contains { $0.id == "folder" }
-        return Binding(get: { showsFolders && hasChip == onChip }, set: { showsFolders = $0 })
+    private var folderChoices: some View {
+        OrbitAskFolderChoices(
+            ask: ask, selected: askFolder, isRunning: thread?.isRunning == true, onSelect: choose,
+            onChooseOther: chooseOtherFolder)
     }
 
-    private var folderPicker: some View {
-        OrbitAskFolderPicker(
-            ask: ask, selected: askFolder, isRunning: thread?.isRunning == true, onSelect: choose,
-            find: { query in
-                await WorkspaceFolderSearch.folders(matching: query).map { .init(path: $0.path, isUsable: $0.isUsable) }
-            },
-            onChooseOther: {
-                Self.pickLocalFolder(startingAt: folder) { choose(AskFolder(path: $0)) }
-            })
+    private func chooseOtherFolder() {
+        Self.pickLocalFolder(startingAt: folder) { choose(AskFolder(path: $0)) }
     }
 
     /// Has the chat work in `chosen`. The person's own choice lets agents work there.
@@ -591,7 +584,6 @@ struct OrbitAskComposerView: View {
         var chips: [ContextChip] = []
         let folder = askFolder
         let mac = ask.hosts.count > 1 ? host : nil
-        let open = { showsFolders = true }
         if let path = folder.path {
             let isThere = folder.hostID != nil || AskSessionStore.isFolder(path)
             chips.append(
@@ -600,10 +592,9 @@ struct OrbitAskComposerView: View {
                     title: isThere ? ask.name(of: folder) : String(localized: "\(ask.name(of: folder)) (Missing)"),
                     site: mac?.name ?? "",
                     icon: isThere ? .folder(ask.entry(of: folder)) : .symbol("folder.badge.questionmark"),
-                    open: open,
                     remove: { ask.setFolder(AskFolder(hostID: folder.hostID), for: ensureActiveThread().id) }))
         } else if let mac {
-            chips.append(ContextChip(id: "folder", title: mac.name, icon: .symbol(mac.symbol), open: open, remove: nil))
+            chips.append(ContextChip(id: "folder", title: mac.name, icon: .symbol(mac.symbol), remove: nil))
         }
         if let pageTab {
             chips.append(ContextChip(page: pageTab, title: pageTab.displayTitle, remove: removePage))
@@ -677,18 +668,23 @@ struct OrbitAskComposerView: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         return HStack(spacing: 4) {
-            if let open = chip.open {
-                Button(action: open) { content }
-                    .buttonStyle(.plain)
-                    .popover(
-                        isPresented: chip.id == "folder" ? folderPopover(onChip: true) : .constant(false)
-                    ) { folderPicker }
-                    .contextMenu {
-                        if chip.id == "folder", askFolder.path != nil {
-                            Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
-                                .labelStyle(.titleAndIcon)
-                        }
+            if chip.id == "folder" {
+                Menu {
+                    folderChoices
+                    if askFolder.path != nil {
+                        Divider()
+                        Button("Folder Settings…", systemImage: "gearshape") { onEditFolder(askFolder) }
                     }
+                } label: {
+                    content
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .labelStyle(.titleAndIcon)
+                .task { await ask.hearFolders() }
+            } else if let open = chip.open {
+                Button(action: open) { content }.buttonStyle(.plain)
             } else {
                 content
             }
@@ -977,7 +973,7 @@ struct OrbitAskComposerView: View {
             let written = mention.replaced(with: words, in: draftText)
             caret = written.caret
             ask.setDraft(written.text, for: composerID())
-        case .chooseFolder: showsFolders = true
+        case .chooseFolder: chooseOtherFolder()
         }
     }
 

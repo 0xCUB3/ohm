@@ -184,6 +184,8 @@ final class BrowserMacWindows {
     // MARK: - Launch
 
     func openLaunchWindows(activation: BrowserMacWindowActivation = .key) {
+        // A window the person closes and opens again later comes back on the tab it was on.
+        defer { application.startupWindowID = nil }
         guard
             let plan = try? application.browser.core.query(LaunchWindows(environment: application.launchEnvironment)),
             !plan.windowIDs.isEmpty

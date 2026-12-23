@@ -5,9 +5,9 @@
 
     import { Timed } from "../animation/Timed";
     import type { Session } from "../Session";
+    import AppIcon from "../shell/AppIcon.svelte";
     import { CoreMenuPresenter } from "../shell/ContextMenu/CoreMenuPresenter";
     import type { MenuLayer } from "../shell/ContextMenu/MenuLayer.svelte";
-    import OhmMark from "../shell/OhmMark.svelte";
     import { SurfaceFocus } from "../shell/SurfaceFocus";
     import WindowControls from "../shell/WindowControls.svelte";
     import SymbolIcon from "../SymbolIcon.svelte";
@@ -103,7 +103,7 @@
                         style:opacity={landing ? 1 : 0}
                         style:transition={Timed.transitionStyle("opacity", model.sheetMotion)}
                     >
-                        <OhmMark size={DesignLayout.setupWelcomeMark.points} />
+                        <AppIcon size={DesignLayout.setupWelcomeMark.points} />
                         <StepChips chips={flow.walk.chips} {pages} {model} welcome />
                         <h1 class="setup-welcome-title">{SetupLabel.welcomeTitle.text}</h1>
                         <p class="setup-welcome-body">{flow.walk.opening.greeting}</p>

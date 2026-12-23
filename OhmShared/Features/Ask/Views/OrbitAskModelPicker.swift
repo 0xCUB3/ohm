@@ -24,9 +24,14 @@ struct OrbitAskModelPicker: View {
     #if os(macOS)
         private static let rowHeight: CGFloat = 28
         private static let railWidth: CGFloat = 44
+        private static let railInset: CGFloat = 5
+        private static let railTile: (height: CGFloat, radius: CGFloat) = (32, 7)
     #else
         private static let rowHeight: CGFloat = 44
-        private static let railWidth: CGFloat = 56
+        private static let railWidth: CGFloat = 64
+        /// Round and well inside, so the popover's own corner doesn't cut it.
+        private static let railInset: CGFloat = 10
+        private static let railTile: (height: CGFloat, radius: CGFloat) = (44, 22)
     #endif
 
     // MARK: - Variables
@@ -134,7 +139,7 @@ struct OrbitAskModelPicker: View {
                 .help("Ask Settings…")
             }
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, Self.railInset)
         .frame(width: Self.railWidth)
     }
 
@@ -144,8 +149,11 @@ struct OrbitAskModelPicker: View {
             show(target)
         } label: {
             icon()
-                .frame(width: Self.railWidth - 10, height: Self.rowHeight + 4)
-                .background(isShown ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 7))
+                .frame(width: Self.railWidth - 2 * Self.railInset, height: Self.railTile.height)
+                .background(
+                    isShown ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+                    in: .rect(cornerRadius: Self.railTile.radius)
+                )
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)

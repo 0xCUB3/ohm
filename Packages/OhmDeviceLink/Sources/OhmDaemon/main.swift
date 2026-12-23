@@ -8,8 +8,8 @@ import Synchronization
 
 /// Headless Swift daemon (`ohmd`) for Ohm native multi-Mac support.
 /// Hosts `DeviceLinkHostServer` (Bonjour LAN) using the same Keychain identity and `paired.json`
-/// store as `Ohm.app`, spawns on-demand CLI harnesses (`claude`, `codex`, `acp`) strictly in Guard
-/// mode only while a turn is active (~12 MB idle RSS), and bridges live tab requests to `Ohm.app`
+/// store as `Ohm.app`, spawns on-demand CLI harnesses (`claude`, `codex`, `acp`) in the person's own
+/// permission mode only while a turn is active (~12 MB idle RSS), and bridges live tab requests to `Ohm.app`
 /// via `OhmSocketClient` when Ohm is running.
 @main
 struct OhmDaemonMain {
@@ -67,7 +67,6 @@ struct OhmDaemonMain {
             identity: identity,
             transport: LANLinkTransport(identity: identity),
             lookupPeer: { fingerprint in await state.device(fingerprint: fingerprint) },
-            lookupTrustDial: { Self.currentTrustDial() },
             onPeerPaired: { device in await state.remember(device) }
         )
 
@@ -141,7 +140,7 @@ struct OhmDaemonMain {
             directoryURL: state.deviceLinkDir,
             fileURL: state.pairedURL,
             onChange: {
-                Task { await server.updateAllTrustDials(Self.currentTrustDial()) }
+                Task { await server.refreshPeers() }
             }
         )
         pairedWatcher.start()
@@ -203,10 +202,11 @@ struct OhmDaemonMain {
 
     // MARK: - Live Ohm.app Bridge
 
-    static func currentTrustDial() -> TrustDialMode {
+    static func currentPermissions() -> AgentPermissions {
         let defaults = UserDefaults(suiteName: "app.ohm.browser") ?? .standard
-        return defaults.string(forKey: "ohm.ask.trustDial")
-            .flatMap(TrustDialMode.init(rawValue:)) ?? .ask
+        return AgentPermissions(
+            mode: defaults.string(forKey: "ohm.ask.trustDial").flatMap(TrustDialMode.init(rawValue:)) ?? .ask,
+            editsFreely: defaults.bool(forKey: "ohm.ask.fullAccess"))
     }
 
     private struct DaemonLiveTabSummary: Decodable {
@@ -454,6 +454,9 @@ private actor HeadlessAgentRunner {
     private let server: DeviceLinkHostServer
     private let providerSettings: LocalProviderSettingsService
     private let approvalLedger = RemoteApprovalLedger(timeout: .seconds(86_400))
+    /// The folders the person let each chat's agent work in, and those they are being asked about.
+    private var allowedFolders: [UUID: Set<String>] = [:]
+    private var askedFolders: [UUID: String] = [:]
     private var sessions: [UUID: SessionState] = [:]
 
     init(
@@ -509,6 +512,9 @@ private actor HeadlessAgentRunner {
                 isTurnActive: { sid, tid in self.sessions[sid]?.activeTurnID == tid }
             )
         else { return false }
+        if result.answered, decision.approved, decision.always, let folder = askedFolders[decision.approvalID] {
+            allowedFolders[result.sessionID, default: []].insert(folder)
+        }
         removePendingApproval(
             approvalID: decision.approvalID, sessionID: result.sessionID, messageID: result.messageID)
         return result.answered
@@ -772,9 +778,9 @@ private actor HeadlessAgentRunner {
             ? await Task.detached { liveClient.socket(forChat: sessionID, takenOutPages: takenOutPages) }.value : nil
         guard sessions[sessionID]?.activeTurnID == turnID else { return }
         let cwd = workspacePath.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        // Remote turns always run in Guard mode; never escalate to `.fullAccess` from a peer request.
+        let permissions = OhmDaemonMain.currentPermissions()
         let policy = AgentPolicyContext(
-            trustDialMode: OhmDaemonMain.currentTrustDial(),
+            trustDialMode: permissions.mode == .look ? .look : .ask,
             approvalHandler: { [weak self] request in
                 guard let self else { return false }
                 return await self.requestApproval(
@@ -783,7 +789,7 @@ private actor HeadlessAgentRunner {
                 )
             },
             // Read again at each step, so Read only chosen meanwhile holds from the next one on.
-            permissions: { AgentPermissions(mode: OhmDaemonMain.currentTrustDial()) }
+            permissions: { OhmDaemonMain.currentPermissions() }
         )
         let req = HarnessRequest(
             sessionID: sessionID,
@@ -792,7 +798,7 @@ private actor HeadlessAgentRunner {
             reasoningEffort: effort,
             workingDirectory: cwd,
             policyContext: policy,
-            permissionMode: .guardMode,
+            permissionMode: HarnessPermissionMode(permissions.folder(cwd != nil, isPrivateSpace: false)),
             mcpSocketPath: liveSocket,
             mcpNonce: liveSocket == nil ? nil : liveClient.resolvedNonce(),
             persistSession: true
@@ -863,6 +869,13 @@ private actor HeadlessAgentRunner {
         messageID: UUID
     ) async -> Bool {
         guard !Task.isCancelled, sessions[sessionID]?.activeTurnID == turnID else { return false }
+        if let folder = request.folder {
+            let gate = OhmDaemonMain.currentPermissions().folder(
+                true, isPrivateSpace: false, isAllowedInChat: allowedFolders[sessionID]?.contains(folder) == true)
+            guard gate.asks else { return gate.changes }
+            askedFolders[request.requestID] = folder
+        }
+        defer { askedFolders[request.requestID] = nil }
         let approvalID = request.requestID
         let wire = RemoteChatApproval(
             id: approvalID,
@@ -870,7 +883,8 @@ private actor HeadlessAgentRunner {
             site: request.domain,
             toolName: request.toolName,
             detail: request.detail,
-            isUndoable: request.proposedAction.tier < .tier2Irreversible
+            isUndoable: request.proposedAction.tier < .tier2Irreversible,
+            reason: request.reason, alwaysTitle: request.folder.map { _ in "Allow in This Chat" }
         )
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in

@@ -635,9 +635,10 @@ struct OhmCLIErgonomicsTests {
         #expect(folder.permissionMode == .fullAccess && folder.trustDialMode == plain.trustDialMode)
         #expect(
             try OhmCLIArgParser.parseExec(["--cwd", "/tmp/work", "--incognito", "hi"]).permissionMode == .guardMode)
-        #expect(throws: (any Error).self) {
-            try OhmCLIArgParser.parseExec(["--permission", "guard", "--cwd", "/tmp/work", "hi"])
-        }
+        #expect(
+            try OhmCLIArgParser.parseExec(["--permission", "guard", "--cwd", "/tmp/work", "hi"]).permissionMode
+                == .readFolder)
+        #expect(try OhmCLIArgParser.parseExec(["--permission", "full-access", "hi"]).permissionMode == .fullAccess)
     }
 
     @Test("--socket/--nonce are hoisted from anywhere and never reach an agent prompt")
@@ -1147,7 +1148,7 @@ struct HarnessApprovalRoutingTests {
         let sanitizedReq = try #require(capturedRequests.first)
         #expect(!sanitizedReq.actionSummary.contains("\u{202E}"))
         #expect(!sanitizedReq.actionSummary.contains("\u{0007}"))
-        #expect(sanitizedReq.actionSummary.hasPrefix("Run command (outside sandbox): "))
+        #expect(sanitizedReq.actionSummary.hasPrefix("Run command: "))
         #expect(sanitizedReq.actionSummary.contains("… [truncated, \(expectedSanitizedCommand.count) chars total]"))
         let detail = try #require(sanitizedReq.detail)
         #expect(!detail.contains("\u{202E}"))

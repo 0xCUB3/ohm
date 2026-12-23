@@ -121,7 +121,8 @@ final class OhmAgentVaultController {
         approvalStore: (any CredentialKeychainStoring)? = nil
     ) {
         let resolvedPasskeyStore: any VaultPasskeyStoring =
-            passkeyStore ?? (isolated ? InMemoryVaultPasskeyStore() : KeychainPasskeyStore(locks: locks))
+            passkeyStore ?? (isolated ? InMemoryVaultPasskeyStore() : KeychainPasskeyStore(
+                    locks: locks, syncs: { PasswordSync.isOn }, changed: SavedSignInWatch.changed))
         let resolvedAuditLog: VaultAuditLog
         if let auditLog {
             resolvedAuditLog = auditLog
@@ -190,6 +191,19 @@ final class OhmAgentVaultController {
         guard asker == .fullAccess, await fullAccess.ensure() else { return .never }
         // The person may have chosen while the owner was asked.
         return policyChoice(for: id, kept: kept) ?? .whileUnlocked
+    }
+
+    /// Refuses a use that this device would ask its owner about while they are at another one: the question would wait
+    /// on a screen nobody sees.
+    func refuseUnseenQuestion(
+        about id: UUID, asker: VaultAsker, kept: VaultAgentPolicy? = nil
+    ) async throws {
+        switch policyChoice(for: id, kept: kept) {
+        case .ask: throw OhmVaultError.ownerElsewhere
+        case nil where asker == .fullAccess && !isAllowed(id):
+            guard await fullAccess.recall() else { throw OhmVaultError.ownerElsewhere }
+        default: return
+        }
     }
 
     /// Whether what let an agent use a login or passkey still does, asked again as its secret is about to
@@ -521,6 +535,12 @@ final class OhmAgentVaultController {
             let logins = inventory.descriptors.map { VaultListItem($0, extras: inventory.extras[$0.id]) }
             return (logins + passkeys.map(VaultListItem.init)).sorted { $0.precedes($1) }
         }.value
+    }
+
+    /// How many secrets are saved and where, or nil for a launch that keeps none.
+    func counts() async -> SavedSecretCounts? {
+        guard let passkeyStore = passkeyStore as? KeychainPasskeyStore else { return nil }
+        return try? await SavedSecretCounts.read(from: passkeyStore.store)
     }
 
     /// The Spaces anything was saved in, those behind a lock now included.

@@ -58,6 +58,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var homeSpaceID: UUID?
     /// Whether this is Ask's own bridge, the only one Full Access lets sign in by itself.
     var isAsk: Bool { agentClient == nil }
+    /// Whether a question this Mac asks its owner reaches the person the agent works for.
+    private var isPersonHere: Bool { application.ohm.intelligence?.ask.isPersonHere(for: agentID) ?? true }
     /// Who uses the vault here. Full Access counts only while this Mac is in it and the chat's folder doesn't hold it
     /// back.
     var vaultAsker: VaultAsker {
@@ -552,6 +554,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return credential
     }
 
+    /// Refuses a sign-in this Mac would ask its owner about while they write from another device.
+    private func refuseUnseenQuestion(about id: UUID, kept: VaultAgentPolicy? = nil) async throws {
+        guard isAsk, !isPersonHere else { return }
+        try await application.vault.refuseUnseenQuestion(about: id, asker: vaultAsker, kept: kept)
+    }
+
     /// Fills one secret of `credential` into the target's page once its policy allows it. `secret` makes it only
     /// then, since a code lasts seconds, and `script` types it.
     private func fill(
@@ -561,6 +569,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let id = credential.descriptor.id
         let (page, spaceID) = (target.page, target.space.id)
         try await rejectIfCustomScriptRan(on: target, origin: target.origin, credentialID: id, action: action)
+        try await refuseUnseenQuestion(about: id)
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: spaceID, origin: target.origin, actionDescription: asking,
             actor: agentClient ?? agentName, action: action, asker: vaultAsker)
@@ -623,6 +632,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Lets the target's page go on at a provider with the account `id`.
     func allowAccount(_ id: UUID, on target: VaultTarget) async throws {
+        try await refuseUnseenQuestion(about: id)
         try await application.vault.enforceAgentPolicy(
             credentialID: id, in: target.space.id, origin: target.origin,
             actionDescription: String(localized: "Allow \(agentName) to sign in to \(target.origin)"),
@@ -645,6 +655,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             var isVerified: Bool { verified.load(ordering: .acquiring) }
         }
         let kept = record.metadata.agentPolicy
+        try await refuseUnseenQuestion(about: id, kept: kept)
         let policy = await application.vault.agentPolicy(for: id, asker: vaultAsker, kept: kept)
         let didVerifyUser = VerificationFlag()
         let context = VirtualAuthenticatorContext(
@@ -713,6 +724,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         // Outside Full Access the person was asked for this, the password it replaces included.
         let wasAsked = trust(of: agentID).dial != .handsFree
         if wasAsked { application.vault.allow(id) }
+        try await refuseUnseenQuestion(about: id)
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: space.id, origin: expectedOrigin,
             actionDescription: String(localized: "Allow \(agentName) to save a new password for \(expectedOrigin)"),

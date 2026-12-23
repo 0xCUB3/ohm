@@ -31,7 +31,7 @@ struct OhmCLI {
             case "guide": handleGuide(rest)
             case "skills": handleSkills(rest)
             case "memory": await handleMemory(rest)
-            case "doctor": handleDoctor()
+            case "doctor": handleDoctor(target: target)
             case "session": await handleSession(rest)
             case "repl": await handleREPL(rest, target: target)
             case "status": handleStatus(rest, target: target)
@@ -163,7 +163,7 @@ struct OhmCLI {
                 - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
                 - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. `--separate` keeps a new Space's sign-ins to itself. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
-                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`. With `--folder` (or `--cwd`) it works in that folder, follows its AGENTS.md or CLAUDE.md, and reads, edits and runs commands there.
+                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`. With `--folder` (or `--cwd`) it works in that folder, follows its AGENTS.md or CLAUDE.md, and reads, edits and runs commands there; with `--permission guard` it only reads it.
                 - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
                 - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
                 - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, memory, and jailed `./artifacts/`.
@@ -714,8 +714,9 @@ struct OhmCLI {
             let lists = reply["lists"] as? [[String: Any]] ?? []
             switch verb {
             case "rules", "rule": print(rules.joined(separator: "\n"))
-            case "lists", "add", "enable", "disable", "remove", "update":
-                for list in lists where verb == "lists" || list["isOn"] as? Bool == true {
+            case "lists", "add", "remove":
+                // What was added is what these two change.
+                for list in lists where verb == "lists" || list["isAdded"] as? Bool == true {
                     let isOn = list["isOn"] as? Bool == true
                     let notes = [list["group"], list["url"], list["note"]].compactMap { $0 as? String }
                     print("\(isOn ? "on " : "off") \(list["name"] as? String ?? "?")\t\(notes.joined(separator: "  "))")
@@ -979,7 +980,7 @@ struct OhmCLI {
         }
     }
 
-    private static func handleDoctor() {
+    private static func handleDoctor(target: OhmLiveTarget) {
         let report = HarnessDiscovery.scan(checkAuth: true)
         print("Ohm Metaharness Doctor")
         print("Login Shell: \(report.loginShell)")
@@ -993,6 +994,18 @@ struct OhmCLI {
                     "  - \(h.displayName) (\(h.name)): \(h.executablePath) [kind: \(h.harnessKind.rawValue), auth: \(h.authStatus.rawValue)]"
                 )
             }
+        }
+        print("Passwords:")
+        // Counts alone: no name, site or secret leaves Ohm.
+        guard let reply = try? OhmServiceManager().callAppControl(["action": "passwords"], nonce: target.nonce),
+            reply["ok"] as? Bool == true
+        else { return print("  (Ohm isn't running, or its Keychain didn't answer)") }
+        print("  Sync: \(reply["syncs"] as? Bool == true ? "on" : "off")")
+        for kind in ["passwords", "codes", "passkeys"] {
+            guard let count = reply[kind] as? [String: Any] else { continue }
+            func number(_ name: String) -> Int { (count[name] as? NSNumber)?.intValue ?? 0 }
+            print(
+                "  \(kind): \(number("saved")), \(number("inICloud")) in iCloud, \(number("unreadable")) can't be read")
         }
     }
 
@@ -1375,7 +1388,6 @@ struct OhmCLI {
             status: .running
         )
 
-        let effectivePermissionMode: HarnessPermissionMode = opts.isPrivate ? .guardMode : opts.permissionMode
         let workingDirectoryURL: URL = {
             if let cwd = opts.workingDirectoryPath, !cwd.isEmpty {
                 return URL(fileURLWithPath: cwd, isDirectory: true).standardizedFileURL
@@ -1385,7 +1397,7 @@ struct OhmCLI {
 
         var systemPromptParts = [
             OhmContextLayer.execPrompt(
-                isPrivateSpace: opts.isPrivate, permissionMode: effectivePermissionMode,
+                isPrivateSpace: opts.isPrivate, permissionMode: opts.permissionMode,
                 workingDirectory: workingDirectoryURL)
         ]
         systemPromptParts.append("Reasoning Effort: \(opts.effortLabel)")
@@ -1418,7 +1430,7 @@ struct OhmCLI {
                 isPrivateSpace: opts.isPrivate,
                 trustDialMode: opts.trustDialMode
             ),
-            permissionMode: effectivePermissionMode,
+            permissionMode: opts.permissionMode,
             mcpSocketPath: liveSocketPath,
             mcpNonce: liveSocketPath == nil ? nil : live.resolvedNonce()
         )

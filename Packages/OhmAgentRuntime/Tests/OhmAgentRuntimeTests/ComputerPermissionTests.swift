@@ -49,8 +49,10 @@ private actor FakeMac: OhmBrowserBridge {
     }
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         calls.append(action)
-        return action == "tree" ? tree : #"{"ok":true}"#
+        return action == "tree" ? tree : reply
     }
+    private var reply = #"{"ok":true}"#
+    func answer(_ reply: String) { self.reply = reply }
     /// What the app shows, for an agent that reads it.
     private var tree = #"{"ok":true}"#
     func show(_ text: String) {
@@ -173,7 +175,7 @@ struct ComputerPermissionTests {
         #expect(await mac.calls == ["click"])
     }
 
-    @Test("Full Access asks only for payments, one by one, and commands")
+    @Test("Full Access asks only for payments, one by one")
     func fullAccess() async {
         let mac = FakeMac()
         let person = Person(hasFullAccess: true)
@@ -187,7 +189,10 @@ struct ComputerPermissionTests {
         #expect(person.questions == ["pay", "pay"])
         let terminal = FakeMac(protection: .alwaysAsk)
         #expect(await !AgentToolDispatcher(bridge: terminal).dispatch(call("click"), context: person.context).isError)
-        #expect(person.questions == ["pay", "pay", "command"])
+        #expect(person.questions == ["pay", "pay"])
+        let asking = Person()
+        #expect(await !AgentToolDispatcher(bridge: terminal).dispatch(call("click"), context: asking.context).isError)
+        #expect(asking.questions == ["use", "command"])
     }
 
     @Test("What the app really is decides, whatever the agent calls it")
@@ -312,6 +317,17 @@ struct ComputerPermissionTests {
         let reply = await dispatcher.dispatch(call("click"), context: person.context)
         #expect(reply.contentJSON.contains("After") && !reply.contentJSON.contains("Before"))
         #expect(await mac.calls.prefix(3) == ["tree", "click", "tree"])
+    }
+
+    @Test("A step that shows nothing ends the steps and says so")
+    func stepWithoutEffect() async {
+        let mac = FakeMac()
+        await mac.answer(#"{"ok":false,"method":"front","note":"Notes shows no change."}"#)
+        let steps = [["action": "click", "ref": "c1"], ["action": "type", "text": "x"]]
+        let reply = await AgentToolDispatcher(bridge: mac).dispatch(
+            call("steps", ["steps": steps]), context: Person().context)
+        #expect(reply.contentJSON.contains("Step 1 of 2") && reply.contentJSON.contains("Notes shows no change."))
+        #expect(await mac.calls == ["click"])
     }
 
     @Test("A wait ends with what it waits for, and a stop ends it first")

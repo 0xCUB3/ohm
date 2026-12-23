@@ -101,8 +101,7 @@ public sealed class SettingsSurface {
     /// while the Space's accent is in charge.
     public static readonly SettingsSurface AppearanceAccent = new(name: "appearanceAccent");
 
-    /// The app's icons to choose from, Ohm's and the houses', as the system
-    /// draws them.
+    /// The app's icon on each background to choose from.
     public static readonly SettingsSurface AppIcon = new(name: "appIcon");
 
     /// Where a Space's downloads land, the platform's folder panel that

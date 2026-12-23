@@ -107,13 +107,13 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let turnWithPage = BrowserAskTurnRequest(
             threadID: UUID(), turnID: UUID(), prompt: "reload", steer: false,
             providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
-            fullAccess: false, hostDeviceID: nil, remoteSessionID: nil, page: explicitPage,
+            hostDeviceID: nil, remoteSessionID: nil, page: explicitPage,
             boundTabID: firstTabID, spaceID: space.id)
         XCTAssertEqual(OhmMacAskBackend.targetTabID(for: turnWithPage), videoTabID)
         let turnWithoutPage = BrowserAskTurnRequest(
             threadID: UUID(), turnID: UUID(), prompt: "reload", steer: false,
             providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
-            fullAccess: false, hostDeviceID: nil, remoteSessionID: nil, page: nil,
+            hostDeviceID: nil, remoteSessionID: nil, page: nil,
             boundTabID: firstTabID, spaceID: space.id)
         XCTAssertEqual(OhmMacAskBackend.targetTabID(for: turnWithoutPage), firstTabID)
 
@@ -123,7 +123,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         let turnWithoutAnyPage = BrowserAskTurnRequest(
             threadID: UUID(), turnID: UUID(), prompt: "hello", steer: false,
             providerID: nil, modelID: nil, effortID: nil, workspacePath: nil, clearWorkspace: false,
-            fullAccess: false, hostDeviceID: nil, remoteSessionID: nil, page: nil, spaceID: space.id)
+            hostDeviceID: nil, remoteSessionID: nil, page: nil, spaceID: space.id)
         XCTAssertNil(OhmMacAskBackend.targetTabID(for: turnWithoutAnyPage))
         XCTAssertNil(bridge.memoryOrigin(for: turnWithoutAnyPage).access.origin)
         XCTAssertNotNil(bridge.memoryOrigin(for: turnWithPage).access.origin)
@@ -142,7 +142,7 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
             bridge.spaceContext(
                 for: BrowserAskTurnRequest(
                     threadID: UUID(), turnID: UUID(), prompt: "Hi", steer: false, providerID: nil, modelID: nil,
-                    effortID: nil, workspacePath: nil, clearWorkspace: false, fullAccess: true, hostDeviceID: nil,
+                    effortID: nil, workspacePath: nil, clearWorkspace: false, hostDeviceID: nil,
                     remoteSessionID: nil, page: nil, spaceID: spaceID))
         }
 

@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import Foundation
-import OhmPageProbe
 import WebKit
 
 /// The desktop WebKit adapter for one page: the `BrowserDesktopWebView`, its
@@ -159,19 +158,9 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             credentialMessageProxy = BrowserCredentialContentBridge.install(in: controller) { [weak page] message in
                 page?.receiveCredentialMessage(message)
             }
-            let webAuthnProxy = BrowserScriptMessageProxy { [weak page] message in
+            webAuthnMessageProxy = BrowserPage.installPasskeyBridge(in: controller) { [weak page] message in
                 page?.receiveWebAuthnScriptMessage(message)
             }
-            controller.add(webAuthnProxy, contentWorld: .page, name: "ohmWebAuthn")
-            controller.addUserScript(
-                WKUserScript(
-                    source: ProbeScript.webAuthnPageBridgeScript,
-                    injectionTime: .atDocumentStart,
-                    forMainFrameOnly: true,
-                    in: .page
-                )
-            )
-            webAuthnMessageProxy = webAuthnProxy
         }
         // Private and isolated launches split exactly like a standard one, and
         // the bridge reports a destination rather than storing anything, so the
@@ -280,7 +269,7 @@ final class BrowserWebKitPageAdapter: BrowserPageEngineAdapter {
             credentialMessageProxy, name: BrowserCredentialContentBridge.messageHandlerName,
             world: BrowserCredentialContentBridge.contentWorld)
         credentialMessageProxy = nil
-        remove(webAuthnMessageProxy, name: "ohmWebAuthn", world: .page)
+        remove(webAuthnMessageProxy, name: BrowserPage.passkeyMessageHandlerName, world: .page)
         webAuthnMessageProxy = nil
         remove(
             linkContextMessageProxy, name: BrowserLinkContextContentBridge.messageHandlerName,

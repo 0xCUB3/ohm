@@ -348,7 +348,7 @@ final class BrowserPageAutofillTests: XCTestCase {
                   extensions: { appid: "https://ohm.test/u2f", credProps: true, largeBlob: { read: true } }
                 } });
                 const signed = await request([new Uint8Array([1]), made.rawId, new Uint8Array([2])]);
-                answer.isSigned = signed.id === made.id && new Uint8Array(signed.response.authenticatorData)[32] === 5;
+                answer.isSigned = signed.id === made.id && (new Uint8Array(signed.response.authenticatorData)[32] & 5) === 5;
                 answer.unknown = await request([new Uint8Array([1])]).catch((error) => error.name);
                 return answer;
                 """, contentWorld: .page) as? [String: Any]

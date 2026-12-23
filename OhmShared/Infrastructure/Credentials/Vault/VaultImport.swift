@@ -253,7 +253,9 @@ final class VaultImport {
         return await Task.detached(priority: .userInitiated) {
             CXFImportPlan(
                 batch: batch,
-                existingLogins: records.filter { $0.credential.descriptor.scope == .webForm }.map(CXFStoredLogin.init),
+                existingLogins: records.filter { $0.credential.descriptor.scope == .webForm }.flatMap { record in
+                    [record] + record.earlier.map { CredentialVaultRecord(credential: $0, extras: .empty) }
+                }.map(CXFStoredLogin.init),
                 existingPasskeys: Set(
                     passkeys.map { CXFExistingPasskeyKey(rpId: $0.rpId, credentialID: $0.credentialID) }),
                 limits: Self.limits)
@@ -276,7 +278,9 @@ final class VaultImport {
                 userHandle: passkey.userHandle, userName: passkey.userName,
                 userDisplayName: passkey.userDisplayName, createdAt: passkey.createdAt ?? Date(),
                 hasHMACSecretExtension: passkey.hasHMACSecretExtension,
-                hasLargeBlobExtension: passkey.hasLargeBlobExtension)
+                hasLargeBlobExtension: passkey.hasLargeBlobExtension,
+                // Every app that hands passkeys over keeps them on several devices, and told their sites so.
+                isBackupEligible: true)
             try await passkeyStore.savePasskey(
                 VaultPasskeyRecord(metadata: metadata, privateKeyData: passkey.privateKeyData))
         }

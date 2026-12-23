@@ -36,6 +36,7 @@ public struct ComputerStroke: Sendable, Equatable {
 
     public static let returnKey = ComputerStroke(keyCode: 36)
     public static let tab = ComputerStroke(keyCode: 48)
+    public static let space = ComputerStroke(keyCode: 49)
     public static let delete = ComputerStroke(keyCode: 51)
     public static let escape = ComputerStroke(keyCode: 53)
     /// Command-C.
@@ -105,6 +106,8 @@ public protocol ComputerScreen {
 
     /// Whether the app has the keyboard now.
     var isInFront: Bool { get }
+    /// Whether any of the window the app works in is in sight.
+    var isInSight: Bool { get }
     /// The control the app would send keys to.
     var focused: Element? { get }
     /// The button Return presses in the window that has the keyboard.
@@ -121,6 +124,7 @@ public protocol ComputerScreen {
     func press(_ element: Element) -> Bool
     /// Selects the row, or opens the menu, that `element` is or lies in.
     func select(_ element: Element) -> Bool
+    func isSelected(_ element: Element) -> Bool
     /// Whether `element` offered `action` and took it.
     func perform(_ action: ComputerControlAction, on element: Element) -> Bool
     /// Moves what it lies in until `element` shows.
@@ -132,13 +136,16 @@ public protocol ComputerScreen {
     /// Selects `text` in `element`, or everything in it.
     func selectText(_ text: String?, in element: Element) -> Bool
     func selectedText(in element: Element) -> String?
+    /// Where the caret is, or what is selected.
+    func selectedRange(in element: Element) -> NSRange?
     /// The app's menu bar, whose menus hold their items without being open.
     var menuBar: Element? { get }
     func parent(of element: Element) -> Element?
     func focus(_ element: Element) -> Bool
     func value(of element: Element) -> String?
     func isSecure(_ element: Element) -> Bool
-    /// Puts `text` where the caret is, in place of what is selected, without a key.
+    /// Puts `text` where the caret is, in place of what is selected, without a key. Whether the app took it, which may
+    /// show only later.
     func insert(_ text: String, into element: Element) -> Bool
     /// Presses the menu item `stroke` is a shortcut for.
     func pressMenuItem(for stroke: ComputerStroke) -> Bool
@@ -147,7 +154,16 @@ public protocol ComputerScreen {
     func send(_ text: String) throws
     func send(_ stroke: ComputerStroke) throws
 
-    /// Brings the app, and the window of `element`, to the front, or throws.
+    /// Tells the app that it is active and its window the one with the keyboard, which makes it draw. The person's app
+    /// keeps the front, and every key they press.
+    func wake()
+    /// Tells it that it no longer is.
+    func rest()
+    /// Clicks a place in the app, in the window of `element` where known, by events for its process alone. The pointer
+    /// stays the person's. False when no such window is there.
+    func post(_ click: ComputerClick, at point: CGPoint, on element: Element?) throws -> Bool
+
+    /// Brings the app, and the window of `element`, to the front once the person pauses, or throws.
     func bringForward(for element: Element?) throws
     /// Gives the front back to the app that had it before `bringForward`.
     func stepBack()

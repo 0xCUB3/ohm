@@ -42,9 +42,9 @@ actor WatchedKeychain: CredentialKeychainStoring {
         return await items.items(in: service)
     }
 
-    func item(account: String, in service: String) async -> CredentialKeychainItem? {
+    func items(account: String, in service: String) async -> [CredentialKeychainItem] {
         requests.append(Request(call: .item, service: service, account: account))
-        return await items.item(account: account, in: service)
+        return await items.items(account: account, in: service)
     }
 
     func upsert(_ item: CredentialKeychainItem, in service: String) async throws {

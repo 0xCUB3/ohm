@@ -28,6 +28,7 @@ final class OhmIntelligence {
             local: local(bridge, vault), remote: OhmRemoteAskBackend(bridge: bridge), deviceLink: deviceLink)
         let memory = MemorySessionStore(backend: vault)
         memory.onForget = { [weak ask] in ask?.concealMemory($0) }
+        memory.onBringBack = { [weak ask] in ask?.revealMemory($0) }
         deviceLink.onRevoke = { [weak ask] in ask?.forgetChats(of: $0) }
         askStore = ask
         self.ask = ask
@@ -263,7 +264,7 @@ struct OhmAskTrust: Hashable, Sendable {
     @MainActor func permissions(asking questions: FullAccessQuestions) -> AgentPermissions {
         AgentPermissions(
             mode: dial, questions: questions,
-            runsCommands: UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey))
+            editsFreely: UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey))
     }
 
     /// Evaluates `action` against `taint` and the person's mode: `.ask` when
@@ -276,7 +277,7 @@ struct OhmAskTrust: Hashable, Sendable {
         taint: ScopeTaintGate? = nil,
         sourceOrigin: String? = nil
     ) -> OhmAskTrustDecision {
-        guard let taint else { return .ask }
+        guard let taint else { return dial == .look && action.tier == .tier2Irreversible ? .block : .ask }
         let siteHost = URL(string: action.origin)?.host ?? action.origin
         return
             switch ActionBlastRadiusGate.evaluate(

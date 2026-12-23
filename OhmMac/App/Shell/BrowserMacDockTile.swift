@@ -5,11 +5,10 @@ import Observation
 /// app icon the person picked, and while downloads are in progress, how many
 /// and how far along. The engine that owns the process draws nothing there.
 ///
-/// The icon choice is kept in `defaults`, where the Dock tile plug-in reads it
-/// while the app is not running and draws it the same way. Clear and Tinted
-/// icons belong to Icon Services: passing their rasterized preview back would
-/// lose the Dock's native resolution and treatment, so the tile then draws
-/// nothing of its own and shows only the count of downloads.
+/// The Dock tile plug-in draws the icon the same way while the app is not
+/// running. Clear and Tinted icons belong to Icon Services: passing their
+/// rasterized preview back would lose the Dock's native resolution and
+/// treatment, so the tile then draws nothing of its own.
 @MainActor
 final class BrowserMacDockTile {
     // MARK: - Static Variables
@@ -28,17 +27,13 @@ final class BrowserMacDockTile {
 
     // MARK: - Variables
 
-    /// Where the icon choice is kept. A composition whose Dock plug-in reads
-    /// another domain names it before the tile starts.
-    var defaults = UserDefaults.standard
     private let view = BrowserMacDockTileView()
     /// The read model whose downloads the tile shows.
     private weak var state: CoreState?
     private var appearanceObserver: BrowserMacAppIconAppearanceObserver?
     /// The face as last drawn.
     private var face: Face?
-    /// Whether Ohm draws its own icon, a palette's or its own kept light or
-    /// dark, rather than leaving it to Icon Services.
+    /// Whether Ohm draws its icon, rather than leaving it to Icon Services.
     private var drawsOwnIcon = false
 
     // MARK: - Initializers
@@ -53,50 +48,36 @@ final class BrowserMacDockTile {
         guard state == nil else { return }
         state = core.state
         appearanceObserver = BrowserMacAppIconAppearanceObserver { [weak self] in self?.refreshIcon() }
-        refreshIcon()
+        followIcon()
         followDownloads()
     }
 
     // MARK: - Actions - Icon
 
-    /// Picks the palette icon `name`, or Ohm's own icon for an empty name,
-    /// and tells the Dock tile plug-in. False when there is no such icon.
-    @discardableResult
-    func select(_ name: String) -> Bool {
-        guard name.isEmpty || BrowserMacAppIconAssets.image(named: name, in: .main, defaults: defaults) != nil else {
-            return false
-        }
-        defaults.set(name, forKey: BrowserMacAppIconAssets.preferenceKey)
-        announce()
-        return true
-    }
-
-    /// Keeps every icon to `appearance`, or lets it follow the system's, and
-    /// tells the Dock tile plug-in.
-    func keep(_ appearance: BrowserAppearanceMode) {
-        defaults.set(appearance.name, forKey: BrowserMacAppIconAssets.appearancePreferenceKey)
-        announce()
-    }
-
-    /// Redraws the icon from the choice just kept, and tells the Dock tile
-    /// plug-in, which reads it from the same defaults.
-    private func announce() {
-        defaults.synchronize()
+    /// Draws the icon now and whenever the person picks another background,
+    /// which the Dock tile plug-in then reads from the same defaults.
+    private func followIcon() {
         refreshIcon()
-        let domain =
-            Bundle.main.object(forInfoDictionaryKey: BrowserMacAppIconAssets.preferenceDomainKey) as? String
-            ?? Bundle.main.bundleIdentifier
-        DistributedNotificationCenter.default().postNotificationName(
-            BrowserMacAppIconAssets.changedNotification, object: domain, userInfo: nil, deliverImmediately: true)
+        withObservationTracking {
+            _ = BrowserDeviceAppearanceStore.shared.iconBackground
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.followIcon()
+                let domain =
+                    Bundle.main.object(forInfoDictionaryKey: BrowserMacAppIconAssets.preferenceDomainKey) as? String
+                    ?? Bundle.main.bundleIdentifier
+                DistributedNotificationCenter.default().postNotificationName(
+                    BrowserMacAppIconAssets.changedNotification, object: domain, userInfo: nil,
+                    deliverImmediately: true)
+            }
+        }
     }
 
     /// Makes the picked icon the application's, which the About panel and
     /// notifications show too, and redraws the tile.
     private func refreshIcon() {
-        let name = defaults.string(forKey: BrowserMacAppIconAssets.preferenceKey) ?? ""
-        let image =
-            BrowserMacAppIconAssets.usesSystemAppearance
-            ? nil : BrowserMacAppIconAssets.image(named: name, in: .main, defaults: defaults)
+        let image = BrowserMacAppIconAssets.image(
+            on: BrowserDeviceAppearanceStore.shared.iconBackground, in: .main)
         drawsOwnIcon = image != nil
         NSApp.applicationIconImage = image
         view.image = NSApp.applicationIconImage

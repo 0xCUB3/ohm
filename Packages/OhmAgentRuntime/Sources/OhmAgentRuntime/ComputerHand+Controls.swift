@@ -8,23 +8,46 @@ extension ComputerHand {
     /// Brings `element` into view, or moves the scroll area it lies in, or the largest one, by `pages`.
     public func scroll(_ element: Element?, _ direction: ComputerDirection?, pages: Int) throws -> ComputerOutcome {
         guard let direction else {
-            if let element, screen.reveal(element) {
-                show(.move, on: element)
-                return outcome(.accessibility)
+            // One in view already has nothing to show for it.
+            guard let element,
+                var revealed = try carryOut(
+                    .value, on: element, [Way(.accessibility) { self.screen.reveal(element) }], mayRepeat: { false })
+            else {
+                throw BrowserBridgeError.scriptError("That control can't be brought into view. Scroll by `direction`.")
             }
-            throw BrowserBridgeError.scriptError("That control can't be brought into view. Scroll by `direction`.")
+            show(.move, on: element)
+            (revealed.ok, revealed.note) = (true, nil)
+            return revealed
         }
         var area = element ?? largestScrollArea()
         while let current = area, screen.read(current)?.role != "AXScrollArea" { area = screen.parent(of: current) }
         guard let area else { throw BrowserBridgeError.scriptError("\(name) shows nothing that scrolls.") }
         show(.move, on: area)
         let isEnd = direction == .top || direction == .bottom
-        for _ in 0..<(isEnd ? 1 : max(1, pages)) {
-            guard screen.scroll(area, direction) else {
-                throw BrowserBridgeError.scriptError("It is at the end that way already.")
+        return try inOneGo {
+            var last = outcome(.accessibility)
+            for _ in 0..<(isEnd ? 1 : max(1, pages)) {
+                last = try set(area) { self.screen.scroll(area, direction) }
+                guard last.ok else { throw BrowserBridgeError.scriptError("It is at the end that way already.") }
             }
+            return last
         }
-        return outcome(.accessibility)
+    }
+
+    /// Changes `element` by `change`, which says whether it has.
+    private func set(_ element: Element, by change: @escaping () -> Bool) throws -> ComputerOutcome {
+        var hasChanged = false
+        let before = screen.value(of: element)
+        let way = Way(.accessibility) {
+            hasChanged = change()
+            return true
+        }
+        let shows = { hasChanged || self.screen.value(of: element) != before }
+        guard var outcome = try carryOut(.value, on: element, [way], mayRepeat: { false }, shows: shows) else {
+            return refused("the value")
+        }
+        outcome.ok = outcome.note == nil
+        return outcome
     }
 
     /// The largest in the window the app works in, or in the next that has one.
@@ -55,30 +78,29 @@ extension ComputerHand {
         -> ComputerOutcome
     {
         screen.show(.press, at: CGRect(origin: start, size: .zero))
-        try screen.bringForward(for: element)
-        screen.show(.move, at: CGRect(origin: end, size: .zero))
-        try screen.drag(from: start, to: end, flags: flags)
-        screen.pause(0.1)
-        if !screen.hasOpenedSomething { screen.stepBack() }
-        return outcome(.front)
+        let drag = Way(.front, .front) {
+            self.screen.show(.move, at: CGRect(origin: end, size: .zero))
+            try self.screen.drag(from: start, to: end, flags: flags)
+            return true
+        }
+        return try carryOut(.press, on: element, [drag]) ?? refused("the drag")
     }
 
     // MARK: - Actions - Values
 
     /// Gives `element` a value: a slider its number, a checkbox on or off, a pop-up menu one of its items and a field
     /// its text.
-    public func set(_ element: Element, to value: String, inFront: Bool) throws -> ComputerOutcome {
+    public func set(_ element: Element, to value: String) throws -> ComputerOutcome {
         try refuseSecure(element)
         guard let reading = screen.read(element) else { throw gone }
         if ["AXTextField", "AXTextArea", "AXComboBox"].contains(reading.role) {
-            return try type(value, into: element, inFront: inFront, replaces: true)
+            return try type(value, into: element, replaces: true)
         }
         show(.press, on: element)
         guard ["AXPopUpButton", "AXMenuButton"].contains(reading.role) else {
-            guard screen.set(element, to: value) else {
-                throw BrowserBridgeError.scriptError("That control didn't take \(value).")
-            }
-            return outcome(.accessibility)
+            let outcome = try set(element) { self.screen.set(element, to: value) }
+            guard outcome.ok else { throw BrowserBridgeError.scriptError("That control didn't take \(value).") }
+            return outcome
         }
         guard screen.press(element) || screen.perform(.showMenu, on: element) else {
             throw BrowserBridgeError.scriptError("That menu didn't open.")
@@ -104,12 +126,21 @@ extension ComputerHand {
         }
         try refuseSecure(target)
         show(.type, on: target)
-        _ = screen.focus(target)
-        if screen.selectText(text, in: target) { return outcome(.accessibility) }
+        let wanted = text ?? screen.value(of: target)
+        if wanted == "" { return outcome(.accessibility) }
+        let way = Way(.accessibility) {
+            _ = self.screen.focus(target)
+            return self.screen.selectText(text, in: target)
+        }
+        // A web page breaks lines differently in what it holds and what is selected.
+        func words(_ text: String?) -> String? { text.map { $0.filter { !$0.isWhitespace } } }
+        let isMarked = { self.screen.selectedText(in: target).map { words($0) == words(wanted) } ?? false }
+        let marked = try carryOut(.value, on: target, [way], mayRepeat: { false }, shows: isMarked)
+        if let marked, marked.ok || text != nil { return marked }
         guard text == nil else {
             throw BrowserBridgeError.scriptError("That text isn't in the control, or it lets no part be selected.")
         }
-        return try press(.selectAll, on: nil, inFront: false)
+        return try press(.selectAll, on: target)
     }
 
     /// Everything `element` says, or what is selected, whole.
@@ -145,19 +176,23 @@ extension ComputerHand {
     public func choose(_ path: [String]) throws -> (outcome: ComputerOutcome, holds: [String]) {
         let (item, holds) = try menuItem(path)
         guard let item, holds.isEmpty else { return (outcome(.menu), holds) }
-        if screen.read(item)?.isEnabled == true, screen.press(item) { return (outcome(.menu), []) }
-        // Some apps say which items are on only with the menu open, in front.
-        try screen.bringForward(for: nil)
-        for menu in menus(above: item) {
-            _ = screen.press(menu)
-            screen.pause(0.12)
+        let isOn = { self.screen.read(item)?.isEnabled == true }
+        let press = Way(.menu) { isOn() && self.screen.press(item) }
+        // Most apps say which items are on for text only when active, and some only with the menu open.
+        let pressAwake = Way(.menu, .awake) { isOn() && self.screen.press(item) }
+        let open = Way(.front, .front) {
+            for menu in self.menus(above: item) {
+                _ = self.screen.press(menu)
+                self.screen.pause(0.12)
+            }
+            if isOn(), self.screen.press(item) { return true }
+            try self.screen.send(.escape)
+            return false
         }
-        let isOn = screen.read(item)?.isEnabled == true && screen.press(item)
-        if !isOn { try screen.send(.escape) }
-        screen.pause(0.2)
-        if !screen.hasOpenedSomething { screen.stepBack() }
-        guard isOn else { throw BrowserBridgeError.scriptError("\(path.last ?? "") can't be chosen now.") }
-        return (outcome(.front), [])
+        guard let chosen = try carryOut(.menu, on: nil, [press, pressAwake, open], mayRepeat: { false }) else {
+            throw BrowserBridgeError.scriptError("\(path.last ?? "") can't be chosen now.")
+        }
+        return (chosen, [])
     }
 
     /// The menu bar's item and the submenus `item` lies in, from the top.

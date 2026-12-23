@@ -67,16 +67,19 @@ final class VaultFullAccess {
 
     // MARK: - Actions - Approving
 
+    /// Whether the approval stands, now or as kept from an earlier launch, without asking anyone.
+    func recall() async -> Bool {
+        guard isOn(), !stands else { return stands }
+        guard let approval, let kept = try? await store.items(account: Self.account, in: service).first,
+            kept.secret == Data(approval.utf8), approval == self.approval
+        else { return false }
+        standing = .confirmed(approval)
+        return stands
+    }
+
     /// Whether the approval stands, asking the device owner for it when there is none yet.
     func ensure() async -> Bool {
-        guard isOn() else { return false }
-        if stands { return true }
-        if let approval, let kept = try? await store.item(account: Self.account, in: service),
-            kept.secret == Data(approval.utf8), approval == self.approval
-        {
-            standing = .confirmed(approval)
-            return stands
-        }
+        if await recall() { return true }
         guard isOn() else { return false }
         switch standing {
         case .declined: return false
@@ -115,11 +118,12 @@ final class VaultFullAccess {
 
     // MARK: - Actions - Following
 
-    /// Follows the person into Full Access, which asks for the approval, and out of it, which ends it.
-    func modeChanged() {
+    /// Follows the person into Full Access, which asks for the approval when they are here to give it, and out of it,
+    /// which ends it.
+    func modeChanged(asks: Bool = true) {
         guard isOn() else { return end() }
         if case .declined = standing { standing = .unasked }
-        Task { _ = await ensure() }
+        if asks { Task { _ = await ensure() } }
     }
 
     /// Ends the approval at once.

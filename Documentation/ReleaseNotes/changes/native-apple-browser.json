@@ -1900,6 +1900,108 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "full-access-without-a-folder",
+      "category": "fixed",
+      "message": "In Full Access, a chat with no folder can use your files and commands too, starting from your home folder.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "visit-a-site-with-a-bad-certificate",
+      "category": "new",
+      "message": "When Ohm can't verify a site's certificate, Visit Website lets you go on, as in Safari.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-folder-menu",
+      "category": "improved",
+      "message": "Choose where a chat works from a plain menu of recent folders under each Mac, on Mac, iPhone and iPad.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "linked-devices-offline-only-when-away",
+      "category": "fixed",
+      "message": "A linked Mac is called offline only when Ohm can't reach it again, not each time its connection starts over.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "youtube-phone-site-starts-at-once",
+      "category": "fixed",
+      "message": "Videos on YouTube's phone site start at once with ads blocked, as they do on its full site.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-reopened-window-keeps-its-tab",
+      "category": "fixed",
+      "message": "A window you close and open again comes back on the tab you left, without a new one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-tab-icon",
+      "category": "new",
+      "message": "Ohm has a new icon, a browser tab shaped like an Ω, in Liquid Glass.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-checks-itself",
+      "category": "fixed",
+      "message": "Ask and the ohm command click and type in apps behind other windows without bringing them forward, check that it did something, and say so when it didn't.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "app-icon-background",
+      "category": "new",
+      "message": "Put Ohm's icon on another background in General settings, or on the Mac on any color you pick.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "desktop-tab-icon",
+      "category": "new",
+      "message": "Ohm's start page, menu, setup and settings wear its new icon, a browser tab shaped like an Ω.",
+      "platforms": ["windows", "linux"]
+    },
+    {
+      "id": "passwords-sync-icloud",
+      "category": "fixed",
+      "message": "Passwords and verification codes stay the same on all your devices through iCloud Keychain, and a device that is behind no longer brings an old password back.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passkeys-sync-icloud",
+      "category": "fixed",
+      "message": "Passkeys saved in Ohm sync to your other devices through iCloud Keychain.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-keyboard-autofill",
+      "category": "new",
+      "message": "Your passwords and verification codes in Ohm appear above the iPhone and iPad keyboard, in Ohm and in other apps, and fill with Face ID.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-page-passkeys",
+      "category": "new",
+      "message": "Websites in Ohm on iPhone and iPad accept the passkeys saved in Ohm and can save new ones.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "earlier-passwords",
+      "category": "new",
+      "message": "When two devices had different passwords for an account, Ohm uses the newest and keeps the other under Earlier Passwords.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-appear-live",
+      "category": "fixed",
+      "message": "Passwords that arrive from another device show up and fill without restarting Ohm.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-saved-counts",
+      "category": "new",
+      "message": "Password settings and ohm doctor say how many passwords, codes and passkeys are saved, and how many are in iCloud.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ask-visuals-grow-in-place",
       "category": "fixed",
       "message": "A visual in a chat builds up in place without flickering, and its top is never cut off.",

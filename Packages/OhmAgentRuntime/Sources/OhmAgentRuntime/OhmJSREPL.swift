@@ -1053,8 +1053,11 @@ public final class OhmJSREPL: @unchecked Sendable {
                   // Playwright-style: runs JS in the page (free on localhost; elsewhere the user approves) and returns its
                   // JSON-parsed result, or the raw text when it isn't JSON.
                   // `{ world: 'page' }` runs among the page's own scripts, e.g. to reach a CodeMirror view.
-                  evaluate: async (expression, opts) => {
-                    const source = typeof expression === 'function' ? `(${expression.toString()})()` : String(expression ?? '');
+                  // A function takes one value as its argument.
+                  evaluate: async (expression, arg, options) => {
+                    const opts = options ?? (arg?.world === 'page' ? arg : undefined);
+                    const passed = arg === undefined || arg === opts ? '' : JSON.stringify(arg);
+                    const source = typeof expression === 'function' ? `(${expression.toString()})(${passed})` : String(expression ?? '');
                     const res = await __ohmDispatch('browser_evaluate', {
                       ...(tabID ? { tabID } : {}), expression: source, ...(opts?.world === 'page' ? { world: 'page' } : {})
                     });
@@ -1062,6 +1065,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     if (typeof out !== 'string') return out;
                     try { return JSON.parse(out); } catch { return out; }
                   },
+                  waitForTimeout: (ms) => sleep(ms),
                   console: (opts) => __ohmDispatch('browser_console', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
                   network: (opts) => __ohmDispatch('browser_network', { ...(tabID ? { tabID } : {}), ...(opts || {}) }),
                   snapshot: (opts) => __ohmDispatch('browser_snapshot', buildSnapshotArgs(tabID, opts)),

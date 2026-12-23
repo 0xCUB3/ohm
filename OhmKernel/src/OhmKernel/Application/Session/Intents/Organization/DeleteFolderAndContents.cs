@@ -8,9 +8,11 @@ namespace OhmKernel.Contracts;
 /// restore them. When the window that asked showed one of them, it shows the
 /// tab it showed before that, or none; a window on another tab, or on none,
 /// stays where it is. It is saved with the sync
-/// journal, as a deletion, before the intent returns. Refused with
-/// `UnknownFolder` for a folder that is not there.
-public sealed record DeleteFolderAndContents(Guid WorkspaceId, Guid WindowId, Guid SpaceId, Guid FolderId) : SessionIntent(WorkspaceId) {
+/// journal, as a deletion, before the intent returns. The workspace remembers
+/// the deletion as `ClearId` when it has one, which `RestoreClearedTabs` takes
+/// back. Refused with `UnknownFolder` for a folder that is not there.
+public sealed record DeleteFolderAndContents(Guid WorkspaceId, Guid WindowId, Guid SpaceId, Guid FolderId, Guid? ClearId = null)
+    : SessionIntent(WorkspaceId) {
     #region Actions - Routing
 
     internal override void Commit(OhmApp app, ChangeFeed changes) =>
@@ -32,7 +34,8 @@ public sealed record DeleteFolderAndContents(Guid WorkspaceId, Guid WindowId, Gu
             : null;
         followUp.ShowTab(space.Id, edited.DeleteFolderAndContents(FolderId, shown, fallback, turn.Now));
         edited.PruneSplitMetadata();
-        return new(turn.Basis.Replacing(edited.Capture(space)), SyncStaging.BatchDeletion, followUp);
+        return new(turn.Basis.Replacing(edited.Capture(space)), SyncStaging.BatchDeletion, followUp,
+            Clears: ClearId is { } id ? new(id, space, deleting, shown) : null);
     }
 
     #endregion

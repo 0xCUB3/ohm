@@ -12,9 +12,9 @@ public final class HarnessOffers: Sendable {
         self.listener.withLock { $0 = listener }
     }
 
-    /// Passes `offer` on. Guard has no commands, which can name another agent or run a shell of their own.
+    /// Passes `offer` on. Only Full Access has commands, which can name another agent or run a shell of their own.
     func take(_ offer: HarnessOffer, in mode: HarnessPermissionMode) {
-        if case .commands = offer, mode == .guardMode { return }
+        if case .commands = offer, mode != .fullAccess { return }
         listener.withLock { $0 }?(offer)
     }
 }

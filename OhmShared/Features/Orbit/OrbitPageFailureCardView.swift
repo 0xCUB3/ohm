@@ -9,6 +9,8 @@ struct OrbitPageFailureCardView: View {
     let message: String?
     let onRetry: () -> Void
     var onGoBack: (() -> Void)? = nil
+    /// Goes on to a site whose certificate couldn't be verified.
+    var onVisit: (() -> Void)? = nil
 
     private var backgroundColor: Color {
         #if os(macOS)
@@ -25,19 +27,22 @@ struct OrbitPageFailureCardView: View {
         symbol: String,
         message: String? = nil,
         onRetry: @escaping () -> Void,
-        onGoBack: (() -> Void)? = nil
+        onGoBack: (() -> Void)? = nil,
+        onVisit: (() -> Void)? = nil
     ) {
         self.title = title
         self.symbol = symbol
         self.message = message
         self.onRetry = onRetry
         self.onGoBack = onGoBack
+        self.onVisit = onVisit
     }
 
     init(
         failure: PageFailure,
         onRetry: @escaping () -> Void,
-        onGoBack: (() -> Void)? = nil
+        onGoBack: (() -> Void)? = nil,
+        onVisit: (() -> Void)? = nil
     ) {
         let host =
             failure.url
@@ -54,7 +59,8 @@ struct OrbitPageFailureCardView: View {
             symbol: failure.error.symbol,
             message: message,
             onRetry: onRetry,
-            onGoBack: onGoBack
+            onGoBack: onGoBack,
+            onVisit: onVisit
         )
     }
 
@@ -68,22 +74,20 @@ struct OrbitPageFailureCardView: View {
                 Text(verbatim: message)
             }
         } actions: {
-            Button("Try Again", action: onRetry)
-                .buttonStyle(.bordered)
-                #if !os(macOS)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.small)
-                #endif
-            if let onGoBack {
-                Button("Go Back", action: onGoBack)
-                    .buttonStyle(.bordered)
-                    #if !os(macOS)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.small)
-                    #endif
-            }
+            button("Try Again", action: onRetry)
+            if let onGoBack { button("Go Back", action: onGoBack) }
+            if let onVisit { button("Visit Website", action: onVisit) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(backgroundColor)
+    }
+
+    private func button(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.bordered)
+            #if !os(macOS)
+                .buttonBorderShape(.capsule)
+                .controlSize(.small)
+            #endif
     }
 }

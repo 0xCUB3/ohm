@@ -110,7 +110,9 @@ private final class TabSignIn: AgentSignInPage {
         try await bridge.savedSignIns(at: url, named: account)
     }
 
-    func asksFirst(for way: SavedSignIn) -> Bool { bridge.application.vault.asksFirst(for: way, asker: bridge.vaultAsker) }
+    func asksFirst(for way: SavedSignIn) -> Bool {
+        bridge.application.vault.asksFirst(for: way, asker: bridge.vaultAsker)
+    }
 
     func offers(_ way: SavedSignIn, on look: AgentSignIn.Look) async -> Bool {
         guard way.fits(look.url) else { return false }

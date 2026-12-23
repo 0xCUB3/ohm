@@ -12,7 +12,7 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0x39, 0xe1, 0xce, 0xe3, 0x65, 0xb3, 0x66, 0xda, 0x7b, 0xfb, 0x94, 0x89, 0xb0, 0x14, 0xe5, 0x5b, 0x43, 0x5d, 0x86, 0x11, 0x94, 0x90, 0x64, 0xf3, 0xfe, 0xb6, 0xc7, 0x04, 0x91, 0xca, 0x0b, 0x2a
+        0x76, 0xb4, 0xe0, 0xce, 0x2a, 0x0e, 0x57, 0xee, 0x8b, 0x34, 0x45, 0x0b, 0xf4, 0x12, 0x6f, 0xbb, 0x18, 0x61, 0xd9, 0x90, 0xc6, 0xe6, 0x74, 0x63, 0xb0, 0x58, 0x8d, 0x01, 0xd6, 0xe4, 0x3e, 0xb1
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
@@ -13551,7 +13551,8 @@ public static class ContractCodec {
             reader.ReadGuid(),
             reader.ReadGuid(),
             reader.ReadGuid(),
-            reader.ReadGuid());
+            reader.ReadGuid(),
+            reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null);
     }
 
     public static void WriteDeleteFolderAndContents(WireWriter writer, DeleteFolderAndContents value) {
@@ -13561,6 +13562,12 @@ public static class ContractCodec {
         writer.WriteGuid(value.WindowId);
         writer.WriteGuid(value.SpaceId);
         writer.WriteGuid(value.FolderId);
+        if (value.ClearId is { } presentClearId) {
+            writer.WritePresence(true);
+            writer.WriteGuid(presentClearId);
+        } else {
+            writer.WritePresence(false);
+        }
     }
 
     public static DeleteProfileData ReadDeleteProfileData(WireReader reader) {

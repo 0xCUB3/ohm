@@ -21,6 +21,7 @@ export class FolderDeletion extends IntentQuestion {
                 windowId: session.windowId,
                 spaceId,
                 folderId: folder.id,
+                clearId: null,
             }),
         );
     }

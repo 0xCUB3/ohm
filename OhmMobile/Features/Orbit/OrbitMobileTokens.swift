@@ -215,7 +215,8 @@ struct OrbitMobilePageCardView: View {
             OrbitPageFailureCardView(
                 failure: failure,
                 onRetry: { page.retryAfterNavigationFailure() },
-                onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil
+                onGoBack: page.canReturnFromNavigationFailure ? { page.returnFromNavigationFailure() } : nil,
+                onVisit: page.visitUnverifiedSite
             )
             .simultaneousGesture(focusTap)
         } else {
