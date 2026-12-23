@@ -29,9 +29,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var eventContinuation: AsyncStream<(threadID: UUID, event: LinkStreamEvent)>.Continuation?
     private var eventBroadcastTask: Task<Void, Never>?
     private var chatsTask: Task<Void, Never>?
-    private var trustDialObserver: NSObjectProtocol?
-    private var trustDialTask: Task<Void, Never>?
-    private var lastTrustDial: TrustDialMode = .ask
     private(set) var isHosting = false
     private(set) var listeningPort: UInt16?
 
@@ -63,7 +60,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         await server.startHosting()
         listeningPort = await server.waitUntilListeningPortReady(timeout: .seconds(2))
         isHosting = true
-        installTrustDialObserver()
     }
 
     func stop() async {
@@ -71,7 +67,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         listeningPort = nil
         accessApprovals.dismissAll()
         pendingAccessRequests.removeAll()
-        removeTrustDialObserver()
         stopEventBroadcaster()
         chatsTask?.cancel()
         await server?.stopHosting()
@@ -100,12 +95,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     func revoke(_ id: UUID) async {
         await server?.revokePeer(id: id)
-        await server?.updateAllTrustDials(Self.currentTrustDial())
     }
 
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async {
-        await server?.updatePeerScope(
-            id: id, scope: OhmDeviceLinkBridge.scope(for: access), trustDial: Self.currentTrustDial())
+        await server?.updatePeerScope(id: id, scope: OhmDeviceLinkBridge.scope(for: access))
     }
 
     private func startEventBroadcaster(for server: DeviceLinkHostServer) {
@@ -154,51 +147,11 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         eventBroadcastTask = nil
     }
 
-    private func installTrustDialObserver() {
-        guard trustDialObserver == nil else { return }
-        lastTrustDial = Self.currentTrustDial()
-        trustDialObserver = NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: UserDefaults.standard,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.isHosting else { return }
-                let current = Self.currentTrustDial()
-                guard current != self.lastTrustDial else { return }
-                self.lastTrustDial = current
-                let previous = self.trustDialTask
-                self.trustDialTask = Task { [weak self] in
-                    _ = await previous?.value
-                    await self?.server?.updateAllTrustDials(current)
-                }
-            }
-        }
-    }
-
-    private func removeTrustDialObserver() {
-        if let observer = trustDialObserver {
-            NotificationCenter.default.removeObserver(observer)
-            trustDialObserver = nil
-        }
-        trustDialTask?.cancel()
-        trustDialTask = nil
-    }
-
-    private static func currentTrustDial() -> TrustDialMode {
-        switch OhmAskTrust.saved.dial {
-        case .look: return .look
-        case .ask: return .ask
-        case .handsFree: return .handsFree
-        }
-    }
-
     private func makeServer() async -> DeviceLinkHostServer {
         let identity = await bridge.identity()
         let server = DeviceLinkHostServer(
             identity: identity, transport: LANLinkTransport(localDeviceID: identity.deviceID),
             lookupPeer: { [weak self] fingerprint in await self?.bridge.device(fingerprint: fingerprint) },
-            lookupTrustDial: { await MainActor.run { Self.currentTrustDial() } },
             onPeerPaired: { [weak self] device in
                 await self?.bridge.remember(device)
                 await self?.bridge.peerSyncEngine?.reauthorizePeer(device.id, syncGranted: device.syncGranted)
@@ -602,6 +555,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             thread.hostDeviceID == nil,
             isShareableThread(thread)
         else { return false }
+        if decision.approved, decision.always, approval.alwaysTitle != nil {
+            ask.allowAlways(approval.id)
+            return true
+        }
         let effectiveWorkspacePath: String?
         if !decision.approved {
             effectiveWorkspacePath = nil
@@ -684,7 +641,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             kind: approval.kind.rawValue, candidatePath: approval.candidatePath, detail: approval.detail,
             fieldDiffs: approval.fieldDiffs.isEmpty ? nil : approval.fieldDiffs,
             actionVerb: approval.actionVerb,
-            isUndoable: approval.isUndoable ? true : nil)
+            isUndoable: approval.isUndoable ? true : nil, reason: approval.reason, alwaysTitle: approval.alwaysTitle)
     }
 
     private static func actionReceipt(_ receipt: BrowserAskActionReceipt) -> RemoteChatActionReceipt {
@@ -715,7 +672,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return RemoteAccessUpgradeResponse(
                 approved: false,
                 grantedScope: existing.grantedScope,
-                message: String(localized: "An access request is already waiting on the host Mac.")
+                message: String(localized: "The host Mac is still asking. Answer there, then try again.")
             )
         }
         pendingAccessRequests.insert(existing.publicKeyFingerprint)
@@ -729,7 +686,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return RemoteAccessUpgradeResponse(
                 approved: false,
                 grantedScope: existing.grantedScope,
-                message: String(localized: "Request declined on this Mac.")
+                message: String(
+                    localized:
+                        "Not allowed on the host Mac. To allow it, set this device to Run Ask & Tabs there in Settings → Devices.")
             )
         }
         guard bridge.setAccess(.askAndTabs, for: current.id) else {
@@ -739,16 +698,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 message: bridge.lastError?.localizedDescription ?? String(localized: "Could not save access change.")
             )
         }
-        let dial = Self.currentTrustDial()
-        await server?.updatePeerScope(id: current.id, scope: .approve, trustDial: dial)
-        let note: String? =
-            dial == .look
-            ? String(
-                localized:
-                    "Access granted, but the host Mac lets agents read only. Choose Ask or Full Access in Settings → Ask to run remote Ask."
-            )
-            : nil
-        return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve, message: note)
+        await server?.updatePeerScope(id: current.id, scope: .approve)
+        return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve)
     }
 
     /// Asks whoever sits at this Mac about `summary`, which the device `name` wants.
@@ -772,7 +723,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private func applyPermissions(in patch: RemoteProviderSettingsPatch) -> Bool {
         guard patch != patch.withoutPermissions else { return true }
         guard let ask = ask() else { return false }
-        ask.permissions = patch.permissions(from: ask.permissions)
+        ask.takePermissions(patch.permissions(from: ask.permissions))
         return true
     }
 

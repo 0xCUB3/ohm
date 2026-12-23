@@ -417,7 +417,9 @@ final class OhmMacExternalAgentHost {
 
     /// Whether a new chat may work in the folder `request` names, where agents haven't worked before.
     private func approves(_ request: WorkspaceApprovalRequest) async -> Bool {
-        if OhmAskTrust.saved.permissions.asksNothing { return true }
+        // A yes names no folder, so without one there is nothing to ask.
+        guard request.kind == .confirmCandidate else { return false }
+        if OhmAskTrust.saved.permissions.usesFoundFolders { return true }
         let question = Question()
         return await withTaskCancellationHandler {
             await approvals.allows(
@@ -474,8 +476,8 @@ final class OhmMacExternalAgentHost {
         return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
     }
 
-    /// Asks before the command line changes Device Link. What lets another device reach this Mac is Ohm's own safety,
-    /// so it asks in every mode.
+    /// Asks before the command line changes Device Link, never about what is so already. What lets another device do
+    /// more here is Ohm's own safety, so it asks in every mode.
     private func confirmDeviceControl(summary: String, isUndoable: Bool = true, opensMac: Bool = false) async -> Bool {
         if !opensMac, OhmAskTrust.saved.dial == .handsFree {
             return true
@@ -582,12 +584,13 @@ final class OhmMacExternalAgentHost {
                 enabled
                 ? String(localized: "Turn on Device Link hosting on this Mac")
                 : String(localized: "Turn off Device Link hosting on this Mac")
-            guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
-            }
-            await deviceLink.setHosting(enabled)
-            if let peerSync = params["peerSync"] as? Bool {
-                await deviceLink.setPeerSyncEnabled(peerSync)
+            let peerSync = params["peerSync"] as? Bool ?? deviceLink.isPeerSyncEnabled
+            if enabled != deviceLink.isHosting || peerSync != deviceLink.isPeerSyncEnabled {
+                guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                await deviceLink.setHosting(enabled)
+                if peerSync != deviceLink.isPeerSyncEnabled { await deviceLink.setPeerSyncEnabled(peerSync) }
             }
             var reply: [String: Any] = [
                 "ok": true,
@@ -607,10 +610,12 @@ final class OhmMacExternalAgentHost {
                 enabled
                 ? String(localized: "Turn on Direct Sync over Device Link")
                 : String(localized: "Turn off Direct Sync over Device Link")
-            guard await confirmDeviceControl(summary: summary) else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
+            if enabled != deviceLink.isPeerSyncEnabled {
+                guard await confirmDeviceControl(summary: summary) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                await deviceLink.setPeerSyncEnabled(enabled)
             }
-            await deviceLink.setPeerSyncEnabled(enabled)
             return [
                 "ok": true,
                 "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
@@ -628,10 +633,12 @@ final class OhmMacExternalAgentHost {
                 enabled
                 ? String(localized: "Allow “\(peer.name)” to sync unlocked Spaces and tabs")
                 : String(localized: "Stop syncing unlocked Spaces and tabs with “\(peer.name)”")
-            guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
+            if enabled != peer.syncGranted {
+                guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                await deviceLink.setSyncGranted(enabled, for: peer.id)
             }
-            await deviceLink.setSyncGranted(enabled, for: peer.id)
             return ["ok": true, "device": peer.name, "syncGranted": enabled]
 
         case "pair":
@@ -775,13 +782,16 @@ final class OhmMacExternalAgentHost {
             case "ask", "askandtabs", "ask+tabs": access = .askAndTabs
             default: return ["ok": false, "error": "Unknown access '\(rawAccess)'. Use 'tabs' or 'ask'."]
             }
-            guard
-                await confirmDeviceControl(
-                    summary: String(localized: "Change Device Link access for “\(peer.name)”"), opensMac: true)
-            else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
+            if access != peer.access {
+                let summary =
+                    access == .askAndTabs
+                    ? String(localized: "Let “\(peer.name)” run Ask on this Mac and answer for you")
+                    : String(localized: "Let “\(peer.name)” only see tabs and read Ask")
+                guard await confirmDeviceControl(summary: summary, opensMac: access == .askAndTabs) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                await deviceLink.setAccess(access, for: peer.id)
             }
-            await deviceLink.setAccess(access, for: peer.id)
             return ["ok": true, "device": peer.name, "access": access.rawValue]
 
         case "revoke":

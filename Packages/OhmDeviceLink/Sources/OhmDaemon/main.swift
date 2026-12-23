@@ -67,7 +67,6 @@ struct OhmDaemonMain {
             identity: identity,
             transport: LANLinkTransport(localDeviceID: identity.deviceID),
             lookupPeer: { fingerprint in await state.device(fingerprint: fingerprint) },
-            lookupTrustDial: { Self.currentTrustDial() },
             onPeerPaired: { device in await state.remember(device) }
         )
 
@@ -141,7 +140,7 @@ struct OhmDaemonMain {
             directoryURL: state.deviceLinkDir,
             fileURL: state.pairedURL,
             onChange: {
-                Task { await server.updateAllTrustDials(Self.currentTrustDial()) }
+                Task { await server.refreshPeers() }
             }
         )
         pairedWatcher.start()

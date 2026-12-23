@@ -215,6 +215,8 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
     var actionVerb: String? = nil
     /// Whether the action can be undone once committed.
     var isUndoable: Bool = false
+    /// What a yes that lasts is called, when the Mac that asks takes one: for the site, or for the app.
+    var alwaysTitle: String? = nil
     /// Whether Ask waits for the person to sign in, rather than for a yes.
     var asksToSignIn: Bool { toolName == "browser_wait_for_sign_in" }
 
@@ -255,6 +257,7 @@ struct BrowserAskApproval: Identifiable, Hashable, Sendable, Codable {
             tabID: try values.decodeIfPresent(UUID.self, forKey: .tabID)
         )
         app = try values.decodeIfPresent(App.self, forKey: .app)
+        alwaysTitle = try values.decodeIfPresent(String.self, forKey: .alwaysTitle)
     }
 
     private static func sanitizeFieldDiffs(_ diffs: [String: String]) -> [String: String] {
@@ -1094,7 +1097,7 @@ protocol BrowserAskBackend: AnyObject {
     func stop(threadID: UUID, turnID: UUID, remoteSessionID: UUID?, hostDeviceID: UUID?) async
     /// Answers the approval `approvalID` asked for. Returns `false` if delivery failed.
     @discardableResult
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool
+    func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool
     /// Keeps the person's answer about the app `approvalID` asks for, for every chat.
     func keepAnswer(approvalID: UUID, always: Bool)
     /// Answers a workspace approval, optionally supplying a folder chosen via the OS picker.
@@ -1155,7 +1158,7 @@ extension BrowserAskBackend {
     func answerWorkspace(approvalID: UUID, allowed: Bool, chosenWorkspacePath _: String?, hostDeviceID: UUID?) async
         -> Bool
     {
-        await answer(approvalID: approvalID, allowed: allowed, hostDeviceID: hostDeviceID)
+        await answer(approvalID: approvalID, allowed: allowed, always: false, hostDeviceID: hostDeviceID)
     }
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
     func chats(on _: UUID) async throws -> BrowserAskHostedChats { throw CancellationError() }

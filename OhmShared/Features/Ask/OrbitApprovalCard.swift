@@ -87,11 +87,6 @@ struct OrbitApprovalCard: View {
         }
     }
 
-    private var canAlwaysAllow: Bool {
-        guard approval.kind == .action, !isRemoteHost else { return false }
-        return approval.app == nil ? approval.isUndoable && !approval.site.isEmpty : !opensSettings
-    }
-
     private var canTakeOver: Bool {
         approval.kind == .action && approval.app == nil && thread.boundTabID != nil
     }
@@ -234,7 +229,7 @@ struct OrbitApprovalCard: View {
             if approval.kind == .workspaceWrite, !showsPathEntry {
                 Button("Other…", action: chooseOtherFolder)
             }
-            if approval.app != nil, canAlwaysAllow {
+            if approval.app != nil, approval.alwaysTitle != nil {
                 Button("Never") { if canAnswer() { ask.neverAllow(approval.id) } }
             }
 
@@ -263,14 +258,10 @@ struct OrbitApprovalCard: View {
     @ViewBuilder
     private var primaryButton: some View {
         #if os(macOS)
-            if canAlwaysAllow || canTakeOver {
+            if approval.alwaysTitle != nil || canTakeOver {
                 Menu(primaryTitle) {
                     Group {
-                        if canAlwaysAllow {
-                            let label: LocalizedStringKey =
-                                approval.app.map { "Always Allow \($0.name)" } ?? "Always Allow on \(approval.site)"
-                            Button(label, systemImage: "checkmark.shield") { ask.allowAlways(approval.id) }
-                        }
+                        alwaysButton
                         if canTakeOver { Button("Take Over", systemImage: "hand.raised", action: takeOver) }
                     }
                     .labelStyle(.titleAndIcon)
@@ -283,8 +274,27 @@ struct OrbitApprovalCard: View {
                 Button(primaryTitle, action: allow)
             }
         #else
-            Button(primaryTitle, action: allow)
+            if approval.alwaysTitle != nil {
+                Menu(primaryTitle) {
+                    Group {
+                        Button("Allow Once", systemImage: "checkmark", action: allow)
+                        alwaysButton
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
+                .menuStyle(.button)
+                .fixedSize()
+            } else {
+                Button(primaryTitle, action: allow)
+            }
         #endif
+    }
+
+    @ViewBuilder
+    private var alwaysButton: some View {
+        if let title = approval.alwaysTitle {
+            Button(title, systemImage: "checkmark.shield") { if canAnswer() { ask.allowAlways(approval.id) } }
+        }
     }
 
     private func diffList(_ fields: ArraySlice<String>) -> some View {

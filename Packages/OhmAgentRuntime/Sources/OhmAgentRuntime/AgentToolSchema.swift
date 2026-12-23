@@ -2737,7 +2737,7 @@ public actor AgentToolDispatcher {
             gateReason =
                 request.opensNewSite && sourceOrigin == nil
                 ? "Ask read \(privateRead ?? "something private"), and you haven't named \(request.domain.isEmpty ? "this site" : request.domain)."
-                : request.opensNewSite || request.kind == .pay ? reason : nil
+                : request.opensNewSite || request.kind == .pay || request.isSwitchedOff ? reason : nil
         case .allowSilently, .stageForDryRunCommit:
             gateReason = nil
         }

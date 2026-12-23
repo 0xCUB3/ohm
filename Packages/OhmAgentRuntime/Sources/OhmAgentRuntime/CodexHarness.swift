@@ -854,7 +854,7 @@ public actor CodexHarness: WarmSessionHarness {
                 actionSummary: summary,
                 reversibility: .irreversible,
                 detail: ApprovalTextSanitizer.bounded(detailSource, limit: 16_000),
-                kind: .command, isSwitchedOff: true
+                kind: .command, isSwitchedOff: true, reason: ActionBlastRadiusGate.commandsReason
             )
 
         case "item/fileChange/requestApproval":
@@ -872,7 +872,7 @@ public actor CodexHarness: WarmSessionHarness {
                 actionSummary: summary,
                 reversibility: .irreversible,
                 detail: ApprovalTextSanitizer.bounded(changes.joined(separator: "\n"), limit: 16_000),
-                kind: .command, isSwitchedOff: true
+                kind: .command, isSwitchedOff: true, reason: ActionBlastRadiusGate.commandsReason
             )
 
         default:

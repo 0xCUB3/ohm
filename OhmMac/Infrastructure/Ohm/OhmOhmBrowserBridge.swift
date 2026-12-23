@@ -58,6 +58,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var homeSpaceID: UUID?
     /// Whether this is Ask's own bridge, the only one Full Access lets sign in by itself.
     private var isAsk: Bool { agentClient == nil }
+    /// Whether a question this Mac asks its owner reaches the person the agent works for.
+    private var isPersonHere: Bool { application.ohm.intelligence?.ask.isPersonHere(for: agentID) ?? true }
     /// The refs and outline of each tab's latest snapshot observed by this bridge.
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
@@ -588,6 +590,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let id = credential.descriptor.id
         let (page, spaceID) = (target.page, target.space.id)
         try await rejectIfCustomScriptRan(on: target, origin: target.origin, credentialID: id, action: action)
+        if isAsk, !isPersonHere { try await application.vault.refuseUnseenQuestion(about: id, in: spaceID) }
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: spaceID, origin: target.origin, actionDescription: asking,
             actor: agentClient ?? agentName, action: action, isAsk: isAsk)
@@ -664,6 +667,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             var isVerified: Bool { verified.load(ordering: .acquiring) }
         }
         let kept = record.metadata.agentPolicy
+        if isAsk, !isPersonHere {
+            try await application.vault.refuseUnseenQuestion(about: credentialID, in: space.id, kept: kept)
+        }
         let policy = await application.vault.agentPolicy(for: credentialID, in: space.id, isAsk: isAsk, kept: kept)
         let didVerifyUser = VerificationFlag()
         let context = VirtualAuthenticatorContext(
@@ -738,6 +744,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard form?["ok"] as? Bool == true else {
             throw OhmVaultError.fillFailed("No visible new password field found on the active page.")
         }
+        if isAsk, !isPersonHere { try await application.vault.refuseUnseenQuestion(about: id, in: space.id) }
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: space.id, origin: expectedOrigin,
             actionDescription: String(localized: "Allow \(agentName) to save a new password for \(expectedOrigin)"),

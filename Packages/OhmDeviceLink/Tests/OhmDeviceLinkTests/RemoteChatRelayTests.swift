@@ -11,7 +11,6 @@ struct RemoteChatRelayTests {
     /// Encrypted host/client session pair over an in-memory pipe, with `capability` registered on the host.
     private func connect(
         scope: DeviceLinkScope,
-        trustDial: TrustDialMode = .handsFree,
         _ capability: AgentRelayCapability
     ) async throws -> (host: LinkSession, clientSession: LinkSession, serverPipe: InMemoryLinkPipe) {
         let (cPipe, sPipe) = await InMemoryLinkPipe.makePair()
@@ -20,8 +19,8 @@ struct RemoteChatRelayTests {
         async let cChTask = SecureChannel.establish(
             over: cPipe, localIdentity: DeviceIdentity(name: "iPhone", kind: .iPhone), isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
-        let host = LinkSession(channel: sCh, grantedScope: scope, hostTrustDial: trustDial)
-        let clientSession = LinkSession(channel: cCh, grantedScope: scope, hostTrustDial: trustDial)
+        let host = LinkSession(channel: sCh, grantedScope: scope)
+        let clientSession = LinkSession(channel: cCh, grantedScope: scope)
         await host.register(capability)
         await host.start()
         await clientSession.start()
@@ -158,7 +157,7 @@ struct RemoteChatRelayTests {
         #expect(calls.value == 0)
 
         // Approve (the iPhone/iPad pairing default) on an Ask-mode host can chat and stop, but not one-shot run.
-        await host.updateScope(.approve, hostTrustDial: .ask)
+        await host.updateScope(.approve)
         _ = try await client.sendChatMessage(RemoteChatSendRequest(prompt: "hi"))
         #expect(try await client.stopChatSession(UUID()))
         #expect(calls.value == 2)
@@ -185,13 +184,13 @@ struct RemoteChatRelayTests {
                         approved: false, grantedScope: peer.effectiveScope, message: "Declined")
                 }
                 if let session = hostRef.value {
-                    await session.updateScope(.approve, hostTrustDial: .ask)
+                    await session.updateScope(.approve)
                 }
                 return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve)
             },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
         )
-        let (host, clientSession, _) = try await connect(scope: .tabsOnly, trustDial: .ask, relay)
+        let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
         hostRef.mutate { $0 = host }
         let client = DeviceLinkClient(session: clientSession)
 
@@ -376,7 +375,7 @@ struct RemoteChatRelayTests {
         await #expect(throws: (any Error).self) {
             try await client.writeChatTitle(ChatTitleRequest(prompt: "figs", reply: ""))
         }
-        await host.updateScope(.approve, hostTrustDial: .ask)
+        await host.updateScope(.approve)
         #expect(try await client.writeChatTitle(ChatTitleRequest(prompt: "figs", reply: "")) == "About figs")
 
         await #expect(throws: DeviceLinkError.timeout) {
@@ -398,7 +397,7 @@ struct RemoteChatRelayTests {
                 try? await Task.sleep(for: .seconds(60))
                 return nil
             },
-            lookupTrustDial: { .ask }, onPeerPaired: { _ in })
+            onPeerPaired: { _ in })
         await server.startHosting()
         func dial(_ transport: InMemoryListenerTransport) async throws {
             _ = try await DeviceLinkRouteDialer.dial(
@@ -482,7 +481,7 @@ struct RemoteChatRelayTests {
         }
 
         // `.approve` peers are strictly blocked from mutating host-local execution/credential fields over Device Link.
-        await host.updateScope(.approve, hostTrustDial: .ask)
+        await host.updateScope(.approve)
         let blockedPatches: [RemoteProviderSettingsPatch] = [
             RemoteProviderSettingsPatch(providerID: "codex", customBinaryPath: "/opt/custom/codex"),
             RemoteProviderSettingsPatch(providerID: "codex", customArguments: ["--stdio"]),
@@ -735,7 +734,7 @@ struct RemoteChatRelayTests {
         #expect(decoded.isUndoable == true)
     }
 
-    @Test("DeviceLinkHostServer.updateAllTrustDials downgrades scope and revokes removed peers live")
+    @Test("DeviceLinkHostServer.refreshPeers downgrades scope and revokes removed peers live")
     func hostServerLiveDowngradeAndRevocation() async throws {
         let hostIdentity = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let peerIdentity = DeviceIdentity(name: "MacBook Pro", kind: .macBook)
@@ -755,7 +754,6 @@ struct RemoteChatRelayTests {
             identity: hostIdentity,
             transport: listener,
             lookupPeer: { fp in paired.value[fp] },
-            lookupTrustDial: { .ask },
             onPeerPaired: { _ in }
         )
         let receivedTurnIDs = LockedBox<[String?]>([])
@@ -812,7 +810,7 @@ struct RemoteChatRelayTests {
                 routes: existing.routes
             )
         }
-        await server.updateAllTrustDials(.ask)
+        await server.refreshPeers()
         #expect(try await client.listChatSessions().chats.isEmpty)
         await #expect(throws: (any Error).self) {
             try await client.sendChatMessage(
@@ -822,7 +820,7 @@ struct RemoteChatRelayTests {
 
         // Live removal from the paired archive revokes and closes the active session immediately.
         paired.mutate { $0.removeAll() }
-        await server.updateAllTrustDials(.ask)
+        await server.refreshPeers()
         #expect(await server.connectedPeerCount == 0)
         await #expect(throws: (any Error).self) {
             try await client.listChatSessions()
@@ -860,7 +858,6 @@ struct RemoteChatRelayTests {
             identity: hostIdentity,
             transport: listener,
             lookupPeer: { fp in paired.value[fp] },
-            lookupTrustDial: { .ask },
             onPeerPaired: { _ in }
         )
         await server.register(
@@ -931,7 +928,7 @@ struct RemoteChatRelayTests {
         #expect(try await client3.listChatSessions().chats.isEmpty)
 
         // Per-call authorization re-check rejects and disconnects immediately after peer removal,
-        // without waiting for `updateAllTrustDials`.
+        // without waiting for `refreshPeers`.
         paired.mutate { $0.removeAll() }
         await #expect(throws: (any Error).self) { try await client3.listChatSessions() }
         for _ in 0..<50 {
@@ -966,7 +963,6 @@ struct RemoteChatRelayTests {
             identity: hostIdentity,
             transport: listener,
             lookupPeer: { fp in paired.value[fp] },
-            lookupTrustDial: { .ask },
             onPeerPaired: { _ in }
         )
         await server.register(
@@ -1016,7 +1012,6 @@ struct RemoteChatRelayTests {
             identity: hostIdentity,
             transport: listener,
             lookupPeer: { _ in nil },
-            lookupTrustDial: { .ask },
             onPeerPaired: { _ in }
         )
         await server.startHosting()
@@ -1228,8 +1223,8 @@ struct RemoteChatRelayTests {
             isInitiator: true
         )
         let (sCh, cCh) = try await (sChTask, cChTask)
-        let host = LinkSession(channel: sCh, grantedScope: .approve, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let host = LinkSession(channel: sCh, grantedScope: .approve)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
         let relay = AgentRelayCapability(
             onListChatSessions: {
                 RemoteChatList([RemoteChatSessionSummary(id: UUID(), title: "ok", spaceName: "Work", preview: "ok")])
@@ -1275,8 +1270,8 @@ struct RemoteChatRelayTests {
             isInitiator: true
         )
         let (sCh, cCh) = try await (sChTask, cChTask)
-        let host = LinkSession(channel: sCh, grantedScope: .approve, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let host = LinkSession(channel: sCh, grantedScope: .approve)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
         let relay = AgentRelayCapability(
             onListChatSessions: { RemoteChatList([]) },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
@@ -1310,8 +1305,8 @@ struct RemoteChatRelayTests {
             isInitiator: true
         )
         let (sCh, cCh) = try await (sChTask, cChTask)
-        let host = LinkSession(channel: sCh, grantedScope: .approve, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
+        let host = LinkSession(channel: sCh, grantedScope: .approve)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .approve)
         let relay = AgentRelayCapability(
             onListChatSessions: { RemoteChatList([]) },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
@@ -1355,7 +1350,6 @@ struct RemoteChatRelayTests {
             identity: hostIdentity,
             transport: listener,
             lookupPeer: { fp in paired.value[fp] },
-            lookupTrustDial: { .ask },
             onPeerPaired: { _ in }
         )
         await server.register(
@@ -1746,24 +1740,25 @@ struct RemoteChatRelayTests {
                 routes: []
             )
         ])
-        let trustReached = AsyncStream<Void>.makeStream()
-        let releaseTrust = AsyncStream<Void>.makeStream()
+        let looks = LockedBox(0)
+        let reached = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
         let listener = InMemoryListenerTransport()
         let server = DeviceLinkHostServer(
             identity: hostIdentity,
             transport: listener,
-            lookupPeer: { fp in paired.value[fp] },
-            lookupTrustDial: {
-                trustReached.continuation.yield(())
-                for await _ in releaseTrust.stream {
-                    break
+            lookupPeer: { fp in
+                looks.mutate { $0 += 1 }
+                if looks.value == 2 {
+                    reached.continuation.yield(())
+                    for await _ in release.stream { break }
                 }
-                return .ask
+                return paired.value[fp]
             },
             onPeerPaired: { _ in }
         )
 
-        // Case 1: peer revoked while acceptIncoming is suspended on lookupTrustDial.
+        // Case 1: peer revoked while acceptIncoming is suspended on its second look at the peer.
         await server.startHosting()
         let (cPipe1, sPipe1) = await InMemoryLinkPipe.makePair()
         listener.yield(sPipe1)
@@ -1773,16 +1768,16 @@ struct RemoteChatRelayTests {
             isInitiator: true,
             expectedPeerFingerprint: hostIdentity.fingerprint
         )
-        var trustIter = trustReached.stream.makeAsyncIterator()
-        _ = await trustIter.next()
+        var reachedIterator = reached.stream.makeAsyncIterator()
+        _ = await reachedIterator.next()
         paired.mutate { $0.removeAll() }
-        releaseTrust.continuation.finish()
+        release.continuation.finish()
         try await Task.sleep(for: .milliseconds(50))
         #expect(await server.connectedPeerCount == 0)
         await ch1.close()
         await server.stopHosting()
 
-        // Case 2: stopHosting + restartHosting during lookupTrustDial must not admit the stale generation.
+        // Case 2: stopHosting + restartHosting during that look must not admit the stale generation.
         paired.mutate {
             $0[peerIdentity.fingerprint] = LinkedDevice(
                 id: peerIdentity.deviceID,
@@ -1794,18 +1789,19 @@ struct RemoteChatRelayTests {
                 routes: []
             )
         }
-        let trustReached2 = AsyncStream<Void>.makeStream()
-        let releaseTrust2 = AsyncStream<Void>.makeStream()
+        let looks2 = LockedBox(0)
+        let reached2 = AsyncStream<Void>.makeStream()
+        let release2 = AsyncStream<Void>.makeStream()
         let server2 = DeviceLinkHostServer(
             identity: hostIdentity,
             transport: listener,
-            lookupPeer: { fp in paired.value[fp] },
-            lookupTrustDial: {
-                trustReached2.continuation.yield(())
-                for await _ in releaseTrust2.stream {
-                    break
+            lookupPeer: { fp in
+                looks2.mutate { $0 += 1 }
+                if looks2.value == 2 {
+                    reached2.continuation.yield(())
+                    for await _ in release2.stream { break }
                 }
-                return .ask
+                return paired.value[fp]
             },
             onPeerPaired: { _ in }
         )
@@ -1818,11 +1814,11 @@ struct RemoteChatRelayTests {
             isInitiator: true,
             expectedPeerFingerprint: hostIdentity.fingerprint
         )
-        var trustIter2 = trustReached2.stream.makeAsyncIterator()
-        _ = await trustIter2.next()
+        var reachedIterator2 = reached2.stream.makeAsyncIterator()
+        _ = await reachedIterator2.next()
         await server2.stopHosting()
         await server2.startHosting()
-        releaseTrust2.continuation.finish()
+        release2.continuation.finish()
         try await Task.sleep(for: .milliseconds(50))
         #expect(await server2.connectedPeerCount == 0)
         await ch2.close()

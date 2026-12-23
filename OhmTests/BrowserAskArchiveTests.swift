@@ -2451,7 +2451,9 @@ private final class StubEventStreamBackend: BrowserAskBackend {
         continuations.removeValue(forKey: turnID)?.finish()
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { takesAnswers }
+    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool {
+        takesAnswers
+    }
     func forget(threadID: UUID) { forgottenThreadIDs.append(threadID) }
 
     /// What each paired Mac lists, and none for one out of reach.
@@ -2489,7 +2491,7 @@ private final class StubRemoteAskBackend: BrowserAskBackend {
         AsyncStream { $0.finish() }
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
+    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
 
     func waitForFetchStart() async {
         if didStartFetch { return }

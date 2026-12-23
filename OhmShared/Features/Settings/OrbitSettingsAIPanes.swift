@@ -557,10 +557,6 @@ struct OrbitAIMemorySettingsPane: View {
                         }
                     }
                 }
-            } footer: {
-                if snapshot.permissions != nil {
-                    Text("Letting agents do more asks for a yes on the Mac itself.")
-                }
             }
         }
 

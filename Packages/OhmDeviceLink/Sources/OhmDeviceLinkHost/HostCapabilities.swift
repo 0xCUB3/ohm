@@ -42,8 +42,8 @@ public final class TabsLinkCapability: LinkCapability, @unchecked Sendable {
 }
 
 /// Agent Relay capability routing remote Ask chats into the Mac's native Ask/Harness execution path.
-/// Listing and reading chats needs `.tabsOnly`; chatting, steering and stopping need `.approve` (the Mac's
-/// Trust Dial still gates page actions); one-shot `run` keeps requiring `.fullControl`.
+/// Listing and reading chats needs `.tabsOnly`; chatting, steering, stopping and Ask's settings need `.approve`
+/// (the Mac's permission mode holds what its agents then do, whoever asked); one-shot `run` keeps requiring `.fullControl`.
 public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     public let id = "agents"
     private let onRunRemoteAsk: @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
@@ -408,7 +408,6 @@ public actor DeviceLinkHostServer {
     private var hostingGeneration: UInt64 = 0
     private var authorizationGeneration: UInt64 = 0
     private var lookupPeer: @Sendable (String) async -> LinkedDevice?
-    private var lookupTrustDial: @Sendable () async -> TrustDialMode
     private var onPeerPaired: @Sendable (LinkedDevice) async -> Void
     /// Told when a device that was connected no longer is.
     private let onPeerLeft: (@Sendable (UUID) async -> Void)?
@@ -419,7 +418,6 @@ public actor DeviceLinkHostServer {
         identity: DeviceIdentity,
         transport: any LinkListenerTransport,
         lookupPeer: @escaping @Sendable (String) async -> LinkedDevice?,
-        lookupTrustDial: @escaping @Sendable () async -> TrustDialMode,
         onPeerPaired: @escaping @Sendable (LinkedDevice) async -> Void,
         onPeerLeft: (@Sendable (UUID) async -> Void)? = nil,
         onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)? = nil
@@ -427,7 +425,6 @@ public actor DeviceLinkHostServer {
         self.identity = identity
         self.transport = transport
         self.lookupPeer = lookupPeer
-        self.lookupTrustDial = lookupTrustDial
         self.onPeerPaired = onPeerPaired
         self.onPeerLeft = onPeerLeft
         self.onLinkRequest = onLinkRequest
@@ -540,21 +537,22 @@ public actor DeviceLinkHostServer {
         }
     }
 
-    public func updatePeerScope(id: UUID, scope: DeviceLinkScope, trustDial: TrustDialMode) async {
+    public func updatePeerScope(id: UUID, scope: DeviceLinkScope) async {
         authorizationGeneration &+= 1
         let matching = activeSessions.values.filter { $0.peerID == id }
         for entry in matching {
-            await entry.session.updateScope(scope, hostTrustDial: trustDial)
+            await entry.session.updateScope(scope)
         }
     }
 
-    public func updateAllTrustDials(_ trustDial: TrustDialMode) async {
+    /// Reads every connected device's record again, as when another program changed what is kept.
+    public func refreshPeers() async {
         authorizationGeneration &+= 1
         let entries = Array(activeSessions.values)
         for entry in entries {
             if let existing = await lookupPeer(entry.fingerprint) {
                 guard activeSessions[entry.fingerprint]?.sessionID == entry.sessionID else { continue }
-                await entry.session.updateScope(existing.grantedScope, hostTrustDial: trustDial)
+                await entry.session.updateScope(existing.grantedScope)
             } else if let removed = removeSessionIfCurrent(fingerprint: entry.fingerprint, sessionID: entry.sessionID) {
                 await removed.session.revokeAndClose()
             }
@@ -564,13 +562,11 @@ public actor DeviceLinkHostServer {
     /// Number of currently connected, authenticated peers.
     public var connectedPeerCount: Int { activeSessions.count }
 
-    /// Pushes a live streaming event frame to all connected peers whose live paired record and
-    /// host Trust Dial still authorize `requiredScope`.
+    /// Pushes a live streaming event frame to all connected peers whose live paired record
+    /// still authorizes `requiredScope`.
     public func broadcastEvent(_ event: LinkStreamEvent, requiredScope: DeviceLinkScope = .approve) async {
         let entries = Array(activeSessions.values)
         guard !entries.isEmpty else { return }
-        let liveTrustDial = await lookupTrustDial()
-        let ceiling = Self.scopeCeiling(for: liveTrustDial)
         var authorized: [ActivePeerSession] = []
         authorized.reserveCapacity(entries.count)
         for entry in entries {
@@ -582,9 +578,8 @@ public actor DeviceLinkHostServer {
                 continue
             }
             guard activeSessions[entry.fingerprint]?.sessionID == entry.sessionID else { continue }
-            await entry.session.updateScope(peer.grantedScope, hostTrustDial: liveTrustDial)
-            let effectiveScope = min(peer.grantedScope, ceiling)
-            guard requiredScope.rank <= effectiveScope.rank else { continue }
+            await entry.session.updateScope(peer.grantedScope)
+            guard requiredScope <= peer.grantedScope else { continue }
             authorized.append(entry)
         }
         guard !authorized.isEmpty else { return }
@@ -664,14 +659,9 @@ public actor DeviceLinkHostServer {
         guard let current = activeSessions[fingerprint], current.sessionID == sessionID else {
             return .failure(.peerRevoked)
         }
-        let trustDial = await lookupTrustDial()
-        guard let currentAfterTrust = activeSessions[fingerprint], currentAfterTrust.sessionID == sessionID else {
-            return .failure(.peerRevoked)
-        }
-        let effectiveScope = min(existing.grantedScope, Self.scopeCeiling(for: trustDial))
-        await currentAfterTrust.session.updateScope(existing.grantedScope, hostTrustDial: trustDial)
-        guard required.rank <= effectiveScope.rank else {
-            return .failure(.unauthorizedScope(required: required, granted: effectiveScope))
+        await current.session.updateScope(existing.grantedScope)
+        guard required <= existing.grantedScope else {
+            return .failure(.unauthorizedScope(required: required, granted: existing.grantedScope))
         }
         return .success(
             PeerContext(
@@ -679,7 +669,7 @@ public actor DeviceLinkHostServer {
                 peerName: existing.name,
                 peerKind: existing.kind,
                 publicKeyFingerprint: fingerprint,
-                effectiveScope: effectiveScope
+                effectiveScope: existing.grantedScope
             )
         )
     }
@@ -770,9 +760,8 @@ public actor DeviceLinkHostServer {
                 return
             }
 
-            let trust = await lookupTrustDial()
             let sessionID = UUID()
-            let session = LinkSession(channel: channel, grantedScope: grantedScope, hostTrustDial: trust)
+            let session = LinkSession(channel: channel, grantedScope: grantedScope)
             for cap in capabilities {
                 let guarded = AuthorizingLinkCapability(inner: cap) { [weak self] required in
                     guard let self else { return .failure(.peerRevoked) }
@@ -786,15 +775,14 @@ public actor DeviceLinkHostServer {
             }
             let watchStream = await session.subscribeEvents(capability: Self.lifecycleEventCapability)
 
-            // Re-verify persisted pairing, live scope, and Trust Dial for both new pairings
+            // Re-verify persisted pairing, and live scope for both new pairings
             // (guarding failed `onPeerPaired` persistence) and reconnects before admitting the session.
-            // Any concurrent revoke or scope/Trust Dial update increments `authorizationGeneration`,
+            // Any concurrent revoke or scope update increments `authorizationGeneration`,
             // invalidating this pending admission before installation.
             let expectedAuthGeneration = authorizationGeneration
             let recheckedPeer = await lookupPeer(peer.fingerprint)
-            let finalTrust = await lookupTrustDial()
             if let currentPeer = recheckedPeer {
-                await session.updateScope(currentPeer.grantedScope, hostTrustDial: finalTrust)
+                await session.updateScope(currentPeer.grantedScope)
             }
 
             guard !Task.isCancelled,
@@ -917,14 +905,6 @@ public actor DeviceLinkHostServer {
         await onLinkRequest?(id, nil)
         if let refusal, asked.linked == nil { try? await asked.channel.send(.link(.refused(refusal))) }
         await asked.channel.close()
-    }
-
-    private static func scopeCeiling(for trustDial: TrustDialMode) -> DeviceLinkScope {
-        switch trustDial {
-        case .look: return .tabsOnly
-        case .ask: return .approve
-        case .handsFree: return .fullControl
-        }
     }
 
     private nonisolated static func emitWithTimeout(

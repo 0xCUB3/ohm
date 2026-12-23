@@ -892,7 +892,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func keepAnswer(approvalID: UUID, always: Bool) { approvals.keepAnswer(approvalID, always: always) }
 
     @discardableResult
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool {
+    func answer(approvalID: UUID, allowed: Bool, always _: Bool, hostDeviceID: UUID?) async -> Bool {
         approvals.answer(approvalID, allowed: allowed)
         return true
     }
@@ -1376,11 +1376,7 @@ final class OhmAskApprovalRouter {
         guard !Task.isCancelled, isRunning(threadID, turnID) else {
             return WorkspaceApprovalDecision(allowed: false)
         }
-        // Full Access works in the folder the agent found once the person let agents edit files and run commands.
-        let permissions = OhmAskTrust.saved.permissions
-        if permissions.hasFullAccess && permissions.runsCommands || permissions.asksNothing,
-            request.kind == .confirmCandidate
-        {
+        if request.kind == .confirmCandidate, OhmAskTrust.saved.permissions.usesFoundFolders {
             return WorkspaceApprovalDecision(allowed: true)
         }
         let requestID = request.requestID
@@ -1410,10 +1406,13 @@ final class OhmAskApprovalRouter {
                 id: request.requestID, summary: question.prompt, site: "", toolName: request.toolName,
                 detail: request.detail)
             approval.app = BrowserAskApproval.App(name: question.app.name, opensSettings: question.subject != .use)
+            if question.subject == .use {
+                approval.alwaysTitle = String(localized: "Always Allow \(question.app.name)")
+            }
             return approval
         }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
-        return BrowserAskApproval(
+        var approval = BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain,
             toolName: request.appName ?? request.toolName, detail: request.detail,
             actionVerb: signsIn
@@ -1421,6 +1420,10 @@ final class OhmAskApprovalRouter {
             isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
                 && request.signedInTextSource == nil,
             reason: request.reason, tabID: request.tabID)
+        if approval.isUndoable, !approval.site.isEmpty {
+            approval.alwaysTitle = String(localized: "Always Allow on \(approval.site)")
+        }
+        return approval
     }
 
     static func workspaceApproval(_ request: WorkspaceApprovalRequest) -> BrowserAskApproval {

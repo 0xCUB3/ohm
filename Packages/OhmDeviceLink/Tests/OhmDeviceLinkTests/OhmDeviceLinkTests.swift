@@ -116,8 +116,8 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
         let tabsCap = TabsLinkCapability(
             fetchShareableTabs: {
                 hostTabs.filter { !$0.isPrivate }.map(\.tab)
@@ -151,7 +151,7 @@ struct OhmDeviceLinkTests {
         await hostSession.close()
     }
 
-    @Test("Single authorization choke point enforces scope ceiling, host Trust Dial cap, and instant revoke")
+    @Test("Single authorization choke point enforces each device's own scope, and instant revoke")
     func scopeEnforcementAndInstantRevoke() async throws {
         let hostID = DeviceIdentity(name: "Mac mini", kind: .macDesktop)
         let phoneID = DeviceIdentity(name: "iPhone", kind: .iPhone)
@@ -160,9 +160,9 @@ struct OhmDeviceLinkTests {
         async let cChTask = SecureChannel.establish(over: cPipe, localIdentity: phoneID, isInitiator: true)
         let (sCh, cCh) = try await (sChTask, cChTask)
 
-        // Peer granted Tabs Only on a Hands-Free host -> agents.run & approvals.respond MUST be blocked!
-        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
-        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+        // Peer granted Tabs Only -> agents.run & approvals.respond MUST be blocked!
+        let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
+        let clientSession = LinkSession(channel: cCh, grantedScope: .tabsOnly)
 
         await hostSession.register(
             AgentRelayCapability { req, _ in
@@ -182,18 +182,15 @@ struct OhmDeviceLinkTests {
             #expect(error.localizedDescription.contains("Full Control"))
         }
 
-        // 2. Upgrade peer to Full Control, but cap host Trust Dial to .ask -> still blocked for Full Control, allowed for Approve!
-        await hostSession.updateScope(.fullControl, hostTrustDial: .ask)
+        // 2. Approve answers questions, and still can't do what needs Full Control.
+        await hostSession.updateScope(.approve)
         try await client.respondApproval(approvalID: UUID(), approved: true)
-        do {
-            _ = try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
-            Issue.record("Host Trust Dial (.ask) must cap Full Control remote agent execution")
-        } catch {
-            // Expected ceiling block
+        await #expect(throws: (any Error).self) {
+            try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
         }
 
-        // 3. Raise host Trust Dial to .handsFree -> Full Control now succeeds!
-        await hostSession.updateScope(.fullControl, hostTrustDial: .handsFree)
+        // 3. Full Control does.
+        await hostSession.updateScope(.fullControl)
         let res = try await client.runRemoteAsk(RemoteAskRequest(prompt: "Check Stripe"))
         #expect(res.accepted)
 
@@ -520,11 +517,10 @@ struct OhmDeviceLinkTests {
             let (sCh, cCh) = try await (sChTask, cChTask)
 
             let (closedStream, closedContinuation) = AsyncStream<Void>.makeStream()
-            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
             let clientSession = LinkSession(
                 channel: cCh,
                 grantedScope: .tabsOnly,
-                hostTrustDial: .handsFree,
                 onClosed: { closedContinuation.finish() }
             )
             await hostSession.start()
@@ -548,11 +544,10 @@ struct OhmDeviceLinkTests {
             let (sCh, cCh) = try await (sChTask, cChTask)
 
             let (closedStream, closedContinuation) = AsyncStream<Void>.makeStream()
-            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly, hostTrustDial: .handsFree)
+            let hostSession = LinkSession(channel: sCh, grantedScope: .tabsOnly)
             let clientSession = LinkSession(
                 channel: cCh,
                 grantedScope: .tabsOnly,
-                hostTrustDial: .handsFree,
                 onClosed: { closedContinuation.finish() }
             )
             await hostSession.start()

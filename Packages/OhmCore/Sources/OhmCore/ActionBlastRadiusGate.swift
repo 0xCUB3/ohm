@@ -119,11 +119,18 @@ public struct AgentPermissions: Sendable, Equatable {
     public var hasFullAccess: Bool { mode == .handsFree }
     /// Whether nothing at all waits for the person.
     public var asksNothing: Bool { hasFullAccess && questions == .none }
+    /// Whether agents may work in a folder they found without asking, as the person let them edit files and run
+    /// commands anyway.
+    public var usesFoundFolders: Bool { asksNothing || (hasFullAccess && runsCommands) }
 }
 
 /// Weighs each proposed agent action by blast radius and decides whether it runs silently, is staged as a diff, needs
 /// the person, or is refused. `AgentActionGate` holds the proven rule; this adds the tiers and the words.
 public enum ActionBlastRadiusGate {
+    /// Why a command waits for the person, and what stops it asking.
+    public static let commandsReason =
+        "To stop being asked, turn on “Edit files and run commands in project folder” in Settings → Ask, and work in a folder."
+
     public static func evaluate(
         action: ProposedBrowserAction,
         taint: ScopeTaintGate,
@@ -168,7 +175,7 @@ public enum ActionBlastRadiusGate {
             }
             if action.isSwitchedOff {
                 return decision(
-                    .requireExplicitApproval(reason: "Running commands is turned off for agents in Settings."))
+                    .requireExplicitApproval(reason: commandsReason))
             }
             if action.steersLaterChats {
                 return decision(.requireExplicitApproval(reason: "Every chat in this Space would follow it."))

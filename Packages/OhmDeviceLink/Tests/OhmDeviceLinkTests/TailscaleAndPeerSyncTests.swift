@@ -227,7 +227,7 @@ struct TailscaleAndPeerSyncTests {
         )
         let (serverChannel, clientChannel) = try await (serverChannelTask, clientChannelTask)
 
-        let serverSession = LinkSession(channel: serverChannel, grantedScope: .tabsOnly, hostTrustDial: .ask)
+        let serverSession = LinkSession(channel: serverChannel, grantedScope: .tabsOnly)
         await serverSession.register(
             SyncLinkCapability(
                 onManifest: { req, peer in try await engineA.serveManifest(req, for: peer) },
@@ -237,7 +237,7 @@ struct TailscaleAndPeerSyncTests {
         )
         await serverSession.start()
 
-        let clientSession = LinkSession(channel: clientChannel, grantedScope: .tabsOnly, hostTrustDial: .look)
+        let clientSession = LinkSession(channel: clientChannel, grantedScope: .tabsOnly)
         await clientSession.start()
         let client = DeviceLinkClient(session: clientSession)
 

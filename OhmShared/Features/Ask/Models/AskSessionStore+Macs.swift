@@ -128,7 +128,7 @@ extension AskSessionStore {
     /// Answers question `id` of Mac `mac` from outside the chat, which may not be here yet. False when the Mac
     /// couldn't be reached.
     func answer(_ id: UUID, isAllowed: Bool, on mac: UUID) async -> Bool {
-        guard await remote.answer(approvalID: id, allowed: isAllowed, hostDeviceID: mac) else { return false }
+        guard await remote.answer(approvalID: id, allowed: isAllowed, always: false, hostDeviceID: mac) else { return false }
         await syncChats(with: mac)
         return true
     }

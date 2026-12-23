@@ -1289,7 +1289,7 @@ public actor ACPHarness: WarmSessionHarness {
             actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180),
             reversibility: .irreversible,
             detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 16_000),
-            kind: .command, isSwitchedOff: true
+            kind: .command, isSwitchedOff: true, reason: ActionBlastRadiusGate.commandsReason
         )
     }
 }
