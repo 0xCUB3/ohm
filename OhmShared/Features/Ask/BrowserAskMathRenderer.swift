@@ -582,7 +582,7 @@ struct BrowserAskDisplayMathBlock: View {
                         let overflows = line.width > availableWidth
                         HStack(alignment: .center, spacing: 12) {
                             ScrollView(.horizontal, showsIndicators: false) {
-                                let mathView = Math(line.expr)
+                                let mathView = Math(Self.unbroken(#"\displaystyle "# + line.expr))
                                     .mathTypesettingStyle(.display)
                                     .mathFont(font)
                                     .mathRenderingMode(.multicolor)
@@ -654,6 +654,12 @@ struct BrowserAskDisplayMathBlock: View {
                 containerWidth = newWidth
             }
         }
+    }
+
+    /// `formula` in one piece. The library measures again at a width rounded to the screen's pixels, and where that is a
+    /// hair too narrow it breaks the formula and draws only part of it. The one cell of a matrix never breaks.
+    static func unbroken(_ formula: String) -> String {
+        #"\begin{matrix}"# + formula + #"\end{matrix}"#
     }
 
     struct RenderLine {
@@ -1499,9 +1505,7 @@ private struct BrowserAskInlineFormula: TextAttribute {
     /// Nothing for what isn't a formula.
     init?(_ raw: String, fontSize: CGFloat) {
         let formula = BrowserAskDisplayMathBlock.prepareForSwiftUIMath(BrowserAskDisplayMathBlock.normalize(raw))
-        // The library measures again at a width rounded to the screen's pixels, and breaks the formula in two when that
-        // is a hair too narrow. The one cell of a matrix never breaks.
-        latex = #"\begin{matrix}"# + formula + #"\end{matrix}"#
+        latex = BrowserAskDisplayMathBlock.unbroken(formula)
         font = Math.Font(name: .latinModern, size: fontSize)
         let bounds = Math.typographicBounds(for: latex, fitting: .unspecified, font: font, style: .text)
         guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }

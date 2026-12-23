@@ -1628,6 +1628,12 @@
       "category": "fixed",
       "message": "Formulas show in Ask's sidebar when it takes on a page's color.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-formulas-whole",
+      "category": "fixed",
+      "message": "Formulas in Ask are never cut short, whatever their size.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

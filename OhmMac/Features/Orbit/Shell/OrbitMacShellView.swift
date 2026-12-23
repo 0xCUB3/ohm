@@ -33,6 +33,8 @@ struct OrbitMacShellView: View {
     @State private var drawerSelectedThreadID: UUID?
     /// The last tab the drawer took up with, so the person can close it beside an agent's tab.
     @State private var drawerTabID: UUID?
+    /// The width a page that comes with its chat keeps until the chat's sidebar has made room for itself.
+    @State private var arrivalWidth: CGFloat?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
     /// Remembers the last drawer thread per web tab so reopening on the same tab brings it right back.
     @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
@@ -70,6 +72,13 @@ struct OrbitMacShellView: View {
             ohm?.intelligence?.ask.visibleThread(id: owner, within: model.askScope) != nil
         else { return nil }
         return owner
+    }
+
+    /// The sidebar takes its room a moment after the page shows. The page is as wide as it ends up from the start, so
+    /// nothing on it moves.
+    private var pageWidthOnArrival: CGFloat? {
+        guard arrivingThreadID != nil, !showsAskDrawer else { return arrivalWidth }
+        return max(minimumPageWidth, detailFrame.width - askDrawerWidth - 1)
     }
 
     /// Single derived source of truth for which thread is currently open in the Ask Drawer.
@@ -397,6 +406,7 @@ struct OrbitMacShellView: View {
             }
             // What came with the agent's tab stays until the person closes it.
             .onChange(of: model.browser.shownTab?.id) { _, id in
+                arrivalWidth = pageWidthOnArrival
                 if let owner = arrivingThreadID { openAskInDrawer(owner, slides: false) }
                 drawerTabID = id
             }
@@ -644,7 +654,8 @@ struct OrbitMacShellView: View {
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
             }
             .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
-            .frame(maxWidth: isReaderFocusMode ? 1120 : .infinity)
+            .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
+            .frame(maxWidth: .infinity, alignment: pageWidthOnArrival == nil ? .center : .leading)
             .overlay(alignment: .bottom) {
                 if let picker = activePicker {
                     BrowserElementPickerBar(picker: picker).id(ObjectIdentifier(picker))
@@ -661,6 +672,7 @@ struct OrbitMacShellView: View {
             $0.frame(in: .named(shellSpace))
         } action: {
             detailFrame = $0
+            arrivalWidth = nil
         }
         .inspector(isPresented: inspector) {
             if canShowAskDrawer {
