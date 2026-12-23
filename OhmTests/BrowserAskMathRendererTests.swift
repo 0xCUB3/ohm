@@ -346,26 +346,4 @@ final class BrowserAskMathRendererTests: XCTestCase {
             ]
         )
     }
-
-    @MainActor
-    func testInlineMathCacheCachesFailedRenders() {
-        let cache = BrowserAskInlineMathCache()
-        let invalid = ""
-        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light))
-        XCTAssertEqual(cache.renderAttemptCount, 1)
-        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light))
-        XCTAssertEqual(cache.renderAttemptCount, 1)
-
-        let malformed = #"\frac{"#
-        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark))
-        XCTAssertEqual(cache.renderAttemptCount, 2)
-        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark))
-        XCTAssertEqual(cache.renderAttemptCount, 2)
-
-        let valid = cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light)
-        XCTAssertNotNil(valid)
-        XCTAssertEqual(cache.renderAttemptCount, 3)
-        XCTAssertTrue(valid?.page === cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light)?.page)
-        XCTAssertEqual(cache.renderAttemptCount, 3)
-    }
 }

@@ -1073,8 +1073,6 @@ struct BrowserAskRichParagraph: View {
     var mathFontSize: CGFloat = 14
     var isMuted: Bool = false
 
-    @Environment(\.colorScheme) private var colorScheme
-
     static func inlineMarkdown(_ text: String) -> AttributedString {
         if let parsed = try? AttributedString(
             markdown: text,
@@ -1183,7 +1181,7 @@ struct BrowserAskRichParagraph: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else if runs.count == 1, case .math(let latex, let raw, let url?) = runs[0] {
             Link(destination: url) {
-                mathText(latex: latex, raw: raw).textRenderer(BrowserAskInlineMathTextRenderer())
+                mathText(latex: latex, raw: raw).modifier(BrowserAskInlineMathOverlay())
             }
             .font(font)
             .fixedSize(horizontal: false, vertical: true)
@@ -1200,7 +1198,7 @@ struct BrowserAskRichParagraph: View {
                     }
                 }
             }
-            .textRenderer(BrowserAskInlineMathTextRenderer())
+            .modifier(BrowserAskInlineMathOverlay())
             .font(font)
             .foregroundStyle(isMuted ? .secondary : .primary)
             .fixedSize(horizontal: false, vertical: true)
@@ -1208,17 +1206,7 @@ struct BrowserAskRichParagraph: View {
     }
 
     private func mathText(latex: String, raw: String) -> Text {
-        if let rendered = BrowserAskInlineMathCache.shared.render(
-            latex: latex,
-            fontSize: mathFontSize,
-            colorScheme: colorScheme,
-            isMuted: isMuted
-        ) {
-            return Text(Image(size: rendered.size) { _ in })
-                .baselineOffset(-rendered.descent)
-                .customAttribute(rendered)
-        }
-        return Text(verbatim: raw)
+        BrowserAskInlineFormula(latex, fontSize: mathFontSize)?.room ?? Text(verbatim: raw)
     }
 }
 
@@ -1500,113 +1488,68 @@ private struct OrbitAskCodeBlockView: View {
     }
 }
 
-/// Draws a line's formulas as shapes along with its letters. A picture in text is always drawn as pixels first, which
-/// blurs wherever it doesn't land on whole ones.
-struct BrowserAskInlineMathTextRenderer: TextRenderer {
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        for line in layout {
-            for run in line {
-                guard let math = run[BrowserAskInlineMathCache.Entry.self] else {
-                    context.draw(run)
-                    continue
-                }
-                let place = run.typographicBounds.rect
-                context.withCGContext {
-                    $0.translateBy(x: place.minX, y: place.maxY)
-                    $0.scaleBy(x: 1, y: -1)
-                    $0.drawPDFPage(math.page)
-                }
-            }
-        }
+/// A formula within a sentence. The text leaves room for it, and `BrowserAskInlineMathOverlay` lays the formula there: a
+/// picture inside text is always drawn as pixels first, which blurs wherever it doesn't land on whole ones.
+private struct BrowserAskInlineFormula: TextAttribute {
+    let latex: String
+    let font: Math.Font
+    let size: CGSize
+    let descent: CGFloat
+
+    /// Nothing for what isn't a formula.
+    init?(_ raw: String, fontSize: CGFloat) {
+        let formula = BrowserAskDisplayMathBlock.prepareForSwiftUIMath(BrowserAskDisplayMathBlock.normalize(raw))
+        // The library measures again at a width rounded to the screen's pixels, and breaks the formula in two when that
+        // is a hair too narrow. The one cell of a matrix never breaks.
+        latex = #"\begin{matrix}"# + formula + #"\end{matrix}"#
+        font = Math.Font(name: .latinModern, size: fontSize)
+        let bounds = Math.typographicBounds(for: latex, fitting: .unspecified, font: font, style: .text)
+        guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }
+        size = CGSize(width: bounds.width + 2, height: bounds.size.height)
+        descent = bounds.descent
+    }
+
+    var room: Text {
+        Text(Image(size: size) { _ in }).baselineOffset(-descent).customAttribute(self)
     }
 }
 
-@MainActor
-final class BrowserAskInlineMathCache {
-    static let shared = BrowserAskInlineMathCache()
-
-    /// A formula as shapes.
-    struct Entry: TextAttribute {
-        let page: CGPDFPage
-        let size: CGSize
-        let descent: CGFloat
+private struct BrowserAskInlineMathOverlay: ViewModifier {
+    private struct Placed: Identifiable {
+        let id: Int
+        let formula: BrowserAskInlineFormula
+        let center: CGPoint
     }
 
-    private final class CachedEntry {
-        let entry: Entry?
-
-        init(_ entry: Entry?) {
-            self.entry = entry
+    func body(content: Content) -> some View {
+        content.overlayPreferenceValue(Text.LayoutKey.self) { layouts in
+            GeometryReader { proxy in
+                ForEach(Self.placed(in: layouts, proxy)) { item in
+                    Math(item.formula.latex)
+                        .mathTypesettingStyle(.text)
+                        .mathFont(item.formula.font)
+                        .fixedSize()
+                        .position(item.center)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
         }
     }
 
-    private let cache: NSCache<NSString, CachedEntry> = {
-        let c = NSCache<NSString, CachedEntry>()
-        c.countLimit = 256
-        return c
-    }()
-
-    private(set) var renderAttemptCount = 0
-
-    func render(
-        latex: String,
-        fontSize: CGFloat,
-        colorScheme: ColorScheme,
-        isMuted: Bool = false
-    ) -> Entry? {
-        let tone = isMuted ? "m" : "p"
-        let key =
-            "\(latex)|\(Int((fontSize * 10).rounded()))|\(colorScheme == .dark ? "d" : "l")|\(tone)" as NSString
-        if let hit = cache.object(forKey: key) {
-            return hit.entry
+    private static func placed(in layouts: Text.LayoutKey.Value, _ proxy: GeometryProxy) -> [Placed] {
+        var placed: [Placed] = []
+        for text in layouts {
+            let origin = proxy[text.origin]
+            for run in text.layout.flatMap(Array.init) {
+                guard let formula = run[BrowserAskInlineFormula.self] else { continue }
+                let bounds = run.typographicBounds.rect
+                placed.append(
+                    Placed(
+                        id: placed.count, formula: formula,
+                        center: CGPoint(x: origin.x + bounds.midX, y: origin.y + bounds.midY)))
+            }
         }
-
-        renderAttemptCount += 1
-
-        let normalized = BrowserAskDisplayMathBlock.prepareForSwiftUIMath(
-            BrowserAskDisplayMathBlock.normalize(latex)
-        )
-        let mathFont = Math.Font(name: .latinModern, size: fontSize)
-        let bounds = Math.typographicBounds(for: normalized, fitting: .unspecified, font: mathFont, style: .text)
-        guard bounds.width > 0.5, bounds.size.height > 0.5 else {
-            cache.setObject(CachedEntry(nil), forKey: key)
-            return nil
-        }
-
-        #if os(macOS)
-            let secondaryColor = Color(nsColor: .secondaryLabelColor)
-        #else
-            let secondaryColor = Color(uiColor: .secondaryLabel)
-        #endif
-        let color: Color =
-            isMuted ? secondaryColor : (colorScheme == .dark ? .white.opacity(0.92) : .black.opacity(0.88))
-        let view = Math(normalized)
-            .mathTypesettingStyle(.text)
-            .mathFont(mathFont)
-            .foregroundStyle(color)
-            .padding(.horizontal, 1)
-            .environment(\.colorScheme, colorScheme)
-
-        let renderer = ImageRenderer(content: view)
-        let data = NSMutableData()
-        var size = CGSize.zero
-        renderer.render(rasterizationScale: 4) { drawn, draw in
-            size = drawn
-            var box = CGRect(origin: .zero, size: drawn)
-            guard let consumer = CGDataConsumer(data: data),
-                let pdf = CGContext(consumer: consumer, mediaBox: &box, nil)
-            else { return }
-            pdf.beginPDFPage(nil)
-            draw(pdf)
-            pdf.endPDFPage()
-            pdf.closePDF()
-        }
-        guard let page = CGDataProvider(data: data).flatMap(CGPDFDocument.init)?.page(at: 1) else {
-            cache.setObject(CachedEntry(nil), forKey: key)
-            return nil
-        }
-        let entry = Entry(page: page, size: size, descent: bounds.descent)
-        cache.setObject(CachedEntry(entry), forKey: key)
-        return entry
+        return placed
     }
 }
