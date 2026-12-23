@@ -40,9 +40,9 @@ public sealed record FilterListState(FilterList List, bool IsOn, DateTimeOffset?
 /// the device holds make the download a conditional one.
 public sealed record FilterDownload(Guid Id, string Url, string? EntityTag, string? LastModified);
 
-/// A filter list the person added by its address, which every Space that
-/// blocks applies while it is on.
-public sealed record CustomFilterList(Guid Id, string Url, bool IsOn);
+/// A filter list the person added, by its address or, without one, as text
+/// the device keeps, which every Space that blocks applies while it is on.
+public sealed record CustomFilterList(Guid Id, string? Url, bool IsOn);
 
 /// A list the person added, as the settings show it: what the list calls
 /// itself, or its address's host before a download names it, and when its
@@ -206,6 +206,29 @@ public sealed record ContentRuleListUnavailable(string Identifier) : Rejection;
 
 /// A filter list's address is not an https address the core can download.
 public sealed record FilterListAddressInvalid(string Url) : Rejection;
+
+/// Text added as a filter list holds no filter rule.
+public sealed record FilterListTextInvalid : Rejection {
+    #region Variables
+
+    /// What the person is told.
+    [Localized]
+    public string Message => "There are no filter rules in this.";
+
+    #endregion
+}
+
+/// Text added as a filter list is larger, or holds more rules, than the core
+/// takes.
+public sealed record FilterListTextTooLarge : Rejection {
+    #region Variables
+
+    /// What the person is told.
+    [Localized]
+    public string Message => "This list is too large to use.";
+
+    #endregion
+}
 
 /// The person added as many filter lists as the core keeps.
 public sealed record CustomFilterListLimitReached(int Limit) : Rejection;

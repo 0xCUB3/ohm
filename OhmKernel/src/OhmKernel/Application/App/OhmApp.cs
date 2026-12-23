@@ -248,6 +248,19 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     internal IReadOnlyList<Change> ChangeFilterSubscriptions(Func<bool> mutate) =>
         ChangeFilters(() => filters.ApplySubscriptionChange(mutate));
 
+    /// Adds the list `added` carries, keeping its text before the list is on.
+    internal IReadOnlyList<Change> AddFilterListText(AddFilterListText added) => ChangeFilterSubscriptions(() => {
+        FilterLibrary.RequireUsable(added.Text);
+        if (!Device.AddCustomFilterList(added.Id, url: null)) return false;
+        try {
+            filters.Keep(added.Id, added.Name, added.Text);
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            Device.RemoveCustomFilterList(added.Id);
+            throw new Rejected(new SaveFailed(StorageFailure.Unavailable));
+        }
+        return true;
+    });
+
     #endregion
 
     #region Actions - Lifetime

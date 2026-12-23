@@ -254,7 +254,7 @@ internal sealed partial class SqliteConnection : IDisposable {
         var lists = new List<CustomFilterList>();
         Rows("SELECT id, url, is_on FROM device_custom_filter_list ORDER BY position", statement => {
             if (Identity(statement, 0) is { } id)
-                lists.Add(new(id, Sqlite.ColumnText(statement, 1), Sqlite.sqlite3_column_int(statement, 2) != 0));
+                lists.Add(new(id, Sqlite.ColumnText(statement, 1) is { Length: > 0 } url ? url : null, Sqlite.sqlite3_column_int(statement, 2) != 0));
         });
         return lists;
     }
@@ -812,7 +812,7 @@ internal sealed partial class SqliteConnection : IDisposable {
         InsertInOrder("INSERT INTO device_custom_filter_list(id, url, is_on, position) VALUES(?,?,?,?)",
             lists, (statement, list, index) => {
                 Bind(statement, 1, Spelling(list.Id));
-                Bind(statement, 2, list.Url);
+                Bind(statement, 2, list.Url ?? "");
                 Checked(Sqlite.sqlite3_bind_int64(statement, 3, list.IsOn ? 1 : 0));
                 Checked(Sqlite.sqlite3_bind_int64(statement, 4, index));
             });

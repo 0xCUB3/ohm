@@ -358,7 +358,7 @@ struct BrowserLocationButton: View {
         HStack(spacing: 4) {
             if inSidebar {
                 let blocking = BrowserBlockingButton(model: model)
-                if blocking.canAct { blocking }
+                if blocking.canAct { blocking.buttonStyle(BrowserFieldButtonStyle()) }
             }
             Button {
                 model.chrome.openLocation(location)
@@ -409,13 +409,12 @@ struct BrowserLocationButton: View {
                 } label: {
                     Label("Page Menu", systemImage: "slider.horizontal.3")
                         .labelStyle(.iconOnly)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 28)
                 }
                 .menuStyle(.button)
+                .buttonStyle(BrowserFieldButtonStyle())
                 .menuIndicator(.hidden)
             } else if page != nil {
-                BrowserReloadButton(model: model, symbolSize: 13, frameSize: CGSize(width: 22, height: 26))
+                BrowserReloadButton(model: model, symbolSize: 13, frameSize: CGSize(width: 24, height: 24))
             }
         }
         .buttonStyle(.plain)
@@ -550,11 +549,10 @@ struct BrowserHistoryButton: View {
 
     var body: some View {
         BrowserHistoryMenu(model: model, direction: direction)
-            .font(.system(size: symbolSize, weight: .medium))
-            .frame(width: frameSize.width, height: frameSize.height)
             .labelStyle(.iconOnly)
             .menuIndicator(.hidden)
-            .menuStyle(.borderlessButton)
+            .menuStyle(.button)
+            .buttonStyle(BrowserFieldButtonStyle(symbolSize: symbolSize, size: frameSize))
     }
 }
 

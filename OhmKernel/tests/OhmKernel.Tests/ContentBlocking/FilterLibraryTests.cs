@@ -390,6 +390,24 @@ public sealed partial class FilterLibraryTests {
         Assert.Empty(library.Filters.States().CustomLists);
     }
 
+    /// A list added as text, without an address, applies like any list and is
+    /// never asked for.
+    [Fact]
+    public void AListAddedAsTextAppliesAndIsNeverDue() {
+        var id = Guid.NewGuid();
+        var library = new Library();
+        library.CustomLists.Add(new(id, Url: null, IsOn: true));
+        library.Filters.Keep(id, "Mine", "||mine-ads.example^\n");
+        library.Filters.SubscriptionsChanged();
+        Assert.DoesNotContain(library.Filters.Due(), fetch => fetch.Id == id);
+        nint slot = library.Filters.SlotAddress();
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+        while (!SlotBlocks(slot, "https://mine-ads.example/tag.js", "https://other.example/")) {
+            Assert.True(DateTime.UtcNow < deadline, "The list added as text never reached the filter.");
+            Thread.Sleep(20);
+        }
+    }
+
     [Fact]
     public void ScriptletsRunFromTheResourcesTheFilterLoads() {
         const string resources = """

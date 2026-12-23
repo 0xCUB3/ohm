@@ -1,5 +1,40 @@
 import SwiftUI
 
+/// A button in or beside the address field, as Safari draws its own: quiet until the pointer reaches it, with a soft
+/// fill that deepens while it's pressed.
+struct BrowserFieldButtonStyle: ButtonStyle {
+    // MARK: - Types
+
+    private struct Face: View {
+        let configuration: Configuration
+        let size: CGSize
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        var body: some View {
+            let isLit = isEnabled && (isHovered || configuration.isPressed)
+            configuration.label
+                .foregroundStyle(isLit ? .primary : .secondary)
+                .opacity(isEnabled ? 1 : 0.4)
+                .frame(width: size.width, height: size.height)
+                .background(.primary.opacity(isLit ? configuration.isPressed ? 0.16 : 0.08 : 0), in: .capsule)
+                .contentShape(.capsule)
+                .onHover { isHovered = $0 }
+        }
+    }
+
+    // MARK: - Variables
+
+    var symbolSize: CGFloat = 13
+    var size = CGSize(width: 24, height: 24)
+
+    // MARK: - Body
+
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration, size: size).font(.system(size: symbolSize, weight: .medium))
+    }
+}
+
 /// Reload, in every place a window shows it: reloads on a click, stops while
 /// the page loads, and offers the ways to reload on a press and hold or a
 /// right-click, as Back and Forward offer their pages.
@@ -22,11 +57,11 @@ struct BrowserReloadButton: View {
             model.chrome.dismissCommandPalette()
             model.pages.reloadOrStop()
         }
-        .font(.system(size: symbolSize, weight: .medium))
-        .frame(width: frameSize.width, height: frameSize.height)
+        .contentTransition(.symbolEffect(.replace))
         .labelStyle(.iconOnly)
         .menuIndicator(.hidden)
-        .menuStyle(.borderlessButton)
+        .menuStyle(.button)
+        .buttonStyle(BrowserFieldButtonStyle(symbolSize: symbolSize, size: frameSize))
         .contextMenu { BrowserReloadMenuContent(model: model) }
         .disabled(page == nil)
         .help(loading ? "Stop Loading" : "Reload")

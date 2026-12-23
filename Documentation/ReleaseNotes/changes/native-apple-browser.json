@@ -1182,6 +1182,18 @@
       "category": "improved",
       "message": "Choose a model from a picker with your favorites, every provider down the side and a search across them all. Effort has its own menu beside it.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-lists-from-text",
+      "category": "new",
+      "message": "Add filter lists from pasted text or from files, as well as by address.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-field-button-feedback",
+      "category": "improved",
+      "message": "Reload and the other buttons in the address field light up under the pointer and when pressed.",
+      "platforms": ["mac"]
     }
   ]
 }

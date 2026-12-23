@@ -11,6 +11,35 @@ namespace OhmKernel.Tests;
 /// keeps the lists the person added and their own filters too, including the
 /// rules Block Element adds per site.
 public sealed partial class BrowserContractsTests {
+    /// A list added as text is kept across launches under its own title or the
+    /// file's, and its text goes with it. Text without a rule is refused.
+    [Fact]
+    public void AListAddedAsTextIsKeptUntilItIsRemoved() {
+        using var directory = new StorageDirectory();
+        var (titled, untitled) = (Guid.NewGuid(), Guid.NewGuid());
+        string Kept(Guid id) => Path.Combine(directory.Path, "ContentFilter", "lists", $"custom-{id:N}.txt");
+        {
+            var (app, _, _) = DeviceApp(directory);
+            using var disposal = app;
+            foreach (var junk in new[] { "", "! only a comment\n", "<!DOCTYPE html>\n<p>Not found</p>" })
+                Assert.IsType<FilterListTextInvalid>(Assert.Throws<Rejected>(() =>
+                    app.Send(new AddFilterListText(Guid.NewGuid(), "Junk", junk))).Rejection);
+            Assert.Empty(app.Query(new GetFilterLists()).CustomLists);
+            app.Send(new AddFilterListText(titled, "file name", "! Title: Mine\n||mine-ads.example^\n"));
+            app.Send(new AddFilterListText(untitled, "file name", "||more-ads.example^"));
+        }
+        {
+            var (app, _, _) = DeviceApp(directory);
+            using var disposal = app;
+            var lists = app.Query(new GetFilterLists()).CustomLists;
+            Assert.Equal([(titled, "Mine", false), (untitled, "file name", false)], lists.Select(list => (list.List.Id, list.Title, list.IsFailing)));
+            Assert.All(lists, list => Assert.Null(list.List.Url));
+            Assert.Equal("||more-ads.example^", File.ReadAllText(Kept(untitled)));
+            app.Send(new RemoveCustomFilterList(untitled));
+            Assert.False(File.Exists(Kept(untitled)));
+        }
+    }
+
     [Fact]
     public void ASiteTurnedOffHoldsInEverySpaceAndTheDeviceKeepsIt() {
         using var directory = new StorageDirectory();

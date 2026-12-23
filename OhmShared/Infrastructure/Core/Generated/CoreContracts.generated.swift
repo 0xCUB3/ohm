@@ -916,6 +916,8 @@ enum Rejection: Equatable, Error, Sendable {
     case extensionReviewPageMismatch(ExtensionReviewPageMismatch)
     case fileUnreadable(FileUnreadable)
     case filterListAddressInvalid(FilterListAddressInvalid)
+    case filterListTextInvalid(FilterListTextInvalid)
+    case filterListTextTooLarge(FilterListTextTooLarge)
     case folderAlreadyExists(FolderAlreadyExists)
     case folderCycle(FolderCycle)
     case folderDepthLimitReached(FolderDepthLimitReached)
@@ -1271,6 +1273,16 @@ enum Rejection: Equatable, Error, Sendable {
     /// The `FilterListAddressInvalid` this rejection carries, or nil for another member.
     var filterListAddressInvalid: FilterListAddressInvalid? {
         if case .filterListAddressInvalid(let value) = self { value } else { nil }
+    }
+
+    /// The `FilterListTextInvalid` this rejection carries, or nil for another member.
+    var filterListTextInvalid: FilterListTextInvalid? {
+        if case .filterListTextInvalid(let value) = self { value } else { nil }
+    }
+
+    /// The `FilterListTextTooLarge` this rejection carries, or nil for another member.
+    var filterListTextTooLarge: FilterListTextTooLarge? {
+        if case .filterListTextTooLarge(let value) = self { value } else { nil }
     }
 
     /// The `FolderAlreadyExists` this rejection carries, or nil for another member.
@@ -2046,6 +2058,8 @@ enum Rejection: Equatable, Error, Sendable {
         case .duplicateSearchShortcut(let value): value.message
         case .extensionNotChangeable(let value): value.message
         case .fileUnreadable(let value): value.message
+        case .filterListTextInvalid(let value): value.message
+        case .filterListTextTooLarge(let value): value.message
         case .guideSpaceLocked(let value): value.message
         case .incompleteSplit(let value): value.message
         case .invalidImport(let value): value.message
@@ -2854,6 +2868,12 @@ struct AddContentScript: PageRequest, Equatable, Sendable {
 struct AddCustomFilterList: Intent, Equatable, Sendable, Identifiable {
     let id: UUID
     let url: String
+}
+
+struct AddFilterListText: Intent, Equatable, Sendable, Identifiable {
+    let id: UUID
+    let name: String
+    let text: String
 }
 
 struct AddFolderToSidebarSelection: Equatable, Sendable {
@@ -4578,7 +4598,7 @@ struct CurrentTabsOnly: Equatable, Sendable {
 
 struct CustomFilterList: Equatable, Sendable, Identifiable {
     let id: UUID
-    let url: String
+    let url: String?
     let isOn: Bool
 }
 
@@ -5741,6 +5761,18 @@ struct FilterListState: Equatable, Sendable {
     let isOn: Bool
     let updatedAt: Date?
     let isFailing: Bool
+}
+
+struct FilterListTextInvalid: Equatable, Sendable {
+    var message: LocalizedStringResource {
+        LocalizedStringResource("There are no filter rules in this.")
+    }
+}
+
+struct FilterListTextTooLarge: Equatable, Sendable {
+    var message: LocalizedStringResource {
+        LocalizedStringResource("This list is too large to use.")
+    }
 }
 
 struct FilterLists: Equatable, Sendable {

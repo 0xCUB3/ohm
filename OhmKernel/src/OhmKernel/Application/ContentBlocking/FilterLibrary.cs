@@ -82,8 +82,9 @@ internal sealed partial class FilterLibrary {
     }
 
     /// One thing the library downloads: a catalog list or one the person
-    /// added, named on the device by `Name` and on the wire by `Id`.
-    private sealed record Download(string Name, Guid Id, string Url);
+    /// added, named on the device by `Name` and on the wire by `Id`. One added
+    /// as text comes from nowhere, so it is never downloaded.
+    private sealed record Download(string Name, Guid Id, string? Url);
 
     #endregion
 
@@ -316,7 +317,9 @@ internal sealed partial class FilterLibrary {
         new(SHA256.HashData(Encoding.UTF8.GetBytes("ohm.filter-list:" + list.Name)).AsSpan(0, 16));
 
     /// How a list the person added is named on the device.
-    private static string NameOf(CustomFilterList list) => "custom-" + list.Id.ToString("N");
+    private static string NameOf(CustomFilterList list) => NameOf(list.Id);
+
+    private static string NameOf(Guid id) => "custom-" + id.ToString("N");
 
     private static string HostOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var address) ? address.Host : url;
 
@@ -331,7 +334,7 @@ internal sealed partial class FilterLibrary {
     /// resources, and the link-tracking list while the device cleans copied
     /// links.
     private IEnumerable<Download> Downloads(FilterPreferences chosen) {
-        var downloads = Lists(chosen).Append(resourcesDownload);
+        var downloads = Lists(chosen).Where(list => list.Url is not null).Append(resourcesDownload);
         return chosen.CleansCopiedLinks ? downloads.Append(linkTrackingDownload) : downloads;
     }
 
@@ -347,8 +350,9 @@ internal sealed partial class FilterLibrary {
                 : new FilterListState(list, IsOn(list, chosen), null, false));
             var custom = chosen.CustomLists.Select(list => {
                 copies.TryGetValue(NameOf(list), out var copy);
-                return new CustomFilterListState(list, copy?.Title ?? HostOf(list.Url), copy?.UpdatedAt, copy?.Failures > 0,
-                    copy?.TooLarge == true);
+                // The text of one added without an address is nowhere else, so losing it is a failure.
+                return new CustomFilterListState(list, copy?.Title ?? (list.Url is { } url ? HostOf(url) : "Filter list"), copy?.UpdatedAt,
+                    copy is null ? list.Url is null : copy.Failures > 0, copy?.TooLarge == true);
             });
             return new(chosen.Level, customized, [.. catalog], [.. custom], chosen.CustomFilters);
         }
@@ -379,7 +383,7 @@ internal sealed partial class FilterLibrary {
                 if (leases.TryGetValue(source.Name, out var leased) && now - leased < FetchLease) continue;
                 leases[source.Name] = now;
                 bool holdsText = copy?.Digest is not null && !stale && !needsNative;
-                due.Add(new(source.Id, source.Url, holdsText ? copy!.EntityTag : null, holdsText ? copy!.LastModified : null));
+                due.Add(new(source.Id, source.Url!, holdsText ? copy!.EntityTag : null, holdsText ? copy!.LastModified : null));
             }
             return due;
         }
@@ -454,6 +458,30 @@ internal sealed partial class FilterLibrary {
         // The link-tracking list has no content rules to convert.
         RebuildWhenSettled(changed && source != linkTrackingDownload);
         return true;
+    }
+
+    /// Throws `Rejected` unless `text` is a filter list the core can use.
+    public static void RequireUsable(string text) {
+        ArgumentNullException.ThrowIfNull(text);
+        int rules = new FilterListText(text).RuleCount();
+        // A web page or a program saved in a list's place starts as no rule does.
+        if (rules == 0 || text.AsSpan().TrimStart() is ['<', ..] or ['{', ..]) throw new Rejected(new FilterListTextInvalid());
+        if (rules > MaximumListRules || Encoding.UTF8.GetByteCount(text) > MaximumListBytes) throw new Rejected(new FilterListTextTooLarge());
+    }
+
+    /// Keeps `text` as the copy of the list the person added as `id`, titled
+    /// `name` unless it names itself.
+    public void Keep(Guid id, string name, string text) {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        string key = NameOf(id);
+        var now = clock.Now;
+        lock (gate) {
+            WriteText(key, bytes, text);
+            RecordCopyWrite(key);
+            copies[key] = new(Convert.ToHexStringLower(SHA256.HashData(bytes)), null, null, now, DateTimeOffset.MaxValue, UsualRefresh, 0,
+                new FilterListText(text).Title() ?? name);
+            SaveState();
+        }
     }
 
     /// The copy `id` names is still current, as its server said. Answers

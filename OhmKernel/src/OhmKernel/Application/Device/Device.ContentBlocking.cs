@@ -100,14 +100,13 @@ internal sealed partial class Device {
         lock (gate) return contentBlocking.CheckCustomFilterList(url);
     }
 
-    /// Adds the list at `url` as `id`, on. Answers whether that changed
-    /// anything: adding an address already added changes nothing. Refused for
+    /// Adds the list at `url`, or one whose text the filters keep without one,
+    /// as `id`, on. Answers whether that changed anything: adding an address
+    /// already added changes nothing. Refused for
     /// an address that is not https, so no one on the network can change the
     /// list on its way, or past the most lists kept.
-    internal bool AddCustomFilterList(Guid id, string url) {
-        ArgumentNullException.ThrowIfNull(url);
-        return UpdateContentBlocking(ledger => ledger.AddCustomFilterList(id, url));
-    }
+    internal bool AddCustomFilterList(Guid id, string? url) =>
+        UpdateContentBlocking(ledger => ledger.AddCustomFilterList(id, url));
 
     /// Removes the list the person added as `id`. Answers whether it was there.
     internal bool RemoveCustomFilterList(Guid id) => UpdateContentBlocking(ledger => ledger.RemoveCustomFilterList(id));

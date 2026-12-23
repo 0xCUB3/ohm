@@ -24,10 +24,10 @@ struct BrowserTranslationButton: View {
                 }
                 .labelStyle(.titleAndIcon)
             } label: {
-                label.frame(width: 22, height: 26).contentShape(.rect)
+                label
             }
             .menuStyle(.button)
-            .buttonStyle(.plain)
+            .buttonStyle(BrowserFieldButtonStyle())
             .menuIndicator(.hidden)
             .fixedSize()
             .help(Text(translation.actionTitle))
