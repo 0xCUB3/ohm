@@ -280,12 +280,14 @@ public actor PiHarness: WarmSessionHarness {
         do {
             let file = try SubprocessLifecycle.writePrivateFile(
                 Data(Self.extensionSource.utf8), named: "ohm.ts", in: directory)
+            let environment = Self.environment(
+                for: request, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
+                extraEnvironment: extraEnvironment)
             let child = try SubprocessLifecycle.spawnPersistentChild(
                 arguments: Self.buildArguments(
-                    executablePath: executablePath, request: request, extensionPath: file.path, resumeID: resumeID),
-                environment: Self.environment(
-                    for: request, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
-                    extraEnvironment: extraEnvironment),
+                    executablePath: executablePath, request: request, extensionPath: file.path, resumeID: resumeID,
+                    environment: environment),
+                environment: environment,
                 workingDirectory: request.spawnDirectory
             ).get()
             return WarmSession(key: key, child: child, configDirectory: directory, expectsHistory: resumeID != nil)
@@ -299,7 +301,8 @@ public actor PiHarness: WarmSessionHarness {
     /// code would run on what it says. Guard gives them no tool to be called by, and Pi decides on its own whether it
     /// trusts a project.
     static func buildArguments(
-        executablePath: String, request: HarnessRequest, extensionPath: String, resumeID: String?
+        executablePath: String, request: HarnessRequest, extensionPath: String, resumeID: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String] {
         var args = [executablePath, "--mode", "rpc", "--extension", extensionPath]
         if let id = resumeID ?? (request.persistSession ? request.sessionID.uuidString : nil) {
@@ -316,12 +319,30 @@ public actor PiHarness: WarmSessionHarness {
         }
         if isGuard {
             args += request.hasOhmMCP ? ["--tools", "\(toolPrefix)*"] : ["--no-tools"]
-            args += ["--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve"]
+            args += ["--no-skills", "--no-prompt-templates", "--no-approve"]
         }
-        if let instructions = request.staticResolvedSystemInstructions {
-            args += [isGuard ? "--system-prompt" : "--append-system-prompt", instructions]
-        }
+        // Ohm's instructions have the folder's files, and more of them than Pi reads. Left out with them are the
+        // person's own for Pi.
+        args.append("--no-context-files")
+        let instructions = [
+            isGuard ? nil : personInstructions(in: agentFolder(in: environment)),
+            request.staticResolvedSystemInstructions,
+        ]
+        .compactMap(\.self).joined(separator: "\n\n")
+        if !instructions.isEmpty { args += [isGuard ? "--system-prompt" : "--append-system-prompt", instructions] }
         return args
+    }
+
+    /// What the person tells Pi in every folder.
+    private static func personInstructions(in agentFolder: URL) -> String? {
+        ["AGENTS.override.md", "AGENTS.md", "CLAUDE.md"].lazy
+            .compactMap { try? String(contentsOf: agentFolder.appending(path: $0), encoding: .utf8) }.first
+    }
+
+    /// Where Pi keeps what is the person's.
+    private static func agentFolder(in environment: [String: String]) -> URL {
+        let path = environment["PI_CODING_AGENT_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? "~/.pi/agent"
+        return URL(filePath: (path as NSString).expandingTildeInPath, directoryHint: .isDirectory)
     }
 
     static func environment(

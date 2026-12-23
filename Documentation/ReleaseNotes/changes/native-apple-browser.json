@@ -2072,6 +2072,24 @@
       "category": "fixed",
       "message": "Reading a reply aloud no longer says the marks of a quote in it.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-every-agent-follows-the-folder",
+      "category": "fixed",
+      "message": "Every agent now gets a folder's instructions before your first message, whichever permission mode or model you use. That covers CLAUDE.md, AGENTS.md and any files they import.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-says-when-a-folder-is-unusable",
+      "category": "fixed",
+      "message": "If a chat's folder was moved or can't be used, Ask now tells you instead of working somewhere else.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-exec-says-what-the-agent-gets",
+      "category": "improved",
+      "message": "ohm exec tells you when the agent doesn't have the folder you're in, or can't open its files.",
+      "platforms": ["mac"]
     }
   ]
 }

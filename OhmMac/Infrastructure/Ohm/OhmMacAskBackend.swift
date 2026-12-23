@@ -393,6 +393,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         guard recheckOrigin() != nil else { return }
         let chosenFolder = await host.dispatcher.workspaceService.setPreboundWorkspace(workspacePath)
+        guard workspacePath == nil || chosenFolder != nil else { return }
         let mcpSocketPath = await host.server.socketURL.path
         let mcpNonce = await host.server.sessionNonce
         guard let refreshedOrigin = recheckOrigin() else { return }
@@ -545,6 +546,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let mcpSocketPath = await mcpSocketPathTask
         let mcpNonce = await mcpNonceTask
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
+            return
+        }
+        // An agent never works anywhere else in place of the folder the person chose.
+        if let path = request.workspacePath, chosenFolder == nil {
+            let name = URL(filePath: path).lastPathComponent
+            sawTerminal = true
+            continuation.yield(
+                .failed(
+                    String(localized: "Agents can’t work in “\(name)”. Choose the chat’s folder again on this Mac.")))
             return
         }
         let folder = Self.folder(

@@ -1121,6 +1121,8 @@ public struct HarnessRequest: Sendable {
     public let fastMode: Bool
     public let fastTierID: String?
     public let workingDirectory: URL?
+    /// What the folder tells the agent, read once so that everything the turn says of it agrees.
+    public let folderInstructions: FolderInstructions?
     public let policyContext: AgentPolicyContext
     public let permissionMode: HarnessPermissionMode
     public let mcpSocketPath: String?
@@ -1129,7 +1131,7 @@ public struct HarnessRequest: Sendable {
     public let persistSession: Bool
     /// The words of the prompt when they run a command of the agent's, which reads one only on its own, and
     /// everything the prompt says besides.
-    public let command: (words: String, rest: String)?
+    public private(set) var command: (words: String, rest: String)?
     /// Whether someone is there to see what the agent suggests they say next, which costs it a little work.
     private let showsSuggestions: Bool
     /// Whether the turn only writes text: the agent runs with its own tools
@@ -1152,20 +1154,33 @@ public struct HarnessRequest: Sendable {
         return permissionMode == .askInFolder && policyContext.approvalHandler == nil ? .readFolder : permissionMode
     }
 
-    /// Tells an agent about the folder's rules when they are in a file it doesn't read by itself, unlike those it reads
-    /// `besides`, and one in Read only what it can't do.
-    func folderNote(besides read: Set<String> = []) -> String? {
-        guard effectivePermissionMode != .guardMode, let workingDirectory else { return nil }
-        func has(_ name: String) -> Bool {
-            FileManager.default.fileExists(atPath: workingDirectory.appendingPathComponent(name).path)
-        }
-        let rules = read.contains(where: has) ? nil : ["AGENTS.md", "CLAUDE.md"].first(where: has)
-        let notes = [
-            rules.map { "This folder's rules are in \($0). Read it before anything else and follow it." },
-            effectivePermissionMode == .readFolder
-                ? "You can read this folder and can't change or run anything in it." : nil,
-        ].compactMap(\.self)
-        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    /// What every agent in every mode is told of the chat's folder: where it is, what the agent can do there, and its
+    /// instructions in full. A mode that keeps the agent's tools out of the folder keeps none of this from it.
+    var folderBrief: String? {
+        guard let folder = folderInstructions else { return nil }
+        let access =
+            switch effectivePermissionMode {
+            case .fullAccess, .askInFolder: "Work in it."
+            case .readFolder: "You can read it and can't change or run anything in it."
+            case .guardMode where policyContext.isPrivateSpace:
+                "This is a private Space, where you can't open its files. Say so when the request needs one."
+            case .guardMode: "Only Ohm's workspace_* tools reach its files."
+            }
+        let missing = folder.leftOut.joined(separator: ", ")
+        return [
+            "This chat's folder is \(folder.folder). \(access)",
+            folder.text.map { "Follow the folder's instructions below from your first reply on.\n\n\($0)" },
+            missing.isEmpty ? nil : "Left out, since they may hold secrets, aren't text or are too long: \(missing)",
+        ].compactMap(\.self).joined(separator: "\n\n")
+    }
+
+    /// The same turn with the folder's brief ahead of the person's words, for a session that began without it.
+    func tellingFolder() -> HarnessRequest {
+        guard let folderBrief else { return self }
+        let news = "\(folderBrief)\n\nThis takes the place of anything you were told of this chat's folder before."
+        var request = withPrompt("\(news)\n\n## User Request\n\(prompt)")
+        request.command = command.map { ($0.words, "\(news)\n\n\($0.rest)") }
+        return request
     }
 
     /// Whether the person lets the agent's own tool do what `approval` says in the folder, once they answer.
@@ -1246,8 +1261,18 @@ public struct HarnessRequest: Sendable {
         return "\(fullAccessPreamble)\n\n\(sys)"
     }
 
-    /// Unified system instructions for cold or single-shot turns across Claude, Codex, and ACP.
-    var resolvedSystemInstructions: String? {
+    /// Everything an agent is told at the start of a cold or single-shot turn, whichever it is.
+    var resolvedSystemInstructions: String? { withFolderBrief(ownInstructions) }
+
+    /// Everything an agent is told at the start of a persistent warm session, whichever it is.
+    var staticResolvedSystemInstructions: String? { withFolderBrief(staticOwnInstructions) }
+
+    private func withFolderBrief(_ instructions: String?) -> String? {
+        let parts = [instructions, folderBrief].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
+    }
+
+    private var ownInstructions: String? {
         if isGuardBrowserTurn { return leanBrowserInstructions }
         if effectivePermissionMode != .guardMode, hasOhmMCP {
             return fullAccessBrowserInstructions
@@ -1255,8 +1280,7 @@ public struct HarnessRequest: Sendable {
         return combinedSystemPrompt
     }
 
-    /// Unified static system instructions for persistent warm sessions across Claude, Codex, and ACP.
-    var staticResolvedSystemInstructions: String? {
+    private var staticOwnInstructions: String? {
         if isGuardBrowserTurn { return staticLeanBrowserInstructions }
         if effectivePermissionMode != .guardMode, hasOhmMCP {
             return staticFullAccessBrowserInstructions
@@ -1329,6 +1353,7 @@ public struct HarnessRequest: Sendable {
         self.fastMode = fastMode
         self.fastTierID = fastTierID
         self.workingDirectory = workingDirectory
+        folderInstructions = forbidsTools ? nil : workingDirectory.map { FolderInstructions(of: $0) }
         self.policyContext = policyContext
         self.permissionMode = permissionMode
         self.mcpSocketPath = mcpSocketPath
