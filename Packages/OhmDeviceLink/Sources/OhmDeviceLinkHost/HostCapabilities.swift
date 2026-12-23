@@ -31,12 +31,6 @@ public final class TabsLinkCapability: LinkCapability, @unchecked Sendable {
             let tabs = await fetchShareableTabs()
             let data = try JSONEncoder().encode(tabs)
             return LinkReply(callID: call.callID, payload: data)
-        case "work":
-            let request = try JSONDecoder().decode(RemoteStepWorkRequest.self, from: call.payload)
-            guard let work = await onFetchStepWork(request) else {
-                return .failure(callID: call.callID, message: Self.unavailable)
-            }
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(work))
         case "send":
             let req = try JSONDecoder().decode(SendTabRequest.self, from: call.payload)
             let ok = await onReceiveSharedTab(req, peer)
@@ -125,6 +119,12 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "session":
             let req = try JSONDecoder().decode(RemoteChatSessionRequest.self, from: call.payload)
             return try Self.detailReply(call, await onFetchChatSession(req.sessionID))
+        case "work":
+            let request = try JSONDecoder().decode(RemoteStepWorkRequest.self, from: call.payload)
+            guard let work = await onFetchStepWork(request) else {
+                return .failure(callID: call.callID, message: Self.unavailable)
+            }
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(work))
         case "send":
             let req = try JSONDecoder().decode(RemoteChatSendRequest.self, from: call.payload)
             return try Self.detailReply(call, await onSendChatMessage(req, peer))
