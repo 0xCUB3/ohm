@@ -301,26 +301,9 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     /// A chat `ohmd` runs reaches Ohm as any command line agent does, and says which chat it is. The pages out of that
     /// one stay out of it alone.
     func testAChatOfTheDaemonFollowsThePagesTakenOutOfIt() async throws {
-        guard BrowserLaunchEnvironment.current.requiresIsolation else {
-            return XCTFail("Only an isolated run may listen, or the test would take the person's own socket.")
-        }
-        let folder = FileManager.default.temporaryDirectory.appending(
-            path: "ohm-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(
-            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let socket = folder.appending(path: "mcp.sock")
-        setenv("OHM_ENABLE_EXTERNAL_CLI", "1", 1)
-        setenv("OHM_MCP_SOCKET", socket.path, 1)
         let app = try BrowserMacApplication()
-        let host = OhmMacExternalAgentHost(application: app)
-        defer {
-            host.stop()
-            unsetenv("OHM_ENABLE_EXTERNAL_CLI")
-            unsetenv("OHM_MCP_SOCKET")
-            try? FileManager.default.removeItem(at: folder)
-        }
-        host.start()
-        try await waitUntil("the command line's socket") { OhmSocketClient.isOwnedLiveSocket(at: socket) }
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
         let space = try XCTUnwrap(app.browser.shownSpace)
         let tabID = try Self.openTab("https://out.ohm.test/", in: space, of: app.browser)
         let address = try XCTUnwrap(
@@ -382,27 +365,10 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     /// The `ohm` command reaches the same tabs over its socket: one it can
     /// list and not once its Space locks, and never a private window's.
     func testTheCommandLineReachesNeitherALockedSpaceNorAPrivateWindow() async throws {
-        guard BrowserLaunchEnvironment.current.requiresIsolation else {
-            return XCTFail("Only an isolated run may listen, or the test would take the person's own socket.")
-        }
-        let folder = FileManager.default.temporaryDirectory.appending(
-            path: "ohm-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(
-            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let socket = folder.appending(path: "mcp.sock")
-        setenv("OHM_ENABLE_EXTERNAL_CLI", "1", 1)
-        setenv("OHM_MCP_SOCKET", socket.path, 1)
         let app = try BrowserMacApplication()
         let windows = BrowserMacWindows(application: app, engineHost: WebKitShellHost())
-        let host = OhmMacExternalAgentHost(application: app)
-        defer {
-            host.stop()
-            unsetenv("OHM_ENABLE_EXTERNAL_CLI")
-            unsetenv("OHM_MCP_SOCKET")
-            try? FileManager.default.removeItem(at: folder)
-        }
-        host.start()
-        try await waitUntil("the command line's socket") { OhmSocketClient.isOwnedLiveSocket(at: socket) }
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
         let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
         /// Runs a tool as the `ohm` command does, off the main thread that answers it.
         func ohm(_ tool: String, _ arguments: [String: String] = [:]) async throws -> String {
@@ -441,26 +407,9 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     /// borrowed tab never becomes one, and an agent that stays connected keeps its tabs to itself until it hangs up,
     /// which leaves them to the person.
     func testATabOneCommandOpensIsThereForTheNextAndALastingAgentLeavesItsOwn() async throws {
-        guard BrowserLaunchEnvironment.current.requiresIsolation else {
-            return XCTFail("Only an isolated run may listen, or the test would take the person's own socket.")
-        }
-        let folder = FileManager.default.temporaryDirectory.appending(
-            path: "ohm-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(
-            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        let socket = folder.appending(path: "mcp.sock")
-        setenv("OHM_ENABLE_EXTERNAL_CLI", "1", 1)
-        setenv("OHM_MCP_SOCKET", socket.path, 1)
         let app = try BrowserMacApplication()
-        let host = OhmMacExternalAgentHost(application: app)
-        defer {
-            host.stop()
-            unsetenv("OHM_ENABLE_EXTERNAL_CLI")
-            unsetenv("OHM_MCP_SOCKET")
-            try? FileManager.default.removeItem(at: folder)
-        }
-        host.start()
-        try await waitUntil("the command line's socket") { OhmSocketClient.isOwnedLiveSocket(at: socket) }
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
         let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
         func ohm(_ tool: String, _ arguments: [String: any Sendable] = [:]) async throws -> String {
             try await Task.detached { try client.callTool(tool, arguments: arguments) }.value
@@ -595,6 +544,49 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         }
     }
 
+    /// Stopping the agents ends what one runs and refuses every later command, whatever was allowed before, until the
+    /// person lets them continue.
+    func testStoppedCommandLineAgentsDoNothingUntilThePersonLetsThemContinue() async throws {
+        let app = try BrowserMacApplication()
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+        let window = NSWindow()
+        model.pages.bindNativeWindow(window)
+        let (host, socket) = try await commandLine(of: app)
+        defer { host.stop() }
+        func ohm(_ tool: String, _ arguments: [String: any Sendable] = [:]) async -> String {
+            let client = OhmSocketClient(target: OhmLiveTarget(socketPath: socket.path), timeoutSeconds: 20)
+            return await Task.detached {
+                do { return try client.callTool(tool, arguments: arguments) } catch { return "refused: \(error)" }
+            }.value
+        }
+        let space = try XCTUnwrap(app.browser.shownSpace)
+        let before = space.tabs.models.map(\.id)
+        let server = try await OhmHiddenCopyTests.Server(html: "<title>Opened</title><p>Hello.</p>")
+        defer { server.listener.cancel() }
+        let open = "await openBackgroundTab('\(server.url.absoluteString)');"
+        let script = Task { await ohm("browser_repl", ["code": "\(open) await sleep(15000); \(open)"]) }
+        try await waitUntil("the script's first tab") { space.tabs.models.count > before.count }
+
+        host.stopAgents()
+        XCTAssertTrue(host.isStopped)
+        let ended = await script.value
+        XCTAssertTrue(ended.contains("stopped"), ended)
+        let left = space.tabs.models.map(\.id)
+        XCTAssertLessThanOrEqual(left.count, before.count + 1)
+        let next = await ohm("browser_open", ["url": server.url.absoluteString])
+        XCTAssertTrue(next.contains("stopped"), next)
+        let listed = await ohm("browser_tabs")
+        XCTAssertTrue(listed.contains("stopped"), listed)
+        XCTAssertEqual(space.tabs.models.map(\.id), left)
+
+        host.letAgentsContinue()
+        XCTAssertFalse(host.isStopped)
+        let again = await ohm("browser_tabs")
+        XCTAssertFalse(again.contains("stopped"), again)
+    }
+
     // MARK: - Actions - Memory
 
     /// A note an agent forgets comes back with the window's Undo, once the notice that offers it is gone too.
@@ -701,6 +693,30 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
     }
 
     // MARK: - Mutators
+
+    /// The command line letting agents into `app`, and the socket of this test's own it listens on.
+    private func commandLine(of app: BrowserMacApplication) async throws -> (OhmMacExternalAgentHost, URL) {
+        guard BrowserLaunchEnvironment.current.requiresIsolation else {
+            XCTFail("Only an isolated run may listen, or the test would take the person's own socket.")
+            throw CancellationError()
+        }
+        let folder = FileManager.default.temporaryDirectory.appending(
+            path: "ohm-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        let socket = folder.appending(path: "mcp.sock")
+        setenv("OHM_ENABLE_EXTERNAL_CLI", "1", 1)
+        setenv("OHM_MCP_SOCKET", socket.path, 1)
+        addTeardownBlock {
+            unsetenv("OHM_ENABLE_EXTERNAL_CLI")
+            unsetenv("OHM_MCP_SOCKET")
+            try? FileManager.default.removeItem(at: folder)
+        }
+        let host = OhmMacExternalAgentHost(application: app)
+        host.start()
+        try await waitUntil("the command line's socket") { OhmSocketClient.isOwnedLiveSocket(at: socket) }
+        return (host, socket)
+    }
 
     /// A tab of `space` showing the sign-in page, and its page.
     private func signInPage(in space: SpaceModel, of app: BrowserMacApplication) async throws -> (UUID, BrowserPage) {

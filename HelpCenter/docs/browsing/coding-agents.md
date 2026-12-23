@@ -30,6 +30,8 @@ Run `ohm --help` for every command, and `ohm doctor` when an agent can't connect
 
 When Ohm asks, it names what the agent wants to do and the site. Choose **Don't Allow** or **Allow**. For something that can be undone, you can also choose to always allow it on that site. **Manage Trusted Sites…** in **Settings > Ask** lists those sites.
 
+To stop them, choose **Ohm > Stop Command Line Agents** or press **Option-Command-Period**, or click **Stop** when Ohm says one is using your page. That ends what they are doing and refuses anything more until you choose **Ohm > Let Command Line Agents Continue** or open Ohm again.
+
 ## What agents can reach
 
 - The tabs of your unlocked Spaces. A locked Space, its name and its tabs stay out of reach until you unlock it.

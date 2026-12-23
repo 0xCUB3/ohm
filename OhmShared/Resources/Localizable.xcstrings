@@ -3916,6 +3916,9 @@
     "Command (⌘)" : {
 
     },
+    "Command Line Agents Stopped" : {
+
+    },
     "Command Palette" : {
       "localizations" : {
         "ar" : {
@@ -7024,7 +7027,13 @@
     "Let Ask use other apps" : {
 
     },
+    "Let Command Line Agents Continue" : {
+
+    },
     "Let command line agents use other apps" : {
+
+    },
+    "Let Them Continue" : {
 
     },
     "Letter style" : {
@@ -11888,6 +11897,9 @@
       }
     },
     "Stop (esc)" : {
+
+    },
+    "Stop Command Line Agents" : {
 
     },
     "Stop Keeping Loaded" : {

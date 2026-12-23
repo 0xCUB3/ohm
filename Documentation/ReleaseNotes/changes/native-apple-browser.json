@@ -193,6 +193,12 @@
       "platforms": ["mac"]
     },
     {
+      "id": "stop-command-line-agents",
+      "category": "new",
+      "message": "Stop every command line agent at once from the Ohm menu, with Option-Command-Period or from the notice that says one is using your page, and let them continue when you like.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "memory-index-rebuilt",
       "category": "fixed",
       "message": "Ask finds your memory notes again after their search index is damaged.",

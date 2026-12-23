@@ -301,6 +301,39 @@ final class OhmMacExternalAgentHost {
         }
     }
 
+    // MARK: - Actions - Stopping
+
+    /// Whether the command line reaches Ohm now, so there is something to stop. One `ohm` command connects only for a
+    /// moment, so who is connected right now doesn't say.
+    var isListening: Bool { server != nil }
+
+    /// Whether the person stopped every agent, which lasts until they let them continue or this opens again.
+    var isStopped: Bool { server?.isStopped ?? false }
+
+    /// Ends what every agent runs and closes its questions. Each later call is refused, whatever was allowed before.
+    func stopAgents() {
+        guard let server, !server.isStopped else { return }
+        server.stopAllClients()
+        approvals.dismissAll()
+        for client in clients.values {
+            client.end()
+            Task {
+                await client.dispatcher.stopComputerUse()
+                await client.dispatcher.endComputerUse()
+            }
+        }
+        clients.removeAll()
+        let window = application.stackedWindowIDs.lazy.compactMap(application.windowCoordinator.existingModel).first
+        window?.chrome.showNotice(
+            BrowserNotice(
+                message: String(localized: "Command Line Agents Stopped"), systemImage: "stop.circle",
+                action: BrowserNoticeAction(title: String(localized: "Let Them Continue")) { [weak self] in
+                    self?.letAgentsContinue()
+                }))
+    }
+
+    func letAgentsContinue() { server?.resumeClients() }
+
     // MARK: - Actions - Clients
 
     private func dispatcher(for identity: MCPClientIdentity, artifacts: URL) async -> AgentToolDispatcher {
@@ -320,6 +353,12 @@ final class OhmMacExternalAgentHost {
             BrowserLaunchEnvironment.current.requiresIsolation
             && ProcessInfo.processInfo.environment["CFFIXED_USER_HOME"] == nil
         let client = Client(bridge: bridge, memory: isIsolated ? nil : memory.vault, artifacts: artifacts)
+        // Stopped while this was being made, so it does nothing.
+        guard !isStopped else {
+            client.end()
+            return client.dispatcher
+        }
+        bridge.stopAgents = { [weak self] in self?.stopAgents() }
         clients[connectionID] = client
         await client.dispatcher.setOnComputerStopped { [weak self] in
             await MainActor.run { _ = self?.server?.disconnectClient(id: connectionID) }
@@ -355,14 +394,18 @@ final class OhmMacExternalAgentHost {
     /// What every connection may do, read again at each call so a change in
     /// Settings reaches the next one.
     private func policy() -> AgentPolicyContext {
-        AgentPolicyContext(
+        guard !isStopped else { return AgentPolicyContext(isPrivateSpace: true, trustDialMode: .look) }
+        return AgentPolicyContext(
             trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
             computerUseEnabled: OhmMacComputer.isEnabledForCommandLine,
             approvalHandler: { [weak self] request in await self?.approves(request) ?? false },
             workspaceApprovalHandler: { [weak self] request in
                 WorkspaceApprovalDecision(allowed: await self?.approves(request) ?? false)
             },
-            permissions: { await OhmAskTrust.commandLine.permissions })
+            permissions: { [weak self] in
+                guard await self?.isStopped == false else { return AgentPermissions(mode: .look) }
+                return await OhmAskTrust.commandLine.permissions
+            })
     }
 
     /// Who asks. The server doesn't say which connection it is, so one is named only when it must be the one.
@@ -421,6 +464,9 @@ final class OhmMacExternalAgentHost {
     /// enable hosting/sync, generate Tailscale+LAN invites, pair, and trigger sync
     /// without UI clicks.
     private func handleDeviceControl(action: String, rawJSON: String) async -> String {
+        guard !isStopped else {
+            return OhmJSON.string(["ok": false, "error": OhmMCPProtocol.stoppedByUserMessage])
+        }
         let params = OhmJSON.parseObject(rawJSON) ?? [:]
         return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
     }

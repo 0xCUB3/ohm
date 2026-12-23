@@ -503,9 +503,9 @@ struct ExternalClientAccessTests {
     }
 
     @Test(
-        "revokeAllClients answers in-flight calls with stopped_by_user, drops connections, and keeps refusing until resumed"
+        "stopAllClients answers in-flight calls with stopped_by_user, drops connections, and keeps refusing until resumed"
     )
-    func revokeAllClients() async throws {
+    func stopAllClients() async throws {
         let dir = tempDir("stop")
         defer { try? FileManager.default.removeItem(at: dir) }
         let socketPath = dir.appendingPathComponent("mcp.sock").path
@@ -532,7 +532,8 @@ struct ExternalClientAccessTests {
         _ = OhmMCPStdioBridge.writeAll(fd: fd, data: request)
         await waitUntil { await browser.screenshotStarted }
 
-        server.revokeAllClients()
+        server.stopAllClients()
+        #expect(server.isStopped)
         let line = try #require(await readLineOffPool(fd))
         let stopped = try #require(OhmJSON.parseObject(line))
         #expect(stopped["id"] as? Int == 2 && isToolError(stopped))
@@ -551,6 +552,7 @@ struct ExternalClientAccessTests {
         #expect((resource["error"] as? [String: Any])?["code"] as? Int == -32004)
 
         server.resumeClients()
+        #expect(!server.isStopped)
         #expect(
             !isToolError(
                 try await bridge.request(5, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])))
@@ -1119,7 +1121,7 @@ struct AgentShellAdmissionTests {
         let nested = "/bin/sh -c 'echo $$; exec sleep 30' & wait"
         let (agent, agentsShell) = try shell(nested)
         let (terminal, personsShell) = try shell(nested)
-        defer { [agentsShell, personsShell].forEach { kill($0, SIGKILL) } }
+        defer { for shell in [agentsShell, personsShell] { kill(shell, SIGKILL) } }
         SubprocessLifecycle.registerTrackedPID(agent.processIdentifier)
         defer { SubprocessLifecycle.unregisterTrackedPID(agent.processIdentifier) }
 

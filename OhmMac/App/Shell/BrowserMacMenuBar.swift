@@ -97,6 +97,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
         app.addItem(.separator())
         applicationItem(.settings, in: app)
         applicationItem(.passwords, in: app)
+        applicationItem(.commandLineAgents, in: app)
         NSApp.servicesMenu = submenu(String(localized: "Services"), in: app)
         app.addItem(.separator())
         standard(String(localized: "Hide Ohm"), #selector(NSApplication.hide(_:)), key: "h", in: app, target: NSApp)
@@ -179,6 +180,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             return shell.canPerform(command)
         }
         if let action = item.representedObject as? BrowserMacApplicationAction {
+            item.title = action.title(in: shell)
             return action.isEnabled(in: shell)
         }
         if item.action == #selector(pasteAsPlainText(_:)) {
@@ -419,8 +421,9 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
 
     private func applicationItem(_ action: BrowserMacApplicationAction, in menu: NSMenu) {
         let item = NSMenuItem(
-            title: String(localized: action.title), action: #selector(runApplicationAction(_:)),
+            title: action.title(in: shell), action: #selector(runApplicationAction(_:)),
             keyEquivalent: action.keyEquivalent)
+        item.keyEquivalentModifierMask = action.modifiers
         setSymbol(action.symbol, of: item)
         item.target = self
         item.representedObject = action

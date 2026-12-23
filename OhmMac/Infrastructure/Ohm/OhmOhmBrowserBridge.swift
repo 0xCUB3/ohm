@@ -80,6 +80,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var opening: Set<UUID> = []
     /// Whether its connection is over, after which a call still under way opens nothing, since nothing would close it.
     private var hasEnded = false
+    /// Stops this and every other command line agent, for one of them.
+    var stopAgents: (@MainActor () -> Void)?
     /// Told each tab the agent works in, as it does.
     var onWork: ((UUID) -> Void)?
 
@@ -1495,7 +1497,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         lastNotice = .now
         model.chrome.showNotice(
             BrowserNotice(
-                message: String(localized: "\(agentName) is using this page"), systemImage: "cursorarrow.rays"))
+                message: String(localized: "\(agentName) is using this page"), systemImage: "cursorarrow.rays",
+                action: stopAgents.map { BrowserNoticeAction(title: String(localized: "Stop"), perform: $0) }))
     }
 
     /// Keeps a hidden copy silent where its engine's documents take no script

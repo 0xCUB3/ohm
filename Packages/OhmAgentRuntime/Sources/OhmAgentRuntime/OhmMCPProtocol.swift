@@ -157,7 +157,9 @@ public enum OhmMCPProtocol {
 
     /// Tells Ohm which pages the person took out of a chat `ohmd` runs, as fingerprints of their addresses.
     static let chatPagesMethod = "ohm_chat_pages"
-    public static let stoppedByUserKind = "stopped_by_user"
+    static let stoppedByUserKind = "stopped_by_user"
+    public static let stoppedByUserMessage =
+        "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions."
     public static let accessOffMessage =
         "Ohm external agent access is turned off. Open Ohm Settings -> AI Apps -> Other Apps and enable 'Let other AI apps use Ohm'."
 
@@ -233,12 +235,12 @@ public enum OhmMCPProtocol {
         ]
     }
 
-    public static func stoppedPayload(kind: String = stoppedByUserKind) -> [String: Any] {
-        [
-            "kind": kind,
-            "message":
-                "The user stopped this agent's access to Ohm. Don't retry; tell the user and wait for new instructions.",
-        ]
+    /// What a call of `method` gets once the person stopped its agent.
+    static func stoppedReply(id: Any, method: String) -> [String: Any] {
+        let payload = ["kind": stoppedByUserKind, "message": stoppedByUserMessage]
+        return method == "tools/call"
+            ? result(id: id, toolTextResult(OhmJSON.string(payload), isError: true))
+            : error(id: id, code: -32004, message: stoppedByUserMessage, data: payload)
     }
 
     /// `tools/call` result for a dispatched tool. Screenshots become a native MCP image block plus a metadata text

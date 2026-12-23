@@ -51,6 +51,8 @@ final class BrowserMacShell {
     var application: BrowserMacApplication? { running?.application }
     /// The windows, once the launch built the application.
     var windows: BrowserMacWindows? { running?.windows }
+    /// What lets command line agents in, once the launch built the application.
+    var commandLine: OhmMacExternalAgentHost? { running?.commandLine }
     /// Whether a quit is being prepared or finished, so nothing new opens.
     var isQuitting: Bool { running?.quit.isQuitting ?? false }
 

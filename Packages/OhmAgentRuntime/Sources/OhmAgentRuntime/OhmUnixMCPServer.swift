@@ -464,17 +464,20 @@ public actor OhmUnixMCPServer {
     /// True while any client session currently has at least one in-flight MCP request.
     public nonisolated var hasActiveRequests: Bool { registry.hasActiveRequests() }
 
-    /// Stop / `⌥⌘.`: answers every in-flight call with `{"kind": reason, ...}`, drops every connection, and keeps
-    /// answering later calls the same way (so agents stop retrying) until `resumeClients()` or the next `start()`.
-    public nonisolated func revokeAllClients(reason: String = OhmMCPProtocol.stoppedByUserKind) {
-        registry.revokeAll(kind: reason)
+    /// Whether the person stopped every client.
+    public nonisolated var isStopped: Bool { registry.isEveryoneStopped }
+
+    /// Answers every in-flight call with `stopped_by_user`, drops every connection, and keeps answering later calls the
+    /// same way (so agents stop retrying) until `resumeClients()` or the next `start()`.
+    public nonisolated func stopAllClients() {
+        registry.stopEveryone()
         notifyClientsChanged()
     }
 
     /// Drops one client; its later calls (same `ohm mcp` process) get `stopped_by_user` until `resumeClients()`.
     @discardableResult
-    public nonisolated func disconnectClient(id: UUID, reason: String = OhmMCPProtocol.stoppedByUserKind) -> Bool {
-        let found = registry.revoke(connectionID: id, kind: reason)
+    public nonisolated func disconnectClient(id: UUID) -> Bool {
+        let found = registry.stop(connectionID: id)
         notifyClientsChanged()
         return found
     }
@@ -791,12 +794,8 @@ public actor OhmUnixMCPServer {
             guard context.toolNames.contains(name) else {
                 return OhmMCPProtocol.error(id: id, code: -32601, message: "Tool not found: \(name)")
             }
-            if let kind = context.registry.stopKind(forPeer: session.peerPID) {
-                return OhmMCPProtocol.result(
-                    id: id,
-                    OhmMCPProtocol.toolTextResult(
-                        OhmJSON.string(OhmMCPProtocol.stoppedPayload(kind: kind)), isError: true
-                    ))
+            guard !context.registry.isStopped(peer: session.peerPID) else {
+                return OhmMCPProtocol.stoppedReply(id: id, method: method)
             }
             var args = (params?["arguments"] as? [String: Any]) ?? [:]
             // MCP clients get compact JPEG screenshots unless they ask for PNG.
@@ -815,10 +814,8 @@ public actor OhmUnixMCPServer {
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.toolCallResult(result))
 
         case "resources/read":
-            if let kind = context.registry.stopKind(forPeer: session.peerPID) {
-                let payload = OhmMCPProtocol.stoppedPayload(kind: kind)
-                return OhmMCPProtocol.error(
-                    id: id, code: -32004, message: (payload["message"] as? String) ?? kind, data: payload)
+            guard !context.registry.isStopped(peer: session.peerPID) else {
+                return OhmMCPProtocol.stoppedReply(id: id, method: method)
             }
             guard let uri = params?["uri"] as? String, !uri.isEmpty else {
                 return OhmMCPProtocol.error(id: id, code: -32602, message: "Missing resource uri")
@@ -1013,34 +1010,32 @@ final class ClientSession: Sendable {
     }
 
     /// Answers every in-flight request with the stop payload, cancels their work, and hangs up.
-    func revoke(kind: String) {
+    func stop() {
         let pending = state.withLock { s -> [MCPRequestID: InFlight] in
             defer { s.inFlight.removeAll() }
             return s.inFlight
         }
-        let payload = OhmMCPProtocol.stoppedPayload(kind: kind)
         for (requestID, entry) in pending {
             entry.task.cancel()
-            let reply: [String: Any] =
-                entry.method == "tools/call"
-                ? OhmMCPProtocol.result(
-                    id: requestID.foundationValue, OhmMCPProtocol.toolTextResult(OhmJSON.string(payload), isError: true)
-                )
-                : OhmMCPProtocol.error(
-                    id: requestID.foundationValue, code: -32004, message: (payload["message"] as? String) ?? kind,
-                    data: payload)
-            send(reply, useContentLength: entry.useContentLength)
+            send(
+                OhmMCPProtocol.stoppedReply(id: requestID.foundationValue, method: entry.method),
+                useContentLength: entry.useContentLength)
         }
         socket.shutdown()
     }
 }
 
 private final class ClientRegistry: Sendable {
+    /// Whom the person stopped, by the process that connects, until they let them go on.
+    private enum Stopped {
+        case peers(Set<pid_t>)
+        case everyone
+    }
+
     private struct State: Sendable {
         var generation: UInt64 = 0
         var sessions: [UUID: ClientSession] = [:]
-        var stopAllKind: String?
-        var stoppedPeers: [pid_t: String] = [:]
+        var stopped = Stopped.peers([])
     }
 
     private let state = Mutex(State())
@@ -1072,8 +1067,15 @@ private final class ClientRegistry: Sendable {
         for session in sessions { session.socket.shutdown() }
     }
 
-    func stopKind(forPeer pid: pid_t) -> String? {
-        state.withLock { $0.stopAllKind ?? $0.stoppedPeers[pid] }
+    var isEveryoneStopped: Bool { state.withLock { if case .everyone = $0.stopped { true } else { false } } }
+
+    func isStopped(peer: pid_t) -> Bool {
+        state.withLock {
+            switch $0.stopped {
+            case .peers(let peers): peers.contains(peer)
+            case .everyone: true
+            }
+        }
     }
 
     func cancelAllInFlight() {
@@ -1081,30 +1083,25 @@ private final class ClientRegistry: Sendable {
         for session in sessions { session.cancelAllInFlight() }
     }
 
-    func revokeAll(kind: String) {
+    func stopEveryone() {
         let sessions = state.withLock { s -> [ClientSession] in
-            s.stopAllKind = kind
+            s.stopped = .everyone
             return Array(s.sessions.values)
         }
-        for session in sessions { session.revoke(kind: kind) }
+        for session in sessions { session.stop() }
     }
 
-    func revoke(connectionID: UUID, kind: String) -> Bool {
+    func stop(connectionID: UUID) -> Bool {
         let session = state.withLock { s -> ClientSession? in
             guard let session = s.sessions[connectionID] else { return nil }
-            s.stoppedPeers[session.peerPID] = kind
+            if case .peers(let peers) = s.stopped { s.stopped = .peers(peers.union([session.peerPID])) }
             return session
         }
-        session?.revoke(kind: kind)
+        session?.stop()
         return session != nil
     }
 
-    func resume() {
-        state.withLock { s in
-            s.stopAllKind = nil
-            s.stoppedPeers.removeAll()
-        }
-    }
+    func resume() { state.withLock { $0.stopped = .peers([]) } }
 
     func connectedClients() -> [MCPConnectedClient] {
         let sessions = state.withLock { Array($0.sessions.values) }
