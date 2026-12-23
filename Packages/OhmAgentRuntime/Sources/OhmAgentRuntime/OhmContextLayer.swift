@@ -47,6 +47,9 @@ public struct HarnessHandoffPacket: Sendable, Equatable {
 
 /// What a harness turn is told besides the person's own words. A Private Space's turns get none of it.
 public enum OhmContextLayer {
+    /// How many of a Space's pages an agent is told of.
+    private static let maximumPages = 50
+
     /// The instructions `ohm exec` starts an agent with.
     public static func execPrompt(
         isPrivateSpace: Bool, permissionMode: HarnessPermissionMode, workingDirectory: URL
@@ -62,8 +65,17 @@ public enum OhmContextLayer {
         return parts.joined(separator: "\n\n")
     }
 
-    /// Per-turn dynamic context for a host that carries only its Space, the page and its routed memory: what the Space
-    /// has every chat told (`SpaceFolder.agentContext`), the page line, then the
+    /// What an agent is told of `pages`, those the person keeps in its chat's Space.
+    public static func keptPages(_ pages: [String]) -> String? {
+        guard !pages.isEmpty else { return nil }
+        let more = pages.count > maximumPages ? "\nbrowser_tabs has the other \(pages.count - maximumPages)." : ""
+        return "The person keeps these pages and files in this Space. When the work needs one, open it from here "
+            + "instead of looking for it elsewhere:\n"
+            + pages.prefix(maximumPages).map { "- \($0)" }.joined(separator: "\n") + more
+    }
+
+    /// Per-turn dynamic context for a host that carries only its Space, the page and its routed memory: the Space's
+    /// `keptPages`, the page line, then the
     /// router's `<ohm-memory>` bundle verbatim, so a delivery receipt's excerpt is exactly what the model reads on a
     /// cold spawn and on a warm session alike. `nil` when there is neither, and always in a Private Space.
     public static func turnContext(

@@ -22,6 +22,10 @@ public sealed record SpaceState(
     SpaceMembership? Membership = null) {
     #region Types
 
+    /// What an earlier version had the Space's chats told, and when someone
+    /// wrote or cleared it.
+    internal sealed record WrittenInstructions(string Text, DateTimeOffset ModifiedAt);
+
     /// An outline with the lists it was resolved from.
     private sealed class ResolvedSidebar(IReadOnlyList<TabState> tabs, IReadOnlyList<FolderState> folders, SidebarOutline outline) {
         public SidebarOutline? Outline(IReadOnlyList<TabState> currentTabs, IReadOnlyList<FolderState> currentFolders) =>
@@ -77,6 +81,10 @@ public sealed record SpaceState(
     /// holds in place of its own; null for the Space as it is stored. See
     /// `SessionState.Viewed`.
     internal Guid? ViewsPinsOf { get; init; }
+
+    /// Nothing reads or changes these now. Files and sync carry them on, so
+    /// the person's words stay where they wrote them and on their older devices.
+    internal WrittenInstructions? Instructions { get; init; }
 
     /// When a tab of the Space was last shown, or the earliest time when it
     /// holds none.

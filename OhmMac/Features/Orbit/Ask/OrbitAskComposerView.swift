@@ -1,6 +1,5 @@
 import AppKit
 import OhmAgentRuntime
-import OhmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -192,7 +191,7 @@ struct OrbitAskComposerView: View {
     }
     /// The folder on this Mac the chat works in, or a chat started here will.
     private var folder: String? {
-        guard let thread else { return startingFolder?.path }
+        guard let thread else { return startingFolder }
         guard thread.hostDeviceID == nil, model?.browser.isPrivateBrowsing == false,
             model?.selectedSpaceIsLocked == false
         else { return nil }
@@ -577,8 +576,8 @@ struct OrbitAskComposerView: View {
         .disabled(thread?.isRunning == true)
     }
 
-    /// The folder of the Space a chat started here joins.
-    private var startingFolder: SpaceFolder? {
+    /// The folder a chat started here works in.
+    private var startingFolder: String? {
         guard let browser = model?.browser, !browser.isPrivateBrowsing, model?.selectedSpaceIsLocked == false else {
             return nil
         }
@@ -589,12 +588,12 @@ struct OrbitAskComposerView: View {
     private var contextChips: [ContextChip] {
         let id = composerID()
         var chips: [ContextChip] = []
-        let folder = thread == nil ? startingFolder : thread?.workspacePath.map { SpaceFolder(path: $0) }
-        if let folder {
-            let isThere = folder.isThere
+        if let folder = thread == nil ? startingFolder : thread?.workspacePath {
+            let name = (folder as NSString).lastPathComponent
+            let isThere = AskSessionStore.isFolder(folder)
             chips.append(
                 ContextChip(
-                    id: "folder", title: isThere ? folder.name : String(localized: "\(folder.name) (Missing)"),
+                    id: "folder", title: isThere ? name : String(localized: "\(name) (Missing)"),
                     icon: .symbol(isThere ? "folder" : "folder.badge.questionmark"),
                     remove: thread?.isRunning == true
                         ? nil : { ask.setWorkspace(nil, for: (thread ?? ensureActiveThread()).id) }))
