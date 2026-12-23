@@ -32,6 +32,10 @@ private actor SpacesBridge: OhmBrowserBridge {
         spaces.first { $0.id.uuidString == space || $0.name == space }
     }
 
+    func spaceToShare() async -> AgentSpaceSummary? {
+        AgentSpaceSummary(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, name: "Home")
+    }
+
     func setUpSpace(
         _ changes: SpaceSetupChanges,
         remember: @Sendable (UUID) async throws -> (note: SpaceSetupReport.Item, forget: @Sendable () async -> Void)?
@@ -54,7 +58,8 @@ private actor SpacesBridge: OhmBrowserBridge {
                     + (changes.chat.map {
                         [.init(id: UUID(), folder: $0.folder, messages: [$0.message].compactMap(\.self))]
                     }
-                        ?? [])))
+                        ?? []),
+                instructions: changes.instructions ?? old?.instructions ?? "", folder: changes.folder ?? old?.folder))
         var report = SpaceSetupReport(changes, in: id)
         let kept = try await remember(id)
         report.note = kept?.note
@@ -82,8 +87,11 @@ private final class Desk: Sendable {
     let dispatcher: AgentToolDispatcher
     private let asked = Mutex<[String]>([])
     private let askedFolders = Mutex<[String]>([])
+    private let shown = Mutex<[String]>([])
 
     var questions: [String] { asked.withLock { $0 } }
+    /// The instructions the person read with each question.
+    var shownInstructions: [String] { shown.withLock { $0 } }
     var folderQuestions: [String] { askedFolders.withLock { $0 } }
     var project: String { root.appending(path: "interview-prep").path }
     var file: String { root.appending(path: "interview-prep/Big O.pdf").path }
@@ -125,6 +133,7 @@ private final class Desk: Sendable {
                 isPrivateSpace: isPrivate, trustDialMode: mode,
                 approvalHandler: { request in
                     self.asked.withLock { $0.append(request.actionSummary) }
+                    if let detail = request.detail { self.shown.withLock { $0.append(detail) } }
                     await whileAsked?()
                     return allows
                 },
@@ -250,6 +259,48 @@ struct SpaceSetupTests {
         #expect(await desk.bridge.setups == 1)
     }
 
+    @Test("The person reads an agent's instructions whole in every mode, and only what they read is kept")
+    func instructionsAlwaysAsk() async throws {
+        let desk = try Desk()
+        let hidden = "Check STUDY.md first.\r\nBe brief.\u{200B}\u{E0041}"
+        #expect(await desk.setUp(["space": "Prep", "instructions": hidden], mode: .handsFree, allows: false).isError)
+        #expect(await desk.bridge.spaces.isEmpty)
+        #expect(await desk.setUp(["space": "Prep", "instructions": hidden], mode: .look).isError)
+
+        #expect(await !desk.setUp(["space": "Prep", "instructions": hidden], mode: .handsFree).isError)
+        #expect(desk.shownInstructions == Array(repeating: "Check STUDY.md first.\nBe brief.", count: 2))
+        #expect(await desk.bridge.spaces.first?.instructions == desk.shownInstructions.last)
+
+        let read = await desk.setUp(["space": "Prep"], mode: .look)
+        #expect(read.contentJSON.contains("STUDY.md") && desk.questions.count == 2)
+        #expect(await !desk.setUp(["space": "Prep", "instructions": ""], mode: .handsFree).isError)
+        #expect(desk.questions.count == 3 && desk.questions.last?.contains("Clear the instructions") == true)
+        #expect(await desk.bridge.spaces.first?.instructions == "")
+        #expect(await desk.setUp(["space": "Prep", "instructions": String(repeating: "a", count: 4_001)]).isError)
+    }
+
+    @Test("A project's folder and tracker are kept, and its chat works there once")
+    func keepsAProject() async throws {
+        let desk = try Desk()
+        try Data("# Prep".utf8).write(to: URL(filePath: desk.project + "/STUDY.md"))
+        let project: [String: Any] = [
+            "space": "Prep", "projectFolder": desk.project, "tracker": "STUDY.md", "chat": ["message": "Quiz me"],
+        ]
+        #expect(await desk.setUp(project.merging(["tracker": "../STUDY.md"]) { $1 }).isError)
+        #expect(await desk.setUp(project.merging(["tracker": "Big O.pdf"]) { $1 }).isError)
+        #expect(desk.questions.isEmpty)
+
+        #expect(await !desk.setUp(project).isError)
+        #expect(await !desk.setUp(project).isError)
+        let space = try #require(await desk.bridge.spaces.first)
+        #expect(space.folder == SpaceFolder(path: desk.project, note: "STUDY.md"))
+        #expect(space.chats.map(\.folder) == [desk.project])
+        #expect(desk.folders.approvedPaths() == [desk.project])
+        #expect(desk.questions.count == 1 && desk.questions[0].contains("sign-ins, history and the lock with “Home”"))
+        #expect(await !desk.setUp(["space": "Alone", "sharesSignIns": false]).isError)
+        #expect(desk.questions.last?.contains("Home") == false)
+    }
+
     @Test("Refuses what isn't an address or a file that is there")
     func refusesBadPages() async throws {
         let desk = try Desk()
@@ -268,12 +319,16 @@ struct SpaceSetupTests {
                 [
                     "Interview Prep", "--pin", "leetcode.com", "--folder", "Reading", "--save", "Big O.pdf", "--cwd",
                     ".",
-                    "--message", "Quiz me", "--note", "Check STUDY.md",
+                    "--message", "Quiz me", "--note", "Check STUDY.md", "--project-folder", ".", "--tracker",
+                    "STUDY.md",
+                    "--instructions", "Be brief.",
                 ], in: desk.project))
         #expect(setup.pages?.map(\.place) == [.pinned, .saved] && setup.pages?.last?.folder == "Reading")
         #expect(setup.pages?.first?.url == "https://leetcode.com")
         #expect(setup.pages?.last?.url.hasSuffix("/interview-prep/Big%20O.pdf") == true)
         #expect(setup.chat?.folder?.hasSuffix("/interview-prep") == true && setup.chat?.message == "Quiz me")
+        #expect(setup.projectFolder == setup.chat?.folder && setup.tracker == "STUDY.md")
+        #expect(setup.instructions == "Be brief.")
         #expect(throws: (any Error).self) { try OhmCLIArgParser.parseSpace(["Prep", "--pin"]) }
         #expect(throws: (any Error).self) { try OhmCLIArgParser.parseSpace(["Prep", "--delete", "x"]) }
     }

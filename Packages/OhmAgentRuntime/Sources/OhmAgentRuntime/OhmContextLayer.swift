@@ -62,13 +62,15 @@ public enum OhmContextLayer {
         return parts.joined(separator: "\n\n")
     }
 
-    /// Per-turn dynamic context for a host that carries only the page and its routed memory: the page line, then the
+    /// Per-turn dynamic context for a host that carries only its Space, the page and its routed memory: what the Space
+    /// has every chat told (`SpaceFolder.agentContext`), the page line, then the
     /// router's `<ohm-memory>` bundle verbatim, so a delivery receipt's excerpt is exactly what the model reads on a
     /// cold spawn and on a warm session alike. `nil` when there is neither, and always in a Private Space.
     public static func turnContext(
         pageTitle: String?,
         pageAddress: String?,
         tabID: UUID? = nil,
+        space: String? = nil,
         memory: MemoryBundle,
         isPrivateSpace: Bool
     ) -> String? {
@@ -86,7 +88,7 @@ public enum OhmContextLayer {
         } else {
             page = nil
         }
-        let parts = [page, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
+        let parts = [space, page, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 

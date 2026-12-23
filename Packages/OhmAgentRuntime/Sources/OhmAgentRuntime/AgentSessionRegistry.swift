@@ -668,6 +668,11 @@ public enum OhmCLIArgParser {
         var i = 1
         while i < args.count {
             let flag = args[i]
+            if flag == "--separate" {
+                setup["sharesSignIns"] = false
+                i += 1
+                continue
+            }
             if flag == "--chat" {
                 chat = chat ?? [:]
                 i += 1
@@ -677,7 +682,9 @@ public enum OhmCLIArgParser {
             let value = args[i + 1]
             i += 2
             switch flag {
-            case "--name", "--symbol", "--color", "--note": setup[String(flag.dropFirst(2))] = value
+            case "--name", "--symbol", "--color", "--note", "--instructions", "--tracker":
+                setup[String(flag.dropFirst(2))] = value
+            case "--project-folder": setup["projectFolder"] = path(value)
             case "--folder": folder = value
             case "--pin", "--save", "--open":
                 let isFile =
