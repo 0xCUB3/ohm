@@ -96,7 +96,7 @@ final class MobilePageAutofillTests: XCTestCase {
         values = try await fieldValues()
         XCTAssertEqual(values, ["mine", "mine-secret"])
         XCTAssertEqual(owner.asked, 2)
-        XCTAssertTrue(offered.isEmpty)
+        XCTAssertTrue(self.offered.isEmpty)
     }
 
     func testASpaceThatLocksWhileTheOwnerIsAskedFillsNothing() async throws {
