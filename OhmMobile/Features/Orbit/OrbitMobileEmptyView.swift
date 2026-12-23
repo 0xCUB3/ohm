@@ -21,7 +21,8 @@ struct OrbitMobileEmptyView: View {
                     BrowserStartPage(
                         space: space, access: model.spaceAccess,
                         spaceForTab: { browser.core.state.spaceID(forTab: $0) },
-                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab
+                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab,
+                        open: { model.open($0.absoluteString, inNewTab: false) }
                     ) {
                         favoritesGrid(space.shownPins)
                     }

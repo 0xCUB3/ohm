@@ -120,7 +120,6 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
 public struct ActivePairingCeremony: Sendable, Equatable {
     public let invite: DeviceInvitePayload
     /// Host-local policy flag: when true, a peer completing this ceremony is granted peer sync.
-    public let grantsPeerSync: Bool
     /// Host-local initial access level granted to a peer completing this ceremony.
     public let grantedScope: DeviceLinkScope
     public static let defaultTTL: TimeInterval = 120
@@ -128,14 +127,12 @@ public struct ActivePairingCeremony: Sendable, Equatable {
     public init(
         identity: DeviceIdentity,
         routes: [LinkRoute],
-        grantsPeerSync: Bool = false,
         grantedScope: DeviceLinkScope = .approve,
         now: Date = Date(),
         ttl: TimeInterval = defaultTTL
     ) {
         let secretBytes = (0..<16).map { _ in UInt8.random(in: 0...255) }
         let secretHex = secretBytes.map { String(format: "%02x", $0) }.joined()
-        self.grantsPeerSync = grantsPeerSync
         self.grantedScope = grantedScope
         self.invite = DeviceInvitePayload(
             hostID: identity.deviceID,

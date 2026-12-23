@@ -80,7 +80,8 @@ private struct DeviceLinkRequestView: View {
 
     private var access: LocalizedStringKey {
         request.scope >= .approve
-            ? "It can see and send tabs, and run Ask on this Mac." : "It can see and send tabs, and read Ask."
+            ? "It can sync with this Mac, see and send tabs, and run Ask here."
+            : "It can sync with this Mac, see and send tabs, and read Ask."
     }
 
     // MARK: - Body

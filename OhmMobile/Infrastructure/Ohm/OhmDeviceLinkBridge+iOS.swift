@@ -6,13 +6,14 @@ import UIKit
 extension OhmDeviceLinkBridge {
     // MARK: - Actions - Identity
 
+    static func thisDevice() -> (name: String, kind: DeviceKind) {
+        (UIDevice.current.name, UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone)
+    }
+
     static func loadLocalIdentity(service: String) -> Task<DeviceIdentity, Never> {
-        let (name, kind) = (
-            UIDevice.current.name,
-            UIDevice.current.userInterfaceIdiom == .pad ? DeviceKind.iPad : .iPhone
-        )
+        let device = thisDevice()
         return Task.detached(priority: .userInitiated) {
-            DeviceLinkSharedStorage.loadOrCreateIdentity(service: service, name: name, kind: kind)
+            DeviceLinkSharedStorage.loadOrCreateIdentity(service: service, name: device.name, kind: device.kind)
         }
     }
 }

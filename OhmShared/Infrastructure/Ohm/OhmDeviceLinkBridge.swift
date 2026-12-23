@@ -39,12 +39,12 @@ final class OhmDeviceLinkBridge {
             case .addressWithoutInvite: String(localized: "Use an invite link, or choose a nearby Mac.")
             case .spentInvite:
                 String(localized: "That invite link was already used or replaced. Copy a new one on the Mac.")
-            case .unknownDevice: String(localized: "That device is no longer paired.")
+            case .unknownDevice: String(localized: "That device is no longer linked.")
             case .staysOnItsMac: String(localized: "Accounts, keys and paths stay on the Mac they belong to.")
             case .outOfReach(let mac):
                 String(
                     localized:
-                        "Can’t reach “\(mac)”. On that Mac, open Ohm Settings > Devices and turn on Allow linked devices. Both devices need to be on the same Wi-Fi."
+                        "Can’t reach “\(mac)”. On that Mac, open Ohm Settings > Devices and turn on Let other devices connect. Both devices need to be on the same Wi-Fi."
                 )
             case .outOfDate(let mac): String(localized: "Update Ohm on “\(mac)”, then try again.")
             case .refused(.busy, let mac):
@@ -71,6 +71,8 @@ final class OhmDeviceLinkBridge {
 
     /// Called after the paired devices change.
     var onChange: (() -> Void)?
+    /// Called once a device was linked, from either side.
+    var onLink: (() -> Void)?
 
     private let archive = OhmLocalArchive<[LinkedDevice]>("DeviceLink", "paired.json")
     private lazy var devices: [LinkedDevice] = (try? loadDevicesUnlocked()) ?? []
@@ -93,8 +95,8 @@ final class OhmDeviceLinkBridge {
             BrowserLinkedDevice(
                 id: device.id, name: device.name, symbol: device.kind.symbolName, isMac: device.kind.isMac,
                 access: device.grantedScope >= .approve ? .askAndTabs : .tabsOnly,
-                syncGranted: device.syncGranted, pairedAt: device.pairedAt,
-                lastSeenAt: device.lastSeenAt, isReachable: !unreachable.contains(device.id))
+                pairedAt: device.pairedAt, lastSeenAt: device.lastSeenAt,
+                isReachable: !unreachable.contains(device.id), isConnected: reachable.contains(device.id))
         }
     }
 
@@ -190,39 +192,14 @@ final class OhmDeviceLinkBridge {
         access == .askAndTabs ? .approve : .tabsOnly
     }
 
-    @discardableResult
-    func setSyncGranted(_ granted: Bool, for id: UUID) -> Bool {
-        guard FileManager.default.fileExists(atPath: archive.url.path) else {
-            devices = []
+    /// Whether this device is linked with any, read without making anything.
+    static var hasLinkedDevices: Bool {
+        guard let data = try? Data(contentsOf: OhmLocalArchive<[LinkedDevice]>("DeviceLink", "paired.json").url) else {
             return false
         }
-        var updated = false
-        do {
-            try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
-                var current = try loadDevicesUnlocked()
-                guard let index = current.firstIndex(where: { $0.id == id }) else {
-                    devices = current
-                    return
-                }
-                current[index].syncGranted = granted
-                try writeDevicesUnlocked(current)
-                devices = current
-                updated = true
-            }
-            lastError = nil
-        } catch {
-            recordPersistenceError(error, action: "update sync grant for")
-            return false
-        }
-        if updated {
-            onChange?()
-        }
-        return updated
-    }
-
-    func isSyncGranted(for id: UUID) -> Bool {
-        guard reloadDevices() else { return false }
-        return devices.first(where: { $0.id == id })?.syncGranted ?? false
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([LinkedDevice].self, from: data))?.isEmpty == false
     }
 
     // MARK: - Actions - Linking
@@ -237,7 +214,7 @@ final class OhmDeviceLinkBridge {
     }
 
     /// Pairs with the Mac an invite link, QR payload or address names.
-    func link(using input: String, grantSync: Bool = false) async throws -> BrowserLinkedDevice {
+    func link(using input: String) async throws -> BrowserLinkedDevice {
         switch UniversalLinkInputParser.parse(input) {
         case .invite(let invite)?:
             guard !invite.isExpired() else { throw DeviceLinkError.pairingExpired }
@@ -245,7 +222,6 @@ final class OhmDeviceLinkBridge {
                 id: invite.hostID, name: invite.hostName, kind: invite.hostKind,
                 publicKeyFingerprint: invite.fingerprint,
                 publicKeyData: Data(base64Encoded: invite.publicKeyBase64) ?? Data(), grantedScope: .approve,
-                syncGranted: grantSync,
                 routes: invite.allRoutes)
             do {
                 return try await pair(device, preSharedSecret: invite.preSharedSecretData)
@@ -265,125 +241,89 @@ final class OhmDeviceLinkBridge {
         links[id]?.route
     }
 
-    /// Detected Tailscale node metadata (MagicDNS and CGNAT IPv4) on this device.
-    func tailscaleNodeInfo() async -> TailscaleNodeInfo {
-        await TailscaleRouteDetector.detectNodeInfo()
-    }
+    // MARK: - Actions - Syncing
 
-    // MARK: - Actions - Peer Sync
+    private(set) var syncEngine: PeerSyncEngine?
 
-    private(set) var peerSyncEngine: PeerSyncEngine?
-
-    /// Configures the formally-verified `PeerSyncEngine` against `core` and `spaceAccess`.
-    func attachPeerSync(
-        core: OhmKernel,
-        spaceAccess: BrowserSpaceAccessController,
-        syncEnabled: Bool,
-        onRemoteRecordsApplied: (@Sendable () async -> Void)? = nil
+    /// Has linked devices sync with the session `core` keeps, each while it is
+    /// linked and `isSyncing` says so.
+    /// `onHear` is told whether a device that asks this one has sync on.
+    func attachSync(
+        core: OhmKernel, isSyncing: @escaping @MainActor () -> Bool,
+        onHear: @escaping @MainActor (_ id: UUID, _ isOn: Bool) -> Void
     ) {
-        peerSyncEngine = PeerSyncEngine(
-            syncEnabled: syncEnabled,
-            fetchLocalRecords: { [weak core] in
-                guard let core else { return [] }
-                return try await Task.detached(priority: .utility) {
-                    await core.settleSync()
-                    let records = try core.query(SyncJournalSnapshot()).records
-                    return records.map(Self.wireRecord(from:))
-                }.value
-            },
-            applyRemoteRecords: { [weak core] incoming in
-                guard let core else { return 0 }
-                let mapped = incoming.compactMap(Self.coreRecord(from:))
-                guard !mapped.isEmpty else { return 0 }
-                return try await Task.detached(priority: .utility) {
-                    let receipts = try core.deliver(MergePeerSyncRecords(records: mapped))
-                    let skipped = receipts.compactMap(\.syncRecordsSkipped).reduce(0) {
-                        $0 + $1.unreadable + $1.fromNewerBuild
-                    }
-                    return max(0, mapped.count - skipped)
-                }.value
-            },
-            fetchSpaceIsolation: { [weak core, weak spaceAccess] in
-                await MainActor.run {
-                    guard let core, let spaceAccess else {
-                        return PeerSyncSpaceIsolation()
-                    }
-                    var privateIDs: Set<UUID> = []
-                    var protectedIDs: Set<UUID> = []
-                    for workspace in core.state.workspaces.values {
-                        if workspace.kind.isPrivate || !workspace.kind.keepsAppPreferences {
-                            for space in workspace.spaces.models {
-                                privateIDs.insert(space.id)
-                            }
-                            continue
-                        }
-                        for space in workspace.spaces.models {
-                            if space.settings.requiresAuthentication || spaceAccess.isLocked(space) {
-                                protectedIDs.insert(space.id)
-                            }
+        @Sendable func reading<Answer: Sendable>(_ body: @escaping @Sendable (OhmKernel) async throws -> Answer)
+            async throws -> Answer
+        {
+            try await Task.detached(priority: .utility) { try await body(core) }.value
+        }
+        syncEngine = PeerSyncEngine(
+            journal: PeerSyncJournal(
+                manifest: {
+                    try await reading { core in
+                        await core.settleSync()
+                        return try core.query(SyncJournalManifest()).entries.map { entry in
+                            PeerSyncManifestEntry(
+                                kind: entry.record.kind.name, id: entry.record.id, spaceID: entry.spaceID,
+                                clock: entry.version.clock, deviceID: entry.version.deviceID,
+                                isTombstone: entry.isTombstone)
                         }
                     }
-                    return PeerSyncSpaceIsolation(
-                        privateSpaceIDs: privateIDs,
-                        protectedSpaceIDs: protectedIDs
-                    )
-                }
-            },
-            isPeerSyncGranted: { [weak self] peerID in
-                await MainActor.run { self?.isSyncGranted(for: peerID) ?? false }
-            },
-            onRemoteRecordsApplied: onRemoteRecordsApplied
-        )
+                },
+                records: { keys in
+                    let references = keys.compactMap { key in
+                        SyncRecordKind.named(key.kind).map { SyncRecordReference(kind: $0, id: key.id) }
+                    }
+                    return try await reading { core in
+                        try core.query(RecordsToUpload(records: references)).records.map(Self.wireRecord(from:))
+                    }
+                },
+                merge: { incoming in
+                    let records = incoming.compactMap(Self.coreRecord(from:))
+                    guard !records.isEmpty else { return 0 }
+                    return try await reading { core in
+                        let left = try core.deliver(MergePeerSyncRecords(records: records)).compactMap(
+                            \.syncRecordsSkipped)
+                        return records.count - left.reduce(0) { $0 + $1.unreadable + $1.fromNewerBuild }
+                    }
+                },
+                allows: { [weak self] id in
+                    await MainActor.run { isSyncing() && self?.isLinked(id) == true }
+                },
+                hears: { id, isOn in await MainActor.run { onHear(id, isOn) } }))
     }
 
-    /// Runs one bidirectional peer sync exchange with paired device `id`,
-    /// dropping and redialing once when a previously kept link closed.
-    func syncBrowserState(with id: UUID) async throws -> PeerSyncRunSummary {
-        guard let engine = peerSyncEngine else { throw PeerSyncError.syncDisabled }
-        let startEpoch = closeEpoch
-        let startGeneration = dialGenerations[id, default: 0]
-        reloadDevices()
-        guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
-        let wasKept = links[id] != nil
-        let link = try await connect(device)
-        do {
-            let summary = try await engine.syncWithPeer(
-                peerID: device.id,
-                peerName: device.name,
-                routeKind: link.route,
-                client: DeviceLinkClient(session: link.session)
-            )
-            seen(id)
-            return summary
-        } catch {
-            guard Self.isTransportFailure(error), await isGone(id, link, after: error) else { throw error }
-            await drop(id, link)
-            guard wasKept else { throw error }
-            try Task.checkCancellation()
-            guard isCurrentDial(id, epoch: startEpoch, generation: startGeneration),
-                let current = devices.first(where: { $0.id == id })
-            else {
-                throw CancellationError()
-            }
-            let fresh = try await connect(current)
-            let summary = try await engine.syncWithPeer(
-                peerID: current.id,
-                peerName: current.name,
-                routeKind: fresh.route,
-                client: DeviceLinkClient(session: fresh.session)
-            )
-            seen(id)
-            return summary
+    private func isLinked(_ id: UUID) -> Bool {
+        reloadDevices() && devices.contains { $0.id == id }
+    }
+
+    /// Exchanges records with paired device `id` over its link.
+    func exchange(with id: UUID) async throws {
+        guard let syncEngine else { throw PeerSyncError.syncOff }
+        try await call(id, retryOnTransportError: true) { try await syncEngine.exchange(with: id, over: $0) }
+    }
+
+    /// Tells every device this one has a link open with that sync is off here.
+    func tellSyncStopped() {
+        for link in links.values {
+            Task { try? await DeviceLinkClient(session: link.session).stopSync() }
         }
     }
 
-    /// Subscribes to remote `sync.changed` push notifications from paired device `id`.
-    func subscribeSyncChanged(on id: UUID) async -> AsyncStream<Void>? {
+    /// What paired device `id` says of its changes over the link open now, and
+    /// which link that is.
+    func syncChanges(on id: UUID) async throws -> (link: ObjectIdentifier, changes: AsyncStream<Void>) {
         reloadDevices()
-        guard let device = devices.first(where: { $0.id == id }),
-            let link = try? await connect(device)
-        else { return nil }
-        return await DeviceLinkClient(session: link.session).subscribeSyncChanged()
+        guard let device = devices.first(where: { $0.id == id }) else { throw Failure.unknownDevice }
+        let session = try await connect(device).session
+        return (ObjectIdentifier(session), await DeviceLinkClient(session: session).subscribeSyncChanged())
+    }
+
+    /// Lets go of the link with paired device `id` when nothing answers on it
+    /// any more, as after a sleep, so the next call dials anew.
+    func checkLink(with id: UUID) async {
+        guard let link = links[id], await !link.session.answersPing() else { return }
+        await drop(id, link)
     }
 
     private nonisolated static func wireRecord(from record: SyncRecord) -> PeerSyncRecord {
@@ -484,16 +424,10 @@ final class OhmDeviceLinkBridge {
         }
         let paired = LinkedDevice(
             id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
-            publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope,
-            syncGranted: device.syncGranted, routes: device.routes)
-        // Reauthorize and install the freshly paired link before `remember(paired)` notifies
+            publicKeyData: peer.publicKeyData, grantedScope: device.grantedScope, routes: device.routes)
+        // Install the freshly paired link before `remember(paired)` notifies
         // observers so sync subscribers reuse this live session instead of starting a competing
         // dial that displaces it on the host.
-        await peerSyncEngine?.reauthorizePeer(paired.id, syncGranted: paired.syncGranted)
-        guard closeEpoch == epoch else {
-            await link.session.close()
-            throw CancellationError()
-        }
         dialGenerations[paired.id, default: 0] &+= 1
         dials.removeValue(forKey: paired.id)?.task.cancel()
         let displaced = links.updateValue(link, forKey: paired.id)
@@ -510,6 +444,7 @@ final class OhmDeviceLinkBridge {
             throw lastError
         }
         await displaced?.session.close()
+        onLink?()
         guard let shown = pairedDevices.first(where: { $0.id == paired.id }) else { throw Failure.unknownDevice }
         return shown
     }

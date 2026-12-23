@@ -1,478 +1,203 @@
 import Foundation
 import OhmCore
 
-// MARK: - Peer Browser-State Sync Engine (Governed by Formally Verified PeerSyncGate)
-
+/// Why a linked device takes or gives no records.
 public enum PeerSyncError: Error, Sendable, Equatable, LocalizedError {
-    case syncDisabled
-    case peerNotAuthorizedForSync
-    case staleEpoch
+    /// Sync is off here, or doesn't include the device that asked.
+    case syncOff
+    /// The other device answered that sync is off there.
+    case refused
 
     public var errorDescription: String? {
         switch self {
-        case .syncDisabled:
-            return "Peer sync is turned off. Turn on Direct Sync in Ohm Settings → Devices."
-        case .peerNotAuthorizedForSync:
-            return "Peer sync is not enabled for this linked device."
-        case .staleEpoch:
-            return "Peer sync session was superseded after revocation or a settings change."
+        case .syncOff: "Sync is off on this device."
+        case .refused: "Sync is off on the other device."
         }
     }
 }
 
-/// Snapshot of Space privacy/protection sets captured once per sync RPC or pass.
-public struct PeerSyncSpaceIsolation: Sendable, Equatable {
-    public let privateSpaceIDs: Set<UUID>
-    public let protectedSpaceIDs: Set<UUID>
-
-    public init(privateSpaceIDs: Set<UUID> = [], protectedSpaceIDs: Set<UUID> = []) {
-        self.privateSpaceIDs = privateSpaceIDs
-        self.protectedSpaceIDs = protectedSpaceIDs
-    }
-
-    public func isPrivate(_ spaceID: UUID) -> Bool {
-        privateSpaceIDs.contains(spaceID)
-    }
-
-    public func isProtected(_ spaceID: UUID) -> Bool {
-        protectedSpaceIDs.contains(spaceID)
-    }
-}
-
-/// Coordinates bidirectional browser-state sync (Spaces, Folders, Tabs, Archived Tabs, History)
-/// over authenticated Device Link sessions (Bonjour LAN and Tailscale TCP/HTTPS).
-///
-/// Every export, apply, per-device grant, revocation, and echo-suppression decision flows
-/// through `PeerSyncGate`, whose 9 invariants are formally proven and kernel-checked with `gdp-wired`.
-public actor PeerSyncEngine {
-    public static let maxBatchRecords = 200
-    public static let defaultManifestPageSize = 2_000
-
-    private var syncEnabled: Bool
-    private var gatesByPeer: [UUID: PeerSyncGate] = [:]
-    private var activeRemoteApplies = 0
-    private let fetchLocalRecords: @Sendable () async throws -> [PeerSyncRecord]
-    private let applyRemoteRecords: @Sendable ([PeerSyncRecord]) async throws -> Int
-    private let fetchSpaceIsolation: @Sendable () async -> PeerSyncSpaceIsolation
-    private let isPeerSyncGranted: @Sendable (UUID) async -> Bool
-    private let onRemoteRecordsApplied: (@Sendable () async -> Void)?
+/// What the app answers for its own records, asked anew at every step.
+public struct PeerSyncJournal: Sendable {
+    /// Every record that may leave this device, by version.
+    let manifest: @Sendable () async throws -> [PeerSyncManifestEntry]
+    /// The records `keys` names, in that order, without any that may not leave.
+    let records: @Sendable (_ keys: [PeerSyncRecordKey]) async throws -> [PeerSyncRecord]
+    /// Merges what another device sent and answers how many it could read.
+    let merge: @Sendable ([PeerSyncRecord]) async throws -> Int
+    /// Whether this device syncs with the linked device `id` right now.
+    let allows: @Sendable (_ id: UUID) async -> Bool
+    /// Hears whether the linked device `id`, which asks this one, has sync on.
+    let hears: @Sendable (_ id: UUID, _ isOn: Bool) async -> Void
 
     public init(
-        syncEnabled: Bool = false,
-        fetchLocalRecords: @escaping @Sendable () async throws -> [PeerSyncRecord],
-        applyRemoteRecords: @escaping @Sendable ([PeerSyncRecord]) async throws -> Int,
-        fetchSpaceIsolation: @escaping @Sendable () async -> PeerSyncSpaceIsolation,
-        isPeerSyncGranted: @escaping @Sendable (UUID) async -> Bool = { _ in true },
-        onRemoteRecordsApplied: (@Sendable () async -> Void)? = nil
+        manifest: @escaping @Sendable () async throws -> [PeerSyncManifestEntry],
+        records: @escaping @Sendable (_ keys: [PeerSyncRecordKey]) async throws -> [PeerSyncRecord],
+        merge: @escaping @Sendable ([PeerSyncRecord]) async throws -> Int,
+        allows: @escaping @Sendable (_ id: UUID) async -> Bool,
+        hears: @escaping @Sendable (_ id: UUID, _ isOn: Bool) async -> Void = { _, _ in }
     ) {
-        self.syncEnabled = syncEnabled
-        self.fetchLocalRecords = fetchLocalRecords
-        self.applyRemoteRecords = applyRemoteRecords
-        self.fetchSpaceIsolation = fetchSpaceIsolation
-        self.isPeerSyncGranted = isPeerSyncGranted
-        self.onRemoteRecordsApplied = onRemoteRecordsApplied
+        self.manifest = manifest
+        self.records = records
+        self.merge = merge
+        self.allows = allows
+        self.hears = hears
+    }
+}
+
+/// Exchanges records with linked devices over their encrypted links: each side
+/// takes what the other holds newer. The core decides what may leave and how
+/// two copies merge. An exchange that finds nothing newer changes nothing, so
+/// one device's change never bounces between two.
+///
+/// Every step that gives or takes records asks whether sync still includes the
+/// device, so turning sync off or removing a device stops an exchange midway.
+public actor PeerSyncEngine {
+    // MARK: - Types
+
+    /// What one side last told the other it holds, and the name of that telling.
+    private struct Told {
+        let mark: UUID
+        let entries: [PeerSyncRecordKey: PeerSyncManifestEntry]
     }
 
-    public var isApplyingRemoteChanges: Bool { activeRemoteApplies > 0 }
+    // MARK: - Static Variables
 
-    public func setSyncEnabled(_ enabled: Bool) {
-        syncEnabled = enabled
-        for id in gatesByPeer.keys {
-            var gate = gatesByPeer[id] ?? PeerSyncGate()
-            gate.setSyncOptIn(enabled: enabled)
-            gatesByPeer[id] = gate
-        }
+    /// The most records one message carries.
+    public static let maxBatchRecords = 200
+    public static let defaultManifestPageSize = 2_000
+    /// Spaces travel before what they hold, so a Space never shows up late.
+    private static let kindOrder = ["space", "folder", "tab", "archive", "history"]
+
+    // MARK: - Variables
+
+    private let journal: PeerSyncJournal
+    private var told: [UUID: Told] = [:]
+    private var heard: [UUID: Told] = [:]
+    /// The manifest each device is reading page by page.
+    private var pages: [UUID: [PeerSyncManifestEntry]] = [:]
+
+    // MARK: - Initializers
+
+    public init(journal: PeerSyncJournal) {
+        self.journal = journal
     }
 
-    public func setPeerSyncGrant(_ peerID: UUID, granted: Bool) {
-        var gate = gateForPeer(peerID)
-        gate.setPeerSyncGrant(granted: granted)
-        gatesByPeer[peerID] = gate
-    }
+    // MARK: - Actions - Serving
 
-    public func reauthorizePeer(_ peerID: UUID, syncGranted: Bool) {
-        var gate = gateForPeer(peerID)
-        gate.reauthorizeAfterPairing(syncGranted: syncGranted)
-        gatesByPeer[peerID] = gate
-    }
-
-    public func revokePeer(_ peerID: UUID) {
-        var gate = gatesByPeer[peerID] ?? PeerSyncGate()
-        gate.revokePeer()
-        gatesByPeer[peerID] = gate
-    }
-
-    /// Returns whether a local journal change should trigger an outbound sync push
-    /// for `peerID`. Guaranteed to return `false` while any remote merge is active.
-    public func shouldTriggerOutboundPush(for peerID: UUID) async -> Bool {
-        guard syncEnabled, activeRemoteApplies == 0 else { return false }
-        let granted = await isPeerSyncGranted(peerID)
-        var gate = gateForPeer(peerID)
-        gate.setSyncOptIn(enabled: syncEnabled)
-        gate.setPeerSyncGrant(granted: granted)
-        let allowed = gate.notifyLocalJournalChange()
-        gatesByPeer[peerID] = gate
-        return allowed
-    }
-
-    // MARK: - Host-Side Capability Handlers
-
+    /// What this device holds, or only what changed since the manifest the
+    /// device names, when it is the last one it was told.
     public func serveManifest(
-        _ request: PeerSyncManifestRequest = PeerSyncManifestRequest(),
-        for peer: PeerContext
+        _ request: PeerSyncManifestRequest = PeerSyncManifestRequest(), for peer: PeerContext
     ) async throws -> PeerSyncManifestResponse {
-        let epoch = try await beginServing(peer)
-
-        let isolation = await fetchSpaceIsolation()
-        let records = try await fetchLocalRecords()
-        var shareable: [PeerSyncManifestEntry] = []
-        shareable.reserveCapacity(records.count)
-        var skippedProtected = 0
-
-        for record in records {
-            let isPrivate = isolation.isPrivate(record.spaceID)
-            let isProtected = isolation.isProtected(record.spaceID)
-            guard authorizeExport(peerID: peer.peerID, epoch: epoch, isPrivate: isPrivate, isProtected: isProtected)
-            else {
-                if isPrivate || isProtected { skippedProtected += 1 }
-                continue
+        try await authorize(peer)
+        await journal.hears(peer.peerID, true)
+        var known: UUID?
+        if request.cursor == 0 {
+            let entries = Self.byKey(try await journal.manifest())
+            let last = told[peer.peerID]
+            if let last, last.mark == request.known, last.entries.keys.allSatisfy({ entries[$0] != nil }) {
+                known = last.mark
+                pages[peer.peerID] = entries.values.filter { last.entries[$0.recordKey] != $0 }
+            } else {
+                pages[peer.peerID] = Array(entries.values)
             }
-            shareable.append(record.manifestEntry)
+            told[peer.peerID] = Told(mark: UUID(), entries: entries)
         }
-
-        let start = min(request.cursor, shareable.count)
-        let end = min(start + request.limit, shareable.count)
-        let page = Array(shareable[start..<end])
-        let nextCursor = end < shareable.count ? end : nil
+        let listed = pages[peer.peerID] ?? []
+        let start = min(request.cursor, listed.count)
+        let end = min(start + request.limit, listed.count)
+        if end == listed.count { pages[peer.peerID] = nil }
         return PeerSyncManifestResponse(
-            entries: page,
-            skippedLockedCount: request.cursor == 0 ? skippedProtected : 0,
-            nextCursor: nextCursor
-        )
+            entries: Array(listed[start..<end]), nextCursor: end < listed.count ? end : nil,
+            mark: told[peer.peerID]?.mark, since: known)
     }
 
     public func servePull(_ request: PeerSyncPullRequest, for peer: PeerContext) async throws -> PeerSyncPullResponse {
-        let epoch = try await beginServing(peer)
-        let wanted = Set(request.keys)
-        guard !wanted.isEmpty else { return PeerSyncPullResponse(records: []) }
-
-        let isolation = await fetchSpaceIsolation()
-        let records = try await fetchLocalRecords()
-        var outgoing: [PeerSyncRecord] = []
-        outgoing.reserveCapacity(min(wanted.count, Self.maxBatchRecords))
-        var skippedProtected = 0
-
-        for record in records where wanted.contains(record.key) {
-            let isPrivate = isolation.isPrivate(record.spaceID)
-            let isProtected = isolation.isProtected(record.spaceID)
-            guard authorizeExport(peerID: peer.peerID, epoch: epoch, isPrivate: isPrivate, isProtected: isProtected)
-            else {
-                if isPrivate || isProtected { skippedProtected += 1 }
-                continue
-            }
-            outgoing.append(record)
-            if outgoing.count >= Self.maxBatchRecords { break }
-        }
-        return PeerSyncPullResponse(records: outgoing, skippedLockedCount: skippedProtected)
+        try await authorize(peer)
+        let records = try await journal.records(Array(request.keys.prefix(Self.maxBatchRecords)))
+        try await authorize(peer)
+        return PeerSyncPullResponse(records: records)
     }
 
     public func servePush(_ request: PeerSyncPushRequest, for peer: PeerContext) async throws -> PeerSyncPushResponse {
-        let epoch = try await beginServing(peer)
-        guard !request.records.isEmpty else {
-            return PeerSyncPushResponse(applied: 0, skippedLockedCount: 0, skippedUnreadableCount: 0)
-        }
-
-        beginRemoteApply(for: peer.peerID)
-        defer { endRemoteApply(for: peer.peerID) }
-
-        let isolation = await fetchSpaceIsolation()
-        // Snapshot existing local record ownership so an incoming record claiming an unlocked
-        // Space cannot steal or delete a tab/archive currently owned by a protected Space.
-        let localRecords = try await fetchLocalRecords()
-        let localSpaceByKey = Dictionary(
-            localRecords.map { ($0.key, $0.spaceID) },
-            uniquingKeysWith: { _, last in last }
-        )
-
-        var allowed: [PeerSyncRecord] = []
-        allowed.reserveCapacity(request.records.count)
-        var skippedProtected = 0
-        for record in request.records {
-            let existingSpaceID = localSpaceByKey[record.key]
-            let isPrivate =
-                isolation.isPrivate(record.spaceID) || (existingSpaceID.map(isolation.isPrivate) ?? false)
-            let isProtected =
-                isolation.isProtected(record.spaceID) || (existingSpaceID.map(isolation.isProtected) ?? false)
-            guard authorizeApply(peerID: peer.peerID, epoch: epoch, isPrivate: isPrivate, isProtected: isProtected)
-            else {
-                if isPrivate || isProtected { skippedProtected += 1 }
-                continue
-            }
-            allowed.append(record)
-        }
-        guard !allowed.isEmpty else {
-            return PeerSyncPushResponse(applied: 0, skippedLockedCount: skippedProtected, skippedUnreadableCount: 0)
-        }
-        let applied = try await applyRemoteRecords(allowed)
-        if applied > 0, let onRemoteRecordsApplied {
-            await onRemoteRecordsApplied()
-        }
-        return PeerSyncPushResponse(
-            applied: applied,
-            skippedLockedCount: skippedProtected,
-            skippedUnreadableCount: max(0, allowed.count - applied)
-        )
+        try await authorize(peer)
+        guard !request.records.isEmpty else { return PeerSyncPushResponse(applied: 0) }
+        return PeerSyncPushResponse(applied: try await journal.merge(request.records))
     }
 
-    // MARK: - Client-Side Bidirectional Sync Exchange
-
-    /// Performs one full paginated bidirectional manifest-diff sync exchange with `peerID`.
-    public func syncWithPeer(
-        peerID: UUID,
-        peerName: String,
-        routeKind: LinkRouteKind?,
-        client: DeviceLinkClient
-    ) async throws -> PeerSyncRunSummary {
-        guard syncEnabled else { throw PeerSyncError.syncDisabled }
-        let granted = await isPeerSyncGranted(peerID)
-        guard granted else { throw PeerSyncError.peerNotAuthorizedForSync }
-
-        let channelAuth = await client.channelAuthState()
-        let epoch = beginAuthenticatedExchange(
-            for: peerID,
-            syncGranted: granted,
-            authenticated: channelAuth.authenticated,
-            pinned: channelAuth.pinned
-        )
-        guard channelAuth.authenticated && channelAuth.pinned else {
-            if await client.isPeerRevoked {
-                throw DeviceLinkError.peerRevoked
-            }
-            if !(await client.isSessionOpen) {
-                throw DeviceLinkError.transportClosed
-            }
-            throw PeerSyncError.peerNotAuthorizedForSync
-        }
-
-        // 1. Fetch all pages of the remote manifest.
-        var remoteEntries: [PeerSyncManifestEntry] = []
-        var remoteSkippedProtected = 0
-        var cursor = 0
-        var pageCount = 0
-        while pageCount < 200 {
-            pageCount += 1
-            let page = try await client.fetchSyncManifest(cursor: cursor, limit: Self.defaultManifestPageSize)
-            remoteEntries.append(contentsOf: page.entries)
-            remoteSkippedProtected += page.skippedLockedCount
-            guard let next = page.nextCursor, next > cursor else { break }
-            cursor = next
-        }
-
-        // 2. Snapshot local records and Space protection once.
-        let isolation = await fetchSpaceIsolation()
-        let localRecords = try await fetchLocalRecords()
-        let allLocalSpaceByKey = Dictionary(
-            localRecords.map { ($0.key, $0.spaceID) },
-            uniquingKeysWith: { _, last in last }
-        )
-
-        var localByKey: [PeerSyncRecordKey: PeerSyncRecord] = [:]
-        var localSkippedProtected = 0
-        for record in localRecords {
-            let isPrivate = isolation.isPrivate(record.spaceID)
-            let isProtected = isolation.isProtected(record.spaceID)
-            guard authorizeExport(peerID: peerID, epoch: epoch, isPrivate: isPrivate, isProtected: isProtected) else {
-                if isPrivate || isProtected { localSkippedProtected += 1 }
-                continue
-            }
-            localByKey[record.key] = record
-        }
-
-        var remoteByKey: [PeerSyncRecordKey: PeerSyncManifestEntry] = [:]
-        for entry in remoteEntries {
-            if let existing = remoteByKey[entry.recordKey], !entry.isNewerThan(existing) {
-                continue
-            }
-            remoteByKey[entry.recordKey] = entry
-        }
-
-        // 3. Compute records to pull (skipping any targeting or owned by a local protected/private Space).
-        var keysToPull: [PeerSyncRecordKey] = []
-        var inboundSkippedProtected = 0
-        for (key, remoteEntry) in remoteByKey {
-            let existingSpace = allLocalSpaceByKey[key]
-            if isolation.isPrivate(remoteEntry.spaceID) || isolation.isProtected(remoteEntry.spaceID)
-                || (existingSpace.map { isolation.isPrivate($0) || isolation.isProtected($0) } ?? false)
-            {
-                inboundSkippedProtected += 1
-                continue
-            }
-            if let local = localByKey[key] {
-                if remoteEntry.isNewerThan(local.manifestEntry) {
-                    keysToPull.append(key)
-                }
-            } else {
-                keysToPull.append(key)
-            }
-        }
-
-        // 4. Compute local unlocked records newer than remote to push.
-        var recordsToPush: [PeerSyncRecord] = []
-        for (key, localRecord) in localByKey {
-            if let remoteEntry = remoteByKey[key] {
-                if localRecord.manifestEntry.isNewerThan(remoteEntry) {
-                    recordsToPush.append(localRecord)
-                }
-            } else {
-                recordsToPush.append(localRecord)
-            }
-        }
-
-        // 5. Pull missing/newer remote records in bounded chunks and merge into core.
-        var totalPulled = 0
-        if !keysToPull.isEmpty {
-            beginRemoteApply(for: peerID)
-            defer { endRemoteApply(for: peerID) }
-
-            for chunk in Self.chunked(keysToPull, size: Self.maxBatchRecords) {
-                let response = try await client.pullSyncRecords(keys: chunk)
-                let currentIsolation = await fetchSpaceIsolation()
-                var allowed: [PeerSyncRecord] = []
-                allowed.reserveCapacity(response.records.count)
-                for record in response.records {
-                    let existingSpace = allLocalSpaceByKey[record.key]
-                    let isPrivate =
-                        currentIsolation.isPrivate(record.spaceID)
-                        || (existingSpace.map(currentIsolation.isPrivate) ?? false)
-                    let isProtected =
-                        currentIsolation.isProtected(record.spaceID)
-                        || (existingSpace.map(currentIsolation.isProtected) ?? false)
-                    guard
-                        authorizeApply(peerID: peerID, epoch: epoch, isPrivate: isPrivate, isProtected: isProtected)
-                    else {
-                        if isPrivate || isProtected { inboundSkippedProtected += 1 }
-                        continue
-                    }
-                    allowed.append(record)
-                }
-                if !allowed.isEmpty {
-                    totalPulled += try await applyRemoteRecords(allowed)
-                }
-            }
-        }
-
-        // 6. Push local newer records in bounded chunks.
-        var totalPushed = 0
-        var remotePushSkipped = 0
-        if !recordsToPush.isEmpty {
-            let currentIsolation = await fetchSpaceIsolation()
-            for chunk in Self.chunked(recordsToPush, size: Self.maxBatchRecords) {
-                var authorizedChunk: [PeerSyncRecord] = []
-                authorizedChunk.reserveCapacity(chunk.count)
-                for record in chunk {
-                    let isPrivate = currentIsolation.isPrivate(record.spaceID)
-                    let isProtected = currentIsolation.isProtected(record.spaceID)
-                    guard
-                        authorizeExport(peerID: peerID, epoch: epoch, isPrivate: isPrivate, isProtected: isProtected)
-                    else {
-                        continue
-                    }
-                    authorizedChunk.append(record)
-                }
-                guard !authorizedChunk.isEmpty else { continue }
-                let pushReply = try await client.pushSyncRecords(authorizedChunk)
-                totalPushed += pushReply.applied
-                remotePushSkipped += pushReply.skippedLockedCount
-            }
-        }
-
-        return PeerSyncRunSummary(
-            peerID: peerID,
-            peerName: peerName,
-            routeKind: routeKind?.rawValue,
-            pulled: totalPulled,
-            pushed: totalPushed,
-            skippedLocked: localSkippedProtected + inboundSkippedProtected + remoteSkippedProtected + remotePushSkipped,
-            syncedAt: Date()
-        )
+    /// The device turned its sync off.
+    public func serveStop(for peer: PeerContext) async {
+        await journal.hears(peer.peerID, false)
     }
 
-    // MARK: - PeerSyncGate Helpers
+    private func authorize(_ peer: PeerContext) async throws {
+        guard !peer.publicKeyFingerprint.isEmpty, await journal.allows(peer.peerID) else { throw PeerSyncError.syncOff }
+    }
 
-    private func gateForPeer(_ peerID: UUID) -> PeerSyncGate {
-        if let existing = gatesByPeer[peerID] {
-            return existing
+    // MARK: - Actions - Exchanging
+
+    /// Takes what the linked device `peerID` holds newer, then gives it what
+    /// this one does.
+    public func exchange(with peerID: UUID, over client: DeviceLinkClient) async throws {
+        try await authorize(peerID)
+        let channel = await client.channelAuthState()
+        guard channel.authenticated && channel.pinned else {
+            throw await client.isPeerRevoked ? DeviceLinkError.peerRevoked : DeviceLinkError.transportClosed
         }
-        var gate = PeerSyncGate()
-        gate.setSyncOptIn(enabled: syncEnabled)
-        gatesByPeer[peerID] = gate
-        return gate
-    }
+        let theirs = try await manifest(of: peerID, from: client)
+        let mine = Self.byKey(try await journal.manifest())
 
-    /// The epoch of an exchange `peer` asked this host for, once sync is on and granted to it.
-    private func beginServing(_ peer: PeerContext) async throws -> Int {
-        guard syncEnabled else { throw PeerSyncError.syncDisabled }
-        guard await isPeerSyncGranted(peer.peerID) else { throw PeerSyncError.peerNotAuthorizedForSync }
-        let isPinned = !peer.publicKeyFingerprint.isEmpty
-        return beginAuthenticatedExchange(
-            for: peer.peerID, syncGranted: true, authenticated: isPinned, pinned: isPinned)
-    }
+        let wanted = theirs.values.filter { entry in mine[entry.recordKey].map(entry.isNewerThan) ?? true }
+        var arrived: [PeerSyncRecord] = []
+        for keys in Self.batches(wanted) { arrived += try await client.pullSyncRecords(keys: keys).records }
+        try await authorize(peerID)
+        // One merge, so nobody watches a Space fill in batch by batch.
+        if !arrived.isEmpty { _ = try await journal.merge(arrived) }
 
-    private func beginAuthenticatedExchange(
-        for peerID: UUID,
-        syncGranted: Bool,
-        authenticated: Bool,
-        pinned: Bool
-    ) -> Int {
-        var gate = gateForPeer(peerID)
-        gate.setSyncOptIn(enabled: syncEnabled)
-        gate.setPeerSyncGrant(granted: syncGranted)
-        gate.attachPeer(authenticated: authenticated, pinned: pinned)
-        let epoch = gate.syncEpoch
-        gate.beginExchange(epoch: epoch)
-        gatesByPeer[peerID] = gate
-        return epoch
-    }
-
-    private func authorizeExport(peerID: UUID, epoch: Int, isPrivate: Bool, isProtected: Bool) -> Bool {
-        var gate = gateForPeer(peerID)
-        gate.beginExchange(epoch: epoch)
-        let allowed = gate.authorizeExport(isPrivate: isPrivate, isProtected: isProtected)
-        gatesByPeer[peerID] = gate
-        return allowed
-    }
-
-    private func authorizeApply(peerID: UUID, epoch: Int, isPrivate: Bool, isProtected: Bool) -> Bool {
-        var gate = gateForPeer(peerID)
-        gate.beginExchange(epoch: epoch)
-        let allowed = gate.authorizeApply(isPrivate: isPrivate, isProtected: isProtected)
-        gatesByPeer[peerID] = gate
-        return allowed
-    }
-
-    private func beginRemoteApply(for peerID: UUID) {
-        activeRemoteApplies += 1
-        var gate = gateForPeer(peerID)
-        gate.beginRemoteApply()
-        gatesByPeer[peerID] = gate
-    }
-
-    private func endRemoteApply(for peerID: UUID) {
-        if activeRemoteApplies > 0 { activeRemoteApplies -= 1 }
-        var gate = gateForPeer(peerID)
-        gate.endRemoteApply()
-        gatesByPeer[peerID] = gate
-    }
-
-    private static func chunked<T>(_ items: [T], size: Int) -> [[T]] {
-        guard size > 0, !items.isEmpty else { return [] }
-        var chunks: [[T]] = []
-        var index = 0
-        while index < items.count {
-            let end = min(index + size, items.count)
-            chunks.append(Array(items[index..<end]))
-            index = end
+        let given = mine.values.filter { entry in theirs[entry.recordKey].map(entry.isNewerThan) ?? true }
+        for keys in Self.batches(given) {
+            let records = try await journal.records(keys)
+            try await authorize(peerID)
+            if !records.isEmpty { _ = try await client.pushSyncRecords(records) }
         }
-        return chunks
+    }
+
+    /// Everything the linked device holds: what it told last, with what
+    /// changed since, or all of it again from one that doesn't remember.
+    private func manifest(of peerID: UUID, from client: DeviceLinkClient) async throws
+        -> [PeerSyncRecordKey: PeerSyncManifestEntry]
+    {
+        let last = heard[peerID]
+        let first = try await client.fetchSyncManifest(known: last?.mark)
+        var entries = last.flatMap { first.since == $0.mark ? $0.entries : nil } ?? [:]
+        entries.merge(Self.byKey(first.entries)) { _, told in told }
+        var next = first.nextCursor
+        while let cursor = next {
+            let page = try await client.fetchSyncManifest(cursor: cursor)
+            entries.merge(Self.byKey(page.entries)) { _, told in told }
+            next = page.nextCursor.flatMap { $0 > cursor ? $0 : nil }
+        }
+        heard[peerID] = first.mark.map { Told(mark: $0, entries: entries) }
+        return entries
+    }
+
+    private func authorize(_ peerID: UUID) async throws {
+        guard await journal.allows(peerID) else { throw PeerSyncError.syncOff }
+    }
+
+    // MARK: - Actions - Ordering
+
+    private static func byKey(_ entries: [PeerSyncManifestEntry]) -> [PeerSyncRecordKey: PeerSyncManifestEntry] {
+        Dictionary(entries.map { ($0.recordKey, $0) }) { first, second in second.isNewerThan(first) ? second : first }
+    }
+
+    private static func batches(_ entries: [PeerSyncManifestEntry]) -> [[PeerSyncRecordKey]] {
+        let order = Dictionary(uniqueKeysWithValues: kindOrder.enumerated().map { ($1, $0) })
+        let keys = entries.map(\.recordKey).sorted {
+            order[$0.kind, default: kindOrder.count] < order[$1.kind, default: kindOrder.count]
+        }
+        return stride(from: 0, to: keys.count, by: maxBatchRecords).map {
+            Array(keys[$0..<min($0 + maxBatchRecords, keys.count)])
+        }
     }
 }

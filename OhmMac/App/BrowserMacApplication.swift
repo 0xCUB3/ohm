@@ -9,7 +9,8 @@ import UserNotifications
 final class BrowserMacApplication {
     let hostedNotificationCenter: BrowserHostedWebNotificationSystemCenter
     let browser: BrowserStore
-    let cloudSync: BrowserCloudSyncController
+    private(set) lazy var sync = BrowserSync(core: browser.core, cloud: cloudSync, ohm: ohm)
+    private let cloudSync: BrowserCloudSyncController
     /// Keeps the filter lists content blocking uses up to date.
     let filterLists: BrowserFilterListUpdater
     let pages: BrowserPagePool
@@ -45,7 +46,7 @@ final class BrowserMacApplication {
                 self?.browser.core.state.spaceID(forTab: tabID)
             }
             if let self {
-                made.deviceLink.attachPeerSync(core: self.browser.core, spaceAccess: self.spaceAccess)
+                made.deviceLink.attachSync(core: self.browser.core)
             }
             return made
         }
@@ -363,11 +364,8 @@ final class BrowserMacApplication {
             openSettings(.passwords, for: BrowserSpaceRuntimeAssignment(space: space), in: window)
         }
         browser.family.configureSpaceDataCleanup(pagePoolRegistry, from: browser)
-        core.syncJournalChangeHandler = { [weak cloudSync, weak self] in
-            Task { await cloudSync?.localChangesDidStage() }
-            Task { @MainActor [weak self] in
-                self?.intelligence?.deviceLink.localChangesDidStage()
-            }
+        core.syncJournalChangeHandler = { [weak self] in
+            Task { @MainActor in self?.sync.localChangesDidStage() }
         }
         memoryPressure?.ohmIntelligence = { [unowned self] in intelligence }
         memoryPressure?.start()
@@ -386,6 +384,7 @@ final class BrowserMacApplication {
         .environment(ohm)
         .environment(browser.core)
         .environment(browser.core.engines)
+        .environment(sync)
         .environment(\.filterListUpdater, filterLists)
     }
 

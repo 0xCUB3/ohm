@@ -5,7 +5,7 @@ import Testing
 
 @testable import OhmDeviceLink
 
-@Suite("Tailscale Route Detection, Route Dialer & Peer Sync Engine")
+@Suite("Tailscale Route Detection, Route Dialer & Sync")
 struct TailscaleAndPeerSyncTests {
     @Test("Tailscale status JSON parser extracts MagicDNS and CGNAT IPv4 cleanly")
     func parsesTailscaleStatusJSON() {
@@ -41,7 +41,7 @@ struct TailscaleAndPeerSyncTests {
             LinkRoute(kind: .tailscaleTCP, endpoint: "mini.tail8b9c7.ts.net", port: 48_921),
             LinkRoute(kind: .tailscaleTCP, endpoint: "100.104.44.70", port: 48_921),
         ]
-        let ceremony = ActivePairingCeremony(identity: identity, routes: routes, grantsPeerSync: true)
+        let ceremony = ActivePairingCeremony(identity: identity, routes: routes)
         #expect(ceremony.invite.routes.count == 1)
         #expect(ceremony.invite.routes[0].kind == .bonjourLAN)
         #expect(ceremony.invite.extraRoutes?.count == 2)
@@ -74,7 +74,6 @@ struct TailscaleAndPeerSyncTests {
         let device = try decoder.decode(LinkedDevice.self, from: Data(json.utf8))
         #expect(device.routes.count == 1)
         #expect(device.routes[0].kind == .bonjourLAN)
-        #expect(!device.syncGranted)
     }
 
     @Test("LANLinkTransport binds ephemeral port and falls back cleanly when preferred port is occupied")
@@ -105,195 +104,106 @@ struct TailscaleAndPeerSyncTests {
         await hostB.stopListening()
     }
 
-    @Test(
-        "End-to-end encrypted PeerSyncEngine enforces per-device grants, paginates manifests, and blocks cross-Space theft"
-    )
-    func peerSyncConvergesUnlockedBlocksProtectedAndCrossSpaceMoves() async throws {
-        let unlockedSpace = UUID()
-        let protectedSpace = UUID()
-        let deviceA = UUID()
-        let deviceB = UUID()
+    /// One device's records, and whether it syncs with the other.
+    private actor Device {
+        nonisolated let identity: DeviceIdentity
+        private var records: [PeerSyncRecordKey: PeerSyncRecord] = [:]
+        private var allows = true
+        private(set) var asked: [Int] = []
 
-        let recAUnlocked1 = PeerSyncRecord(
-            kind: "tab",
-            id: UUID(),
-            spaceID: unlockedSpace,
-            clock: 10,
-            deviceID: deviceA,
-            schema: 3,
-            body: Data("{\"tab\":\"fromA1\"}".utf8),
-            isTombstone: false
-        )
-        let recAUnlocked2 = PeerSyncRecord(
-            kind: "tab",
-            id: UUID(),
-            spaceID: unlockedSpace,
-            clock: 10,
-            deviceID: deviceA,
-            schema: 3,
-            body: Data("{\"tab\":\"fromA2\"}".utf8),
-            isTombstone: false
-        )
-        let protectedTabID = UUID()
-        let recAProtected = PeerSyncRecord(
-            kind: "tab",
-            id: protectedTabID,
-            spaceID: protectedSpace,
-            clock: 12,
-            deviceID: deviceA,
-            schema: 3,
-            body: Data("{\"tab\":\"secretProtectedA\"}".utf8),
-            isTombstone: false
-        )
-        let recBUnlocked = PeerSyncRecord(
-            kind: "tab",
-            id: UUID(),
-            spaceID: unlockedSpace,
-            clock: 11,
-            deviceID: deviceB,
-            schema: 3,
-            body: Data("{\"tab\":\"fromB\"}".utf8),
-            isTombstone: false
-        )
-        // Cross-Space attack: B claims unlockedSpace for protectedTabID, which A owns in protectedSpace!
-        let recBCrossSpaceMove = PeerSyncRecord(
-            kind: "tab",
-            id: protectedTabID,
-            spaceID: unlockedSpace,
-            clock: 99,
-            deviceID: deviceB,
-            schema: 3,
-            body: Data("{\"tab\":\"stolenOutOfProtected\"}".utf8),
-            isTombstone: false
-        )
+        init(_ name: String) { identity = DeviceIdentity(name: name, kind: .macDesktop) }
 
-        actor RecordStore {
-            var records: [PeerSyncRecordKey: PeerSyncRecord]
-            init(_ initial: [PeerSyncRecord]) {
-                records = Dictionary(uniqueKeysWithValues: initial.map { ($0.key, $0) })
-            }
-            func all() -> [PeerSyncRecord] { Array(records.values) }
-            func merge(_ incoming: [PeerSyncRecord]) -> Int {
-                for r in incoming { records[r.key] = r }
-                return incoming.count
-            }
-            func record(for id: UUID) -> PeerSyncRecord? {
-                records.values.first { $0.id == id }
-            }
+        func write(_ id: UUID, clock: UInt64, body: String = "") {
+            let record = PeerSyncRecord(
+                kind: "tab", id: id, spaceID: UUID(), clock: clock, deviceID: identity.deviceID, schema: 3,
+                body: Data(body.utf8), isTombstone: false)
+            records[record.key] = record
         }
 
-        let storeA = RecordStore([recAUnlocked1, recAUnlocked2, recAProtected])
-        let storeB = RecordStore([recBUnlocked, recBCrossSpaceMove])
-
-        let idA = DeviceIdentity(name: "Mac Mini", kind: .macDesktop)
-        let idB = DeviceIdentity(name: "IBM MBP", kind: .macBook)
-
-        actor GrantBox {
-            var allowed: Set<UUID> = []
-            func set(_ id: UUID, _ on: Bool) {
-                if on { allowed.insert(id) } else { allowed.remove(id) }
-            }
-            func contains(_ id: UUID) -> Bool { allowed.contains(id) }
+        func allow(_ allows: Bool) { self.allows = allows }
+        func body(_ id: UUID) -> String? {
+            records[PeerSyncRecordKey(kind: "tab", id: id)].map { String(decoding: $0.body, as: UTF8.self) }
         }
-        let grantsA = GrantBox()
+        func count() -> Int { records.count }
 
-        let engineA = PeerSyncEngine(
-            syncEnabled: true,
-            fetchLocalRecords: { await storeA.all() },
-            applyRemoteRecords: { await storeA.merge($0) },
-            fetchSpaceIsolation: { PeerSyncSpaceIsolation(protectedSpaceIDs: [protectedSpace]) },
-            isPeerSyncGranted: { await grantsA.contains($0) }
-        )
-        let engineB = PeerSyncEngine(
-            syncEnabled: true,
-            fetchLocalRecords: { await storeB.all() },
-            applyRemoteRecords: { await storeB.merge($0) },
-            fetchSpaceIsolation: { PeerSyncSpaceIsolation() },
-            isPeerSyncGranted: { $0 == idA.deviceID }
-        )
+        nonisolated var engine: PeerSyncEngine {
+            PeerSyncEngine(
+                journal: PeerSyncJournal(
+                    manifest: { await self.manifest() }, records: { await self.give($0) },
+                    merge: { await self.merge($0) }, allows: { _ in await self.allows }))
+        }
 
-        let (clientPipe, serverPipe) = await InMemoryLinkPipe.makePair()
-        async let serverChannelTask = SecureChannel.establish(
-            over: serverPipe,
-            localIdentity: idA,
-            isInitiator: false,
-            expectedPeerFingerprint: idB.fingerprint
-        )
-        async let clientChannelTask = SecureChannel.establish(
-            over: clientPipe,
-            localIdentity: idB,
-            isInitiator: true,
-            expectedPeerFingerprint: idA.fingerprint
-        )
-        let (serverChannel, clientChannel) = try await (serverChannelTask, clientChannelTask)
+        private func manifest() -> [PeerSyncManifestEntry] { records.values.map(\.manifestEntry) }
+        private func give(_ keys: [PeerSyncRecordKey]) -> [PeerSyncRecord] {
+            asked.append(keys.count)
+            return keys.compactMap { records[$0] }
+        }
+        private func merge(_ incoming: [PeerSyncRecord]) -> Int {
+            for record in incoming { records[record.key] = record }
+            return incoming.count
+        }
+    }
 
-        let serverSession = LinkSession(channel: serverChannel, grantedScope: .tabsOnly, hostTrustDial: .ask)
-        await serverSession.register(
-            SyncLinkCapability(
-                onManifest: { req, peer in try await engineA.serveManifest(req, for: peer) },
-                onPull: { req, peer in try await engineA.servePull(req, for: peer) },
-                onPush: { req, peer in try await engineA.servePush(req, for: peer) }
-            )
-        )
-        await serverSession.start()
+    /// Two linked devices hold the same after one exchange, send only what
+    /// changed after that, and send nothing once either turns sync off.
+    @Test func linkedDevicesConvergeAndThenSendOnlyWhatChanged() async throws {
+        let (host, client) = (Device("Mac"), Device("iPhone"))
+        let shared = UUID()
+        for _ in 0..<450 { await host.write(UUID(), clock: 1) }
+        await host.write(shared, clock: 5, body: "older")
+        await client.write(shared, clock: 6, body: "newer")
+        await client.write(UUID(), clock: 1)
+        let (serving, asking) = (host.engine, client.engine)
 
-        let clientSession = LinkSession(channel: clientChannel, grantedScope: .tabsOnly, hostTrustDial: .look)
+        let (clientPipe, hostPipe) = await InMemoryLinkPipe.makePair()
+        async let hostChannel = SecureChannel.establish(
+            over: hostPipe, localIdentity: host.identity, isInitiator: false,
+            expectedPeerFingerprint: client.identity.fingerprint)
+        async let clientChannel = SecureChannel.establish(
+            over: clientPipe, localIdentity: client.identity, isInitiator: true,
+            expectedPeerFingerprint: host.identity.fingerprint)
+        let hostSession = LinkSession(channel: try await hostChannel, grantedScope: .tabsOnly, hostTrustDial: .ask)
+        await hostSession.register(SyncLinkCapability(engine: serving))
+        await hostSession.start()
+        let clientSession = LinkSession(channel: try await clientChannel, grantedScope: .tabsOnly, hostTrustDial: .look)
         await clientSession.start()
-        let client = DeviceLinkClient(session: clientSession)
+        let link = DeviceLinkClient(session: clientSession)
 
-        // Without per-device sync grant on A, B must be refused even though B has .tabsOnly!
-        await #expect(throws: Error.self) {
-            _ = try await engineB.syncWithPeer(
-                peerID: idA.deviceID,
-                peerName: idA.name,
-                routeKind: .tailscaleTCP,
-                client: client
-            )
+        await host.allow(false)
+        await #expect(throws: PeerSyncError.refused) {
+            try await asking.exchange(with: host.identity.deviceID, over: link)
         }
+        await host.allow(true)
 
-        // Now grant sync to B on A and verify pagination works (page size 1).
-        await grantsA.set(idB.deviceID, true)
-        let page1 = try await client.fetchSyncManifest(cursor: 0, limit: 1)
-        #expect(page1.entries.count == 1)
-        #expect(page1.nextCursor == 1)
-        let page2 = try await client.fetchSyncManifest(cursor: 1, limit: 1)
-        #expect(page2.entries.count == 1)
-        #expect(page2.nextCursor == nil)
+        try await asking.exchange(with: host.identity.deviceID, over: link)
+        #expect(await host.count() == 452)
+        #expect(await client.count() == 452)
+        #expect(await host.body(shared) == "newer")
+        #expect(await host.asked == [200, 200, 50])
 
-        // Full bidirectional sync converges unlocked tabs and blocks the cross-Space protected-tab move!
-        let summary = try await engineB.syncWithPeer(
-            peerID: idA.deviceID,
-            peerName: idA.name,
-            routeKind: .tailscaleTCP,
-            client: client
-        )
-        #expect(summary.pulled == 2)
-        #expect(summary.pushed == 1)
+        let opened = UUID()
+        await host.write(opened, clock: 9, body: "opened")
+        let first = try await link.fetchSyncManifest(limit: 100)
+        #expect(first.since == nil && first.entries.count == 100 && first.nextCursor == 100)
+        let next = try await link.fetchSyncManifest(known: first.mark)
+        #expect(next.since == first.mark && next.entries.isEmpty)
+        try await asking.exchange(with: host.identity.deviceID, over: link)
+        #expect(await client.body(opened) == "opened")
+        #expect(await host.asked == [200, 200, 50, 1])
 
-        let finalA = Set(await storeA.all().map(\.id))
-        let finalB = Set(await storeB.all().map(\.id))
-        #expect(finalA.contains(recAUnlocked1.id))
-        #expect(finalA.contains(recAUnlocked2.id))
-        #expect(finalA.contains(recBUnlocked.id))
-        #expect(finalB.contains(recAUnlocked1.id))
-        #expect(finalB.contains(recAUnlocked2.id))
+        await client.allow(false)
+        await host.write(opened, clock: 10, body: "changed")
+        await #expect(throws: PeerSyncError.syncOff) {
+            try await asking.exchange(with: host.identity.deviceID, over: link)
+        }
+        #expect(await client.body(opened) == "opened")
 
-        // Protected tab on A remained in protectedSpace and was NOT overwritten by B's unlockedSpace move!
-        let keptOnA = await storeA.record(for: protectedTabID)
-        #expect(keptOnA?.spaceID == protectedSpace)
-        #expect(keptOnA?.clock == 12)
-
+        await client.allow(true)
         await clientSession.close()
-        // Closed transport must surface `DeviceLinkError.transportClosed` rather than a misleading
-        // `PeerSyncError.peerNotAuthorizedForSync`, so callers drop and redial cleanly.
+        // A closed link says so, so the caller dials again.
         await #expect(throws: DeviceLinkError.transportClosed) {
-            _ = try await engineB.syncWithPeer(
-                peerID: idA.deviceID,
-                peerName: idA.name,
-                routeKind: .tailscaleTCP,
-                client: client
-            )
+            try await asking.exchange(with: host.identity.deviceID, over: link)
         }
-        await serverSession.close()
+        await hostSession.close()
     }
 }

@@ -64,7 +64,7 @@ struct BrowserDeviceLinkingView: View {
             if unlinkedNearby.isEmpty { OrbitSettingsProgressRow("Looking for Macs nearby…") }
         } footer: {
             Text(
-                "Don’t see your Mac? On it, open Ohm Settings > Devices and turn on Allow linked devices. Both devices need to be on the same Wi-Fi."
+                "Don’t see your Mac? On it, open Ohm Settings > Devices and turn on Let other devices connect. Both devices need to be on the same Wi-Fi."
             )
         }
         Section {
@@ -113,7 +113,9 @@ private struct BrowserLinkNumberSection: View {
             if hasConfirmed {
                 Text("Now click Connect on “\(mac)”.")
             } else {
-                Text("Check that “\(mac)” shows the same number, then connect on both.")
+                Text(
+                    "Check that “\(mac)” shows the same number, then connect on both. With Sync on, both keep the same Spaces, saved tabs and history."
+                )
             }
         }
     }

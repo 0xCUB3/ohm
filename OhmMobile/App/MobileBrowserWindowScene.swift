@@ -4,6 +4,7 @@ import UIKit
 struct MobileBrowserWindowScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(OhmIntelligenceHost.self) private var ohm
 
     private let memoryPressure: BrowserMemoryPressureMonitor
@@ -80,8 +81,14 @@ struct MobileBrowserWindowScene: View {
             .onAppear { model.activateWindow() }
             .onDisappear { model.closeWindowRuntime() }
             .onOpenURL(perform: openExternalURL)
+            .modifier(
+                BrowserHandoff(browser: model.browser, access: model.spaceAccess, isActive: scenePhase == .active)
+            )
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                if let url = activity.webpageURL { openExternalURL(url) }
+            }
             .alert(
-                String(localized: "Link with this Mac?"),
+                String(localized: "Connect to this Mac?"),
                 isPresented: Binding(
                     get: { pendingPairInviteURL != nil },
                     set: { isPresented in
@@ -93,16 +100,16 @@ struct MobileBrowserWindowScene: View {
                 Button(String(localized: "Cancel"), role: .cancel) {
                     pendingPairInviteURL = nil
                 }
-                Button(String(localized: "Link")) {
+                Button(String(localized: "Connect")) {
                     pendingPairInviteURL = nil
                     let deviceLink = ohm.activate().deviceLink
                     deviceLink.link(withInvite: url.absoluteString)
                 }
             } message: { url in
                 if let hostName = OhmDeviceLinkBridge.inviteHostName(from: url) {
-                    Text(String(localized: "Linking connects this device to “\(hostName)” in Ohm."))
+                    Text("With Sync on, this device and “\(hostName)” keep the same Spaces, saved tabs and history.")
                 } else {
-                    Text(String(localized: "Linking connects this device to that Mac’s Ohm browser."))
+                    Text("With Sync on, this device and that Mac keep the same Spaces, saved tabs and history.")
                 }
             }
             .onReceive(
@@ -116,6 +123,7 @@ struct MobileBrowserWindowScene: View {
                 switch phase {
                 case .active:
                     model.activateWindow()
+                    sync?.refresh()
                 case .inactive:
                     model.prepareForInactiveScene()
                 case .background:
