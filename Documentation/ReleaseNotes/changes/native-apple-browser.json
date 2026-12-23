@@ -1476,6 +1476,12 @@
       "category": "fixed",
       "message": "Spaces that share sign-ins share passkeys as well as passwords.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-interactive-drawings",
+      "category": "improved",
+      "message": "Explore interactive diagrams and simulations in Ask, pick up where you left off, or save a visual as an HTML file.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

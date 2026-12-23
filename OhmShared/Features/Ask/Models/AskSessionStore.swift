@@ -2226,6 +2226,15 @@ final class AskSessionStore {
         save()
     }
 
+    /// Keep controls with their reply, subject to the chat's own retention and deletion.
+    func rememberVisual(_ state: OrbitAskVisualState, key: String, turnID: UUID, threadID: UUID) {
+        setTurn(turnID, in: threadID) { turn in
+            if turn.visualStates == nil { turn.visualStates = [:] }
+            turn.visualStates?[key] = state
+        }
+        save()
+    }
+
     private func setTurn(_ turnID: UUID, in id: UUID, _ change: (inout BrowserAskTurn) -> Void) {
         guard let index = threads.firstIndex(where: { $0.id == id }),
             let turn = threads[index].turns.firstIndex(where: { $0.id == turnID })

@@ -157,6 +157,58 @@ final class OrbitAskVisualsTests: XCTestCase {
         XCTAssertEqual(shown as? String, "about:blank|x")
     }
 
+    func testWorkerCanDrawButHasNoHostAndCannotRequestAnything() async throws {
+        let server = try await Listener()
+        let page = document()
+        var requests: [OrbitAskVisualRequest] = []
+        page.onRequest = { requests.append($0) }
+        let program = """
+            <input type="range" name="gain" value="7"><button data-action="add">Add</button>
+            <canvas width="200" height="40"></canvas><div data-output></div>
+            <script type="text/ohm">
+            state.count ??= 0;
+            if (event.type === "click") state.count += values.gain;
+            if (event.type === "start") {
+              fetch("http://127.0.0.1:\(server.port)/probe").catch(() => {});
+              try { indexedDB.open("ask"); state.db = "open" } catch { state.db = "blocked" }
+            }
+            const ctx = canvas.getContext("2d");
+            ctx.fillRect(0,0,10,10);
+            return `<b>${[origin, typeof document, typeof webkit, typeof localStorage, state.db, state.count].join("|")}</b>
+              <img src="https://example.com/" onerror="alert(1)"><iframe></iframe>`;
+            </script>
+            """
+        _ = try await page.draw(drawing(program))
+        let output = "return document.querySelector('[data-output]').textContent.trim()"
+        let first = try await run(page, output)
+        XCTAssertEqual(first as? String, "null|undefined|undefined|undefined|blocked|0")
+        let unsafe = try await run(
+            page, "return document.querySelectorAll('[data-output] :is([src],[onerror],iframe)').length")
+        XCTAssertEqual(unsafe as? Int, 0)
+        let center = try await run(
+            page, "const b=document.querySelector('button').getBoundingClientRect(); return b.y+b.height/2")
+        press(page.webView, at: CGPoint(x: 18, y: try XCTUnwrap(center as? CGFloat)))
+        try await Task.sleep(for: .milliseconds(500))
+        var restored = drawing(program)
+        restored.state = await page.state()
+        _ = try await page.draw(restored)
+        let again = try await run(page, output)
+        XCTAssertEqual(again as? String, "null|undefined|undefined|undefined|blocked|7")
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertEqual(server.connections, 0)
+    }
+
+    func testRunawayProgramIsStoppedAndTheNextDrawingWorks() async throws {
+        let page = document()
+        do {
+            _ = try await page.draw(drawing("<script type='text/ohm'>while(true){}</script>"))
+            XCTFail("The worker should have timed out")
+        } catch is OrbitAskVisualFailure {}
+        _ = try await page.draw(drawing("<script type='text/ohm'>return '<p>Ready</p>'</script>"))
+        let text = try await run(page, "return document.querySelector('p').textContent")
+        XCTAssertEqual(text as? String, "Ready")
+    }
+
     func testOnlyAPressByThePersonAsksForAnything() async throws {
         let page = document()
         var requests: [OrbitAskVisualRequest] = []

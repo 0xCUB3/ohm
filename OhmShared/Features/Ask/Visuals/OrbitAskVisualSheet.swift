@@ -20,6 +20,7 @@ struct OrbitAskVisualSheet: View {
     let block: OrbitAskVisualBlock
     let theme: OrbitAskVisualTheme
     @State var page: Page
+    let model: OrbitAskVisualModel
     let hasMoments: Bool
     let perform: (OrbitAskVisualRequest) -> Void
 
@@ -145,13 +146,16 @@ struct OrbitAskVisualSheet: View {
     private func draw() async {
         guard block.kind != .chart, document == nil else { return }
         let document = OrbitAskVisualDocument()
+        document.onState = { [weak model] state in model?.restore(state) }
         document.onRequest = { request in
             dismiss()
             perform(request)
         }
         self.document = document
         _ = try? await document.draw(
-            OrbitAskVisualDrawing(block: block, theme: theme, hasMoments: hasMoments, isFullSize: true))
+            OrbitAskVisualDrawing(
+                block: block, theme: theme, state: await model.currentState(), hasMoments: hasMoments, isFullSize: true)
+        )
     }
 
     private func zoom(to next: CGFloat) {

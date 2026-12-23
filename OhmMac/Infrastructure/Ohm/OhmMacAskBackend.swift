@@ -482,7 +482,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         guard let providerID = request.providerID ?? preferredProviderID(),
-            harnesses[providerID] != nil
+            let visualHarness = harnesses[providerID]
         else {
             sawTerminal = true
             continuation.yield(.failed(String(localized: "Install Claude Code or Codex to use Ask on this Mac.")))
@@ -755,7 +755,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 }
                 // A video can load, or its length become known, while the agent works.
                 if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
-                continuation.yield(.completed(text))
+                let checked = await checkingVisuals(in: text, harness: visualHarness, model: request.modelID)
+                guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
+                    return
+                }
+                continuation.yield(.completed(checked))
             case .failed(let message):
                 sawTerminal = true
                 if active.transport.kind == .acp, !sawOutput,

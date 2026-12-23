@@ -108,3 +108,29 @@ span.ohm-moment { color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+@layer ohm {
+  .stats { display: flex; gap: .6em 1.8em; flex-wrap: wrap; margin-bottom: 1.55em; padding-inline-end: 3.5em; }
+  .stats > * { display: flex; align-items: baseline; gap: .48em; color: var(--muted); line-height: 1.25; }
+  .stats b, .stats strong { color: var(--fg); font-size: 1.9em; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.035em; }
+  .columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17em), 1fr)); gap: 1.4em 2.2em; }
+  .columns > * { min-width: 0; }
+  .columns h3 { font-size: 1.06em; margin: 0 0 .7em; }
+  .rows > article { padding: .72em 0; border-top: .5px solid var(--border); line-height: 1.45; }
+  .rows > article:last-child { padding-bottom: 0; }
+  .rows > article > p { margin: .18em 0; color: var(--muted); }
+  .rows > article > p:last-child { margin-bottom: 0; }
+  .timeline { display: grid; grid-template-columns: fit-content(30%) 1fr; gap: 1em; line-height: 1.45; }
+  .timeline time { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .timeline article { position: relative; padding-inline-start: 1.15em; }
+  .timeline article::before { content: ""; position: absolute; inset: .7em auto -1.7em 0; border-left: 1px solid var(--border); }
+  .timeline article:last-child::before { display: none; }
+  .timeline article::after { content: ""; position: absolute; left: -.21em; top: .49em; width: .48em; height: .48em; border-radius: 50%; background: var(--accent); }
+  canvas { display: block; height: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #ohm-root *, #ohm-root *::before, #ohm-root *::after { animation: none !important; transition: none !important; }
+}
+.ohm-bar { display: grid; grid-template-columns: minmax(0, 30%) 1fr auto; align-items: center; gap: .75em; margin-top: .55em; font-variant-numeric: tabular-nums; }
+.ohm-bar > div { height: .72em; border-radius: .16em; }
+[data-drag], canvas { touch-action: none; }

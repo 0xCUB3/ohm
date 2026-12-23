@@ -18,43 +18,18 @@ struct OrbitAskVisualDrawing {
     let theme: OrbitAskVisualTheme
     /// What the person had changed in it before it was put away.
     var state: OrbitAskVisualState?
+    var turnID: UUID?
+    var key: String { (turnID?.uuidString ?? "") + block.key }
     /// Whether times such as 25:01 name moments of a video.
     var hasMoments = false
     /// Whether it fills a sheet and scrolls, rather than sitting in the chat.
     var isFullSize = false
 }
 
-/// The controls of a visual as the person left them.
-struct OrbitAskVisualState: Codable, Equatable, Sendable {
-    let fields: [Field]
-    let open: [Bool]
-    let shown: [Bool]
-    let sorted: [String?]
-
-    enum Field: Codable, Equatable, Sendable {
-        case checked(Bool)
-        case text(String)
-
-        init(from decoder: any Decoder) throws {
-            let value = try decoder.singleValueContainer()
-            self =
-                if let checked = try? value.decode(Bool.self) { .checked(checked) } else {
-                    .text(try value.decode(String.self))
-                }
-        }
-        func encode(to encoder: any Encoder) throws {
-            var value = encoder.singleValueContainer()
-            switch self {
-            case .checked(let checked): try value.encode(checked)
-            case .text(let text): try value.encode(text)
-            }
-        }
-    }
-}
-
 enum OrbitAskVisualFailure: Error, Equatable {
     /// The visual drew nothing.
     case empty
+    case program(String)
     /// Ohm can't draw this kind of diagram.
     case diagram
     /// The page that draws it stopped.
@@ -65,8 +40,9 @@ enum OrbitAskVisualFailure: Error, Equatable {
 ///
 /// What a model wrote is untrusted, so the page is built around keeping it in:
 /// - It loads one document, Ohm's own, and refuses every other navigation.
-/// - Page scripts are off and the policy forbids every request, so only Ohm's
-///   script runs, in a content world the visual can't see.
+/// - Page scripts are off. Ohm's isolated content world can start a dedicated
+///   worker with no DOM or bridge. Only cleaned markup comes back into the page.
+/// - The blank document has an opaque origin. CSP and content rules deny network.
 /// - That script parses the visual in a document with no window, where nothing
 ///   loads, and drops whatever could run, load or navigate before showing it.
 /// - Its data store is its own and lives in memory.
@@ -81,6 +57,7 @@ final class OrbitAskVisualDocument: NSObject {
         let width: CGFloat?
         let drawing: Bool?
         let failure: String?
+        let reason: String?
     }
 
     /// One post from the page: its size, or one request.
@@ -90,9 +67,16 @@ final class OrbitAskVisualDocument: NSObject {
         let open: String?
         let ask: String?
         let seek: Int?
+        let state: OrbitAskVisualState?
     }
 
     // MARK: - Static Variables
+
+    private static let offline = Task {
+        try await BrowserContentRuleListCompiler.compile(
+            identifier: "OhmAskVisualOffline",
+            source: #"[{"trigger":{"url-filter":"^(https?|wss?|ftp|file):"},"action":{"type":"block"}}]"#)
+    }
 
     static let handlerName = "ohmVisual"
 
@@ -101,13 +85,16 @@ final class OrbitAskVisualDocument: NSObject {
     let webView: OrbitAskVisualWebView
     private let pack = AskPack.current
     /// Hears the visual's height each time it changes, with the width it has it at.
+    var onState: ((OrbitAskVisualState) -> Void)?
     var onSize: (@MainActor (CGSize) -> Void)?
     var onRequest: (@MainActor (OrbitAskVisualRequest) -> Void)?
     /// The page's process went away, so what it showed is gone.
     var onStop: (@MainActor () -> Void)?
 
     private var shellLoad: WKNavigation?
+    private var expectsShell = false
     private var isLoaded = false
+    private var isOffline = false
     private var hasLayout = false
     private var waiting: [CheckedContinuation<Void, any Error>] = []
 
@@ -138,7 +125,13 @@ final class OrbitAskVisualDocument: NSObject {
     /// Draws `drawing` in place of what was there, answering its size and
     /// whether one SVG is all it holds.
     func draw(_ drawing: OrbitAskVisualDrawing) async throws -> (size: CGSize, isDrawing: Bool) {
+        if !isOffline {
+            let rules = try await Self.offline.value
+            webView.configuration.userContentController.add(rules)
+            isOffline = true
+        }
         try await loaded()
+        try Task.checkCancellation()
         webView.scrollsItself = drawing.isFullSize
         var request: [String: Any] = [
             "source": drawing.block.source, "kind": drawing.block.kind == .html ? "html" : drawing.block.kind.name,
@@ -158,6 +151,7 @@ final class OrbitAskVisualDocument: NSObject {
         if drawing.block.drawsMap { request["map"] = pack[.world] }
         let answer: Answer? = try await call("return await ohmVisual.render(request)", ["request": request])
         guard let answer else { throw CancellationError() }
+        if answer.failure == "program" { throw OrbitAskVisualFailure.program(answer.reason ?? "Script failed") }
         if let failure = answer.failure { throw failure == "diagram" ? OrbitAskVisualFailure.diagram : .empty }
         guard let height = answer.height, height > 0 else { throw OrbitAskVisualFailure.empty }
         return (CGSize(width: answer.width ?? 0, height: height), answer.drawing == true)
@@ -170,6 +164,7 @@ final class OrbitAskVisualDocument: NSObject {
 
     /// Takes the visual out, so the page can wait for another.
     func clear() {
+        onState = nil
         onSize = nil
         onRequest = nil
         onStop = nil
@@ -202,6 +197,7 @@ final class OrbitAskVisualDocument: NSObject {
         isLoaded = false
         hasLayout = false
         let shell = Self.html(policy: Self.policy(script: "'none'"), pack: pack, rest: "")
+        expectsShell = true
         shellLoad = webView.loadHTMLString(shell, baseURL: nil)
     }
 
@@ -233,6 +229,7 @@ final class OrbitAskVisualDocument: NSObject {
             let data = try? JSONSerialization.data(withJSONObject: body),
             let post = try? JSONDecoder().decode(Post.self, from: data)
         else { return }
+        if let state = post.state, data.count <= 256 * 1024 { onState?(state) }
         if let height = post.height, let width = post.width, height > 0 {
             onSize?(CGSize(width: width, height: height))
         }
@@ -247,7 +244,7 @@ final class OrbitAskVisualDocument: NSObject {
     static func policy(script: String) -> String {
         """
         default-src 'none'; script-src \(script); style-src 'unsafe-inline'; img-src data:; font-src data:; \
-        form-action 'none'; base-uri 'none'
+        connect-src 'none'; worker-src blob:; form-action 'none'; base-uri 'none'
         """
     }
 
@@ -276,8 +273,9 @@ extension OrbitAskVisualDocument: WKNavigationDelegate {
     ) {
         // Ohm's own document, once. A link, a refresh, a form or a reload is never followed.
         let isShell =
-            shellLoad != nil && !isLoaded && action.targetFrame?.isMainFrame == true
+            expectsShell && shellLoad != nil && !isLoaded && action.targetFrame?.isMainFrame == true
             && action.navigationType == .other && action.request.url?.absoluteString == "about:blank"
+        expectsShell = false
         decisionHandler(isShell ? .allow : .cancel)
     }
 

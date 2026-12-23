@@ -1,8 +1,5 @@
-// The one script a visual ever runs with. It is Ohm's, not the model's: it
-// lives in a content world a visual cannot see, inside a document where page
-// scripts are off and every network request is refused. It cleans what the
-// model wrote, dresses it for the chat, and gives it controls that need no
-// code of its own. Nothing here evaluates text as code.
+// The page and its native bridge belong exclusively to Ohm. An opt-in
+// program runs in a separate worker and returns untrusted markup.
 "use strict";
 (() => {
 
@@ -34,8 +31,9 @@ class Cleaner {
   static resources = new Set(["src", "poster", "background", "srcset", "lowsrc", "dynsrc", "longdesc", "cite"]);
 
   /** The cleaned nodes. The parser's document has no window, so nothing in it loads. */
-  static nodes(source) {
+  static nodes(source, scripts) {
     const parsed = new DOMParser().parseFromString(source, "text/html");
+    if (scripts) for (const script of Safe.all(parsed, 'script[type="text/ohm"]')) scripts.push(script.textContent);
     for (const form of Safe.all(parsed, "form")) {
       const div = Document.prototype.createElement.call(parsed, "div");
       for (const name of Element.prototype.getAttributeNames.call(form)) {
@@ -169,6 +167,7 @@ class NumberText {
   static of(value, style = "") {
     if (!Number.isFinite(value)) return "–";
     const [kind, detail] = style.split(":").map((part) => part.trim());
+    if (kind === "date" && Number.isFinite(new Date(value).getTime())) return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(value);
     const options = { maximumFractionDigits: Math.abs(value) < 10 ? 2 : Math.abs(value) < 1000 ? 1 : 0 };
     if (/^\d+$/.test(kind)) options.minimumFractionDigits = options.maximumFractionDigits = Math.min(+kind, 12);
     if (kind === "percent") options.style = "percent";
@@ -686,7 +685,7 @@ class WorldMap {
     const { world } = this;
     const total = Math.min(Math.max(width, 280), 736), height = total * 0.5;
     const places = (spec.places ?? []).filter((place) => Number.isFinite(place.lat) && Number.isFinite(place.lon)).slice(0, 200);
-    const view = this.#view(places), size = total / view.width;
+    const view = this.#view(places, spec.route), size = total / view.width;
     const project = ([longitude, latitude]) => [(longitude - view.left) * size, (view.top - latitude) * size];
     const svg = Ink.canvas(total, height, spec.title ?? "Map");
     const shaded = new Map(Object.entries(spec.countries ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
@@ -694,7 +693,12 @@ class WorldMap {
     for (const country of world.countries) {
       const found = [...country.names].find((name) => shaded.has(name)), value = found && shaded.get(found);
       const strength = Number.isFinite(value) && high > low ? 30 + 45 * (value - low) / (high - low) : 60;
-      const path = country.rings.map((ring) => {
+      // Repeat only the land crossing the edge of a Pacific-centered view.
+      const path = country.rings.flatMap((ring) => {
+        const west = Math.min(...ring.map(([lon]) => lon)), east = Math.max(...ring.map(([lon]) => lon));
+        return [-360, 0, 360].filter((offset) => east + offset >= view.left && west + offset <= view.left + view.width)
+          .map((offset) => ring.map(([lon, lat]) => [lon + offset, lat]));
+      }).map((ring) => {
         let previous = null;
         return ring.map((point) => {
           const [x, y] = project(point), jumps = previous !== null && Math.abs(x - previous) > 180 * size;
@@ -732,12 +736,25 @@ class WorldMap {
   }
 
   /** The part of the world, twice as wide as tall, that holds every place with air around it. */
-  static #view(places) {
+  static #view(places, route) {
+    // Cut through the largest empty longitude interval, never across the subject.
+    if (route && places.length > 1) {
+      const sorted = places.map(({ lon }) => lon).sort((a, b) => a - b);
+      let gap = sorted[0] + 360 - sorted.at(-1), start = sorted[0];
+      for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] - sorted[i - 1] > gap) {
+          gap = sorted[i] - sorted[i - 1];
+          start = sorted[i];
+        }
+      }
+      for (const place of places) if (place.lon < start) place.lon += 360;
+    }
     if (places.length < 2) return { left: -180, top: 84, width: 360 };
     const longitudes = places.map((place) => place.lon), latitudes = places.map((place) => place.lat);
     const [west, east] = [Math.min(...longitudes), Math.max(...longitudes)], [south, north] = [Math.min(...latitudes), Math.max(...latitudes)];
     const width = Math.min(360, Math.max(24, (east - west) * 1.35, (north - south) * 2.7));
-    const left = Math.min(Math.max(-180, (west + east - width) / 2), 180 - width);
+    const center = (west + east - width) / 2;
+    const left = route ? center : Math.min(Math.max(-180, center), 180 - width);
     return { left, width, top: Math.max(width / 2 - 90, Math.min(84, (north + south + width / 2) / 2)) };
   }
 
@@ -766,6 +783,7 @@ class WorldMap {
 class Plot {
   #svg;
   #curves;
+  #mark;
   #range;
   #names;
   #values = new Map();
@@ -774,6 +792,7 @@ class Plot {
 
   constructor(svg) {
     this.#svg = svg;
+    if (svg.dataset.mark) this.#mark = new Expression(svg.dataset.mark);
     this.#curves = svg.getAttribute("data-plot").split(";").filter((text) => text.trim()).slice(0, 6).map((text) => new Expression(text));
     const range = (name) => svg.getAttribute(name)?.split(",").map(Number).filter(Number.isFinite);
     this.#range = { x: range("data-x")?.length === 2 ? range("data-x") : [-10, 10], y: range("data-y")?.length === 2 ? range("data-y") : null };
@@ -811,7 +830,13 @@ class Plot {
     const rough = (high - low) / count, power = 10 ** Math.floor(Math.log10(rough));
     const step = [1, 2, 5, 10].map((unit) => unit * power).find((unit) => unit >= rough);
     const ticks = [];
-    for (let at = Math.ceil(low / step) * step; at <= high + step / 1e6; at += step) ticks.push(Math.abs(at) < step / 1e6 ? 0 : at);
+    if (!(step > 0 && Number.isFinite(step))) return ticks;
+    const start = Math.ceil(low / step) * step;
+    for (let i = 0; i <= count + 1; i++) {
+      const at = start + i * step;
+      if (at > high + step / 1e6) break;
+      ticks.push(Math.abs(at) < step / 1e6 ? 0 : at);
+    }
     return ticks;
   }
 
@@ -822,9 +847,15 @@ class Plot {
       const x = left + (right - left) * index / 300;
       return [x, curve.value(new Map([...names, ["x", x]]))];
     }));
+    const mark = this.#mark?.value(names);
+    const marked = mark >= left && mark <= right ? this.#curves.map((curve) => curve.value(new Map([...names, ["x", mark]]))) : [];
     const finite = points.flat().map(([, y]) => y).filter(Number.isFinite).sort((a, b) => a - b);
     const cut = (share) => finite[Math.floor((finite.length - 1) * share)] ?? 0;
     let [low, high] = this.#range.y ?? [cut(0.01), cut(0.99)];
+    if (!this.#range.y) for (const value of marked.filter(Number.isFinite)) {
+      low = Math.min(low, value);
+      high = Math.max(high, value);
+    }
     if (!(high > low)) [low, high] = [low - 1, high + 1];
     if (!this.#range.y) [low, high] = [low - (high - low) * 0.06, high + (high - low) * 0.06];
     const ticks = Plot.ticks([low, high]), label = (tick) => NumberText.of(tick, Math.abs(high) >= 10000 ? "compact" : "");
@@ -850,7 +881,130 @@ class Plot {
       }
       parts.push(Ink.node("path", { d: path, fill: "none", stroke: Ink.color(index), "stroke-width": 2, "stroke-linejoin": "round" }));
     });
+    marked.forEach((value, index) => {
+      if (!Number.isFinite(value) || value < low || value > high) return;
+      const [x, y] = place([mark, value]);
+      if (!index) parts.push(Ink.node("path", { d: `M${x},10 V${height - 26}`, stroke: "var(--muted)", "stroke-dasharray": "3 4" }));
+      parts.push(Ink.node("circle", { cx: x, cy: y, r: 4.5, fill: Ink.color(index), stroke: "var(--fg)", "stroke-width": 1.5,
+        "data-tip": [NumberText.of(mark), label(value)].join(" · ") }));
+    });
     this.#svg.replaceChildren(...parts);
+  }
+}
+
+/** Only the worker sees the program. Its output goes through exactly the same
+ * parser as the initial reply. There is no message route from it to Swift. */
+class Program {
+  #worker;
+  #timer;
+  #pending;
+  #next = [];
+  #frame;
+  #lifetime = new AbortController();
+  #root;
+  #output;
+  #ready;
+  #failed;
+  #colors;
+  #running = false;
+  state;
+
+  constructor(root, colors, state, failed) {
+    this.#root = root;
+    this.#colors = colors;
+    this.state = state;
+    this.#failed = failed;
+    this.#output = root.querySelector("[data-output]") ?? root.appendChild(document.createElement("div"));
+  }
+
+  async start(source) {
+    if (self.origin !== "null") throw new Error("Expected isolated drawing");
+    const body = `"use strict";
+      let state, canvas;
+      onmessage = ({data}) => {
+        state ??= data.saved ? JSON.parse(data.saved) : {};
+        canvas ??= data.canvas;
+        const {width, values, event, colors, reducedMotion, time} = data;
+        let again = false;
+        const animate = () => { again = true; };
+        const html = (() => {
+          ${source}
+        })();
+        postMessage({ html, state: JSON.stringify(state), again });
+      };`;
+    const url = URL.createObjectURL(new Blob([body], { type: "text/javascript" }));
+    try { this.#worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+    this.#worker.onerror = (event) => this.#fail(event.message);
+    this.#worker.onmessage = ({data}) => {
+      if (!this.#pending || !data || typeof data.state !== "string" || data.state.length > 65536 ||
+          (data.html != null && typeof data.html !== "string")) return this.#fail("Invalid drawing");
+      clearTimeout(this.#timer);
+      this.#pending = false;
+      this.state = data.state;
+      if (data.html != null) this.#output.replaceChildren(document.importNode(Cleaner.nodes(data.html), true));
+      this.#ready?.(true);
+      this.#ready = null;
+      if (this.#next.length) this.#send(this.#next.shift());
+      else if (data.again === true) this.#frame = requestAnimationFrame(() => this.#send({ type: "frame" }));
+    };
+    const surface = this.#root.querySelector("canvas");
+    const canvas = surface?.transferControlToOffscreen();
+    const ready = new Promise((resolve) => { this.#ready = resolve; });
+    this.#running = true;
+    this.#send({ type: "start" }, canvas);
+    const handle = (e) => {
+      if (!e.isTrusted) return;
+      const target = e.target.closest("[data-action], canvas, input, select, textarea");
+      if (!target || !this.#root.contains(target)) return;
+      if (e.type.startsWith("pointer") && target.localName !== "canvas" && !target.hasAttribute("data-drag")) return;
+      if (e.type === "pointerdown") target.setPointerCapture(e.pointerId);
+      const box = target.getBoundingClientRect();
+      this.#send({ type: e.type, action: target.dataset.action ?? target.name, key: e.key, buttons: e.buttons,
+        x: (e.clientX - box.left) * (target.width || box.width) / box.width,
+        y: (e.clientY - box.top) * (target.height || box.height) / box.height });
+    };
+    for (const name of ["click", "input", "keydown", "pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+      this.#root.addEventListener(name, handle, { signal: this.#lifetime.signal });
+    }
+    return ready;
+  }
+
+  refresh(colors) {
+    this.#colors = colors ?? this.#colors;
+    this.#send({type: "resize"});
+  }
+
+  #send(event, canvas) {
+    if (!this.#running) return;
+    cancelAnimationFrame(this.#frame);
+    if (this.#pending) {
+      if (["pointermove", "resize", "input"].includes(event.type) && this.#next.at(-1)?.type === event.type) this.#next.pop();
+      this.#next.push(event);
+      return;
+    }
+    this.#pending = true;
+    const fields = [...this.#root.querySelectorAll("input[name], select[name], textarea[name]")];
+    const values = Object.fromEntries(fields.filter((e) => e.type !== "radio" || e.checked)
+      .map((e) => [e.name, e.type === "checkbox" ? e.checked : /^(range|number)$/.test(e.type) ? e.valueAsNumber : e.value]));
+    this.#worker.postMessage({ event, values, canvas, colors: this.#colors, width: this.#root.clientWidth,
+      time: performance.now(), reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+      saved: event.type === "start" ? this.state : undefined }, canvas ? [canvas] : []);
+    this.#timer = setTimeout(() => this.#fail("Drawing timed out"), 2000);
+  }
+
+  #fail(reason) {
+    if (!this.#running) return;
+    this.#failed(reason);
+    this.stop();
+  }
+
+  stop() {
+    this.#running = false;
+    this.#worker?.terminate();
+    this.#lifetime.abort();
+    cancelAnimationFrame(this.#frame);
+    clearTimeout(this.#timer);
+    this.#ready?.(false);
   }
 }
 
@@ -864,11 +1018,20 @@ class Visual {
   #width = 0;
   #measured = 0;
   #redraws = [];
+  #save;
   #generation = 0;
+  #program;
 
   constructor() {
     this.#tip.id = "ohm-tip";
     document.addEventListener("click", (event) => this.#click(event), true);
+    for (const name of ["input", "click", "toggle", "pointerup", "keydown"]) {
+      this.#root.addEventListener(name, (event) => {
+        if (!event.isTrusted || !Visual.#chat) return;
+        clearTimeout(this.#save);
+        this.#save = setTimeout(() => this.#post({ state: this.state() }), 300);
+      }, true);
+    }
     document.addEventListener("keydown", (event) => this.#key(event), true);
     document.addEventListener("input", (event) => this.#input(event), true);
     document.addEventListener("pointermove", (event) => this.#point(event), true);
@@ -881,7 +1044,8 @@ class Visual {
 
   /** Shows `source`, answering what the chat needs to know about it. */
   async render({ source, kind, theme, state, moments, full, map }) {
-    const generation = ++this.#generation;
+    this.clear();
+    const generation = this.#generation, scripts = [];
     this.theme(theme);
     document.documentElement.classList.toggle("ohm-full", Boolean(full));
     if (map && !WorldMap.world) WorldMap.load(JSON.parse(map));
@@ -896,11 +1060,11 @@ class Visual {
       this.#root.replaceChildren(holder);
       if (!this.#diagram(holder)) return { failure: "diagram" };
     } else {
-      this.#root.replaceChildren(document.importNode(Cleaner.nodes(source), true));
+      this.#root.replaceChildren(document.importNode(Cleaner.nodes(source, kind === "html" ? scripts : null), true));
       if (kind === "html") this.#settle(full);
       for (const holder of this.#root.querySelectorAll("pre.mermaid, pre > code.language-mermaid, [data-diagram]")) this.#diagram(holder);
     }
-    if (!this.#root.querySelector("*:not(style)") && !this.#root.textContent.trim()) return { failure: "empty" };
+    if (!scripts.length && !this.#root.querySelector("*:not(style)") && !this.#root.textContent.trim()) return { failure: "empty" };
     for (const figure of this.#root.querySelectorAll("[data-map]")) this.#map(figure);
     for (const table of this.#root.querySelectorAll("table")) this.#table(table);
     for (const link of this.#root.querySelectorAll("a[href^='http' i]")) link.setAttribute("title", link.getAttribute("href"));
@@ -910,6 +1074,17 @@ class Visual {
     // There is no chat to ask in a tab.
     if (!Visual.#chat) for (const button of this.#root.querySelectorAll("[data-ask]")) button.hidden = true;
     if (state) this.#restore(state);
+    if (scripts.length) {
+      let error = null;
+      this.#program = new Program(this.#root, theme.values, state?.program, (reason) => { error = reason; });
+      try {
+        if (!await this.#program.start(scripts.join("\n"))) return { failure: "program", reason: error };
+      } catch {
+        this.#program.stop();
+        return { failure: "program" };
+      }
+      if (generation !== this.#generation) return null;
+    }
     this.#update();
     if (!full) for (const [side, next] of [["top", "firstElementChild"], ["bottom", "lastElementChild"]]) this.#trim(side, next);
     this.#root.append(this.#tip);
@@ -930,11 +1105,15 @@ class Visual {
 
   theme({ scheme, values }) {
     const rules = Object.entries(values).map(([name, value]) => `--${name}: ${value} !important;`).join("");
+    this.#program?.refresh(values);
     this.#style.textContent = `:root { color-scheme: ${scheme} !important; ${rules} }`;
   }
 
   clear() {
+    clearTimeout(this.#save);
     this.#generation += 1;
+    this.#program?.stop();
+    this.#program = null;
     this.#root.replaceChildren();
   }
 
@@ -1054,6 +1233,7 @@ class Visual {
       scroller.append(table);
     }
     const headers = table.tHead?.rows.length === 1 ? [...table.tHead.rows[0].cells] : [], body = table.tBodies[0];
+    if (body && table.hasAttribute("data-chart")) this.#bars(table, headers, body);
     if (!body || body.rows.length < 3 || table.getAttribute("data-sort") === "off" || table.querySelector("tbody [rowspan], tbody [colspan]")) return;
     for (const header of headers) {
       if (header.colSpan > 1 || !header.textContent.trim()) continue;
@@ -1062,6 +1242,44 @@ class Visual {
       header.setAttribute("role", "columnheader");
       header.setAttribute("aria-sort", "none");
     }
+  }
+
+  /** A numeric column as bars in the table's current order, including filters. */
+  #bars(table, headers, body) {
+    const read = (cell) => NumberText.sortKey(cell?.dataset.value ?? cell?.textContent ?? "");
+    const columns = headers.filter((header, i) => i > 0 && [...body.rows].some((row) => typeof read(row.cells[i]) === "number"));
+    if (!columns.length) return;
+    const view = document.createElement("div"), select = document.createElement("select");
+    select.setAttribute("aria-label", table.getAttribute("aria-label") || "Chart");
+    select.add(new Option("Table", ""));
+    for (const column of columns) select.add(new Option(column.textContent.trim(), column.cellIndex));
+    const scroller = table.closest(".ohm-scroll");
+    scroller.before(select, view);
+    const draw = () => {
+      view.hidden = !select.value;
+      scroller.hidden = !!select.value;
+      if (view.hidden) return;
+      const rows = [...body.rows].filter((row) => !row.hidden);
+      const points = rows.map((row) => read(row.cells[select.value]));
+      const numbers = points.filter(Number.isFinite);
+      const low = Math.min(0, ...numbers), high = Math.max(0, ...numbers);
+      const scale = (value) => (value - low) / (high - low || 1) * 100;
+      view.replaceChildren(...rows.map((row, i) => {
+        const line = document.createElement("div"), label = document.createElement("span"), mark = document.createElement("div");
+        const value = points[i], text = row.cells[select.value]?.textContent.trim();
+        line.className = "ohm-bar";
+        label.textContent = row.cells[0].textContent.trim();
+        if (Number.isFinite(value)) {
+          const from = scale(Math.min(0, value)), to = scale(Math.max(0, value));
+          mark.style.background = `linear-gradient(to right, transparent ${from}%, var(--chart-${value < 0 ? 2 : 1}) ${from}% ${to}%, transparent ${to}%)`;
+        }
+        line.append(label, mark, text || "–");
+        return line;
+      }));
+    };
+    select.addEventListener("change", draw);
+    new MutationObserver(draw).observe(body, { subtree: true, attributes: true, attributeFilter: ["hidden"], childList: true });
+    this.#outputs.push(draw);
   }
 
   #sort(header, direction) {
@@ -1218,6 +1436,7 @@ class Visual {
     const width = this.#root.clientWidth, isWider = width !== this.#measured;
     if (Math.abs(width - this.#width) > 8) {
       this.#width = width;
+      this.#program?.refresh();
       for (const redraw of this.#redraws) redraw();
       this.#update();
     }
@@ -1233,6 +1452,7 @@ class Visual {
   /** What the person changed, so a visual that was put away comes back the same. */
   state() {
     return {
+      program: this.#program?.state ?? null,
       fields: [...this.#root.querySelectorAll("input, select, textarea")].map((field) => (/checkbox|radio/.test(field.type) ? field.checked : field.value)),
       open: [...this.#root.querySelectorAll("details")].map((details) => details.open),
       shown: [...this.#root.querySelectorAll("[data-show]")].map((button) => button.getAttribute("aria-selected") === "true"),
