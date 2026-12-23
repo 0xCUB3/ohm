@@ -120,6 +120,8 @@ struct OrbitSelectionAction: View {
 
     let title: LocalizedStringKey
     let symbol: String
+    /// Whether Return presses it, as Tab after a selection has it.
+    var isAimed = false
     let perform: () -> Void
 
     // MARK: - Body
@@ -133,6 +135,7 @@ struct OrbitSelectionAction: View {
             .font(.callout)
             .padding(.horizontal, 9)
             .frame(height: Self.height - 2 * Self.inset)
+            .background { if isAimed { Capsule().fill(.quaternary) } }
         }
         .buttonStyle(OrbitPressButtonStyle(cornerRadius: Self.height / 2 - Self.inset, showsHoverFill: true))
     }

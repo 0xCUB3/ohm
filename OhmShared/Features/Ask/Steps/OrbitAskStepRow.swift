@@ -213,7 +213,7 @@ struct OrbitAskThoughtView: View {
             }
         }
         .onChange(of: quoting?.leads(to: source) == true, initial: true) {
-            if $1, let goal = quoting?.goal, Self.has(goal, in: text) { isOpen = true }
+            if $1, let quote = quoting?.goal?.quote, Self.has(quote, in: text) { isOpen = true }
         }
     }
 
@@ -295,7 +295,7 @@ struct OrbitAskStepView: View {
             }
         }
         .onChange(of: quoting?.goal, initial: true) { _, goal in
-            if let goal, goal.turnID == turn.id, goal.place == .step(step.id), !isOpen { press?() }
+            if let goal = goal?.quote, goal.turnID == turn.id, goal.place == .step(step.id), !isOpen { press?() }
         }
     }
 

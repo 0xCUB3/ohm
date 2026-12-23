@@ -53,42 +53,37 @@ struct OrbitAskQuoteCard: View {
 struct OrbitAskQuoteCommentView: View {
     // MARK: - Variables
 
-    let quoting: OrbitAskQuoting
-    let kept: String
+    @Bindable var quoting: OrbitAskQuoting
 
-    @State private var words: String
     @State private var asksToDiscard = false
     @FocusState private var isFocused: Bool
 
-    private var isChanged: Bool { words.trimmingCharacters(in: .whitespacesAndNewlines) != kept }
-
-    // MARK: - Initializers
-
-    init(quoting: OrbitAskQuoting, quote: ChatQuote?) {
-        self.quoting = quoting
-        kept = quote?.comment ?? ""
-        _words = State(initialValue: kept)
+    private var words: String { quoting.comment?.words ?? "" }
+    private var isChanged: Bool {
+        words.trimmingCharacters(in: .whitespacesAndNewlines) != quoting.comment?.kept ?? ""
     }
 
     // MARK: - Body
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Add a comment…", text: $words, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.orbitAsk(14, iOS: .body))
-                .lineLimit(2...8)
-                .focused($isFocused)
-                .onKeyPress(.return, phases: .down) { press in
-                    // Another modifier breaks the line instead.
-                    guard press.modifiers.isEmpty || press.modifiers == .command else { return .ignored }
-                    quoting.save(words, sends: press.modifiers == .command)
-                    return .handled
-                }
-                .onKeyPress(.escape) {
-                    leave()
-                    return .handled
-                }
+            TextField(
+                "Add a comment…", text: Binding(get: { words }, set: { quoting.comment?.words = $0 }), axis: .vertical
+            )
+            .textFieldStyle(.plain)
+            .font(.orbitAsk(14, iOS: .body))
+            .lineLimit(2...8)
+            .focused($isFocused)
+            .onKeyPress(.return, phases: .down) { press in
+                // Another modifier breaks the line instead.
+                guard press.modifiers.isEmpty || press.modifiers == .command else { return .ignored }
+                quoting.save(sends: press.modifiers == .command)
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                leave()
+                return .handled
+            }
             HStack(spacing: 8) {
                 if asksToDiscard {
                     Text("Discard your comment?").font(.orbitAsk(12, iOS: .footnote)).foregroundStyle(.secondary)
@@ -99,8 +94,8 @@ struct OrbitAskQuoteCommentView: View {
                 } else {
                     Spacer(minLength: 0)
                     Button("Cancel", action: leave)
-                    Button("Send") { quoting.save(words, sends: true) }.help("Save and Send (⌘Return)")
-                    Button("Save") { quoting.save(words) }
+                    Button("Send") { quoting.save(sends: true) }.help("Save and Send (⌘Return)")
+                    Button("Save") { quoting.save() }
                         .buttonStyle(.borderedProminent)
                         .help("Save to Message (Return)")
                 }
@@ -117,8 +112,6 @@ struct OrbitAskQuoteCommentView: View {
         #endif
         .task { isFocused = true }
         .onChange(of: words) { asksToDiscard = false }
-        // A click elsewhere keeps what was written.
-        .onDisappear { if quoting.comment != nil { quoting.save(words) } }
         .accessibilityIdentifier("orbit-ask-quote-comment")
     }
 

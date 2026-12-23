@@ -10,13 +10,12 @@ struct OrbitAskQuoteOverlay: View {
     // MARK: - Variables
 
     let quoting: OrbitAskQuoting
-    let ask: AskSessionStore
     let thread: BrowserAskThread
     /// Asks about a quote in a new chat that starts as this one did up to there, where that can be.
     let branch: ((ChatQuote) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @FocusState private var isAimed: Bool
+    @Environment(\.controlActiveState) private var activeState
     @State private var offer = CGRect.null
 
     // MARK: - Body
@@ -29,15 +28,10 @@ struct OrbitAskQuoteOverlay: View {
                 if let picked {
                     OrbitSelectionActionsBar {
                         OrbitSelectionAction(
-                            title: picked.quote == nil ? "Shorten Selection" : "Quote", symbol: "text.quote"
+                            title: picked.quote == nil ? "Shorten Selection" : "Quote", symbol: "text.quote",
+                            isAimed: quoting.isAimed
                         ) { quoting.quote(picked) }
                         .disabled(picked.quote == nil)
-                        .focusable()
-                        .focused($isAimed)
-                        .onKeyPress(keys: [.return, .space]) { _ in
-                            quoting.quote(picked)
-                            return .handled
-                        }
                         if let branch, let quote = picked.quote,
                             thread.turns.contains(where: { $0.id == quote.turnID && !$0.state.isRunning })
                         {
@@ -62,24 +56,21 @@ struct OrbitAskQuoteOverlay: View {
                     .accessibilityIdentifier("orbit-ask-selection-actions")
                 }
             }
-            if let comment = quoting.comment, let place = comment.place {
-                Color.clear
-                    .frame(width: 1, height: place.height)
-                    .ohmPopover(
-                        isPresented: Binding(get: { quoting.comment != nil }, set: { _ in }),
-                        arrowEdge: comment.isBackward ? .top : .bottom
-                    ) {
-                        OrbitAskQuoteCommentView(
-                            quoting: quoting, quote: ask.quotes(for: thread.id).first { $0.id == comment.quoteID })
-                    }
-                    .offset(x: place.minX, y: place.minY)
-                    .id(comment.quoteID)
-            }
+            // Always there, since a popover opens only from what was there before.
+            let place = quoting.comment?.place ?? .zero
+            Color.clear
+                .frame(width: 1, height: max(1, place.height))
+                .ohmPopover(
+                    isPresented: quoting.isCommenting(),
+                    arrowEdge: quoting.comment?.isBackward == true ? .top : .bottom
+                ) { OrbitAskQuoteCommentView(quoting: quoting) }
+                .offset(x: place.minX, y: place.minY)
+                .allowsHitTesting(false)
         }
         .coordinateSpace(.named(Self.space))
         .animation(picked != nil ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring, value: picked != nil)
+        .onChange(of: activeState) { quoting.come(toFront: activeState == .key) }
         .orbitEscapeMonitor(isActive: picked != nil) { quoting.clear() }
-        .onChange(of: quoting.isAimed) { _, isOn in isAimed = isOn }
     }
 
     // MARK: - Actions

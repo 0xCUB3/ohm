@@ -89,10 +89,8 @@ struct OrbitMobileAskTabs: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .capsule)
-        .popover(
-            isPresented: Binding(get: { quoting.comment?.quoteID == quote.id }, set: { _ in })
-        ) {
-            OrbitAskQuoteCommentView(quoting: quoting, quote: quote).presentationCompactAdaptation(.popover)
+        .popover(isPresented: quoting.isCommenting(on: quote.id)) {
+            OrbitAskQuoteCommentView(quoting: quoting).presentationCompactAdaptation(.popover)
         }
     }
 

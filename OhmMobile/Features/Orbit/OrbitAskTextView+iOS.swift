@@ -68,15 +68,15 @@ extension OrbitAskTextView {
 
     func deselect() { selectedTextRange = nil }
 
-    /// Scrolls the chat until `rect` is near its top, with what came before it still in view.
-    func bring(_ rect: CGRect, animated: Bool) {
+    /// Scrolls the chat until `rect` is near its top, `margin` below it or with what came before it still in view.
+    func bring(_ rect: CGRect, below margin: CGFloat?, animated: Bool) {
         if isScrollEnabled { scrollRectToVisible(rect, animated: false) }
         var parent = superview
         while let view = parent {
             if let chat = view as? UIScrollView, chat.isScrollEnabled, chat.contentSize.height > chat.bounds.height {
                 let insets = chat.adjustedContentInset
                 let shown = chat.bounds.height - insets.top - insets.bottom
-                let top = convert(rect, to: chat).minY - insets.top - min(120, shown / 3)
+                let top = convert(rect, to: chat).minY - insets.top - (margin ?? min(120, shown / 3))
                 let last = chat.contentSize.height - chat.bounds.height + insets.bottom
                 chat.setContentOffset(
                     CGPoint(x: chat.contentOffset.x, y: max(-insets.top, min(top, last))), animated: animated)

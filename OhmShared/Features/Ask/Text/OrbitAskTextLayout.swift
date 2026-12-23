@@ -64,6 +64,9 @@ final class OrbitAskTextLayout: NSLayoutManager {
     var selected: NSRange? {
         didSet { if selected != oldValue { changed() } }
     }
+    var isInFront = true {
+        didSet { if isInFront != oldValue, selected != nil { changed() } }
+    }
     /// The words a quote is of, and how strongly they are marked.
     var quoted: (range: NSRange, strength: CGFloat)? {
         didSet { changed() }
@@ -105,7 +108,8 @@ final class OrbitAskTextLayout: NSLayoutManager {
             fill(place, with: color, at: origin, in: storage)
         }
         if let selected, NSMaxRange(selected) <= storage.length {
-            OrbitPlatformColor.orbitSelection.setFill()
+            // Grayed with the text it began in, while the window is behind another.
+            (isInFront ? OrbitPlatformColor.orbitSelection : .orbitQuietSelection).setFill()
             enumerateEnclosingRects(
                 forGlyphRange: glyphRange(forCharacterRange: selected, actualCharacterRange: nil),
                 withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainers[0]
@@ -159,7 +163,9 @@ final class OrbitAskTextLayout: NSLayoutManager {
             withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
         ) { rect, _ in
             // The line is as tall as its spacing, and the ground only as its letters.
-            let tall = min(rect.height, (font.map { $0.ascender - $0.descender } ?? rect.height) + 3)
+            let isText = text.attribute(.attachment, at: range.location, effectiveRange: nil) == nil
+            let tall = min(
+                rect.height, isText ? (font.map { $0.ascender - $0.descender } ?? rect.height) + 3 : rect.height)
             Self.fill(
                 CGRect(x: rect.minX + origin.x - 2, y: rect.minY + origin.y, width: rect.width + 4, height: tall),
                 radius: 4)
@@ -198,12 +204,14 @@ extension OrbitPlatformColor {
         static var orbitTertiary: NSColor { .tertiaryLabelColor }
         static var orbitAccent: NSColor { .controlAccentColor }
         static var orbitSelection: NSColor { .selectedTextBackgroundColor }
+        static var orbitQuietSelection: NSColor { .unemphasizedSelectedTextBackgroundColor }
     #else
         static var orbitPrimary: UIColor { .label }
         static var orbitSecondary: UIColor { .secondaryLabel }
         static var orbitTertiary: UIColor { .tertiaryLabel }
         static var orbitAccent: UIColor { .tintColor }
         static var orbitSelection: UIColor { .tintColor.withAlphaComponent(0.2) }
+        static var orbitQuietSelection: UIColor { orbitSelection }
     #endif
 
     /// One color for the light and one for the dark, each `0xrrggbb`.

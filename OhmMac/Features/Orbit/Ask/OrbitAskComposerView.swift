@@ -685,12 +685,9 @@ struct OrbitAskComposerView: View {
                 .buttonStyle(.plain)
                 .help(quote.comment == nil ? "Add Comment" : "Edit Comment")
                 .accessibilityLabel(quote.comment == nil ? "Add Comment" : "Edit Comment")
-                .ohmPopover(
-                    isPresented: Binding(
-                        get: { quoting.comment.map { $0.quoteID == quote.id && $0.place == nil } == true },
-                        set: { _ in }),
-                    arrowEdge: .top
-                ) { OrbitAskQuoteCommentView(quoting: quoting, quote: quote) }
+                .ohmPopover(isPresented: quoting.isCommenting(on: quote.id), arrowEdge: .top) {
+                    OrbitAskQuoteCommentView(quoting: quoting)
+                }
             }
             if let remove = chip.remove {
                 Button(action: remove) {

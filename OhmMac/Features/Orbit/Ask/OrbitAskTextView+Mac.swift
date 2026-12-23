@@ -119,22 +119,26 @@ extension OrbitAskTextView {
     }
 
     override func keyDown(with event: NSEvent) {
-        // Tab goes on to what the selection offers.
-        guard event.specialKey == .tab, let quoting, quoting.picked != nil else { return super.keyDown(with: event) }
-        quoting.isAimed = true
+        // Tab goes on to what the selection offers, and Return takes it.
+        guard let quoting, quoting.picked != nil else { return super.keyDown(with: event) }
+        switch event.specialKey {
+        case .tab: quoting.isAimed.toggle()
+        case .carriageReturn where quoting.isAimed: quoting.quote(from: self)
+        default: super.keyDown(with: event)
+        }
     }
 
     func redraw() { needsDisplay = true }
     func reveal(_ rect: CGRect) { scrollToVisible(rect) }
 
-    /// Scrolls the chat until `rect` is near its top, with what came before it still in view.
-    func bring(_ rect: CGRect, animated: Bool) {
+    /// Scrolls the chat until `rect` is near its top, `margin` below it or with what came before it still in view.
+    func bring(_ rect: CGRect, below margin: CGFloat?, animated: Bool) {
         if scroller != nil { scrollToVisible(rect) }
         guard let chat = (scroller ?? self).superview?.enclosingScrollView, let content = chat.documentView else {
             return
         }
         let clip = chat.contentView
-        let top = content.convert(rect, from: self).minY - min(120, clip.bounds.height / 3)
+        let top = content.convert(rect, from: self).minY - (margin ?? min(120, clip.bounds.height / 3))
         let insets = chat.contentInsets
         let last = content.frame.height - clip.bounds.height + insets.bottom
         let origin = CGPoint(x: clip.bounds.minX, y: max(-insets.top, min(top, last)))

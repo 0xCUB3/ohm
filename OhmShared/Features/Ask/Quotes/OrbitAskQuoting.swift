@@ -44,8 +44,17 @@ final class OrbitAskQuoting {
         let window: CGRect
     }
 
+    /// Where the chat goes: to a turn, or to words in it.
+    struct Goal: Equatable {
+        let turnID: UUID
+        var quote: ChatQuote?
+    }
+
     struct Comment: Equatable {
         let quoteID: UUID
+        /// What was said before, and what is being written.
+        let kept: String
+        var words: String
         /// Where a quote just made is, which goes again when its comment is canceled. Nil for one in the message field.
         var place: CGRect?
         var isBackward = false
@@ -53,13 +62,15 @@ final class OrbitAskQuoting {
 
     // MARK: - Static Variables
 
+    /// What a turn gone to keeps above it.
+    private static let margin: CGFloat = 36
     private static let pulse: (length: Double, times: Double, hold: Double, fade: Double) = (0.65, 1.5, 1.575, 0.45)
 
     // MARK: - Variables
 
     private(set) var picked: Picked?
-    private(set) var comment: Comment?
-    private(set) var goal: ChatQuote?
+    var comment: Comment?
+    private(set) var goal: Goal?
     /// Counts up each time a comment is sent rather than saved.
     private(set) var sends = 0
     /// Whether the keyboard goes to what the selection offers.
@@ -163,6 +174,9 @@ final class OrbitAskQuoting {
 
     func hideOffer() { picked = nil }
 
+    /// Whether the window is the one in front, which a selection shows.
+    func come(toFront isInFront: Bool) { for text in texts.allObjects { text.layout.isInFront = isInFront } }
+
     private func selection(in text: OrbitAskTextView) -> [(view: OrbitAskTextView, range: NSRange)] {
         views(with: text).compactMap { view in
             let range = view === text ? view.ownSelection : view.layout.selected
@@ -207,7 +221,8 @@ final class OrbitAskQuoting {
         clear()
         ask.setQuotes(ask.quotes(for: chatID) + [quote], for: chatID)
         guard let place else { return write() }
-        comment = Comment(quoteID: quote.id, place: place.end, isBackward: place.isBackward)
+        comment = Comment(
+            quoteID: quote.id, kept: "", words: "", place: place.end, isBackward: place.isBackward)
         mark(quote, 1)
     }
 
@@ -215,14 +230,22 @@ final class OrbitAskQuoting {
 
     func edit(_ quote: ChatQuote) {
         clear()
-        comment = Comment(quoteID: quote.id)
+        comment = Comment(quoteID: quote.id, kept: quote.comment ?? "", words: quote.comment ?? "")
         mark(quote, 1)
     }
 
-    /// Keeps `words` as what the person says about the quote, and sends the message when asked to.
-    func save(_ words: String, sends: Bool = false) {
+    /// Whether the comment on quote `id`, or on one just made, is open. Closing it any way but Cancel keeps it.
+    func isCommenting(on id: UUID? = nil) -> Binding<Bool> {
+        Binding(
+            get: { [self] in comment.map { id == nil ? $0.place != nil : $0.place == nil && $0.quoteID == id } == true
+            },
+            set: { [self] in if !$0 { save() } })
+    }
+
+    /// Keeps what the person says about the quote, and sends the message when asked to.
+    func save(sends: Bool = false) {
         guard let comment, let ask else { return }
-        let words = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = comment.words.trimmingCharacters(in: .whitespacesAndNewlines)
         ask.setQuotes(
             ask.quotes(for: chatID).map {
                 var quote = $0
@@ -252,31 +275,59 @@ final class OrbitAskQuoting {
 
     func go(to quote: ChatQuote) {
         clear()
-        goal = quote
+        goal = Goal(turnID: quote.turnID, quote: quote)
+    }
+
+    func go(to turnID: UUID) {
+        clear()
+        goal = Goal(turnID: turnID)
+    }
+
+    /// Where each of `turns` starts in the chat's content.
+    func tops(of turns: [BrowserAskTurn]) -> [CGFloat] {
+        guard let space else { return [] }
+        var tops: [UUID: CGFloat] = [:]
+        for text in texts.allObjects where text.window != nil {
+            guard let id = text.source?.turnID else { continue }
+            tops[id] = min(tops[id] ?? .infinity, space.place(of: text.bounds, in: text).minY - 12)
+        }
+        // A turn not laid out yet is above everything that is.
+        return turns.map { tops[$0.id] ?? -.infinity }
     }
 
     /// Whether `quote` leads into the part `source` shows.
     func leads(to source: OrbitAskSource?) -> Bool {
-        goal != nil && goal?.turnID == source?.turnID && goal?.place == source?.place
+        goal?.quote != nil && goal?.turnID == source?.turnID && goal?.quote?.place == source?.place
     }
 
     /// Brings the goal into view once its turn is laid out and what it is in has opened, and marks it for a moment.
-    func arrive(at quote: ChatQuote, animated: Bool) async {
-        defer { if goal == quote { goal = nil } }
+    func arrive(at goal: Goal, animated: Bool) async {
+        defer { if self.goal == goal { self.goal = nil } }
         var last: CGRect?
         for _ in 0..<100 {
-            if let part = parts(of: quote)?.first, let line = part.view.lines(of: part.range, clipped: false).first {
-                let place = part.view.place.offsetBy(dx: 0, dy: line.minY)
+            if let (view, line) = place(of: goal) {
+                let place = view.place.offsetBy(dx: 0, dy: line.minY)
                 if last.map({ abs($0.minY - place.minY) < 1 }) == true {
-                    part.view.bring(line, animated: animated)
-                    return await pulse(quote, animated: animated)
+                    view.bring(line, below: goal.quote == nil ? Self.margin : nil, animated: animated)
+                    if let quote = goal.quote { await pulse(quote, animated: animated) }
+                    return
                 }
                 last = place
             }
             try? await Task.sleep(for: .milliseconds(30))
-            guard !Task.isCancelled, goal == quote else { return }
+            guard !Task.isCancelled, self.goal == goal else { return }
         }
-        lose()
+        if goal.quote != nil { lose() }
+    }
+
+    private func place(of goal: Goal) -> (view: OrbitAskTextView, line: CGRect)? {
+        guard let quote = goal.quote else {
+            let first = texts.allObjects.filter { $0.source?.turnID == goal.turnID && $0.window != nil }
+                .min { $0.place.minY < $1.place.minY }
+            return first.map { ($0, CGRect(x: 0, y: 0, width: 1, height: 1)) }
+        }
+        guard let part = parts(of: quote)?.first else { return nil }
+        return part.view.lines(of: part.range, clipped: false).first.map { (part.view, $0) }
     }
 
     private func parts(of quote: ChatQuote) -> [(view: OrbitAskTextView, range: NSRange)]? {

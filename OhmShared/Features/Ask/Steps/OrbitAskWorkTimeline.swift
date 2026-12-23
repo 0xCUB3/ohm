@@ -66,7 +66,9 @@ struct OrbitAskWorkTimelineView: View {
             }
         }
         .environment(\.orbitAskSource, OrbitAskSource(.work, of: turn))
-        .onChange(of: quoting?.goal, initial: true) { if let goal = $1, goal.turnID == turn.id { open(to: goal) } }
+        .onChange(of: quoting?.goal, initial: true) {
+            if let quote = $1?.quote, quote.turnID == turn.id { open(to: quote) }
+        }
     }
 
     // MARK: - Actions - Labels

@@ -735,7 +735,7 @@ private struct OrbitAskTabContent: View {
                 .background { OrbitAskSpace(quoting: quoting).accessibilityHidden(true) }
                 .overlay {
                     OrbitAskQuoteOverlay(
-                        quoting: quoting, ask: ask, thread: thread,
+                        quoting: quoting, thread: thread,
                         branch: isDrawer || thread.hostDeviceID != nil
                             ? nil
                             : { quote in

@@ -169,6 +169,8 @@ private struct OrbitAskDetailsView: View {
                 OrbitAskMarkdownView(text: content, fontSize: metrics.size, isMuted: isMuted).transition(.opacity)
             }
         }
-        .onChange(of: quoting?.leads(to: source) == true, initial: true) { if $1 { isOpen = true } }
+        .onChange(of: quoting?.leads(to: source) == true, initial: true) {
+            if $1, let quote = quoting?.goal?.quote, OrbitAskThoughtView.has(quote, in: content) { isOpen = true }
+        }
     }
 }
