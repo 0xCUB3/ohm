@@ -25,6 +25,12 @@
     "“%@” Changed" : {
 
     },
+    "“%@” Couldn’t Be Brought Back" : {
+
+    },
+    "“%@” Forgotten" : {
+
+    },
     "“%@” would like to record this computer’s screen." : {
 
     },
@@ -6043,6 +6049,9 @@
 
     },
     "Forget" : {
+
+    },
+    "Forget Memory" : {
 
     },
     "Forward" : {

@@ -1832,7 +1832,11 @@ public actor AgentToolDispatcher {
         guard let note = try await memoryVault.readNote(blockID: id, context: access) else {
             throw AgentDispatchError.invalidArguments("No memory note \(id) in this Space")
         }
-        let undoable = (try? await memoryVault.isForgetUndoable(blockID: id, context: access)) ?? false
+        // Only a window of the person's offers a way back, and only a note the journal has room for has one.
+        let undoable =
+            if await bridge?.offersUndo == true {
+                (try? await memoryVault.isForgetUndoable(blockID: id, context: access)) ?? false
+            } else { false }
         if !context.isHumanDirectAction {
             try await authorize(
                 AgentApprovalRequest(
@@ -1841,16 +1845,21 @@ public actor AgentToolDispatcher {
                     reversibility: undoable ? .ohmCanUndo : .irreversible),
                 asksAlways: true, context: context)
         }
+        // The person allowed what they could take back, and their window may have closed meanwhile.
+        if undoable, await bridge?.offersUndo != true {
+            throw AgentDispatchError.blockedByPolicy("Nothing can offer to undo this any more, so the note stays.")
+        }
         let outcome = try await memoryVault.forgetNote(
             blockID: id, context: access, allowUnjournaledOversize: !undoable)
         guard outcome.forgotten else {
             throw AgentDispatchError.invalidArguments("No memory note \(id) in this Space")
         }
-        var payload: [String: Any] = ["ok": true, "id": id, "undoable": outcome.transactionID != nil]
-        if let transactionID = outcome.transactionID {
-            payload["undoTransactionID"] = transactionID.rawValue
+        if undoable, let transactionID = outcome.transactionID {
+            await bridge?.offerUndo(ofForgetting: note.title) {
+                try await memoryVault.undo(transactionID: transactionID, context: access)
+            }
         }
-        return encodeJSON(payload)
+        return encodeJSON(["ok": true, "id": id, "undoable": undoable])
     }
 
     // MARK: - Space Setup

@@ -1,6 +1,7 @@
 import AppKit
 import OhmAgentRuntime
 import OhmCore
+import OhmMemory
 import WebKit
 import XCTest
 
@@ -591,6 +592,44 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         try await waitUntil("the person's suggestions after Ask's input") {
             try await focus("#password", in: page)
             return page.credentialFillRequest != nil
+        }
+    }
+
+    // MARK: - Actions - Memory
+
+    /// A note an agent forgets comes back with the window's Undo, once the notice that offers it is gone too.
+    func testUndoBringsBackANoteAnAgentForgot() async throws {
+        let app = try BrowserMacApplication()
+        let request = BrowserMacWindowRequest.normal(sourceWindowID: app.browser.windowID)
+        let model = try XCTUnwrap(app.windowCoordinator.model(for: request))
+        defer { app.windowCoordinator.closeWindow(request.id) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ohm-forget-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let vault = MemoryVault(
+            rootDirectory: folder, searchIndex: MemorySearchIndex(databaseURL: folder.appending(path: "index.sqlite")))
+        let access = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        _ = try await vault.rememberNote(
+            "Prefers aisle seats", kind: .preference, scope: .space(id: "space-a"), context: access, id: "seats")
+        let bridge = OhmOhmBrowserBridge(application: app)
+        let withoutWindow = await bridge.offersUndo
+        XCTAssertFalse(withoutWindow)
+        let window = NSWindow()
+        model.pages.bindNativeWindow(window)
+
+        let forgot = await AgentToolDispatcher(bridge: bridge, memoryVault: vault).dispatch(
+            AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"seats"}"#),
+            context: AgentPolicyContext(memoryAccess: access, approvalHandler: { $0.reversibility == .ohmCanUndo }))
+        XCTAssertFalse(forgot.isError, forgot.contentJSON)
+        let gone = try await vault.readNote(blockID: "seats", context: access)
+        XCTAssertNil(gone)
+        let notice = try XCTUnwrap(model.chrome.notices.shown)
+        XCTAssertNotNil(notice.action)
+        model.chrome.notices.dismiss(notice)
+
+        XCTAssertEqual(window.undoManager?.canUndo, true)
+        window.undoManager?.undo()
+        try await waitUntil("the note to come back") {
+            try await vault.readNote(blockID: "seats", context: access)?.isApproved == true
         }
     }
 

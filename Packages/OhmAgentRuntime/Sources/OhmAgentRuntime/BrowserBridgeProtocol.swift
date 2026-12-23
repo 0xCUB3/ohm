@@ -613,6 +613,10 @@ public protocol OhmBrowserBridge: Sendable {
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String
     func listSpaces() async -> [AgentSpaceSummary]
+    /// Whether the person has a window here that can take back what an agent did.
+    var offersUndo: Bool { get async }
+    /// Says in the person's window that `note` left the memory, with a way back.
+    func offerUndo(ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void) async
     /// The Space with this ID or name, or nil when there is none. Throws for one out of the agent's reach.
     func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents?
     /// Makes `changes` without moving the person to them, and offers to take them back. `remember` keeps the setup's note
@@ -789,6 +793,12 @@ extension OhmBrowserBridge {
     public func listSpaces() async -> [AgentSpaceSummary] {
         []
     }
+
+    public var offersUndo: Bool { get async { false } }
+
+    public func offerUndo(
+        ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void
+    ) async {}
 
     public func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents? {
         throw BrowserBridgeError.unsupportedAction("browser_spaces")

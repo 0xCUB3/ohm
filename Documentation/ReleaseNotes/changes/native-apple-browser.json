@@ -187,6 +187,12 @@
       "platforms": ["mac"]
     },
     {
+      "id": "undo-forgotten-memory",
+      "category": "improved",
+      "message": "When an agent forgets one of your memory notes, Undo brings it back.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "ask-approval-picture",
       "category": "new",
       "platforms": ["mac"],

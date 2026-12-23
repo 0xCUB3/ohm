@@ -9,7 +9,13 @@ import Testing
 /// A bridge whose Ohm stores hold one history page and one finished Ask turn per Space, recording each recall.
 private final class RecallBridge: OhmBrowserBridge, @unchecked Sendable {
     let calls = Mutex<[MemoryAccessContext]>([])
+    let hasWindow = Mutex(true)
+    let bringBack = Mutex<(@Sendable () async throws -> Void)?>(nil)
 
+    var offersUndo: Bool { get async { hasWindow.withLock { $0 } } }
+    func offerUndo(ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void) async {
+        bringBack.withLock { $0 = bringingBack }
+    }
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
     func activeTabID() async -> UUID? { nil }
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary { throw BrowserBridgeError.noActiveTab }
@@ -311,11 +317,39 @@ struct MemoryRecallToolTests {
             context: AgentPolicyContext(memoryAccess: a, approvalHandler: { _ in true }))
         #expect(otherSpace.isError)
 
-        let allowed = await fixture.dispatcher.dispatch(
+        let closing = await fixture.dispatcher.dispatch(
             AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
-            context: AgentPolicyContext(memoryAccess: a, approvalHandler: { _ in true }))
-        #expect(!allowed.isError)
-        #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) == nil)
+            context: AgentPolicyContext(
+                memoryAccess: a,
+                approvalHandler: { _ in
+                    fixture.bridge.hasWindow.withLock { $0 = false }
+                    return true
+                }))
+        #expect(closing.isError)
+        #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) != nil)
+
+        // What the person is told can be undone is offered back to them; without a window of theirs neither is.
+        for hasWindow in [true, false] {
+            fixture.bridge.hasWindow.withLock { $0 = hasWindow }
+            fixture.bridge.bringBack.withLock { $0 = nil }
+            await fixture.dispatcher.resetLoopBreaker()
+            let allowed = await fixture.dispatcher.dispatch(
+                AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
+                context: AgentPolicyContext(
+                    memoryAccess: a,
+                    approvalHandler: {
+                        #expect($0.reversibility == (hasWindow ? .ohmCanUndo : .irreversible))
+                        return true
+                    }))
+            #expect(allowed.contentJSON.contains(#""undoable":\#(hasWindow)"#))
+            #expect(try await fixture.vault.readNote(blockID: "overleaf-source", context: a) == nil)
+            let bringBack = fixture.bridge.bringBack.withLock { $0 }
+            #expect((bringBack != nil) == hasWindow)
+            try await bringBack?()
+            #expect(
+                try await fixture.vault.readNote(blockID: "overleaf-source", context: a)?.isApproved
+                    == (hasWindow ? true : nil))
+        }
     }
 
     @Test("The turn context carries the routed playbook verbatim, before any tool call, and nothing when private")

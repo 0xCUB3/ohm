@@ -1,26 +1,6 @@
 import AppKit
 import OhmAgentRuntime
 
-// MARK: - Types
-
-/// The way back from what an agent set up, which the window's Undo and the notice share: whichever comes first takes it.
-@MainActor
-private final class OhmSpaceSetupUndo {
-    // MARK: - Variables
-
-    private var steps: [@MainActor () async -> Void] = []
-
-    // MARK: - Actions
-
-    func add(_ step: @escaping @MainActor () async -> Void) { steps.append(step) }
-
-    func perform() {
-        let steps = steps
-        self.steps = []
-        Task { for step in steps.reversed() { await step() } }
-    }
-}
-
 /// An agent setting up a Space: its tabs, folders, chat and note. Each part is a core intent of the person's own that
 /// names no window, so none moves to what is made, and a locked Space or a private window is out of reach as in the rest
 /// of the bridge.
@@ -74,7 +54,7 @@ extension OhmOhmBrowserBridge {
     ) async throws -> SpaceSetupReport {
         let store = normalWindowModels().first?.browser ?? application.browser
         let workspaceID = store.family.workspaceID
-        let undo = OhmSpaceSetupUndo()
+        let undo = OhmAgentUndo()
         let spaceID = changes.spaceID ?? UUID()
         if changes.spaceID == nil {
             try store.family.commit(
@@ -139,13 +119,17 @@ extension OhmOhmBrowserBridge {
         } catch {
             report.note = SpaceSetupReport.Item(id: "", status: "failed: \(error)")
         }
-        offer(undo, for: space.settings.name, isNew: changes.spaceID == nil)
+        let name = space.settings.name
+        offer(
+            undo, named: String(localized: "Set Up Space"), systemImage: "square.grid.2x2",
+            message: changes.spaceID == nil
+                ? String(localized: "“\(name)” Added") : String(localized: "“\(name)” Changed"))
         return report
     }
 
     /// Gives `space` the name, symbol and color `changes` has for it.
     private func dress(
-        _ space: SpaceModel, as changes: SpaceSetupChanges, in store: BrowserStore, undo: OhmSpaceSetupUndo
+        _ space: SpaceModel, as changes: SpaceSetupChanges, in store: BrowserStore, undo: OhmAgentUndo
     )
         throws
     {
@@ -175,7 +159,7 @@ extension OhmOhmBrowserBridge {
 
     /// Moves tab `id` to where `page` belongs, in its folder, made when the Space has none of that name.
     private func move(
-        _ id: UUID, to page: SpaceSetup.Page, in space: SpaceModel, of store: BrowserStore, undo: OhmSpaceSetupUndo
+        _ id: UUID, to page: SpaceSetup.Page, in space: SpaceModel, of store: BrowserStore, undo: OhmAgentUndo
     ) throws {
         var folderID: UUID?
         if let title = page.folder {
@@ -200,27 +184,6 @@ extension OhmOhmBrowserBridge {
         do { return SpaceSetupReport.Page(page, tabID: try change(), status: status) } catch {
             return SpaceSetupReport.Page(page, tabID: nil, status: "failed: \(error.localizedDescription)")
         }
-    }
-
-    // MARK: - Actions - Undo
-
-    /// Says in the front window what was set up, with a way back that Edit › Undo keeps once the notice is gone.
-    private func offer(_ undo: OhmSpaceSetupUndo, for name: String, isNew: Bool) {
-        guard let model = normalWindowModels().first else { return }
-        let window = model.pages.presentationWindow
-        let undoManager = window?.undoManager
-        // The action keeps `undo`, which the undo manager alone would not.
-        undoManager?.registerUndo(withTarget: undo) { [undo] _ in MainActor.assumeIsolated { undo.perform() } }
-        undoManager?.setActionName(String(localized: "Set Up Space"))
-        (window as? BrowserMacWindow)?.undoLeadsPage = true
-        model.chrome.showNotice(
-            BrowserNotice(
-                message: isNew ? String(localized: "“\(name)” Added") : String(localized: "“\(name)” Changed"),
-                systemImage: "square.grid.2x2",
-                action: BrowserNoticeAction(title: String(localized: "Undo")) { [weak undoManager] in
-                    undoManager?.removeAllActions(withTarget: undo)
-                    undo.perform()
-                }))
     }
 }
 
