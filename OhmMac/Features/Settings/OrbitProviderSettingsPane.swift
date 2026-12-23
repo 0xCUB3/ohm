@@ -478,7 +478,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
                 }
             }
             Divider()
-            Button("Custom ACP…", systemImage: "terminal") { addsCustomProvider = true }
+            Button("Custom Agent…", systemImage: "terminal") { addsCustomProvider = true }
         }
         .labelStyle(.titleAndIcon)
     }
@@ -701,7 +701,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
             updateAPIKey(
                 "",
                 for: provider,
-                failureMessage: String(localized: "Could not remove credentials. Try again.")
+                failureMessage: String(localized: "Couldn’t sign out. Try again.")
             )
             return
         }
@@ -740,7 +740,7 @@ struct OrbitProviderSettingsPane<General: View>: View {
                 if !pendingProject.isEmpty { patch.gcpProject = pendingProject }
                 if !pendingLocation.isEmpty { patch.gcpLocation = pendingLocation }
                 guard await applyPatch(patch) else {
-                    credentialSaveError = scopeNotice ?? String(localized: "Could not save credentials. Try again.")
+                    credentialSaveError = scopeNotice ?? String(localized: "Couldn’t save the key. Try again.")
                     return
                 }
                 if !pendingAPIKey.isEmpty { draft[.apiKey] = "" }

@@ -343,7 +343,7 @@ struct OrbitAIMemorySettingsPane: View {
                 Button("Cancel", role: .cancel) { pendingForgetNote = nil }
             } message: {
                 if let note = pendingForgetNote {
-                    Text("This permanently removes “\(note.title)” from your Memory Vault.")
+                    Text("This permanently removes “\(note.title)” from memory.")
                 }
             }
     }
@@ -444,16 +444,12 @@ struct OrbitAIMemorySettingsPane: View {
                     }
                 }
             } header: {
-                Text("Ask via Linked Mac")
+                Text("Ask on Your Mac")
             } footer: {
                 if deviceLink.pairedMacs.isEmpty {
-                    Text(
-                        "Pair a Mac in Settings → Devices to run Ask from this device. Ask runs on your paired Mac over Device Link and respects its agent and workspace permissions."
-                    )
+                    Text("Ask runs on your Mac. Connect to one in Settings > Devices.")
                 } else {
-                    Text(
-                        "Ask runs on your paired Mac over Device Link and respects its agent and workspace permissions."
-                    )
+                    Text("Ask runs on your Mac and follows the permissions you set there.")
                 }
             }
         }
@@ -611,7 +607,7 @@ struct OrbitAIMemorySettingsPane: View {
                 }
             }
 
-            Section("Memory Vault") {
+            Section("Memory") {
                 if let failure = memory.failure, !failure.isEmpty {
                     Text(failure)
                         .font(.caption)
@@ -619,17 +615,17 @@ struct OrbitAIMemorySettingsPane: View {
                 }
 
                 if let summary = memory.summary {
-                    LabeledContent("Shared Notes", value: "\(summary.sharedNotes)")
-                    LabeledContent("Space Notes", value: "\(summary.spaceNotes)")
+                    LabeledContent("Notes for Every Space", value: "\(summary.sharedNotes)")
+                    LabeledContent("Notes for One Space", value: "\(summary.spaceNotes)")
                 }
 
-                TextField("Filter memory notes…", text: $memoryQuery)
+                TextField("Search", text: $memoryQuery)
 
                 if memoryNotes.isEmpty {
-                    Text("No saved memory notes")
+                    Text("No Notes")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(memoryNotes.prefix(30)) { note in
+                    ForEach(memoryNotes) { note in
                         HStack(alignment: .top, spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(note.title)
