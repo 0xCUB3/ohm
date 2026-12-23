@@ -7681,6 +7681,7 @@ struct OpenWindow: Intent, WindowIntent, Equatable, Sendable {
     let showingSpaceID: UUID?
     let showingTabs: [ShownTab]
     let restoresTabs: Bool
+    let hasScreen: Bool
 }
 
 struct OpenWorkspace: Intent, WorkspaceIntent, Equatable, Sendable {

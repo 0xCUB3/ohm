@@ -24,4 +24,15 @@ struct BrowserWindowOpening {
     var showingTabs: [UUID: UUID] = [:]
     /// False keeps only the Space the window starts on, showing no tab.
     var restoresTabs = true
+    /// False for a store no one sees, whose tab is not on screen for it.
+    var hasScreen = true
+
+    /// The app's own store. On the Mac every window has a store of its own beside it.
+    static var app: Self {
+        #if os(macOS)
+            Self(hasScreen: false)
+        #else
+            Self()
+        #endif
+    }
 }

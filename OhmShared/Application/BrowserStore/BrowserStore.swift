@@ -126,7 +126,7 @@ final class BrowserStore {
                     showingTabs: opening.showingTabs.map {
                         ShownTab(spaceID: $0.key, tabID: $0.value)
                     },
-                    restoresTabs: opening.restoresTabs))
+                    restoresTabs: opening.restoresTabs, hasScreen: opening.hasScreen))
         } catch {
             preconditionFailure("The core refused to open a window over its own workspace: \(error)")
         }

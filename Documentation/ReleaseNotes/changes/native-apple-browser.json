@@ -2036,6 +2036,12 @@
       "category": "improved",
       "message": "Footnotes in Ask's replies show as small raised numbers.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "video-returns-to-its-tab",
+      "category": "fixed",
+      "message": "A floating video goes back into its page when you return to its tab, also when that tab was open as Ohm started.",
+      "platforms": ["mac"]
     }
   ]
 }

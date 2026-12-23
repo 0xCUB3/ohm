@@ -182,15 +182,13 @@ internal sealed partial class Device {
     internal IReadOnlySet<Guid> OnScreenTabs(Guid workspaceId) {
         // The session is read outside the device lock, as the windows' rules read it.
         if (Attached(workspaceId)?.Current is not { } session) return new HashSet<Guid>();
-        lock (gate)
-            return open.Values.Where(window => window.WorkspaceId == workspaceId).SelectMany(window => window.OnScreen(session))
-                .ToHashSet();
+        return OnScreen(workspaceId, session);
     }
 
     /// The windows whose on-screen cards include the tab, including a shared pinned tab.
     internal Guid[] WindowsShowingTab(Guid workspaceId, Guid tabId) {
         if (Attached(workspaceId)?.Current is not { } session) return [];
-        lock (gate) return [.. open.Values.Where(window => window.WorkspaceId == workspaceId
+        lock (gate) return [.. open.Values.Where(window => window.WorkspaceId == workspaceId && window.HasScreen
             && window.OnScreen(session).Contains(tabId)).Select(window => window.Id)];
     }
 
@@ -204,7 +202,7 @@ internal sealed partial class Device {
         if (workspace?.Current.ViewedSpace(spaceId) is not { } space) return false;
         var split = space.Tabs.FirstOrDefault(tab => tab.Id == tabId)?.SplitGroupId;
         lock (gate)
-            return open.Values.Any(window => window.WorkspaceId == workspaceId && window.ShownSpaceId == spaceId
+            return open.Values.Any(window => window.WorkspaceId == workspaceId && window.HasScreen && window.ShownSpaceId == spaceId
                 && window.Tab(spaceId) is { } shown
                 && (shown == tabId || split is not null && space.Tabs.Any(tab => tab.Id == shown && tab.SplitGroupId == split)));
     }

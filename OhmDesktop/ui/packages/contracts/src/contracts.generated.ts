@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x76, 0xb4, 0xe0, 0xce, 0x2a, 0x0e, 0x57, 0xee, 0x8b, 0x34, 0x45, 0x0b, 0xf4, 0x12, 0x6f, 0xbb, 0x18, 0x61, 0xd9, 0x90, 0xc6, 0xe6, 0x74, 0x63, 0xb0, 0x58, 0x8d, 0x01, 0xd6, 0xe4, 0x3e, 0xb1);
+export const fingerprint = Uint8Array.of(0x5c, 0x63, 0xe4, 0xc7, 0xc9, 0x52, 0x5c, 0x7b, 0x9d, 0xdd, 0x58, 0xeb, 0xcb, 0xd2, 0x9c, 0xfa, 0xa2, 0xd7, 0xbd, 0x65, 0xd9, 0x01, 0xdb, 0x60, 0xdf, 0x2a, 0x08, 0x43, 0x37, 0x66, 0xfc, 0x15);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -19761,6 +19761,7 @@ export interface OpenWindow {
     readonly showingSpaceId: string | null;
     readonly showingTabs: readonly ShownTab[];
     readonly restoresTabs: boolean;
+    readonly hasScreen: boolean;
 }
 export function OpenWindow(fields: Omit<OpenWindow, "$kind">): OpenWindow {
     return { $kind: "OpenWindow", ...fields };
@@ -47547,7 +47548,8 @@ export function readOpenWindow(reader: WireReader): OpenWindow {
     const showingSpaceId = (reader.readPresence() ? reader.readGuid() : null);
     const showingTabs = reader.readList(() => readShownTab(reader));
     const restoresTabs = reader.readBool();
-    return { $kind: "OpenWindow", windowId, workspaceId, saved, copyingWindowId, showingSpaceId, showingTabs, restoresTabs };
+    const hasScreen = reader.readBool();
+    return { $kind: "OpenWindow", windowId, workspaceId, saved, copyingWindowId, showingSpaceId, showingTabs, restoresTabs, hasScreen };
 }
 export function writeOpenWindow(writer: WireWriter, value: OpenWindow): void {
     writer.writeGuid(value.windowId);
@@ -47570,6 +47572,7 @@ export function writeOpenWindow(writer: WireWriter, value: OpenWindow): void {
         writeShownTab(writer, showingTabsItem);
     }
     writer.writeBool(value.restoresTabs);
+    writer.writeBool(value.hasScreen);
 }
 
 export function readOpenWorkspace(reader: WireReader): OpenWorkspace {
