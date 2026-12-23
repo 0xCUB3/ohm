@@ -658,7 +658,12 @@ public actor AgentToolDispatcher {
     /// the browser says which those are, since the person can take one over at any time.
     private var grantedTabIDs: Set<UUID> = []
     private var signedInText = SignedInTextLedger()
-    private var credentialedOrigins: Set<String> = []
+    /// The sites the turn found the person signed in to, in the order it did.
+    private var credentialedOrigins: [String] = []
+    /// What else private it read last, such as a file, by name.
+    private var privateRead: String?
+    /// Whether the turn wrote files or ran commands, after which a file's links may be the agent's own.
+    private var hasWrittenFiles = false
     private var lastReadOrigin: String?
     private var latestRefsByTabID: [UUID: [PageRef]] = [:]
     private var latestGenerationByTabID: [UUID: Int] = [:]
@@ -749,6 +754,8 @@ public actor AgentToolDispatcher {
         namedHosts = Self.hosts(namedIn: personWords)
         signedInText.begin(personWords: personWords)
         credentialedOrigins.removeAll()
+        privateRead = nil
+        hasWrittenFiles = false
         lastReadOrigin = nil
         computerUse.beginTask()
         computerTrees.beginTask()
@@ -961,7 +968,7 @@ public actor AgentToolDispatcher {
                         let authorized = try await resolveAndAuthorizeTabID(
                             from: ["tabID": parsed.uuidString], bridge: bridge)
                         let page = try await bridge.readPage(tabID: authorized, options: options)
-                        recordPageRead(page)
+                        await recordPageRead(page, in: authorized)
                         var output = OhmJSON.object(page) as? [String: Any] ?? [:]
                         output["tabID"] = authorized.uuidString
                         output["cite"] = citation(of: page.url, tabID: authorized, as: Self.passageCitation)
@@ -974,7 +981,7 @@ public actor AgentToolDispatcher {
             }
             let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
             let page = try await bridge.readPage(tabID: tabID, options: options)
-            recordPageRead(page)
+            await recordPageRead(page, in: tabID)
             var output = OhmJSON.object(page) as? [String: Any] ?? [:]
             output["cite"] = citation(of: page.url, tabID: tabID, as: Self.passageCitation)
             return encodeJSON(output)
@@ -1081,10 +1088,7 @@ public actor AgentToolDispatcher {
             let tabOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
             recordReadOrigin(tabOrigin)
             let safeOutput = SecretRedactor.redact(output)
-            if Self.isCredentialedContent(urlString: tabURL, title: "", body: "\(presetName ?? "") \(safeOutput)") {
-                markCredentialed(origin: tabOrigin)
-            }
-            recordSignedInText(safeOutput, url: tabURL, origin: tabOrigin, links: [], isSensitive: false)
+            recordText(safeOutput, url: tabURL, isSignedIn: SignedInSigns.areShown(in: output), links: [])
             payload["result"] = safeOutput
             return encodeJSON(payload)
 
@@ -1205,11 +1209,16 @@ public actor AgentToolDispatcher {
             let file = try await workspaceService.read(
                 path: path, candidatePath: args["candidatePath"] as? String,
                 startLine: Self.intArg(args["startLine"]), endLine: Self.intArg(args["endLine"]))
-            scopeTaintGate.markReadCredentialed()
+            // Reading the person's own project leaves every site as open as before. What it says still asks on its way out.
+            signedInText.record(
+                file.content, fromFile: file.relativePath, links: Self.addresses(in: file.content).map(\.absoluteString)
+            )
+            if !hasWrittenFiles { namedHosts.formUnion(Self.hosts(namedIn: file.content)) }
             return try encodeCodable(file)
 
         case "workspace_write":
             let path = try Self.string("path", in: args)
+            hasWrittenFiles = true
             return try encodeCodable(
                 try await workspaceService.write(
                     path: path, content: args["content"] as? String, oldText: args["oldText"] as? String,
@@ -1218,6 +1227,7 @@ public actor AgentToolDispatcher {
 
         case "workspace_run":
             let command = try Self.string("command", in: args)
+            hasWrittenFiles = true
             return try encodeCodable(
                 try await workspaceService.run(
                     command: command, candidatePath: args["candidatePath"] as? String,
@@ -1398,7 +1408,7 @@ public actor AgentToolDispatcher {
                     text: text.count > maxChars ? String(text.prefix(maxChars)) + "…" : text,
                     links: Array(read.links.prefix(maxLinks)), truncated: text.count > maxChars, error: nil),
                 // The whole text says whether someone is signed in, also where the agent gets less of it.
-                Self.isCredentialedContent(urlString: finalURL, title: read.title, body: text)
+                SignedInSigns.areShown(in: text, addresses: read.links.map(\.url))
             )
         }
         for (index, page, isCredentialed) in recovered.compactMap({ $0 }) {
@@ -1489,9 +1499,10 @@ public actor AgentToolDispatcher {
         let transcript = try await bridge.transcript(
             tabID: tabID, language: language, offset: max(0, Self.intArg(args["offset"]) ?? 0),
             maxChars: max(Self.intArg(args["maxChars"]) ?? 24_000, 1_000))
-        recordPageRead(
+        await recordPageRead(
             AgentPageReadResult(
-                title: transcript.title, url: transcript.url, paragraphs: transcript.cues.map(\.text), links: []))
+                title: transcript.title, url: transcript.url, paragraphs: transcript.cues.map(\.text), links: []),
+            in: tabID)
         var output = OhmJSON.object(transcript) as? [String: Any] ?? [:]
         output["cues"] = transcript.cues.map { ["at": Int($0.at), "text": SecretRedactor.redact($0.text)] }
         output["cite"] = citation(of: transcript.url, tabID: tabID, as: "t=SECONDS")
@@ -1693,7 +1704,7 @@ public actor AgentToolDispatcher {
         let list = (args["list"] as? String) ?? "commands"
         guard let name = (args["do"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) else {
             guard list == "commands" else {
-                scopeTaintGate.markReadCredentialed()
+                markPrivate("the person's \(list)")
                 scopeTaintGate.markReadUntrusted()
                 return try await bridge.library(
                     list, matching: query, offset: max(0, Self.intArg(args["offset"]) ?? 0),
@@ -2128,7 +2139,7 @@ public actor AgentToolDispatcher {
         try computerUse.act()
         let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
         scopeTaintGate.markReadUntrusted()
-        if action == .tree || action == .screenshot { scopeTaintGate.markReadCredentialed() }
+        if action == .tree || action == .screenshot { markPrivate(found.app.name) }
         if !action.isReadOnly { invalidatePendingGrantsOnMutation() }
         if action == .screenshot { return try saveComputerScreenshot(payload) }
         guard action == .tree else { return payload }
@@ -2292,7 +2303,7 @@ public actor AgentToolDispatcher {
             let authorized = try await resolveAndAuthorizeTabID(from: ["tabID": tabID.uuidString], bridge: bridge)
             let page = try await bridge.readPage(tabID: authorized)
             try await refuseTakenOut(authorized)
-            recordPageRead(page)
+            await recordPageRead(page, in: authorized)
             let text = (["# \(page.title)", page.url] + page.paragraphs).joined(separator: "\n\n")
             return AgentResourceContent(uri: uri, mimeType: "text/markdown", text: text)
         }
@@ -2457,7 +2468,7 @@ public actor AgentToolDispatcher {
         return inScopeOrigins.union(approvedOrigins)
     }
 
-    private func authorizeOutboundSearch(_ queries: [String], context: AgentPolicyContext) async throws {
+    func authorizeOutboundSearch(_ queries: [String], context: AgentPolicyContext) async throws {
         let query = queries.joined(separator: " · ")
         let isNew = opensNewSite("search")
         let carried = signedInTextCarried(by: queries, to: nil, target: "search")
@@ -2467,7 +2478,8 @@ public actor AgentToolDispatcher {
                 toolName: "browser_search", domain: String(localized: "Web search"),
                 actionSummary: "Search the web for “\(query.prefix(160))”", reversibility: .irreversible, detail: query,
                 targetOrigin: "search", kind: .navigate, opensNewSite: isNew, signedInTextSource: carried?.site,
-                reason: carried?.reason(to: "a search engine")),
+                reason: carried?.reason(to: "a search engine")
+                    ?? "Ask read \(privateSource), and a search sends its words to a search engine."),
             target: "search", context: context)
     }
 
@@ -2503,16 +2515,19 @@ public actor AgentToolDispatcher {
         }
     }
 
-    /// Where the text of a file an agent opened comes from, as the ledger keeps it.
-    private static let thisMac = "this-mac"
+    /// What the turn read that is the person's own, as they know it.
+    private var privateSource: String {
+        credentialedOrigins.last.map { "a page you're signed in to on \(URL(string: $0)?.host ?? $0)" } ?? privateRead
+            ?? "something private"
+    }
 
     private struct CarriedText {
         let site: String
         let excerpt: String
 
         func reason(to target: String) -> String {
-            site == AgentToolDispatcher.thisMac
-                ? "It would send “\(excerpt.prefix(80))” from a file on this Mac to \(target)."
+            site.hasPrefix(SignedInTextLedger.filePrefix)
+                ? "It would send “\(excerpt.prefix(80))” from \(site.dropFirst(SignedInTextLedger.filePrefix.count)) on this Mac to \(target)."
                 : "It would send “\(excerpt.prefix(80))” from your signed-in page on \(site) to \(target)."
         }
     }
@@ -2555,7 +2570,7 @@ public actor AgentToolDispatcher {
                     toolName: toolName, domain: "", actionSummary: "Open \(url.lastPathComponent) from this Mac",
                     reversibility: .ohmCanUndo, detail: url.path, kind: .submit),
                 asksAlways: true, context: context)
-            scopeTaintGate.markReadCredentialed()
+            markPrivate("\(url.lastPathComponent) on this Mac")
             return try await checkStillAllowed(toolName, context: context)
         }
         try await authorizeOutboundURL(url, toolName: toolName, context: context)
@@ -2580,15 +2595,18 @@ public actor AgentToolDispatcher {
         if drivingSession.humanDriving { throw AgentDispatchError.humanDriving }
     }
 
-    /// Hosts written out in `words`, such as `play.google.com` or a pasted address.
-    static func hosts(namedIn words: String) -> Set<String> {
+    /// The web addresses written out in `words`, such as `play.google.com` or a pasted one.
+    private static func addresses(in words: String) -> [URL] {
         guard let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return [] }
-        let matches = links.matches(in: words, range: NSRange(words.startIndex..., in: words))
-        return Set(
-            matches.compactMap { match in
-                guard let url = match.url, ["http", "https"].contains(url.scheme?.lowercased()),
-                    let host = url.host?.lowercased(), host.contains(".")
-                else { return nil }
+        return links.matches(in: words, range: NSRange(words.startIndex..., in: words)).compactMap(\.url).filter {
+            ["http", "https"].contains($0.scheme?.lowercased())
+        }
+    }
+
+    static func hosts(namedIn words: String) -> Set<String> {
+        Set(
+            addresses(in: words).compactMap { url in
+                guard let host = url.host?.lowercased(), host.contains(".") else { return nil }
                 return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
             })
     }
@@ -2652,8 +2670,7 @@ public actor AgentToolDispatcher {
         }
         let candidateSource =
             effectiveTaint.readCredentialed
-            ? (credentialedSourceOrigin(forTargetOrigin: request.targetOrigin) ?? lastReadOrigin)
-            : lastReadOrigin
+            ? credentialedSourceOrigin(forTargetOrigin: request.targetOrigin) : lastReadOrigin
         let sourceOrigin = candidateSource.flatMap { Self.strictCanonicalOrigin(forURLString: $0) }
         let permissions = await context.currentPermissions()
         let decision = ActionBlastRadiusGate.evaluate(
@@ -2671,7 +2688,10 @@ public actor AgentToolDispatcher {
         case .stageForDryRunCommit where !asksAlways:
             return false
         case .requireExplicitApproval(let reason):
-            gateReason = request.opensNewSite || request.kind == .pay ? reason : nil
+            gateReason =
+                request.opensNewSite && sourceOrigin == nil
+                ? "Ask read \(privateRead ?? "something private"), and you haven't named \(request.domain.isEmpty ? "this site" : request.domain)."
+                : request.opensNewSite || request.kind == .pay ? reason : nil
         case .allowSilently, .stageForDryRunCommit:
             gateReason = nil
         }
@@ -2778,8 +2798,7 @@ public actor AgentToolDispatcher {
         guard let tab = nonPrivateTabs.first(where: { $0.id == tabID }),
             attachedTabIDs.isEmpty || attachedTabIDs.contains(tabID),
             let scheme = URL(string: tab.urlString)?.scheme?.lowercased(),
-            scheme == "http" || scheme == "https",
-            !Self.isCredentialedContent(urlString: tab.urlString, title: tab.title, body: "")
+            scheme == "http" || scheme == "https"
         else {
             return nil
         }
@@ -2796,16 +2815,11 @@ public actor AgentToolDispatcher {
         }
         let resolvedURL = page.url.isEmpty ? tab.urlString : page.url
         let resolvedTitle = page.title.isEmpty ? tab.title : page.title
-        guard
-            !Self.isCredentialedContent(
-                urlString: resolvedURL, title: resolvedTitle, body: page.paragraphs.joined(separator: " "))
-        else {
-            return nil
-        }
-        guard let excerpt = Self.compactPageExcerpt(page.paragraphs, maxChars: maxChars) else {
-            return nil
-        }
-        recordPageRead(page)
+        // What a signed-in page says stays out of the prompt until the agent asks for it.
+        guard let excerpt = Self.compactPageExcerpt(page.paragraphs, maxChars: maxChars),
+            await !showsSignIn(page, in: tabID)
+        else { return nil }
+        await recordPageRead(page, in: tabID)
         return PrefetchedPageExcerpt(title: resolvedTitle, url: resolvedURL, excerpt: excerpt)
     }
 
@@ -2817,22 +2831,21 @@ public actor AgentToolDispatcher {
         let snap = try await bridge.snapshot(
             tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden,
             selector: selector, rootRef: rootRef)
-        recordSnapshot(snap, tabID: tabID, rootRef: rootRef, context: context)
+        await recordSnapshot(snap, tabID: tabID, rootRef: rootRef, context: context)
         return snap
     }
 
     private func recordSnapshot(_ snap: AgentSnapshotResult, tabID: UUID, rootRef: String?, context: AgentPolicyContext)
+        async
     {
         let snapOrigin = Self.strictCanonicalOrigin(forURLString: snap.url)
         recordReadOrigin(snapOrigin)
-        if snap.refs.contains(where: \.isSensitive)
-            || Self.isCredentialedContent(urlString: snap.url, title: snap.title, body: snap.tree)
-        {
-            markCredentialed(origin: snapOrigin)
-        }
-        recordSignedInText(
-            snap.tree, url: snap.url, origin: snapOrigin, links: snap.refs.compactMap(\.href),
-            isSensitive: snap.refs.contains(where: \.isSensitive))
+        let isShown = SignedInSigns.areShown(
+            in: snap.tree, controls: snap.refs.map(\.name), addresses: snap.refs.compactMap(\.href),
+            hasFilledSecret: snap.refs.contains { $0.isSensitive && $0.value != nil })
+        recordText(
+            snap.tree, url: snap.url, isSignedIn: isShown ? true : await offersSignOut(in: tabID),
+            links: snap.refs.compactMap(\.href))
         let prevGen = latestGenerationByTabID[tabID]
         if prevGen == nil || snap.generation >= (prevGen ?? .min) {
             if let prevGen, prevGen != snap.generation { invalidatePendingGrantsOnMutation() }
@@ -2895,7 +2908,7 @@ public actor AgentToolDispatcher {
             dict["url"] = snap.url
         }
         if returnRead, let readResult = try? await bridge.readPage(tabID: tab.id) {
-            recordPageRead(readResult)
+            await recordPageRead(readResult, in: tab.id)
             if !readResult.title.isEmpty { dict["title"] = readResult.title }
             dict["paragraphs"] = readResult.paragraphs
             dict["links"] = readResult.links.map { ["text": $0.text, "url": $0.url] }
@@ -2989,7 +3002,7 @@ public actor AgentToolDispatcher {
             let fresh = try? await bridge.snapshot(
                 tabID: tabID, interactiveOnly: false, showHidden: false, selector: nil, rootRef: nil)
         {
-            recordSnapshot(fresh, tabID: tabID, rootRef: nil, context: context)
+            await recordSnapshot(fresh, tabID: tabID, rootRef: nil, context: context)
             let updatedRefs = latestRefsByTabID[tabID]
             matchedRef =
                 updatedRefs?.first(where: { $0.raw == ref })
@@ -3268,6 +3281,7 @@ public actor AgentToolDispatcher {
         case "links_count": "String(document.querySelectorAll('a[href]').length)"
         case "payment_page": paymentPageQuery
         case "viewport": viewportQuery
+        case "signs_of_sign_in": SignedInSigns.pageQuery
         default: nil
         }
     }
@@ -3482,49 +3496,42 @@ public actor AgentToolDispatcher {
         return role != "searchbox" && !["search", "find", "filter"].contains { words.contains(" \($0) ") }
     }
 
-    private static func isCredentialedContent(urlString: String, title: String, body: String) -> Bool {
-        let lowerURL = urlString.lowercased()
-        let urlSignals = [
-            "/account", "/billing", "/checkout", "/oauth", "/authorize", "/login", "/signin", "/sign-in", "/bank",
-            "/wallet", "/settings/security", "/admin",
-        ]
-        if urlSignals.contains(where: { lowerURL.contains($0) }) { return true }
-        let combined = "\(title) \(body)".lowercased()
-        if combined.contains(ProbeScript.redactedPlaceholder.lowercased()) { return true }
-        return ["password", "one-time-code", "cc-number", "bearer ", "api_key", "secret_key", "session_token"].contains
-        { combined.contains($0) }
-    }
-
     private static func redactTelemetry(_ text: String) -> String {
         MemoryRiskScanner.scrubSecrets(SecretRedactor.redact(text)).scrubbed
     }
 
-    private func recordPageRead(_ page: AgentPageReadResult) {
-        let pageOrigin = Self.strictCanonicalOrigin(forURLString: page.url)
-        recordReadOrigin(pageOrigin)
-        if Self.isCredentialedContent(
-            urlString: page.url, title: page.title, body: page.paragraphs.joined(separator: " "))
-        {
-            markCredentialed(origin: pageOrigin)
-        }
-        recordSignedInText(
-            page.paragraphs.joined(separator: "\n"), url: page.url, origin: pageOrigin, links: page.links.map(\.url),
-            isSensitive: false)
+    private func recordPageRead(_ page: AgentPageReadResult, in tabID: UUID) async {
+        recordReadOrigin(Self.strictCanonicalOrigin(forURLString: page.url))
+        await recordText(
+            page.paragraphs.joined(separator: "\n"), url: page.url, isSignedIn: showsSignIn(page, in: tabID),
+            links: page.links.map(\.url))
     }
 
-    /// Keeps what a page shows someone signed in, for `SignedInTextLedger`. A way to sign out says so as well as the
-    /// signs `isCredentialedContent` reads.
-    private func recordSignedInText(
-        _ text: String, url: String, origin: String?, links: [String], isSensitive: Bool
-    ) {
-        if url.hasPrefix("file:") { return signedInText.record(text, from: Self.thisMac) }
-        guard let origin else { return }
-        let lower = text.lowercased()
-        let signedIn =
-            isSensitive || credentialedOrigins.contains(origin)
-            || Self.isCredentialedContent(urlString: url, title: "", body: text)
-            || ["sign out", "log out", "logout", "signed in as"].contains { lower.contains($0) }
-        if signedIn { signedInText.record(text, from: origin, links: links) }
+    private func showsSignIn(_ page: AgentPageReadResult, in tabID: UUID) async -> Bool {
+        if SignedInSigns.areShown(
+            in: page.paragraphs.joined(separator: "\n"), controls: page.links.map(\.text),
+            addresses: page.links.map(\.url))
+        {
+            return true
+        }
+        return await offersSignOut(in: tabID)
+    }
+
+    /// Whether a link or form of the page signs out, on screen or folded away in a menu.
+    private func offersSignOut(in tabID: UUID) async -> Bool {
+        (try? await bridge?.evaluateReadOnly(tabID: tabID, expression: SignedInSigns.pageQuery)) == "yes"
+    }
+
+    /// Marks the page at `url` as one the person is signed in to when it shows so, and keeps what such a page and a file
+    /// say, for `SignedInTextLedger`.
+    private func recordText(_ text: String, url: String, isSignedIn: Bool, links: [String]) {
+        if let file = URL(string: url), file.isFileURL {
+            return signedInText.record(text, fromFile: file.lastPathComponent, links: links)
+        }
+        guard let origin = Self.strictCanonicalOrigin(forURLString: url) else { return }
+        guard isSignedIn || credentialedOrigins.contains(origin) else { return }
+        markCredentialed(origin: origin)
+        signedInText.record(text, from: origin, links: links)
     }
 
     private func recordReadOrigin(_ origin: String?) {
@@ -3536,20 +3543,20 @@ public actor AgentToolDispatcher {
 
     private func markCredentialed(origin: String?) {
         scopeTaintGate.markReadCredentialed()
-        if let origin, let canonical = Self.strictCanonicalOrigin(forURLString: origin) {
-            credentialedOrigins.insert(canonical)
-        }
+        guard let origin, let canonical = Self.strictCanonicalOrigin(forURLString: origin) else { return }
+        credentialedOrigins.removeAll { $0 == canonical }
+        credentialedOrigins.append(canonical)
     }
 
-    /// Monotonic credentialed provenance: once any credentialed origin has been read, touching or
-    /// focusing another origin cannot erase prior origins, so any write to a different origin
-    /// deterministically surfaces a foreign credentialed source.
+    /// The turn read something of the person's that is no page, which `name` tells them.
+    private func markPrivate(_ name: String) {
+        scopeTaintGate.markReadCredentialed()
+        privateRead = name
+    }
+
+    /// The page that made the turn a signed-in one, another site's than `targetOrigin` first, and the latest of them.
     private func credentialedSourceOrigin(forTargetOrigin targetOrigin: String?) -> String? {
-        let sorted = credentialedOrigins.sorted()
-        if let targetOrigin, let foreign = sorted.first(where: { $0 != targetOrigin }) {
-            return foreign
-        }
-        return sorted.first
+        credentialedOrigins.last { $0 != targetOrigin } ?? credentialedOrigins.last
     }
 
     private static func strictCanonicalOrigin(for url: URL) -> String? {

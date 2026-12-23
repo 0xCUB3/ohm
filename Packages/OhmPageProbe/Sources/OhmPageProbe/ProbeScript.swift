@@ -562,10 +562,10 @@ public enum ProbeScript {
           const extractElementSafeText = (node, win) => {
             const tag = node.tagName ? node.tagName.toLowerCase() : '';
             if (SKIP_TAGS.has(tag)) return '';
+            if (tag === 'input' || tag === 'textarea' || tag === 'select') return '';
             if (isSensitiveElement(node)) return REDACTED;
             if (!isVisibleEl(node, win)) return '';
             if (!SHOW_HIDDEN && isTransparent(node, styleOf(node, win || window))) return '';
-            if (tag === 'input' || tag === 'textarea' || tag === 'select') return '';
             let out = '';
             for (const child of node.childNodes) {
               const part = extractSafeText(child, win);
@@ -1031,7 +1031,8 @@ public enum ProbeScript {
 
                   let val = null;
                   if (sensitive) {
-                    val = REDACTED;
+                    // An empty one holds nothing to hide, and says nobody has filled it.
+                    if (typeof el.value !== 'string' || el.value) val = REDACTED;
                   } else if (tag === 'select' && el.multiple) {
                     const picked = Array.from(el.selectedOptions, (o) => clean(o.textContent)).join(', ');
                     if (picked) val = picked.slice(0, 120);

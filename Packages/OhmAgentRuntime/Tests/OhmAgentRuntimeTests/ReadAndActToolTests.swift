@@ -154,7 +154,7 @@ struct ReadAndActToolTests {
                 AgentToolCall(name: name, argumentsJSON: OhmJSON.string(["tabID": tabID])), context: context)
             #expect(!result.isError, "\(name): \(result.contentJSON)")
         }
-        #expect(await bridge.reads == ["read", "snapshot"])
+        #expect(await bridge.reads == ["read", "evaluate", "snapshot", "evaluate"])
     }
 
     @Test("A page taken out while a call works on it gives that call nothing more")

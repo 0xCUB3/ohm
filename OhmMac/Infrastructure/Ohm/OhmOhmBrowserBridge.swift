@@ -1182,7 +1182,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
         let queries = [
             "title", "url", "selection", "headings", "status_text", "visible_text", "links_count", "payment_page",
-            "sign_in_page", "viewport",
+            "sign_in_page", "viewport", "signs_of_sign_in",
         ]
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         let safe =

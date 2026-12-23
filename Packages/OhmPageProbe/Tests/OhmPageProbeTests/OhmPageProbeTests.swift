@@ -695,7 +695,7 @@ struct OhmPageProbeTests {
             #expect(tree.contains("textbox \"Street\"\n[e7] textbox \"city\"\n"), "\(tree)")
             #expect(tree.contains("textbox \"phone\""))
             #expect(!tree.contains("textbox \"This paragraph"))
-            #expect(tree.contains("textbox \"pw\" value=\"[REDACTED]\""))
+            #expect((tree + "\n").contains("textbox \"pw\"\n"))
             #expect(tree.contains("textbox \"Other\""))
             #expect(
                 !tree.contains("textarea \"Other\"") && tree.components(separatedBy: "\"Other\"").count == 2, "\(tree)")
@@ -1341,7 +1341,7 @@ struct OhmPageProbeTests {
             for line in [
                 "textbox \"Name\" required\n", "textbox \"Zip\" invalid=\"Enter a 5-digit \\\"ZIP\\\"\"",
                 "textbox \"Phone\" invalid=\"Phone is required\"", "textbox \"Nick\"\n",
-                "textbox \"Secret\" invalid value=",
+                "textbox \"Secret\" invalid\n",
             ] {
                 #expect((fresh + "\n").contains(line), "missing \(line) in\n\(fresh)")
             }

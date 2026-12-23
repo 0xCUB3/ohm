@@ -1374,6 +1374,30 @@
       "category": "improved",
       "message": "Ask renames a Space or changes its icon and color right away when you ask, with Undo.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-knows-when-you-are-signed-in",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask no longer takes a page for one you're signed in to because it mentions passwords or accounts, and names the right page when it asks."
+    },
+    {
+      "id": "ask-reads-project-files-quietly",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Reading your own project's files no longer makes Ask check with you before each search and new site. It still asks before it sends a passage from one, and names the file."
+    },
+    {
+      "id": "mac-whole-page-pictures",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "A picture of a whole page shows all of it, not only what the window had room for."
+    },
+    {
+      "id": "ask-keeps-its-pages-loaded",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "The pages Ask works in stay as it left them when your Mac runs low on memory."
     }
   ]
 }

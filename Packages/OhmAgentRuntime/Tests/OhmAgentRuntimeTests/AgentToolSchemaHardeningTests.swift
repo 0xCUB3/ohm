@@ -253,7 +253,7 @@ struct AgentToolSchemaHardeningTests {
         let bridge = HardeningTestBridge(
             url: "https://bank.example/account",
             title: "Account Settings",
-            paragraphs: ["API key: secret_key=abc123"]
+            paragraphs: ["Balance: $1,200", "Sign out"]
         )
         let dispatcher = AgentToolDispatcher(bridge: bridge)
         let context = AgentPolicyContext(trustDialMode: .ask)
@@ -507,7 +507,7 @@ struct AgentToolSchemaHardeningTests {
         let bridge = HardeningTestBridge(
             url: "https://bank.example/account",
             title: "Bank Account",
-            paragraphs: ["API key: secret_key=abc"]
+            paragraphs: ["Balance: $1,200", "Sign out"]
         )
         let dispatcher = AgentToolDispatcher(bridge: bridge)
         let context = AgentPolicyContext(
@@ -978,16 +978,7 @@ struct AgentToolSchemaHardeningTests {
         #expect(privateExcerpt == nil)
         #expect(!(await dispatcher.scopeTaintGate.readUntrusted))
 
-        // Credentialed URL path skips reading and returns nil without tainting.
-        let loginTab = AgentTabSummary(
-            id: UUID(), title: "Sign in", urlString: "https://app.example/login", isPrivate: false, isActive: true)
-        await bridge.setTabs([loginTab])
-        let loginExcerpt = await dispatcher.prefetchPageContext(
-            tabID: loginTab.id, context: AgentPolicyContext(isPrivateSpace: false))
-        #expect(loginExcerpt == nil)
-        #expect(!(await dispatcher.scopeTaintGate.readCredentialed))
-
-        // Credentialed body returns nil and does not taint readCredentialed or readUntrusted.
+        // A page that shows the person signed in returns nil and does not taint readCredentialed or readUntrusted.
         let normalTab = AgentTabSummary(
             id: bridge.tabID, title: "Settings", urlString: "https://app.example/page", isPrivate: false, isActive: true
         )
@@ -995,7 +986,7 @@ struct AgentToolSchemaHardeningTests {
         await bridge.setPageResult(
             AgentPageReadResult(
                 title: "Settings", url: "https://app.example/page",
-                paragraphs: ["api_key = super-secret-value"], links: []))
+                paragraphs: ["Your plan: Pro", "Log out"], links: []))
         let credExcerpt = await dispatcher.prefetchPageContext(
             tabID: normalTab.id, context: AgentPolicyContext(isPrivateSpace: false))
         #expect(credExcerpt == nil)

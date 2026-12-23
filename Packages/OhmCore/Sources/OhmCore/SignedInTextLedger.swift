@@ -1,6 +1,6 @@
 import Foundation
 
-/// Text a turn read on signed-in pages, kept so nothing an agent sends to another site carries it out unseen.
+/// Text a turn read on signed-in pages and in files on this Mac, kept so nothing an agent sends to another site carries it out unseen.
 ///
 /// The ledger holds only what identifies or quotes: email addresses, order, phone and account numbers and codes, and
 /// runs of eight words. Prices and dates are left out, and so is anything the person wrote themselves. Sites compare by
@@ -11,6 +11,10 @@ public struct SignedInTextLedger: Sendable {
 
     private static let minimumNumberLength = 6
     private static let quoteLength = 8
+    /// A file's titles are what an agent looks up, so only a longer run of its words is a passage of it.
+    private static let fileQuoteLength = 12
+    /// Starts the source of what a file on this Mac says, before its name.
+    public static let filePrefix = "file:"
     private static let maximumEntriesPerSite = 40_000
     private static let maximumOutgoingLength = 200_000
 
@@ -18,7 +22,7 @@ public struct SignedInTextLedger: Sendable {
 
     /// Each site's identifying text, reduced to letters and digits, with how the page wrote it.
     private var identifiersBySite: [String: [String: String]] = [:]
-    /// Each site's eight-word runs.
+    /// Each source's runs of words.
     private var quotesBySite: [String: Set<String>] = [:]
     /// Addresses the pages themselves link to: following one sends the page's own words, not the agent's.
     private var linkedAddresses: Set<String> = []
@@ -35,20 +39,30 @@ public struct SignedInTextLedger: Sendable {
     public mutating func begin(personWords: String) {
         self = SignedInTextLedger()
         personText = Self.joined(personWords)
-        personQuotes = Self.quotes(in: personWords)
+        personQuotes = Self.runs(in: personWords)
     }
 
     /// Keeps what a signed-in page of `origin` showed.
     public mutating func record(_ text: String, from origin: String, links: [String] = []) {
-        let site = Self.site(origin)
-        var known = identifiersBySite[site] ?? [:]
+        keep(text, of: Self.site(origin), quoting: Self.quoteLength, links: links)
+    }
+
+    /// Keeps what the file `name` on this Mac says.
+    public mutating func record(_ text: String, fromFile name: String, links: [String] = []) {
+        keep(text, of: Self.filePrefix + name, quoting: Self.fileQuoteLength, links: links)
+    }
+
+    private mutating func keep(_ text: String, of source: String, quoting length: Int, links: [String]) {
+        var known = identifiersBySite[source] ?? [:]
         for (joined, shown) in Self.identifiers(in: text) where known.count < Self.maximumEntriesPerSite {
             known[joined] = shown
         }
-        identifiersBySite[site] = known
-        var quotes = quotesBySite[site] ?? []
-        for quote in Self.quotes(in: text) where quotes.count < Self.maximumEntriesPerSite { quotes.insert(quote) }
-        quotesBySite[site] = quotes
+        identifiersBySite[source] = known
+        var quotes = quotesBySite[source] ?? []
+        for quote in Self.quotes(in: text, length: length) where quotes.count < Self.maximumEntriesPerSite {
+            quotes.insert(quote)
+        }
+        quotesBySite[source] = quotes
         linkedAddresses.formUnion(links.prefix(2_000))
     }
 
@@ -59,7 +73,7 @@ public struct SignedInTextLedger: Sendable {
         let target = origin.map(Self.site)
         let outgoing = Self.readings(of: String(text.prefix(Self.maximumOutgoingLength)))
         let joined = outgoing.map(Self.joined)
-        let quotes = outgoing.reduce(into: Set<String>()) { $0.formUnion(Self.quotes(in: $1)) }
+        let quotes = outgoing.reduce(into: Set<String>()) { $0.formUnion(Self.runs(in: $1)) }
         for site in identifiersBySite.keys.sorted() where site != target {
             for (identifier, shown) in identifiersBySite[site] ?? [:]
             where joined.contains(where: { $0.contains(identifier) }) && !personText.contains(identifier) {
@@ -86,10 +100,15 @@ public struct SignedInTextLedger: Sendable {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
-    private static func quotes(in text: String) -> Set<String> {
+    /// The runs of words in `text` that either kind of source is looked for by.
+    private static func runs(in text: String) -> Set<String> {
+        quotes(in: text, length: quoteLength).union(quotes(in: text, length: fileQuoteLength))
+    }
+
+    private static func quotes(in text: String, length: Int) -> Set<String> {
         let words = words(text)
-        guard words.count >= quoteLength else { return [] }
-        return Set((0...(words.count - quoteLength)).map { words[$0..<($0 + quoteLength)].joined(separator: " ") })
+        guard words.count >= length else { return [] }
+        return Set((0...(words.count - length)).map { words[$0..<($0 + length)].joined(separator: " ") })
     }
 
     private static func identifiers(in text: String) -> [String: String] {
