@@ -64,6 +64,8 @@ final class OrbitAskVisualModel {
     @ObservationIgnored private var width: CGFloat = 0
     @ObservationIgnored private var isNear = false
     @ObservationIgnored private var isCut = false
+    /// Whether the page is drawing, whose size counts once it is done.
+    @ObservationIgnored private var isRendering = false
     @ObservationIgnored private var restarts = 0
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var rest: Task<Void, Never>?
@@ -76,11 +78,13 @@ final class OrbitAskVisualModel {
         let isSame =
             drawing?.turnID == next.turnID && drawing?.block == next.block && drawing?.hasMoments == next.hasMoments
         let isRestyled = drawing?.theme != next.theme
+        // More of a visual still being written is drawn over what shows of it, which stays until then.
+        let continues = isLive && isNear && next.block.isComplete && drawing?.turnID == next.turnID
         drawing = next
         if !isSame {
             work?.cancel()
             glide?.cancel()
-            if let page {
+            if let page, !continues {
                 // Returning a preview to the pool and immediately reclaiming it
                 // detaches WebKit without changing the SwiftUI view identity.
                 if isNear && next.block.isComplete {
@@ -98,10 +102,12 @@ final class OrbitAskVisualModel {
                 Self.records.setObject(made, forKey: key)
                 record = made
             }
-            height = knownHeight
             isDrawing = record?.isDrawing ?? false
-            phase = height == nil ? .waiting : .ready
-            showPicture()
+            if !continues {
+                height = knownHeight
+                phase = height == nil ? .waiting : .ready
+                showPicture()
+            }
             drawIfNear(replacing: true)
         } else if isRestyled {
             if isLive { page?.apply(next.theme) } else { showPicture() }
@@ -151,7 +157,7 @@ final class OrbitAskVisualModel {
         self.page = page
         page.onSize = { [weak self] size in
             // Until the visual shows, its placeholder keeps the room it has.
-            if self?.isLive == true { self?.measured(size) }
+            if self?.isLive == true, self?.isRendering == false { self?.measured(size) }
         }
         page.onState = { [weak self, weak page] state in
             guard let self, self.page === page, self.record?.state != state else { return }
@@ -160,19 +166,23 @@ final class OrbitAskVisualModel {
         }
         page.onRequest = { [weak self] in self?.onRequest?($0) }
         page.onStop = { [weak self] in self?.stopped() }
-        page.webView.frame.size = CGSize(
-            width: width, height: height ?? drawing.block.reservedHeight)
+        // One in the chat already is as large as its place there.
+        if page.webView.superview == nil {
+            page.webView.frame.size = CGSize(width: width, height: height ?? drawing.block.reservedHeight)
+        }
         draw(in: page)
     }
 
     private func draw(in page: OrbitAskVisualDocument) {
         guard var drawing else { return }
         drawing.state = record?.state
+        isRendering = true
         work = Task { [weak self] in
             do {
                 let drawn = try await page.draw(drawing)
                 guard !Task.isCancelled, let self, self.page === page else { return }
-                self.measured(drawn.size, from: self.phase == .waiting ? drawing.block.reservedHeight : nil)
+                self.isRendering = false
+                self.measured(drawn.size, from: self.height ?? drawing.block.reservedHeight)
                 self.isDrawing = drawn.isDrawing
                 self.record?.isDrawing = drawn.isDrawing
                 if self.drawing?.theme != drawing.theme, let theme = self.drawing?.theme { page.apply(theme) }
@@ -252,7 +262,7 @@ final class OrbitAskVisualModel {
     /// Keeps the visual's look and the state of its controls, and gives its page up.
     func putAway() async {
         guard let page, let record, let drawing else { return }
-        guard isLive else {
+        guard isLive, !isRendering else {
             work?.cancel()
             return release(page)
         }

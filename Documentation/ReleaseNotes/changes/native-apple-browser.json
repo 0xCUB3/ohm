@@ -1898,6 +1898,12 @@
       "category": "fixed",
       "message": "Long chats in Ask open at once and scroll smoothly, however long they are.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-grow-in-place",
+      "category": "fixed",
+      "message": "A visual in a chat builds up in place without flickering, and its top is never cut off.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
