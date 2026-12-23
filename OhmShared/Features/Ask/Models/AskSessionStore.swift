@@ -922,7 +922,10 @@ final class AskSessionStore {
             if thread.title.lowercased().contains(trimmed) { return true }
             if let context = thread.contextLabel?.lowercased(), context.contains(trimmed) { return true }
             if let host = hostNamesByID[thread.hostDeviceID], host.contains(trimmed) { return true }
-            return false
+            return thread.turns.contains { turn in
+                turn.visualStates?.values.contains { $0.text?.localizedStandardContains(trimmed) == true } == true
+                    || turn.prompt.localizedStandardContains(trimmed) || turn.reply.localizedStandardContains(trimmed)
+            }
         }
 
         var buckets = TriageBuckets()

@@ -29,6 +29,8 @@ extension EnvironmentValues {
 
 /// The controls of a visual as the person left them.
 struct OrbitAskVisualState: Codable, Hashable, Sendable {
+    /// The visible words, including labels calculated by the program.
+    var text: String?
     var program: String?
     let fields: [Field]
     let open: [Bool]

@@ -121,7 +121,7 @@ struct OrbitAskVisualView: View {
         }
         .onChange(of: DrawingKey(block: shown, theme: theme, turnID: host.turnID), initial: true) {
             model.glides = !reduceMotion
-            model.onState = host.remember
+            model.onState = shown == block ? host.remember : nil
             model.onRequest = { perform($0) }
             model.set(
                 OrbitAskVisualDrawing(

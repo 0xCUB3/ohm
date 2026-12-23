@@ -186,8 +186,10 @@ final class OrbitAskVisualsTests: XCTestCase {
             page, "return document.querySelectorAll('[data-output] :is([src],[onerror],iframe)').length")
         XCTAssertEqual(unsafe as? Int, 0)
         let center = try await run(
-            page, "const b=document.querySelector('button').getBoundingClientRect(); return b.y+b.height/2")
-        press(page.webView, at: CGPoint(x: 18, y: try XCTUnwrap(center as? CGFloat)))
+            page,
+            "const b=document.querySelector('button').getBoundingClientRect(); return [b.x+b.width/2,b.y+b.height/2]")
+        let point = try XCTUnwrap(center as? [Double])
+        press(page.webView, at: CGPoint(x: point[0], y: point[1]))
         try await Task.sleep(for: .milliseconds(500))
         var restored = drawing(program)
         restored.state = await page.state()
@@ -198,12 +200,33 @@ final class OrbitAskVisualsTests: XCTestCase {
         XCTAssertEqual(server.connections, 0)
     }
 
+    func testLateMessagesFromThePreviousDrawingCannotChangeTheNextOne() async throws {
+        let page = document()
+        _ = try await page.draw(drawing("<p>First</p>"))
+        _ = try await page.draw(drawing("<p>Second</p>"))
+        var received = false
+        page.onState = { _ in received = true }
+        page.onRequest = { _ in received = true }
+        _ = try await run(
+            page,
+            """
+            webkit.messageHandlers.ohmVisual.postMessage({
+              generation: 1, ask: "old", state: {fields: ["old"], open: [], shown: [], sorted: []}
+            });
+            return null;
+            """)
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertFalse(received)
+    }
+
     func testRunawayProgramIsStoppedAndTheNextDrawingWorks() async throws {
         let page = document()
         do {
             _ = try await page.draw(drawing("<script type='text/ohm'>while(true){}</script>"))
             XCTFail("The worker should have timed out")
-        } catch is OrbitAskVisualFailure {}
+        } catch OrbitAskVisualFailure.program(let message) {
+            XCTAssertEqual(message, "Drawing timed out")
+        }
         _ = try await page.draw(drawing("<script type='text/ohm'>return '<p>Ready</p>'</script>"))
         let text = try await run(page, "return document.querySelector('p').textContent")
         XCTAssertEqual(text as? String, "Ready")

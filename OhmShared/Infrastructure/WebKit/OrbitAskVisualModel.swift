@@ -230,22 +230,26 @@ final class OrbitAskVisualModel {
 
     /// Keeps the visual's look and the state of its controls, and gives its page up.
     func putAway() async {
-        guard let page else { return }
+        guard let page, let record, let drawing else { return }
         guard isLive else {
             work?.cancel()
             return release(page)
         }
         async let state = page.state()
         let look = await page.picture()
-        record?.state = await state
-        guard self.page === page else { return }
-        if let look, let drawing, let record {
+        let saved = await state
+        guard self.page === page, self.record === record else { return }
+        if let saved, saved != record.state {
+            record.state = saved
+            onState?(drawing.block.key, saved)
+        }
+        if let look {
             let encoded = await Self.encoded(look)
             record.picture = encoded
             record.pictureScheme = drawing.theme.scheme
             Self.records.setObject(record, forKey: drawing.key as NSString, cost: encoded?.count ?? 0)
         }
-        guard self.page === page else { return }
+        guard self.page === page, self.record === record else { return }
         if isNear { picture = look }
         release(page)
     }
@@ -264,7 +268,7 @@ final class OrbitAskVisualModel {
         }
         Task { [weak self] in
             let decoded = await Self.decoded(data)
-            guard let self, !self.isLive, self.isNear else { return }
+            guard let self, self.record === record, !self.isLive, self.isNear else { return }
             self.picture = decoded
         }
     }

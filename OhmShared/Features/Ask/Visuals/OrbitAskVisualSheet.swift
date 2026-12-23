@@ -27,6 +27,9 @@ struct OrbitAskVisualSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var document: OrbitAskVisualDocument?
     @State private var zoom: CGFloat = 1
+    @State private var isFinding = false
+    @State private var query = ""
+    @FocusState private var focused: Bool
 
     private var chart: OrbitAskChartSpec? {
         block.kind == .chart ? OrbitAskChartSpec.parse(json: block.source) : nil
@@ -91,6 +94,22 @@ struct OrbitAskVisualSheet: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .safeAreaInset(edge: .top) {
+            if isFinding && page == .visual {
+                HStack {
+                    TextField("Find", text: $query)
+                        .focused($focused)
+                        .onSubmit { find() }
+                        .onChange(of: query) { find() }
+                    Button("Previous", systemImage: "chevron.up") { find(backwards: true) }
+                    Button("Next", systemImage: "chevron.down") { find() }
+                    Button("Close", systemImage: "xmark") { closeFind() }
+                }
+                .labelStyle(.iconOnly)
+                .padding(12)
+                .onAppear { focused = true }
+            }
+        }
     }
 
     private var picker: some View {
@@ -112,6 +131,11 @@ struct OrbitAskVisualSheet: View {
             Button("Copy", systemImage: "doc.on.doc") { OrbitAskMarkdownView.copyString(block.source) }
                 .help("Copy")
         } else if chart == nil {
+            Button("Find", systemImage: "magnifyingglass") {
+                if isFinding { closeFind() } else { isFinding = true }
+            }
+            .keyboardShortcut("f")
+            .help("Find")
             Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoom(to: zoom - 0.25) }
                 .keyboardShortcut("-")
                 .disabled(zoom <= Self.zooms.lowerBound)
@@ -156,6 +180,16 @@ struct OrbitAskVisualSheet: View {
             OrbitAskVisualDrawing(
                 block: block, theme: theme, state: await model.currentState(), hasMoments: hasMoments, isFullSize: true)
         )
+    }
+
+    private func find(backwards: Bool = false) {
+        document?.webView.performFind(query, configuration: .init(backwards: backwards)) { _ in }
+    }
+
+    private func closeFind() {
+        isFinding = false
+        query = ""
+        find()
     }
 
     private func zoom(to next: CGFloat) {

@@ -20,6 +20,21 @@ class Safe {
 
 /** Turns what a model wrote into nodes that can neither run nor load anything. */
 class Cleaner {
+  // Simple strokes inherit the surrounding type size, color and contrast.
+  static icons = new Map(Object.entries({
+    check: "M3 8l3 3 7-7",
+    up: "M3 8l5-5 5 5M8 3v10",
+    down: "M3 8l5 5 5-5M8 3v10",
+    next: "M8 3l5 5-5 5M3 8h10",
+    back: "M8 3L3 8l5 5M3 8h10",
+    reset: "M2 7a6 6 0 1 1 1.6 5.2M2 3v4h4",
+    play: "M4 2l9 6-9 6Z",
+    pause: "M5 3v10M11 3v10",
+    clock: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0M8 4v4l3 1.5",
+    warning: "M8 2l6.5 12h-13ZM8 6v3m0 2.5v.1",
+    trend: "M2 12l4-5 3 2 5-6M10 3h4v4",
+  }));
+
   static blocked = new Set([
     "script", "link", "meta", "base", "title", "iframe", "frame", "frameset", "object", "embed", "applet",
     "portal", "noscript", "template", "audio", "video", "source", "track", "param", "fencedframe", "webview",
@@ -48,6 +63,13 @@ class Cleaner {
     const head = Safe.get(Document, "head", parsed), body = Safe.get(Document, "body", parsed);
     const page = document.createDocumentFragment();
     page.append(...Safe.all(head, "style"), ...(body ? Safe.get(Node, "childNodes", body) : []));
+    for (const holder of page.querySelectorAll("i[data-icon]")) {
+      const path = this.icons.get(holder.dataset.icon);
+      if (path) holder.replaceWith(Ink.node("svg", {
+        viewBox: "0 0 16 16", class: "ohm-icon", stroke: "currentColor", "stroke-width": 1.5, fill: "none",
+        "stroke-linejoin": "round", "stroke-linecap": "round", "aria-hidden": "true",
+      }, Ink.node("path", { d: path })));
+    }
     return page;
   }
 
@@ -897,6 +919,8 @@ class Plot {
 class Program {
   #worker;
   #timer;
+  #heartbeat;
+  #ping = false;
   #pending;
   #next = [];
   #frame;
@@ -920,8 +944,10 @@ class Program {
   async start(source) {
     if (self.origin !== "null") throw new Error("Expected isolated drawing");
     const body = `"use strict";
+      for (const name of ["Worker", "SharedWorker"]) Object.defineProperty(self, name, { value: undefined });
       let state, canvas;
       onmessage = ({data}) => {
+        if (data === null) return postMessage(null);
         state ??= data.saved ? JSON.parse(data.saved) : {};
         canvas ??= data.canvas;
         const {width, values, event, colors, reducedMotion, time} = data;
@@ -936,12 +962,19 @@ class Program {
     try { this.#worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
     this.#worker.onerror = (event) => this.#fail(event.message);
     this.#worker.onmessage = ({data}) => {
+      if (!this.#running) return;
+      if (data === null && this.#ping) {
+        this.#ping = false;
+        return;
+      }
       if (!this.#pending || !data || typeof data.state !== "string" || data.state.length > 65536 ||
           (data.html != null && typeof data.html !== "string")) return this.#fail("Invalid drawing");
       clearTimeout(this.#timer);
       this.#pending = false;
       this.state = data.state;
-      if (data.html != null) this.#output.replaceChildren(document.importNode(Cleaner.nodes(data.html), true));
+      try {
+        if (data.html != null) this.#output.replaceChildren(document.importNode(Cleaner.nodes(data.html), true));
+      } catch { return this.#fail("Invalid output"); }
       this.#ready?.(true);
       this.#ready = null;
       if (this.#next.length) this.#send(this.#next.shift());
@@ -951,6 +984,13 @@ class Program {
     const canvas = surface?.transferControlToOffscreen();
     const ready = new Promise((resolve) => { this.#ready = resolve; });
     this.#running = true;
+    // A timer or a promise in the program can also hang between input events.
+    this.#heartbeat = setInterval(() => {
+      if (this.#pending) return;
+      if (this.#ping) return this.#fail("Drawing timed out");
+      this.#ping = true;
+      this.#worker.postMessage(null);
+    }, 2000);
     this.#send({ type: "start" }, canvas);
     const handle = (e) => {
       if (!e.isTrusted) return;
@@ -1000,6 +1040,7 @@ class Program {
 
   stop() {
     this.#running = false;
+    clearInterval(this.#heartbeat);
     this.#worker?.terminate();
     this.#lifetime.abort();
     cancelAnimationFrame(this.#frame);
@@ -1020,6 +1061,7 @@ class Visual {
   #redraws = [];
   #save;
   #generation = 0;
+  #request;
   #program;
 
   constructor() {
@@ -1043,8 +1085,9 @@ class Visual {
   // Actions - Rendering
 
   /** Shows `source`, answering what the chat needs to know about it. */
-  async render({ source, kind, theme, state, moments, full, map }) {
+  async render({ source, kind, theme, state, moments, full, map, generation: request }) {
     this.clear();
+    this.#request = request;
     const generation = this.#generation, scripts = [];
     this.theme(theme);
     document.documentElement.classList.toggle("ohm-full", Boolean(full));
@@ -1093,7 +1136,7 @@ class Visual {
     for (const scroller of this.#root.querySelectorAll(".ohm-scroll")) this.#hint(scroller);
     this.#height = 0;
     this.#resized();
-    const drawings = [...this.#root.querySelectorAll("svg")].filter((svg) => !svg.closest("button, a"));
+    const drawings = [...this.#root.querySelectorAll("svg")].filter((svg) => !svg.closest("button, a, .ohm-icon"));
     return {
       height: this.#height,
       width: this.#root.clientWidth,
@@ -1112,6 +1155,7 @@ class Visual {
   clear() {
     clearTimeout(this.#save);
     this.#generation += 1;
+    this.#request = null;
     this.#program?.stop();
     this.#program = null;
     this.#root.replaceChildren();
@@ -1381,7 +1425,7 @@ class Visual {
   // Actions - Input
 
   static #chat = window.webkit?.messageHandlers?.ohmVisual;
-  #post(message) { Visual.#chat?.postMessage(message); }
+  #post(message) { Visual.#chat?.postMessage({ generation: this.#request, ...message }); }
 
   /** Every request a visual can make starts here, with a press only a person can make. */
   #click(event) {
@@ -1452,6 +1496,7 @@ class Visual {
   /** What the person changed, so a visual that was put away comes back the same. */
   state() {
     return {
+      text: this.#root.innerText.replace(/\s+/g, " ").trim(),
       program: this.#program?.state ?? null,
       fields: [...this.#root.querySelectorAll("input, select, textarea")].map((field) => (/checkbox|radio/.test(field.type) ? field.checked : field.value)),
       open: [...this.#root.querySelectorAll("details")].map((details) => details.open),
@@ -1473,7 +1518,7 @@ class Visual {
 
   /** The one drawing in the visual as a file that needs nothing else, or nil. */
   drawing() {
-    const svg = [...this.#root.querySelectorAll("svg")].find((each) => !each.closest("button, a"));
+    const svg = [...this.#root.querySelectorAll("svg")].find((each) => !each.closest("button, a, .ohm-icon"));
     if (!svg) return null;
     const copy = svg.cloneNode(true), box = svg.viewBox.baseVal, frame = svg.getBoundingClientRect();
     copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");

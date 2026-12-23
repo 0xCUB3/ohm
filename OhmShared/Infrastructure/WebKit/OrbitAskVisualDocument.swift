@@ -62,6 +62,7 @@ final class OrbitAskVisualDocument: NSObject {
 
     /// One post from the page: its size, or one request.
     private struct Post: Decodable {
+        let generation: Int
         let height: CGFloat?
         let width: CGFloat?
         let open: String?
@@ -94,6 +95,7 @@ final class OrbitAskVisualDocument: NSObject {
     private var shellLoad: WKNavigation?
     private var expectsShell = false
     private var isLoaded = false
+    private var generation = 0
     private var isOffline = false
     private var hasLayout = false
     private var waiting: [CheckedContinuation<Void, any Error>] = []
@@ -132,9 +134,12 @@ final class OrbitAskVisualDocument: NSObject {
         }
         try await loaded()
         try Task.checkCancellation()
+        generation += 1
+        let current = generation
         webView.scrollsItself = drawing.isFullSize
         var request: [String: Any] = [
-            "source": drawing.block.source, "kind": drawing.block.kind == .html ? "html" : drawing.block.kind.name,
+            "generation": current, "source": drawing.block.source,
+            "kind": drawing.block.kind == .html ? "html" : drawing.block.kind.name,
             "theme": Self.theme(drawing.theme), "moments": drawing.hasMoments, "full": drawing.isFullSize,
         ]
         if let state = drawing.state, let data = try? JSONEncoder().encode(state),
@@ -149,8 +154,9 @@ final class OrbitAskVisualDocument: NSObject {
             hasLayout = true
         }
         if drawing.block.drawsMap { request["map"] = pack[.world] }
+        guard current == generation else { throw CancellationError() }
         let answer: Answer? = try await call("return await ohmVisual.render(request)", ["request": request])
-        guard let answer else { throw CancellationError() }
+        guard current == generation, let answer else { throw CancellationError() }
         if answer.failure == "program" { throw OrbitAskVisualFailure.program(answer.reason ?? "Script failed") }
         if let failure = answer.failure { throw failure == "diagram" ? OrbitAskVisualFailure.diagram : .empty }
         guard let height = answer.height, height > 0 else { throw OrbitAskVisualFailure.empty }
@@ -159,18 +165,22 @@ final class OrbitAskVisualDocument: NSObject {
 
     func apply(_ theme: OrbitAskVisualTheme) {
         guard isLoaded else { return }
-        Task { _ = try? await run("ohmVisual.theme(theme)", ["theme": Self.theme(theme)]) }
+        Task { [generation] in
+            guard generation == self.generation else { return }
+            _ = try? await run("ohmVisual.theme(theme)", ["theme": Self.theme(theme)])
+        }
     }
 
     /// Takes the visual out, so the page can wait for another.
     func clear() {
+        generation += 1
         onState = nil
         onSize = nil
         onRequest = nil
         onStop = nil
         webView.removeFromSuperview()
         guard isLoaded else { return }
-        Task { _ = try? await run("ohmVisual.clear()", [:]) }
+        webView.evaluateJavaScript("ohmVisual.clear()", in: nil, in: .defaultClient) { _ in }
     }
 
     // MARK: - Actions - Keeping and exporting
@@ -227,7 +237,7 @@ final class OrbitAskVisualDocument: NSObject {
     fileprivate func receive(_ body: Any) {
         guard JSONSerialization.isValidJSONObject(body),
             let data = try? JSONSerialization.data(withJSONObject: body),
-            let post = try? JSONDecoder().decode(Post.self, from: data)
+            let post = try? JSONDecoder().decode(Post.self, from: data), post.generation == generation
         else { return }
         if let state = post.state, data.count <= 256 * 1024 { onState?(state) }
         if let height = post.height, let width = post.width, height > 0 {
