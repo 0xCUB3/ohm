@@ -64,7 +64,7 @@ struct BrowserDeviceLinkingView: View {
             if unlinkedNearby.isEmpty { OrbitSettingsProgressRow("Looking for Macs nearby…") }
         } footer: {
             Text(
-                "Don’t see your Mac? On it, open Ohm Settings > Devices and turn on Allow linked devices. Both devices need to be on the same Wi-Fi."
+                "Don’t see your Mac? On it, open Ohm Settings > Devices and turn on Let other devices connect. Both devices need to be on the same Wi-Fi."
             )
         }
         Section {
@@ -76,6 +76,7 @@ struct BrowserDeviceLinkingView: View {
             }
         } footer: {
             Text("For a Mac that isn’t nearby. Copy the link in Ohm Settings > Devices on that Mac.")
+            Text(BrowserDeviceLinkAccess.linkingGrants)
         }
     }
 }
@@ -100,6 +101,7 @@ private struct BrowserLinkNumberSection: View {
                 .padding(.vertical, 8)
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("device-link-number")
+            Text(BrowserDeviceLinkAccess.linkingGrants)
             Button {
                 hasConfirmed = true
                 confirm()

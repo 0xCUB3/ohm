@@ -109,7 +109,7 @@ struct OrbitAskHandoffRow: View {
     {
         let device = ask.hosts.first { $0.id == host.deviceID }
         let name =
-            device?.name ?? (host.deviceID == nil ? String(localized: "This Mac") : String(localized: "Paired Mac"))
+            device?.name ?? (host.deviceID == nil ? String(localized: "This Mac") : String(localized: "Linked Mac"))
         return OrbitAskHandoffEndpoint(
             providerID: nil,
             label: model.map { name + " · " + conciseModelLabel($0) } ?? name,

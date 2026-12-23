@@ -1,28 +1,33 @@
 import Foundation
 import Observation
 import OhmCore
+import OhmDeviceLink
 
-/// Device Link: the devices this one is paired with, the ones nearby,
-/// peer browser-state sync over LAN and Tailscale, and, on a Mac, hosting so
-/// an iPhone, iPad or another Mac can send tabs, sync unlocked Spaces, and run
-/// Ask here. Nothing listens or dials until the person pairs, browses nearby
-/// devices, turns hosting or peer sync on, or asks a paired Mac.
+/// Device Link: the devices this one is paired with, the ones nearby, syncing
+/// with them, and, on a Mac, hosting so an iPhone, iPad or another Mac can
+/// send tabs, sync and run Ask here. Nothing listens or dials until the person
+/// pairs, browses nearby devices, turns hosting on, syncs with a linked Mac or
+/// asks one.
 @Observable
 @MainActor
 final class DeviceLinkSessionStore {
     // MARK: - Types
 
-    enum PeerSyncRunOutcome: Sendable {
-        case completed([PeerSyncRunSummary])
-        case busy
+    /// Keeps this device in step with one linked Mac it dials.
+    private struct Follower {
+        let task: Task<Void, Never>
+        /// Says that something changed here or there, or that it may answer again.
+        let nudge: AsyncStream<Void>.Continuation
     }
 
     // MARK: - Static Variables
 
     /// Whether the person left hosting on, which a Mac picks up at launch.
     static let hostingPreferenceKey = "ohm.deviceLink.hosting"
-    /// Whether the person opted into peer browser-state sync over Device Link (LAN & Tailscale).
-    static let peerSyncPreferenceKey = "ohm.deviceLink.peerSync"
+    /// How long changes gather before they travel, so a drag or a rename goes once.
+    private static let gathering: Duration = .milliseconds(200)
+    private static let firstRetry: Duration = .seconds(2)
+    private static let lastRetry: Duration = .seconds(60)
 
     // MARK: - Variables
 
@@ -32,20 +37,31 @@ final class DeviceLinkSessionStore {
     /// Why the last change to hosting or to a linked device didn't go through.
     private(set) var problem: String?
     private(set) var isHosting = false
-    private(set) var isPeerSyncEnabled = false
-    private(set) var isSyncingPeers = false
-    private(set) var lastPeerSyncSummary: PeerSyncRunSummary?
-    private(set) var lastPeerSyncError: String?
-    private(set) var tailscaleDNSName: String?
-    private(set) var tailscaleIPv4: String?
+    /// Whether this device syncs with the ones it is linked with.
+    private(set) var isSyncing = false
+    private var standings: [UUID: BrowserSyncState] = [:]
+    /// The connected devices that said their sync is off.
+    private var stopped: Set<UUID> = []
+
+    /// How syncing with each linked device stands: as the last exchange left
+    /// it with a Mac this one dials, or in step with one connected to this
+    /// Mac, since that one asks.
+    var syncStates: [BrowserSyncState] {
+        guard isSyncing else { return [] }
+        return paired.map { device in
+            if device.isConnected, stopped.contains(device.id) { return .waiting(.syncOff(on: device.name)) }
+            let away = BrowserSyncState.waiting(.device(device.name))
+            let standing = standings[device.id] ?? away
+            return standing == away && device.isConnected ? .upToDate : standing
+        }
+    }
 
     /// Whether this device can host, which only a Mac does.
     var canHost: Bool { hosting != nil }
     var listeningPort: UInt16? { hosting?.listeningPort }
     var pairedMacs: [BrowserLinkedDevice] { paired.filter(\.isMac) }
-    var syncEligibleMacs: [BrowserLinkedDevice] { pairedMacs.filter(\.syncGranted) }
-    var tailscaleEndpoint: String? { tailscaleDNSName ?? tailscaleIPv4 }
-
+    /// Called once a device was linked, from either side.
+    @ObservationIgnored var onLink: (() -> Void)?
     /// Told once the person unlinked a device.
     @ObservationIgnored var onRevoke: ((UUID) -> Void)?
     @ObservationIgnored let bridge: OhmDeviceLinkBridge
@@ -53,182 +69,136 @@ final class DeviceLinkSessionStore {
     @ObservationIgnored private var browsing: Task<Void, Never>?
     @ObservationIgnored private var linkingTask: Task<Void, Never>?
     @ObservationIgnored private var confirmNumber: (@Sendable () async -> Void)?
-    @ObservationIgnored private var debouncedSyncTask: Task<Void, Never>?
-    @ObservationIgnored private var debouncedBroadcastTask: Task<Void, Never>?
-    @ObservationIgnored private var periodicSyncTask: Task<Void, Never>?
-    @ObservationIgnored private var remoteSyncSubscribers: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
-    @ObservationIgnored private var syncNeedsAnotherPass = false
-    @ObservationIgnored private var lastRemoteApplyCompletedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var followers: [UUID: Follower] = [:]
 
     // MARK: - Initializers
 
     init(bridge: OhmDeviceLinkBridge, hosting: (any BrowserDeviceLinkHosting)?) {
         self.bridge = bridge
         self.hosting = hosting
-        self.isPeerSyncEnabled = UserDefaults.standard.bool(forKey: Self.peerSyncPreferenceKey)
         bridge.onChange = { [weak self] in self?.refresh() }
+        bridge.onLink = { [weak self] in self?.onLink?() }
         refresh()
     }
 
-    // MARK: - Actions - Peer Sync Wiring
+    // MARK: - Actions - Syncing
 
-    /// Attaches the core and Space lock controller to the formally-verified `PeerSyncEngine`.
-    func attachPeerSync(core: OhmKernel, spaceAccess: BrowserSpaceAccessController) {
-        bridge.attachPeerSync(
-            core: core,
-            spaceAccess: spaceAccess,
-            syncEnabled: isPeerSyncEnabled,
-            onRemoteRecordsApplied: { [weak self] in
-                await self?.noteRemoteRecordsApplied()
-            }
-        )
-        if isPeerSyncEnabled {
-            startPeerSyncBackgroundTasks()
-        }
+    /// Has linked devices sync with the session `core` keeps while this one syncs.
+    func attachSync(core: OhmKernel) {
+        bridge.attachSync(
+            core: core, isSyncing: { [weak self] in self?.isSyncing == true },
+            onHear: { [weak self] id, isOn in
+                guard let self, self.stopped.contains(id) == isOn else { return }
+                self.stopped.formSymmetricDifference([id])
+            })
     }
 
-    private func noteRemoteRecordsApplied() async {
-        lastRemoteApplyCompletedAt = .now
-        scheduleDebouncedBroadcast()
+    /// Syncs with every linked device while `isOn`.
+    func setSyncing(_ isOn: Bool) {
+        guard isOn != isSyncing else { return }
+        isSyncing = isOn
+        refresh()
+        // Either end says so: one that asks this device asks again, and finds sync on, or off.
+        if !isOn { bridge.tellSyncStopped() }
+        Task { await hosting?.broadcastSyncChanged() }
     }
 
-    /// Refreshes detected Tailscale MagicDNS / CGNAT IPv4 status for Settings and CLI.
-    func refreshTailscaleStatus() async {
-        let info = await bridge.tailscaleNodeInfo()
-        tailscaleDNSName = info.magicDNSName
-        tailscaleIPv4 = info.ipv4
-    }
-
-    /// Turns peer browser-state sync over Device Link (LAN & Tailscale) on or off.
-    func setPeerSyncEnabled(_ isOn: Bool) async {
-        UserDefaults.standard.set(isOn, forKey: Self.peerSyncPreferenceKey)
-        isPeerSyncEnabled = isOn
-        lastPeerSyncError = nil
-        await bridge.peerSyncEngine?.setSyncEnabled(isOn)
-        if isOn {
-            startPeerSyncBackgroundTasks()
-            if !syncEligibleMacs.isEmpty {
-                _ = await syncNow()
-            }
-        } else {
-            stopPeerSyncBackgroundTasks()
-        }
-    }
-
-    /// Grants or revokes direct peer sync permission for a specific linked device.
-    func setSyncGranted(_ granted: Bool, for id: UUID) async {
-        guard bridge.setSyncGranted(granted, for: id) else {
-            if let persistenceError = bridge.lastError {
-                problem = persistenceError.localizedDescription
-            }
-            return
-        }
-        await bridge.peerSyncEngine?.setPeerSyncGrant(id, granted: granted)
-        if isPeerSyncEnabled {
-            syncRemoteSubscribers()
-            if granted, pairedMacs.contains(where: { $0.id == id }) {
-                _ = await syncNow(peerID: id)
-            }
-        }
-    }
-
-    /// Called when `OhmKernel` stages local journal changes. Suppresses immediate echo
-    /// notifications from an active or just-completed remote merge, debounces host
-    /// broadcasts, and schedules an outbound sync pass to approved peers.
+    /// Something was staged in the journal, by the person or by a merge. The
+    /// Macs this device dials are asked, and the devices linked with this one
+    /// are told to.
     func localChangesDidStage() {
-        guard isPeerSyncEnabled else { return }
-        if let completedAt = lastRemoteApplyCompletedAt,
-            completedAt.duration(to: .now) < .milliseconds(500)
-        {
-            return
+        guard isSyncing else { return }
+        for follower in followers.values { follower.nudge.yield() }
+        Task { await hosting?.broadcastSyncChanged() }
+    }
+
+    /// Asks every Mac again now, dialing anew where the old link is dead.
+    func refreshSync() {
+        for (id, follower) in followers {
+            Task {
+                await bridge.checkLink(with: id)
+                follower.nudge.yield()
+            }
         }
-        let targets = syncEligibleMacs
-        Task { [weak self] in
-            guard let self, let engine = self.bridge.peerSyncEngine else { return }
-            if await engine.isApplyingRemoteChanges {
-                return
-            }
-            if self.isHosting {
-                self.scheduleDebouncedBroadcast()
-            }
-            guard !targets.isEmpty else { return }
-            self.debouncedSyncTask?.cancel()
-            self.debouncedSyncTask = Task { [weak self] in
-                do {
-                    try await Task.sleep(for: .seconds(2))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, let self, self.isPeerSyncEnabled else { return }
-                guard let engine = self.bridge.peerSyncEngine else { return }
-                var anyShouldPush = false
-                for peer in self.syncEligibleMacs {
-                    if await engine.shouldTriggerOutboundPush(for: peer.id) {
-                        anyShouldPush = true
+    }
+
+    private func followMacs() {
+        let macs = isSyncing ? Set(paired.filter(\.isMac).map(\.id)) : []
+        for (id, follower) in followers where !macs.contains(id) {
+            follower.task.cancel()
+            followers[id] = nil
+            standings[id] = nil
+        }
+        for id in macs where followers[id] == nil {
+            let (nudges, nudge) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            followers[id] = Follower(
+                task: Task { [weak self] in await self?.follow(id, nudges: nudges, nudge: nudge) }, nudge: nudge)
+        }
+    }
+
+    /// Exchanges with the Mac `id` now, and again whenever either side changes.
+    /// While it doesn't answer, tries as soon as it shows up nearby, and less
+    /// and less often in case it is reached another way.
+    private func follow(_ id: UUID, nudges: AsyncStream<Void>, nudge: AsyncStream<Void>.Continuation) async {
+        var listening: Task<Void, Never>?
+        var listeningTo: LinkSession?
+        var appearing: Task<Void, Never>?
+        defer {
+            listening?.cancel()
+            appearing?.cancel()
+        }
+        var retry = Self.firstRetry
+        var nudged = nudges.makeAsyncIterator()
+        while !Task.isCancelled {
+            var showing: Task<Void, Never>?
+            do {
+                let link = try await bridge.link(with: id)
+                if link !== listeningTo {
+                    listeningTo = link
+                    listening?.cancel()
+                    let changes = await DeviceLinkClient(session: link).subscribeSyncChanged()
+                    listening = Task {
+                        for await _ in changes { nudge.yield() }
+                        // The link closed: see whether the Mac still answers.
+                        if !Task.isCancelled { nudge.yield() }
                     }
                 }
-                guard anyShouldPush else { return }
-                _ = await self.syncNow()
-            }
-        }
-    }
-
-    /// Runs an immediate bidirectional peer sync with `peerID` (or all sync-approved Macs when nil).
-    @discardableResult
-    func syncNow(peerID: UUID? = nil) async -> [PeerSyncRunSummary] {
-        switch await runPeerSync(peerID: peerID) {
-        case .completed(let summaries): return summaries
-        case .busy: return []
-        }
-    }
-
-    /// Runs peer sync and distinguishes an in-progress pass (`.busy`, queued for a follow-up pass)
-    /// from an empty peer list.
-    func runPeerSync(peerID: UUID? = nil) async -> PeerSyncRunOutcome {
-        guard isPeerSyncEnabled else {
-            lastPeerSyncError = String(localized: "Turn on Direct Sync first.")
-            return .completed([])
-        }
-        let targets: [BrowserLinkedDevice]
-        if let peerID {
-            targets = paired.filter { $0.id == peerID && $0.syncGranted }
-        } else {
-            targets = syncEligibleMacs
-        }
-        guard !targets.isEmpty else { return .completed([]) }
-        if isSyncingPeers {
-            syncNeedsAnotherPass = true
-            return .busy
-        }
-        isSyncingPeers = true
-        defer {
-            isSyncingPeers = false
-            if syncNeedsAnotherPass {
-                syncNeedsAnotherPass = false
-                Task { [weak self] in
-                    _ = await self?.syncNow()
+                // An exchange that takes a moment shows; the usual one is over before anyone could read it.
+                showing = Task { [weak self] in
+                    guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                    self?.standings[id] = .syncing
                 }
-            }
-        }
-
-        var summaries: [PeerSyncRunSummary] = []
-        var firstError: String?
-        for peer in targets {
-            do {
-                let summary = try await bridge.syncBrowserState(with: peer.id)
-                if summary.pulled > 0 {
-                    lastRemoteApplyCompletedAt = .now
-                }
-                summaries.append(summary)
-                lastPeerSyncSummary = summary
+                try await bridge.exchange(with: id)
+                showing?.cancel()
+                guard !Task.isCancelled else { return }
+                standings[id] = .upToDate
+                appearing?.cancel()
+                appearing = nil
+                retry = Self.firstRetry
+                _ = await nudged.next()
+                try? await Task.sleep(for: Self.gathering)
             } catch {
-                if firstError == nil {
-                    firstError = "\(peer.name): \(error.localizedDescription)"
+                showing?.cancel()
+                guard !Task.isCancelled, let mac = paired.first(where: { $0.id == id }) else { return }
+                standings[id] =
+                    error as? PeerSyncError == .refused
+                    ? .waiting(.syncOff(on: mac.name)) : .waiting(.device(mac.name))
+                appearing =
+                    appearing
+                    ?? Task { [bridge] in
+                        for await macs in bridge.nearbyDevices() where macs.contains(where: { $0.id == id.uuidString })
+                        {
+                            nudge.yield()
+                        }
+                    }
+                let trying = Task {
+                    if (try? await Task.sleep(for: retry)) != nil { nudge.yield() }
                 }
+                _ = await nudged.next()
+                trying.cancel()
+                retry = min(retry * 2, Self.lastRetry)
             }
         }
-        lastPeerSyncError = summaries.isEmpty ? firstError : nil
-        return .completed(summaries)
     }
 
     // MARK: - Actions - Pairing
@@ -247,14 +217,9 @@ final class DeviceLinkSessionStore {
 
     /// Links with the Mac whose invite link `input` is.
     @discardableResult
-    func link(using input: String, grantSync: Bool = true) async throws -> BrowserLinkedDevice {
+    func link(using input: String) async throws -> BrowserLinkedDevice {
         guard Self.isInviteLink(input) else { throw OhmDeviceLinkBridge.Failure.unreadableInvite }
-        let device = try await bridge.link(using: input, grantSync: grantSync)
-        if isPeerSyncEnabled && device.syncGranted {
-            startPeerSyncBackgroundTasks()
-            _ = await syncNow(peerID: device.id)
-        }
-        return device
+        return try await bridge.link(using: input)
     }
 
     /// Has the person pick a nearby Mac to link with. Looking makes the system
@@ -323,8 +288,6 @@ final class DeviceLinkSessionStore {
 
     /// Forgets device `id` and ends its link.
     func revoke(_ id: UUID) async {
-        remoteSyncSubscribers.removeValue(forKey: id)?.task.cancel()
-        await bridge.peerSyncEngine?.revokePeer(id)
         let closing = bridge.detach(id)
         let persistenceError = bridge.lastError
         await hosting?.revoke(id)
@@ -362,13 +325,13 @@ final class DeviceLinkSessionStore {
             await hosting.stop()
         }
         isHosting = hosting.isHosting
-        await refreshTailscaleStatus()
     }
 
     /// Stops hosting for this run only, keeping the choice for the next
     /// launch, and closes every link this device dialed.
     func suspendHosting() async {
-        stopPeerSyncBackgroundTasks()
+        isSyncing = false
+        followMacs()
         stopLinking()
         await hosting?.stop()
         await bridge.closeAll()
@@ -377,11 +340,9 @@ final class DeviceLinkSessionStore {
 
     /// Makes an invite link while this Mac hosts, good once and for two
     /// minutes. It never turns hosting on: the person allows linked devices first.
-    func makeInvite(grantsPeerSync: Bool = true, access: BrowserDeviceLinkAccess = .askAndTabs) async
-        -> BrowserDeviceInvite?
-    {
+    func makeInvite(access: BrowserDeviceLinkAccess = .askAndTabs) async -> BrowserDeviceInvite? {
         guard let hosting, hosting.isHosting else { return nil }
-        return await hosting.beginPairing(grantsPeerSync: grantsPeerSync, access: access)
+        return await hosting.beginPairing(access: access)
     }
 
     // MARK: - Actions - Tabs
@@ -400,82 +361,13 @@ final class DeviceLinkSessionStore {
     // MARK: - Actions - State
 
     private func refresh() {
-        paired = bridge.pairedDevices
+        let connected = hosting?.connected ?? []
+        paired = bridge.pairedDevices.map { device in
+            var device = device
+            device.isConnected = device.isConnected || connected.contains(device.id)
+            return device
+        }
         isHosting = hosting?.isHosting ?? false
-        if isPeerSyncEnabled {
-            syncRemoteSubscribers()
-        }
-    }
-
-    private func scheduleDebouncedBroadcast() {
-        guard isHosting else { return }
-        debouncedBroadcastTask?.cancel()
-        debouncedBroadcastTask = Task { [weak self] in
-            do {
-                try await Task.sleep(for: .milliseconds(1500))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled, let self, self.isHosting else { return }
-            await self.hosting?.broadcastSyncChanged()
-        }
-    }
-
-    private func startPeerSyncBackgroundTasks() {
-        syncRemoteSubscribers()
-        guard periodicSyncTask == nil else { return }
-        periodicSyncTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do {
-                    try await Task.sleep(for: .seconds(60))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled, let self, self.isPeerSyncEnabled else { return }
-                if !self.syncEligibleMacs.isEmpty {
-                    _ = await self.syncNow()
-                }
-            }
-        }
-    }
-
-    private func stopPeerSyncBackgroundTasks() {
-        debouncedSyncTask?.cancel()
-        debouncedSyncTask = nil
-        debouncedBroadcastTask?.cancel()
-        debouncedBroadcastTask = nil
-        periodicSyncTask?.cancel()
-        periodicSyncTask = nil
-        syncNeedsAnotherPass = false
-        for entry in remoteSyncSubscribers.values {
-            entry.task.cancel()
-        }
-        remoteSyncSubscribers.removeAll()
-    }
-
-    private func syncRemoteSubscribers() {
-        let eligibleIDs = Set(syncEligibleMacs.map(\.id))
-        for (id, entry) in remoteSyncSubscribers where !eligibleIDs.contains(id) {
-            entry.task.cancel()
-            remoteSyncSubscribers.removeValue(forKey: id)
-        }
-        guard isPeerSyncEnabled else { return }
-        for id in eligibleIDs where remoteSyncSubscribers[id] == nil {
-            let token = UUID()
-            let task = Task { [weak self] in
-                guard let self else { return }
-                defer {
-                    if self.remoteSyncSubscribers[id]?.token == token {
-                        self.remoteSyncSubscribers.removeValue(forKey: id)
-                    }
-                }
-                guard let stream = await self.bridge.subscribeSyncChanged(on: id) else { return }
-                for await _ in stream {
-                    guard !Task.isCancelled, self.isPeerSyncEnabled else { break }
-                    _ = await self.syncNow(peerID: id)
-                }
-            }
-            remoteSyncSubscribers[id] = (token: token, task: task)
-        }
+        followMacs()
     }
 }

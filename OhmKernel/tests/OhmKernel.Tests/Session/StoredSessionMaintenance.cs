@@ -21,7 +21,7 @@ internal static class StoredSessionMaintenance {
     internal static JsonObject Materialize(JsonObject session, JsonNode preferences, IReadOnlyList<JsonObject> records, double now,
         SpaceAccessAuthority? access = null) => StoredSessionCodec.Encode(NativeSyncMaterializer.Materialize(
             StoredSessionCodec.DecodeSession(session), NativeSyncProjection.Preferences(preferences),
-            records.Select(SyncSessionRecord.Read).ToArray(), StoredSessionCodec.Date(now), access));
+            records.Select(SyncSessionRecord.Read).ToArray(), StoredSessionCodec.Date(now), access, Guid.Empty, new HashSet<Guid>(), new HashSet<Guid>()));
 
     #endregion
 }

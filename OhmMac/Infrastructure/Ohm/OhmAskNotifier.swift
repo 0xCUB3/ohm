@@ -42,7 +42,7 @@ final class OhmAskNotifier {
 
     private func follow() {
         let (runs, usesCloud) = withObservationTracking {
-            (currentRuns(), application.cloudSync.isEnabled)
+            (currentRuns(), application.sync.choice.usesICloud)
         } onChange: { [weak self] in
             // The change is made once this returns.
             Task { @MainActor in self?.follow() }

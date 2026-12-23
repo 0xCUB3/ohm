@@ -34,6 +34,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private var lastTrustDial: TrustDialMode = .ask
     private(set) var isHosting = false
     private(set) var listeningPort: UInt16?
+    private(set) var connected: Set<UUID> = []
 
     // MARK: - Initializers
 
@@ -77,9 +78,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         await server?.stopHosting()
     }
 
-    func beginPairing(grantsPeerSync: Bool = true, access: BrowserDeviceLinkAccess = .askAndTabs) async
-        -> BrowserDeviceInvite?
-    {
+    func beginPairing(access: BrowserDeviceLinkAccess = .askAndTabs) async -> BrowserDeviceInvite? {
         guard let server else { return nil }
         let identity = await bridge.identity()
         let port = await server.waitUntilListeningPortReady(timeout: .seconds(2)) ?? listeningPort
@@ -87,7 +86,6 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         let routes = await TailscaleRouteDetector.buildHostRoutes(serviceName: identity.name, port: port)
         let invite = await server.startPairingCeremony(
             routes: routes,
-            grantsPeerSync: grantsPeerSync,
             grantedScope: OhmDeviceLinkBridge.scope(for: access)
         )
         guard let url = invite.toUniversalURL() else { return nil }
@@ -196,15 +194,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private func makeServer() async -> DeviceLinkHostServer {
         let identity = await bridge.identity()
         let server = DeviceLinkHostServer(
-            identity: identity, transport: LANLinkTransport(localDeviceID: identity.deviceID),
+            identity: identity, transport: LANLinkTransport(identity: identity),
             lookupPeer: { [weak self] fingerprint in await self?.bridge.device(fingerprint: fingerprint) },
             lookupTrustDial: { await MainActor.run { Self.currentTrustDial() } },
             onPeerPaired: { [weak self] device in
                 await self?.bridge.remember(device)
-                await self?.bridge.peerSyncEngine?.reauthorizePeer(device.id, syncGranted: device.syncGranted)
+                await self?.didLink()
             },
             onPeerLeft: { [weak self] id in await self?.view(nil, on: id) },
-            onLinkRequest: { [weak self] id, request in await self?.ask(about: request, id: id) })
+            onLinkRequest: { [weak self] id, request in await self?.ask(about: request, id: id) },
+            onConnectionsChange: { [weak self] connected in await self?.follow(connected) })
         await server.register(
             TabsLinkCapability(
                 fetchShareableTabs: { [weak self] in await self?.shareableTabs() ?? [] },
@@ -280,22 +279,15 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             ApprovalsLinkCapability { [weak self] decision, _ in
                 await self?.answer(decision) ?? false
             })
-        await server.register(
-            SyncLinkCapability(
-                onManifest: { [weak self] request, peer in
-                    guard let engine = await self?.bridge.peerSyncEngine else { throw PeerSyncError.syncDisabled }
-                    return try await engine.serveManifest(request, for: peer)
-                },
-                onPull: { [weak self] request, peer in
-                    guard let engine = await self?.bridge.peerSyncEngine else { throw PeerSyncError.syncDisabled }
-                    return try await engine.servePull(request, for: peer)
-                },
-                onPush: { [weak self] request, peer in
-                    guard let engine = await self?.bridge.peerSyncEngine else { throw PeerSyncError.syncDisabled }
-                    return try await engine.servePush(request, for: peer)
-                }
-            ))
+        if let engine = bridge.syncEngine { await server.register(SyncLinkCapability(engine: engine)) }
         return server
+    }
+
+    private func didLink() { bridge.onLink?() }
+
+    private func follow(_ connected: Set<UUID>) {
+        self.connected = connected
+        bridge.onChange?()
     }
 
     /// Shows a device's request to link, or takes the one with `id` off the screen.
@@ -706,7 +698,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private func requestAskAccess(from peer: PeerContext) async -> RemoteAccessUpgradeResponse {
         guard let existing = bridge.device(fingerprint: peer.publicKeyFingerprint) else {
             return RemoteAccessUpgradeResponse(
-                approved: false, grantedScope: .tabsOnly, message: String(localized: "Device is not paired."))
+                approved: false, grantedScope: .tabsOnly, message: String(localized: "This device is no longer linked.")
+            )
         }
         if existing.grantedScope >= .approve {
             return RemoteAccessUpgradeResponse(approved: true, grantedScope: existing.grantedScope)
@@ -756,7 +749,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         final class RequestToken: Sendable {}
 
         NSApp.requestUserAttention(.informationalRequest)
-        let action = BrowserAgentAction(agentName: name, summary: summary, site: "Device Link", isUndoable: true)
+        let action = BrowserAgentAction(
+            agentName: name, summary: summary, site: String(localized: "Linked Devices"), isUndoable: true)
         let token = RequestToken()
         return await withTaskCancellationHandler {
             await accessApprovals.allows(action, for: ObjectIdentifier(token))

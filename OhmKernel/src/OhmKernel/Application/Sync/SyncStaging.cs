@@ -17,8 +17,8 @@ internal sealed record SyncStaging(SyncDeletionReason Reason, SyncUrgency Urgenc
     public static SyncStaging TabUse { get; } = new(SyncDeletionReason.Superseded, SyncUrgency.Deferred);
 
     /// A page reported where a navigation landed or which icon it shows, or a
-    /// tab took an address to load.
-    public static SyncStaging PageReport { get; } = new(SyncDeletionReason.Superseded, SyncUrgency.Deferred);
+    /// tab took another address to load.
+    public static SyncStaging PageReport { get; } = new(SyncDeletionReason.Superseded, SyncUrgency.Settled);
 
     /// A tab moved between workspaces.
     public static SyncStaging Transfer { get; } = new(SyncDeletionReason.Superseded, SyncUrgency.WithSave);
@@ -44,7 +44,8 @@ internal sealed record SyncStaging(SyncDeletionReason Reason, SyncUrgency Urgenc
     /// cleanup archived.
     public static SyncStaging Expiry { get; } = new(SyncDeletionReason.Retention, SyncUrgency.Immediate);
 
-    /// Something another device should see soon: a new folder or a restored tab.
+    /// Something another device should see soon: a new folder, a restored tab or
+    /// the first address of a new one.
     public static SyncStaging Creation { get; } = new(SyncDeletionReason.Superseded, SyncUrgency.Immediate);
 
     /// An organizing edit, staged once edits pause: a rename, a move or a split.

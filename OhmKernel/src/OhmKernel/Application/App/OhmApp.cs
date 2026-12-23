@@ -173,6 +173,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
         lock (gate) {
             var changes = new ChangeFeed();
             apply(changes);
+            storedSession?.LeaveClosedTabs();
             pages.PruneQuickWindowHandoffs(new PageTurn(changes, Issue, closePreparations));
             PublishEngines(changes.Publish);
             // What the folders that show the engines' tab groups hold now.

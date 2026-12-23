@@ -1412,6 +1412,48 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "sync-one-switch",
+      "category": "improved",
+      "message": "Sync is one switch in Settings, on Mac, iPhone and iPad. Ohm uses iCloud and the Macs you connected to by itself, and one line says how it stands.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-by-itself",
+      "category": "improved",
+      "message": "Changes to Spaces, pinned and saved tabs, folders and history show up on your other devices within a couple of seconds, and when you wake a device or come back online.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "open-tabs-per-device",
+      "category": "improved",
+      "message": "Open tabs belong to the device they’re open on, as in Safari. Opening or closing one on your iPhone leaves your Mac’s alone. Pinned and saved tabs are still everywhere.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "tabs-from-other-devices",
+      "category": "new",
+      "message": "See what’s open on your other devices on the start page and, on iPhone and iPad, at the end of the tab overview. Open a page here, or close its tab there.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "handoff-both-ways",
+      "category": "new",
+      "message": "Handoff works both ways: the page you’re on waits in the Dock or app switcher of your other devices.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-deletes-stay-deleted",
+      "category": "fixed",
+      "message": "A tab deleted on one device no longer stays on another, and moving a tab while another device changes it is no longer lost.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "locked-spaces-stay-home",
+      "category": "improved",
+      "message": "What’s in a locked Space stays on its device, over iCloud too. Your other devices lock their copy.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ios-address-placeholder",
       "category": "fixed",
       "message": "The search field’s placeholder on iPhone sits at its leading edge, as in Safari.",

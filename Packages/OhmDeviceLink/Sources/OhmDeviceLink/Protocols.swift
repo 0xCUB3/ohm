@@ -38,8 +38,8 @@ public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
             return
                 "Requires \(Self.accessLabel(for: req)) access (currently \(Self.accessLabel(for: granted))). Request access below or set this device to Run Ask & Tabs in Ohm Settings → Devices on the host Mac."
         case .peerRevoked:
-            return "This device link was revoked on the host Mac. Pair the device again in Ohm Settings → Devices."
-        case .privateSpaceBlocked: return "Private Spaces never cross device boundaries"
+            return "That Mac removed this device. Connect to it again in Ohm Settings > Devices."
+        case .privateSpaceBlocked: return "Private windows stay on their device."
         case .unknownCapability(let cap): return "Unsupported device capability: \(cap)"
         case .pairingExpired: return "That invite link expired. Copy a new one on the Mac."
         case .invalidInvite(let msg): return "Invalid link invite: \(msg)"

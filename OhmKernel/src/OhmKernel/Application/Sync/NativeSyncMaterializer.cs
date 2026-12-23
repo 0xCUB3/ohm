@@ -11,15 +11,26 @@ namespace OhmKernel.Application;
 public static class NativeSyncMaterializer {
     #region Actions - Materialization
 
+    /// The session `records` make of `session`. A Space `kept` names stays as
+    /// this device holds it, and so does a tab `onScreen` names that another
+    /// device closed, beside the archive record that says so, until no window
+    /// shows it; see `SpaceState.ClosedElsewhere`. `device` is this one.
     internal static SessionState Materialize(SessionState session, SyncPreferences policy, IReadOnlyList<SyncSessionRecord> records,
-        DateTimeOffset now, SpaceAccessAuthority? access) {
+        DateTimeOffset now, SpaceAccessAuthority? access, Guid device, IReadOnlySet<Guid> kept, IReadOnlySet<Guid> onScreen) {
+        // A tab open on another device is not one of this one's, and the
+        // folder of open tabs it sits in shows only where it holds a tab.
+        var elsewhere = records.Where(record => record.Payload is TabPayload tab && !tab.IsAmongTabs(device)).ToArray();
+        var foldersElsewhere = elsewhere.Select(record => ((TabPayload)record.Payload!).FolderId).OfType<Guid>().ToHashSet();
+        if (elsewhere.Length > 0) records = [.. records.Except(elsewhere)];
         var owners = records.Where(record => record.Kind == SyncRecordKind.Folder).ToDictionary(record => record.Id, record => record.SpaceId);
-        var emptied = records.Where(record => record.Payload is FolderPayload { IsEmptied: true }).Select(record => record.Id).ToHashSet();
+        var known = session.Spaces.SelectMany(space => space.Folders).Select(folder => folder.Id).ToHashSet();
+        var emptied = records.Where(record => record.Payload is FolderPayload folder
+            && (folder.IsEmptied || foldersElsewhere.Contains(record.Id) || !known.Contains(record.Id))).Select(record => record.Id).ToHashSet();
         var deletedAt = records.Where(record => record.Kind == SyncRecordKind.Folder && record.Tombstone is not null)
             .ToDictionary(record => record.Id, record => record.Tombstone!.DeletedAt.Moment);
         var deleted = deletedAt.Keys.ToHashSet();
         var locals = session.Spaces.ToDictionary(space => space.Id);
-        var pending = session.DeletingSpaceIds;
+        HashSet<Guid> pending = [.. session.DeletingSpaceIds, .. kept];
         var brandingIds = records.Where(record => record.Kind == SyncRecordKind.Space && record.SuppliesBranding).Select(record => record.Id).ToHashSet();
         var spaces = new List<SpaceState>();
         var profiles = new HashSet<Guid>();
@@ -34,12 +45,14 @@ public static class NativeSyncMaterializer {
             folders = Shown(folders, new FolderTree(folders).Holding(tabs), emptied);
             var archive = Archive(remote.Id, records, policy, local, tabs);
             var history = History(remote.Id, records, policy, local);
+            Linger(tabs, archive, folders, local, onScreen);
             var localSplitIds = (local?.Tabs ?? []).Where(tab => !Portable(tab) && tab.SplitGroupId is not null)
                 .Select(tab => tab.SplitGroupId!.Value).ToHashSet();
             var groups = remote.SplitGroups is { } supplied ? supplied.Select(Group).ToList() : (local?.SplitGroups ?? []).ToList();
             var groupIds = groups.Select(group => group.Id).ToHashSet();
             groups.AddRange((local?.SplitGroups ?? []).Where(group => localSplitIds.Contains(group.Id) && !groupIds.Contains(group.Id)));
-            if (tabs.Count == 0) tabs.Add(new(Guid.NewGuid(), TabKind.StartPage.Name, null, null, null, TabKind.StartPage.Symbol,
+            // A Space new to this device opens on its Start Page, never on a pinned site nobody chose here.
+            if (tabs.Count == 0 || local is null && tabs.All(tab => tab.Placement.IsDurable)) tabs.Add(new(Guid.NewGuid(), TabKind.StartPage.Name, null, null, null, TabKind.StartPage.Symbol,
                 null, null, null, TabPlacement.Current, null, null, now, null, null, null, false));
             var (credentials, credentialsModifiedAt) = CredentialPreferences(local, remote);
             var (accessPolicy, accessModifiedAt) = AccessPolicy(local, remote, access);
@@ -165,6 +178,16 @@ public static class NativeSyncMaterializer {
         return [.. folders.Where(folder => !hidden.Contains(folder.Id))];
     }
 
+    /// Puts each tab of `local` that `onScreen` names and `archive` closed
+    /// back among `tabs`, where it was.
+    private static void Linger(List<TabState> tabs, List<ArchivedTabState> archive, List<FolderState> folders, SpaceState? local,
+        IReadOnlySet<Guid> onScreen) {
+        if (onScreen.Count == 0 || local is null) return;
+        var closed = archive.Select(archived => archived.Tab.Id).ToHashSet();
+        foreach (var (tab, index) in local.Tabs.Select((tab, index) => (tab, index)).Where(item => onScreen.Contains(item.tab.Id) && closed.Contains(item.tab.Id)))
+            tabs.Insert(Math.Min(index, tabs.Count), folders.Any(folder => folder.Id == tab.FolderId) ? tab : tab with { FolderId = null });
+    }
+
     /// The tab `remote` describes, keeping what never syncs from `local`: its
     /// favicon, and the saved page's favicon and accent while the tab still
     /// belongs to the same address. A record without a saved title for its
@@ -245,9 +268,13 @@ public static class NativeSyncMaterializer {
         var result = remote.Select(archived => {
             byId.TryGetValue(archived.Id, out var previous);
             return new ArchivedTabState(Tab(archived.Tab, previous?.Tab, archived: true), archived.ArchivedAt.Moment,
-                previous?.Reason ?? ArchiveReason.Received(archived.Reason.IsExplicitDeletion));
+                // This device's reason stays while it stands for the record's, so two devices never keep correcting each other.
+                previous?.Reason is { } kept && kept.SyncProjection(archived.Reason.Name) == archived.Reason.Name
+                    ? kept : ArchiveReason.Received(archived.Reason.IsExplicitDeletion));
         }).ToList();
-        var projected = result.Select(archived => archived.Tab.Id).ToHashSet();
+        // One deleted from the archive too is gone for good.
+        var projected = result.Select(archived => archived.Tab.Id).Concat(records.Where(record => record.Kind == SyncRecordKind.Archive
+            && record.Tombstone?.Reason.IsExplicit == true).Select(record => record.Id)).ToHashSet();
         var localTabs = (local?.Tabs ?? []).Where(Portable).ToDictionary(tab => tab.Id);
         foreach (var record in records.Where(record => record.Kind == SyncRecordKind.Tab && record.SpaceId == space
             && record.Tombstone?.Reason.IsExplicit == true)) {

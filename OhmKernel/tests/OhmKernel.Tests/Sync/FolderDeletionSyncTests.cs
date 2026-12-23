@@ -12,7 +12,7 @@ namespace OhmKernel.Tests;
 public sealed partial class BrowserContractsTests {
     /// The person deletes a folder of the open tabs on one device, which keeps
     /// its tabs, while another device files a second tab into it. Both devices
-    /// end without the folder and with both tabs at the top level.
+    /// end without the folder, and each keeps the tab it used at the top level.
     [Fact]
     public void AFolderDeletedWhileAnotherDeviceFiledATabInItKeepsThatTabOnBoth() {
         var (space, folder, held, filed) = (Fixed(1_390), Fixed(1_391), Fixed(1_392), Fixed(1_393));
@@ -30,12 +30,12 @@ public sealed partial class BrowserContractsTests {
         deleting.Edit(workspace => new DeleteFolder(workspace, space, folder));
         Settle(filing, deleting);
 
-        foreach (var session in new[] { filing.Session, deleting.Session }) {
+        foreach (var (session, tab) in new[] { (filing.Session, filed), (deleting.Session, held) }) {
             var kept = SpaceIn(session, space)!;
             Assert.Empty(kept["folders"]!.AsArray());
-            var tabs = kept["tabs"]!.AsArray().ToDictionary(tab => StoredSessionCodec.Identity(tab!["id"]), tab => tab!);
-            Assert.True(tabs.ContainsKey(held) && tabs.ContainsKey(filed));
-            Assert.Null(tabs[filed]["folderID"]);
+            var tabs = kept["tabs"]!.AsArray().ToDictionary(item => StoredSessionCodec.Identity(item!["id"]), item => item!);
+            Assert.True(tabs.ContainsKey(tab));
+            Assert.Null(tabs[tab]["folderID"]);
         }
     }
 

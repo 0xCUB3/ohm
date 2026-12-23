@@ -600,7 +600,7 @@ struct OrbitAskMemoryRow: View {
                                 .padding(.top, 2)
                             }
                         } else {
-                            Text(receipt.excerpt == nil ? "Stored on paired Mac" : "Forgotten")
+                            Text(receipt.excerpt == nil ? "Stored on your Mac" : "Forgotten")
                                 .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
                         }
