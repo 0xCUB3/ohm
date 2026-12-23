@@ -13,6 +13,8 @@ struct OrbitIPadShellView: View {
     @GestureState private var splitDrag: SplitDragState?
     @State private var splitDragSession = SplitDragSessionBox()
     @State private var splitEqualizeCount = 0
+    /// The tab of the strip the finger picked up to move.
+    @State private var heldTabID: UUID?
 
     private struct SplitDragState: Equatable {
         var isLockedHorizontal: Bool
@@ -322,7 +324,9 @@ struct OrbitIPadShellView: View {
                             ForEach(entries) { entry in
                                 Group {
                                     switch entry {
-                                    case .tab(let tab): topbarTab(tab)
+                                    case .tab(let tab):
+                                        topbarTab(tab).modifier(
+                                            OrbitMobileTabReorder(tab: tab, browser: browser, heldID: $heldTabID))
                                     case .folder(let folder, let tabs): topbarFolderMenu(folder, tabs: tabs)
                                     }
                                 }

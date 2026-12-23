@@ -183,6 +183,7 @@ struct OrbitIPhoneBar: View {
             Button("New Tab", systemImage: "plus", action: model.openNewTabAndSearch)
                 .disabled(isSpaceLocked)
             OrbitMobilePrivateBrowsingButton(isPrivate: browser.isPrivateBrowsing, toggle: onTogglePrivateBrowsing)
+            closeItems
             if !browser.spaceModels.isEmpty {
                 Section("Spaces") { OrbitSpacePicker(model: model) }
             }
@@ -258,7 +259,7 @@ struct OrbitIPhoneBar: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .contextMenu { pillContextMenu }
+        .contextMenu { addressMenu }
         .accessibilityLabel(Text(model.addressTitle))
         .accessibilityHint(accessibilityHint)
         .accessibilityActions { barAccessibilityActions }
@@ -306,7 +307,7 @@ struct OrbitIPhoneBar: View {
     private var leadingControl: some View {
         if hasPageControls {
             Menu {
-                pillContextMenu
+                pageMenu
             } label: {
                 controlIcon(activePage?.readerModeState.canToggle == true ? "line.3.horizontal" : "text.page")
                     .font(.body)
@@ -449,8 +450,44 @@ struct OrbitIPhoneBar: View {
         }
     }
 
+    /// What Safari has on its address: the link to give away, the one to go to,
+    /// and the tab. The rest of the page's menu is on the button beside it.
     @ViewBuilder
-    private var pillContextMenu: some View {
+    private var addressMenu: some View {
+        if let page = activePage, let url = page.live.displayURL {
+            let copied = browser.core.linkToCopy(url, title: page.live.title)
+            if let cleanURL = copied.url {
+                ShareLink(item: cleanURL) { Label("Share", systemImage: "square.and.arrow.up") }
+                Button("Copy", systemImage: "doc.on.doc") { BrowserPageLinkClipboard.copy(copied) }
+            }
+        }
+        if !isSpaceLocked, UIPasteboard.general.hasStrings || UIPasteboard.general.hasURLs {
+            Button("Paste and Go", systemImage: "doc.on.clipboard") {
+                guard let text = UIPasteboard.general.string ?? UIPasteboard.general.url?.absoluteString else { return }
+                model.open(text, inNewTab: !model.opensInShownTab)
+            }
+        }
+        if canAsk { Button("Ask Ohm", systemImage: "sparkles", action: model.startAsking) }
+        if !browser.spaceModels.isEmpty {
+            Section("Spaces") { OrbitSpacePicker(model: model) }
+        }
+        closeItems
+    }
+
+    @ViewBuilder
+    private var closeItems: some View {
+        if !isSpaceLocked, let tab = browser.shownTab {
+            Section {
+                if !tab.placement.isDurable {
+                    Button("Close This Tab", systemImage: "xmark", role: .destructive) { model.closeTab(tab.id) }
+                }
+                Button("Close All Tabs", systemImage: "xmark", role: .destructive, action: model.closeAllTabs)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pageMenu: some View {
         if let page = activePage, page.live.canGoForward {
             Menu {
                 historyItems(page, forward: true)

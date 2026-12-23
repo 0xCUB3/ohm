@@ -205,6 +205,12 @@ extension MobileBrowserRootModel {
         synchronizeSelection()
     }
 
+    /// Closes the open tabs of the shown Space.
+    func closeAllTabs() {
+        guard browser.clearShownSpaceTabs(accessController: spaceAccess, keepingShownTab: false) else { return }
+        synchronizeSelection()
+    }
+
     func reloadTab(_ id: UUID) {
         if pages.activePage?.tabID == id {
             pages.activePage?.reload()
