@@ -1822,7 +1822,7 @@ struct HarnessPrewarmAndSteerTests {
             if method == "initialize":
                 with open(ready_path, "w") as f:
                     f.write("1")
-                time.sleep(0.35)
+                time.sleep(5)
                 send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
             elif method == "session/new":
                 send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "pw-sess-1"}})
@@ -1853,7 +1853,7 @@ struct HarnessPrewarmAndSteerTests {
             }
             return events
         }
-        try await Task.sleep(for: .milliseconds(40))
+        while await harness.warm.turnGeneration == 0 { try await Task.sleep(for: .milliseconds(5)) }
         await harness.stop()
         let events = await startTask.value
         await prewarmTask.value

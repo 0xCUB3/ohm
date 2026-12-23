@@ -458,14 +458,16 @@ struct OhmJSREPLTextAndTimeoutTests {
     func timeoutKeepsLogsAndPendingContext() async throws {
         let bridge = MockBrowserBridge()
         let repl = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 0.5)
+        // Long enough for a busy Mac to reach the approval, which then outlasts it.
+        let patient = OhmJSREPL(dispatcher: AgentToolDispatcher(bridge: bridge), timeoutSeconds: 2)
         let slowAnswer = AgentPolicyContext(
             trustDialMode: .ask,
             approvalHandler: { _ in
-                try? await Task.sleep(for: .seconds(1.2))
+                try? await Task.sleep(for: .seconds(3))
                 return false
             })
         let error = await #expect(throws: OhmJSREPLError.self) {
-            _ = try await repl.evaluate(
+            _ = try await patient.evaluate(
                 """
                 await attachActiveBrowserTab();
                 console.log('step 1: attached');

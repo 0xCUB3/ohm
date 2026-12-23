@@ -317,7 +317,7 @@ struct AgentRuntimeHardeningTests {
         let evalTask = Task {
             try await repl.evaluate("return await tabs;")
         }
-        try await Task.sleep(for: .milliseconds(60))
+        while await bridge.recordedEvents.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         evalTask.cancel()
 
         let result = await evalTask.result
@@ -329,7 +329,8 @@ struct AgentRuntimeHardeningTests {
         }
         #expect(elapsed < .seconds(2))
 
-        try await Task.sleep(for: .milliseconds(80))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while await bridge.cancellations == 0, .now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         #expect(await bridge.cancellations >= 1)
     }
 
