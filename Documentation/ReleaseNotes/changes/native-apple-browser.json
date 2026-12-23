@@ -1586,6 +1586,12 @@
       "id": "ad-block-hides-notices-by-default",
       "category": "improved",
       "message": "The Ad Blocker now starts with cookie notices and app banners hidden and known malware addresses blocked."
+    },
+    {
+      "id": "agent-tab-with-its-chat-at-once",
+      "category": "fixed",
+      "message": "An agent's page and its chat open together in one step, instead of the page filling the window first.",
+      "platforms": ["mac"]
     }
   ]
 }

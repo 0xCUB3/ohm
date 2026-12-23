@@ -31,6 +31,8 @@ struct OrbitMacShellView: View {
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     /// Independent thread selection for Ask Side (never collides with the full Ask tab).
     @State private var drawerSelectedThreadID: UUID?
+    /// The last tab the drawer took up with, so the person can close it beside an agent's tab.
+    @State private var drawerTabID: UUID?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
     /// Remembers the last drawer thread per web tab so reopening on the same tab brings it right back.
     @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
@@ -58,12 +60,21 @@ struct OrbitMacShellView: View {
     }
 
     private var isAskDrawerVisible: Bool {
-        showsAskDrawer && canShowAskDrawer
+        (showsAskDrawer || arrivingThreadID != nil) && canShowAskDrawer
+    }
+
+    /// The chat that works in the agent's tab the person just chose. It shows in the same update as the tab, so the
+    /// page is laid out once, beside it.
+    private var arrivingThreadID: UUID? {
+        guard canShowAskDrawer, let tab = model.browser.shownTab, tab.id != drawerTabID, let owner = tab.agentID,
+            ohm?.intelligence?.ask.visibleThread(id: owner, within: model.askScope) != nil
+        else { return nil }
+        return owner
     }
 
     /// Single derived source of truth for which thread is currently open in the Ask Drawer.
     private var activeDrawerThreadID: UUID? {
-        isAskDrawerVisible ? drawerSelectedThreadID : nil
+        isAskDrawerVisible ? arrivingThreadID ?? drawerSelectedThreadID : nil
     }
 
     private var paneAnimation: Animation? {
@@ -384,10 +395,10 @@ struct OrbitMacShellView: View {
                     lastDrawerThreadByTabID[tabID] = newID
                 }
             }
-            // An agent's tab comes with the chat that works in it, so the person sees both at once.
-            .onChange(of: model.browser.shownTab?.id) { _, _ in
-                guard let owner = model.browser.shownTab?.agentID, activeDrawerThreadID != owner else { return }
-                openAskInDrawer(owner, slides: false)
+            // What came with the agent's tab stays until the person closes it.
+            .onChange(of: model.browser.shownTab?.id) { _, id in
+                if let owner = arrivingThreadID { openAskInDrawer(owner, slides: false) }
+                drawerTabID = id
             }
             // The full Ask tab owns its conversation while it is selected.
             .onChange(of: model.isShowingAskSurface) { _, showingAsk in
@@ -654,7 +665,8 @@ struct OrbitMacShellView: View {
         .inspector(isPresented: inspector) {
             if canShowAskDrawer {
                 OrbitAskTabView(
-                    boundThreadID: $drawerSelectedThreadID,
+                    boundThreadID: Binding(
+                        get: { arrivingThreadID ?? drawerSelectedThreadID }, set: { drawerSelectedThreadID = $0 }),
                     isDrawerPresented: isAskDrawerVisible,
                     focusRequest: askFocusRequest,
                     header: askHeader,
