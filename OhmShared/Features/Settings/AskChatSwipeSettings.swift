@@ -10,11 +10,17 @@ struct AskChatSwipeSettings: View {
 
     var body: some View {
         #if os(macOS)
-            OrbitSettingsPopUp("Full swipe", selection: $swipes.full) { options(AskChatAction.allCases) }
-                .orbitSettingsGroup()
-            OrbitSettingsPopUp("Second button", selection: $swipes.second) { options(seconds) }
-            OrbitSettingsCaption(
-                Text("Swipe left on a chat with two fingers. A full swipe runs the first button."))
+            OrbitSettingsRow("Swipe a chat left") {
+                HStack {
+                    Picker("Full swipe", selection: $swipes.full) { options(AskChatAction.allCases) }
+                        .orbitSettingsPopUpWidth(145)
+                        .help("What a full swipe does, and the first button")
+                    Picker("Second button", selection: $swipes.second) { options(seconds) }
+                        .orbitSettingsPopUpWidth(145)
+                        .help("The second button")
+                }
+                .labelsHidden()
+            }
         #else
             Section {
                 Picker("Full Swipe", selection: $swipes.full) { options(AskChatAction.allCases) }
