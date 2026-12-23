@@ -179,7 +179,9 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     let isRunning: Bool
     var bottomInset: CGFloat = 12
     var scrollToBottomTrigger: Int = 0
-    let turnCount: Int
+    var finder: OrbitAskFinder?
+    var quoting: OrbitAskQuoting?
+    let turnIDs: [UUID]
     /// The chat from the turn at this index on.
     @ViewBuilder let content: (Int) -> Content
 
@@ -191,7 +193,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     @State private var firstTurn: Int?
 
     private var isFollowing: Bool { place == .latest }
-    private var first: Int { min(firstTurn ?? max(0, turnCount - Self.opening), max(0, turnCount - 1)) }
+    private var first: Int { min(firstTurn ?? max(0, turnIDs.count - Self.opening), max(0, turnIDs.count - 1)) }
 
     // MARK: - Body
 
@@ -235,9 +237,30 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 }
             }
             .onChange(of: scrollIdentity) { goToLatest(proxy, animated: false) }
+            .onChange(of: finder?.place) { left, place in
+                guard let place else { return }
+                // Its turn has to be there before the text brings the place itself into view.
+                reach(place.turnID)
+                if place.turnID != left?.turnID { proxy.scrollTo(place.turnID, anchor: .top) }
+            }
+            .task(id: quoting?.goal) {
+                guard let quoting, let goal = quoting.goal else { return }
+                reach(goal.turnID)
+                await quoting.arrive(at: goal, animated: !reduceMotion)
+            }
+            .overlay(alignment: .topTrailing) {
+                if let finder, finder.isShown {
+                    OrbitAskFindBar(finder: finder)
+                        .padding(8)
+                        .transition(
+                            .opacity.combined(
+                                with: .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .topTrailing)))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: finder?.isShown)
             .onChange(of: scrollToBottomTrigger) { goToLatest(proxy, animated: !reduceMotion) }
             .task(id: scrollIdentity) {
-                firstTurn = max(0, turnCount - Self.opening)
+                firstTurn = max(0, turnIDs.count - Self.opening)
                 while let turn = firstTurn, turn > 0 {
                     try? await Task.sleep(for: .milliseconds(40))
                     guard !Task.isCancelled else { return }
@@ -258,6 +281,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isFollowing)
+            .environment(\.orbitAskHoldPlace, OrbitAskHoldPlace { if isFollowing { move(to: .above) } })
         }
     }
 
@@ -303,6 +327,14 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
         if self.place != place { self.place = place }
     }
 
+    /// Leaves the end for turn `id`, and lays it out if it isn't yet.
+    private func reach(_ id: UUID) {
+        move(to: .above)
+        guard let index = turnIDs.firstIndex(of: id), index < first else { return }
+        keeper.isGoingBack = true
+        firstTurn = index
+    }
+
     private func goToLatest(_ proxy: ScrollViewProxy, animated: Bool) {
         // A scroll under way there would be cut short by one that keeps up with the end.
         self.place = .latest
@@ -310,4 +342,16 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
         let scroll = { proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom) }
         if animated { withAnimation(.easeOut(duration: 0.2), scroll) } else { scroll() }
     }
+}
+
+/// Keeps the chat where it is while something in it opens, rather than at its end.
+struct OrbitAskHoldPlace {
+    var hold: @MainActor () -> Void = {}
+
+    @MainActor
+    func callAsFunction() { hold() }
+}
+
+extension EnvironmentValues {
+    @Entry var orbitAskHoldPlace = OrbitAskHoldPlace()
 }

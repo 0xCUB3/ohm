@@ -217,8 +217,9 @@ public actor PiHarness: WarmSessionHarness {
             }
 
             var output = TurnOutput()
+            var work = AgentWorkReader()
             func handle(_ record: [String: Any]) {
-                for event in output.events(from: record) { continuation.yield(event) }
+                for event in output.events(from: record) + work.pi(record) { continuation.yield(event) }
             }
             let answer = try call("prompt", ["message": message], on: &session, clock: clock, onEvent: handle)
             turn.allowInterrupt(["type": "abort"])
@@ -452,6 +453,11 @@ public actor PiHarness: WarmSessionHarness {
 
     // MARK: - Actions - Stream Parsing
 
+    /// `name` without what marks a tool as Ohm's own.
+    static func plainToolName(_ name: String) -> String {
+        name.hasPrefix(toolPrefix) ? String(name.dropFirst(toolPrefix.count)) : name
+    }
+
     /// What a turn has said so far.
     struct TurnOutput {
         private(set) var isSettled = false
@@ -529,10 +535,7 @@ public actor PiHarness: WarmSessionHarness {
 
         private func call(in record: [String: Any]) -> (name: String, callID: String) {
             let name = record["toolName"] as? String ?? "tool"
-            return (
-                name.hasPrefix(PiHarness.toolPrefix) ? String(name.dropFirst(PiHarness.toolPrefix.count)) : name,
-                record["toolCallId"] as? String ?? ""
-            )
+            return (PiHarness.plainToolName(name), record["toolCallId"] as? String ?? "")
         }
     }
 }

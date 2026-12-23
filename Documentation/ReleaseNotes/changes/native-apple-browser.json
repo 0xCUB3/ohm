@@ -1648,6 +1648,54 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "ask-steps-open",
+      "category": "new",
+      "message": "Ask’s steps open: a command with what it printed, a diff of each file it changed, the lines it read, its plan and what it found. A page step takes you to its tab.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-text-selects",
+      "category": "improved",
+      "message": "You can select and copy across a whole answer in Ask, and code comes in color with buttons to wrap and copy it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-find-in-chat",
+      "category": "new",
+      "message": "Find in Chat looks through a chat’s messages and answers. Press ⌘F on the Mac.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-tables-copy",
+      "category": "improved",
+      "message": "Tables in Ask copy as a table, Markdown, CSV or a picture.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-read-aloud",
+      "category": "new",
+      "message": "Ask can read an answer aloud, from the start or from words you select.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-streams-smoothly",
+      "category": "improved",
+      "message": "Long answers in Ask stream smoothly, however long the chat.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-thought-titles",
+      "category": "fixed",
+      "message": "Titles of Ask’s thoughts no longer run together, and an attempt it recovered from no longer shows in red.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-short-prompts-fold",
+      "category": "improved",
+      "message": "A long message you sent to Ask folds until you open it, and pictures you attached show as pictures.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "agent-tab-back-after-quit",
       "category": "fixed",
       "message": "The page you're working in with Ask comes back with its chat when you reopen Ohm.",
@@ -1705,6 +1753,18 @@
       "id": "ask-move-to-space",
       "category": "new",
       "message": "Move a chat to another Space from its menu. A deleted Space's chats go to your default Space.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-quotes",
+      "category": "new",
+      "message": "Select words anywhere in a chat to quote them in your next message, with a comment. A quote you sent leads back to its words.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-tables-select",
+      "category": "improved",
+      "message": "Tables, equations and your own messages in Ask are selected, copied and searched like the text around them.",
       "platforms": ["mac", "ios"]
     },
     {

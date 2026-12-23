@@ -45,6 +45,49 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(restored.attachedPage, page)
     }
 
+    func testAQuoteQueuesAndRedirectsWithItsMessageAndLeadsIntoACopiedChatsOwnTurn() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.isSpaceLocked = { _ in false }
+        let chat = store.startThread(in: UUID())
+        store.send("Which pill?", in: chat.id)
+        await backend.waitForRun()
+        backend.emit(.completed("Take the red pill."))
+        backend.finishStream()
+        while store.thread(chat.id)?.isRunning == true { await Task.yield() }
+        let turnID = try XCTUnwrap(store.thread(chat.id)?.turns.first?.id)
+        let units = ChatQuote.folded("Take the red pill.")
+        var quote = try XCTUnwrap(
+            ChatQuote("red pill", at: 9..<17, of: units, turnID: turnID, place: .reply, prompt: "Which pill?"))
+        quote.comment = "Why this one?"
+        store.setQuotes([quote], for: chat.id)
+        var page = BrowserAskPageContext(link: nil, title: "")
+        page.quotes = store.quotes(for: chat.id)
+
+        // The quote and its comment may be all there is to say.
+        store.send("Go on", in: chat.id)
+        XCTAssertTrue(store.submit(prompt: "", in: chat.id, page: page))
+        XCTAssertTrue(store.quotes(for: chat.id).isEmpty)
+        let queued = try XCTUnwrap(store.queuedFollowUps(in: chat.id).first)
+        XCTAssertEqual(queued.page?.quotes, [quote])
+        XCTAssertTrue(store.sendQueuedFollowUp(queued.id, in: chat.id))
+        let sent = try XCTUnwrap(store.thread(chat.id)?.turns.last)
+        XCTAssertEqual(sent.quotes, [quote])
+        let asked = try XCTUnwrap(backend.requests.last)
+        XCTAssertTrue(asked.prompt.contains("> red pill\nThe person's comment: Why this one?"))
+        // What a site may have said isn't the person's own word for anything.
+        XCTAssertTrue(asked.personRequest.contains("Why this one?"))
+        XCTAssertFalse(asked.personRequest.contains("red pill"))
+
+        store.stop(chat.id)
+        store.branch(chat.id, after: sent.id)
+        let copy = try XCTUnwrap(store.threads.first { $0.id != chat.id })
+        XCTAssertEqual(copy.turns.last?.quotes.first?.turnID, copy.turns.first?.id)
+        let kept = try JSONDecoder().decode(BrowserAskThread.self, from: JSONEncoder().encode(copy))
+        XCTAssertEqual(kept.turns.last?.quotes, copy.turns.last?.quotes)
+    }
+
     func testABranchGoesOnFromOneReplyAndLeavesItsChatAlone() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
@@ -1377,6 +1420,11 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(OrbitAskWorkSummary.describe(steps: [named])?.text, "Filling in the address")
         XCTAssertEqual(OrbitAskWorkSummary.liveStepSummary(for: named), "Filling in the address")
 
+        // Chats saved while one thought's title ran into the next still tell them apart.
+        XCTAssertEqual(
+            OrbitAskWorkSummary.thoughtBlocks(from: "**Sizing the diagram****Tuning the scale**"),
+            ["**Sizing the diagram**", "**Tuning the scale**"])
+
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "thread"), .other)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "extract"), .other)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "truncate"), .other)
@@ -1469,6 +1517,53 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(store.previewTabIDs[thread.id])
     }
 
+    func testWhatAStepRanIsKeptBesideTheChatsAndGoesWithTheLastOneThatShowsIt() async throws {
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: backend)
+        let thread = store.startThread(in: nil)
+        store.send("Run it", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "1", toolName: "Bash"))
+        backend.emit(.stepWork(id: "1", AgentStepWork(command: "make all\necho done")))
+        backend.emit(.stepDetail(id: "1", detail: "make", kind: .command))
+        backend.emit(.stepOutput(id: "1", "first line\n"))
+        backend.emit(.stepOutput(id: "1", "last line\n"))
+        backend.emit(.stepFinished(id: "1", isError: false))
+        backend.emit(.completed("Done"))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.last?.state == .done }
+        let turnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        store.branch(thread.id, after: turnID)
+        let branchID = try XCTUnwrap(store.threads.first { $0.id != thread.id }?.id)
+        archive.flush()
+        XCTAssertFalse(String(decoding: try Data(contentsOf: archive.url), as: UTF8.self).contains("last line"))
+
+        let reopened = makeStore(local: backend)
+        let step = try XCTUnwrap(reopened.thread(thread.id)?.turns.last?.steps.first)
+        XCTAssertNil(step.work)
+        XCTAssertTrue(step.hasWork)
+        XCTAssertEqual(step.detail, "make all", "The row names the command, not only its program.")
+        var work: AgentStepWork?
+        for _ in 0..<50 where work == nil {
+            work = await reopened.work(of: step, in: thread.id)
+            if work == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertEqual(work, AgentStepWork(command: "make all\necho done", output: "first line\nlast line\n"))
+
+        // A chat branched from it shows the same steps, so they stay until both are gone.
+        reopened.deleteThread(thread.id)
+        try await Task.sleep(for: .milliseconds(100))
+        let kept = await reopened.work(of: step, in: thread.id)
+        XCTAssertNotNil(kept)
+        reopened.deleteThread(branchID)
+        var left = kept
+        for _ in 0..<50 where left != nil {
+            try await Task.sleep(for: .milliseconds(20))
+            left = await reopened.work(of: step, in: thread.id)
+        }
+        XCTAssertNil(left)
+    }
+
     func testStepStartedIsIdempotentAndTerminalEventsSettleUnfinishedSteps() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
@@ -1524,6 +1619,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(steeredTurn.isSteered)
         let redirectedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == originalTurnID })
         XCTAssertFalse(redirectedTurn.isSteered)
+        XCTAssertNotNil(redirectedTurn.finishedAt, "A redirected turn is over, and so is its time.")
         let decodedSteered = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(steeredTurn))
         XCTAssertTrue(decodedSteered.isSteered)
         XCTAssertEqual(redirectedTurn.steps.count, 2)

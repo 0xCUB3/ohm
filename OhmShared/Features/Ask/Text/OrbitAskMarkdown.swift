@@ -1,0 +1,132 @@
+import Foundation
+import OhmPageProbe
+
+/// Reads a reply as it grows. It is taken apart where one paragraph can't reach into the next, and each part is read
+/// once, so a long reply streams as fast as a short one.
+@MainActor
+enum OrbitAskMarkdown {
+    // MARK: - Types
+
+    enum Piece: Equatable {
+        case blocks([BrowserAskMathParser.Block])
+        case visual(OrbitAskVisualBlock)
+    }
+
+    private final class Pieces {
+        let pieces: [Piece]
+        init(_ pieces: [Piece]) { self.pieces = pieces }
+    }
+
+    // MARK: - Static Variables
+
+    private static let cache: NSCache<NSString, Pieces> = {
+        let cache = NSCache<NSString, Pieces>()
+        cache.countLimit = 2_000
+        return cache
+    }()
+
+    // MARK: - Actions
+
+    /// What `text` says, with its places in `page` as whole links.
+    static func pieces(of text: String, about page: BrowserAskReadPage? = nil) -> [Piece] {
+        let address = page.flatMap { URL(string: $0.address) }
+        let look = address.map { "\($0.absoluteString) \(page?.mediaSeconds ?? 0)\n" } ?? "\n"
+        var pieces: [Piece] = []
+        for part in parts(of: text) {
+            for piece in read(String(part), look, address, page?.mediaSeconds) {
+                if case .blocks(let more) = piece, case .blocks(let blocks)? = pieces.last {
+                    pieces[pieces.count - 1] = .blocks(blocks + more)
+                } else {
+                    pieces.append(piece)
+                }
+            }
+        }
+        return pieces
+    }
+
+    private static func read(_ part: String, _ look: String, _ address: URL?, _ seconds: Double?) -> [Piece] {
+        let key = (look + part) as NSString
+        if let hit = cache.object(forKey: key) { return hit.pieces }
+        let text = address.map { PagePlace.linking(part, in: $0, mediaSeconds: seconds) } ?? part
+        let pieces = OrbitAskRichBlockParser.parse(text).map { segment -> Piece in
+            switch segment {
+            case .markdown(let text): .blocks(BrowserAskMathParser.blocks(in: text))
+            case .visual(let block): .visual(block)
+            }
+        }
+        cache.setObject(Pieces(pieces), forKey: key)
+        return pieces
+    }
+
+    /// `text` cut at each blank line that ends whatever came before it: never inside code, an equation, a list or
+    /// something folded away.
+    nonisolated static func parts(of text: String) -> [Substring] {
+        let bytes = Array(text.utf8)
+        var cuts: [Int] = []
+        var fence: (mark: UInt8, length: Int)?
+        /// What ends the equation or folded part the line is in.
+        var closing: [UInt8]?
+        var isAfterBlank = false
+        var start = 0
+        while start < bytes.count {
+            let end = bytes[start...].firstIndex(of: UInt8(ascii: "\n")) ?? bytes.count
+            let line = bytes[start..<end]
+            let words = line.drop { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") || $0 == UInt8(ascii: "\r") }
+            if words.isEmpty {
+                isAfterBlank = true
+            } else {
+                let isInside = fence != nil || closing != nil
+                if isAfterBlank, !isInside, words.startIndex == line.startIndex, !startsItem(words) {
+                    cuts.append(start)
+                }
+                isAfterBlank = false
+                if let open = fence {
+                    let run = words.prefix { $0 == open.mark }.count
+                    if run >= open.length, words.dropFirst(run).allSatisfy({ $0 <= 0x20 }) { fence = nil }
+                } else if let mark = closing {
+                    if contains(mark, in: words) { closing = nil }
+                } else if let first = words.first, first == UInt8(ascii: "`") || first == UInt8(ascii: "~"),
+                    case let run = words.prefix(while: { $0 == first }).count, run >= 3
+                {
+                    fence = (first, run)
+                } else {
+                    for (opening, mark) in enclosures where words.starts(with: opening) {
+                        if !contains(mark, in: words.dropFirst(opening.count)) { closing = mark }
+                        break
+                    }
+                }
+            }
+            start = end + 1
+        }
+        var parts: [Substring] = []
+        var from = text.startIndex
+        for cut in cuts where cut > 0 {
+            let to = text.utf8.index(text.startIndex, offsetBy: cut)
+            parts.append(text[from..<to])
+            from = to
+        }
+        parts.append(text[from...])
+        return parts
+    }
+
+    private nonisolated static let enclosures: [(opening: [UInt8], closing: [UInt8])] = [
+        ("$$", "$$"), ("\\[", "\\]"), ("\\begin{", "\\end{"), ("<details", "</details>"),
+    ].map { (Array($0.0.utf8), Array($0.1.utf8)) }
+
+    /// Whether a line begins a list's item, which may go on with the list above it.
+    private nonisolated static func startsItem(_ words: ArraySlice<UInt8>) -> Bool {
+        guard let first = words.first else { return false }
+        let digits = words.prefix { $0 >= 0x30 && $0 <= 0x39 }.count
+        if digits > 0 {
+            let rest = words.dropFirst(digits)
+            return digits <= 3 && (rest.first == UInt8(ascii: ".") || rest.first == UInt8(ascii: ")"))
+        }
+        // The first byte of a bullet that isn't ASCII, or a mark with a space after it.
+        return first == 0xE2 || ("-*+".utf8.contains(first) && words.dropFirst().first == UInt8(ascii: " "))
+    }
+
+    private nonisolated static func contains(_ mark: [UInt8], in line: ArraySlice<UInt8>) -> Bool {
+        guard line.count >= mark.count else { return false }
+        return (line.startIndex...(line.endIndex - mark.count)).contains { line[$0...].starts(with: mark) }
+    }
+}

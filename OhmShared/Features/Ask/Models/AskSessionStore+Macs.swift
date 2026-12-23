@@ -153,7 +153,9 @@ extension AskSessionStore {
         for thread in threads where thread.hostDeviceID == mac {
             for turn in thread.turns { running.removeValue(forKey: turn.id)?.cancel() }
         }
+        let gone = threads.filter { $0.hostDeviceID == mac }.flatMap(\.turns)
         threads.removeAll { $0.hostDeviceID == mac }
+        forgetWorks(of: gone)
         save()
     }
 
@@ -188,6 +190,7 @@ extension AskSessionStore {
     private func take(_ chats: [BrowserAskHostedChat], from mac: UUID) {
         let changes = macModels[mac]?.changes ?? [:]
         let listed = Set(chats.map(\.thread.id))
+        let turns = threads.filter { $0.hostDeviceID == mac }.flatMap(\.turns)
         threads.removeAll {
             // One the Mac never listed, such as from when its Ohm was closed, isn't its to take away.
             guard $0.hostDeviceID == mac, let session = $0.remoteSessionID, $0.remoteVersion != nil else {
@@ -195,6 +198,7 @@ extension AskSessionStore {
             }
             return !listed.contains(session) && !isFollowing($0)
         }
+        forgetWorks(of: turns)
         let known = Dictionary(
             threads.indices.filter { threads[$0].hostDeviceID == mac }.compactMap { index in
                 threads[index].remoteSessionID.map { ($0, index) }
@@ -220,6 +224,9 @@ extension AskSessionStore {
         guard let index = threads.firstIndex(where: { $0.id == id }), !isFollowing(threads[index]) else { return }
         let theirs = Set(turns.map(\.id))
         let own = Dictionary(threads[index].turns.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let before = threads[index].turns
+        // The Mac names what its steps ran in its own way, and this device's copies go.
+        defer { forgetWorks(of: before) }
         threads[index].turns =
             (threads[index].turns.filter { !theirs.contains($0.id) }.map { turn in
                 var turn = turn

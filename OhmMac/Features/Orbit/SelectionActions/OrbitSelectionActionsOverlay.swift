@@ -7,8 +7,6 @@ struct OrbitSelectionActionsOverlay: View {
     // MARK: - Static Variables
 
     private static let space = "orbit-selection-actions"
-    private static let height: CGFloat = 30
-    private static let inset: CGFloat = 3
 
     // MARK: - Variables
 
@@ -19,7 +17,6 @@ struct OrbitSelectionActionsOverlay: View {
     let onAsk: ((BrowserAskPageContext) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
     @State private var model = OrbitSelectionActionsModel()
     @State private var pageFrame = CGRect.zero
     @State private var actionsFrame = CGRect.zero
@@ -70,9 +67,9 @@ struct OrbitSelectionActionsOverlay: View {
     // MARK: - Subviews
 
     private func actions(for selection: OrbitPageSelection) -> some View {
-        HStack(spacing: 0) {
+        OrbitSelectionActionsBar {
             if let onAsk {
-                action("Ask", symbol: "sparkles") {
+                OrbitSelectionAction(title: "Ask", symbol: "sparkles") {
                     onAsk(
                         BrowserAskPageContext(
                             selection: selection.text, link: page.linkToCopy, title: page.live.title,
@@ -80,22 +77,56 @@ struct OrbitSelectionActionsOverlay: View {
                     model.dismiss()
                 }
             }
-            action("Translate", symbol: "translate") { model.isTranslating = true }
+            OrbitSelectionAction(title: "Translate", symbol: "translate") { model.isTranslating = true }
         }
-        .padding(Self.inset)
-        // A backing keeps the words legible over any page.
-        .background(Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.36 : 0.62), in: .capsule)
-        .orbitFloatingSurface(in: .capsule, prominence: .popover)
-        .pointerStyle(.default)
-        .fixedSize()
         .translationPresentation(
             isPresented: $model.isTranslating, text: selection.text, arrowEdge: selection.isBackward ? .top : .bottom
         )
-        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orbit-selection-actions")
     }
+}
 
-    private func action(_ title: LocalizedStringKey, symbol: String, perform: @escaping () -> Void) -> some View {
+/// The capsule beside selected text, on a page and in a chat.
+struct OrbitSelectionActionsBar<Actions: View>: View {
+    // MARK: - Variables
+
+    @ViewBuilder let actions: Actions
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    // MARK: - Body
+
+    var body: some View {
+        HStack(spacing: 0) { actions }
+            .padding(OrbitSelectionAction.inset)
+            // A backing keeps the words legible over any page.
+            .background(
+                Color(nsColor: .windowBackgroundColor).opacity(colorScheme == .dark ? 0.36 : 0.62), in: .capsule
+            )
+            .orbitFloatingSurface(in: .capsule, prominence: .popover)
+            .pointerStyle(.default)
+            .fixedSize()
+            .accessibilityElement(children: .contain)
+    }
+}
+
+struct OrbitSelectionAction: View {
+    // MARK: - Static Variables
+
+    fileprivate static let inset: CGFloat = 3
+    private static let height: CGFloat = 30
+
+    // MARK: - Variables
+
+    let title: LocalizedStringKey
+    let symbol: String
+    /// Whether Return presses it, as Tab after a selection has it.
+    var isAimed = false
+    let perform: () -> Void
+
+    // MARK: - Body
+
+    var body: some View {
         Button(action: perform) {
             HStack(spacing: 5) {
                 Image(systemName: symbol).accessibilityHidden(true)
@@ -104,6 +135,7 @@ struct OrbitSelectionActionsOverlay: View {
             .font(.callout)
             .padding(.horizontal, 9)
             .frame(height: Self.height - 2 * Self.inset)
+            .background { if isAimed { Capsule().fill(.quaternary) } }
         }
         .buttonStyle(OrbitPressButtonStyle(cornerRadius: Self.height / 2 - Self.inset, showsHoverFill: true))
     }
@@ -111,7 +143,7 @@ struct OrbitSelectionActionsOverlay: View {
 
 /// Puts the actions where their selection says, at whatever size their titles
 /// take. The selection travels with them, so they leave from where they were.
-private struct OrbitSelectionActionsLayout: Layout {
+struct OrbitSelectionActionsLayout: Layout {
     // MARK: - Types
 
     struct SelectionKey: LayoutValueKey {

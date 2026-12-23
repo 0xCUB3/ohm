@@ -309,6 +309,8 @@ struct UnifiedGrammarTests {
     func shellUnwrappingAndCommandActions() throws {
         #expect(HarnessToolKind.firstProgramToken(from: "/bin/zsh -lc 'FOO=1 ls -la .'") == "ls")
         #expect(HarnessToolKind.firstProgramToken(from: "bash -lc 'git status'") == "git")
+        #expect(HarnessToolKind.firstProgramToken(from: "cd some/folder && python3 check.py") == "python3")
+        #expect(HarnessToolKind.innerCommand(#"/bin/zsh -lc 'sed -n "5,6p" STUDY.md'"#) == #"sed -n "5,6p" STUDY.md"#)
         #expect(HarnessToolKind.firstProgramToken(from: "/usr/bin/env FOO=1 bash -lc 'swift test'") == "swift")
         #expect(HarnessToolKind.firstProgramToken(from: "'/usr/bin/env' python3 x.py") == "python3")
         #expect(HarnessToolKind.firstProgramToken(from: "TOKEN=\"a b\" curl https://x") == "curl")
@@ -513,6 +515,13 @@ struct UnifiedGrammarTests {
                 method: "item/reasoning/summaryTextDelta",
                 params: ["itemId": "r1", "summaryIndex": 1, "delta": "Second part"]) == [
                     .reasoningDelta("\n\nSecond part")
+                ])
+        // The next thought is a paragraph of its own, or its title runs into this one's words.
+        #expect(
+            state.processNotification(
+                method: "item/reasoning/summaryTextDelta",
+                params: ["itemId": "r2", "summaryIndex": 0, "delta": "**Next**"]) == [
+                    .reasoningDelta("\n\n**Next**")
                 ])
     }
 

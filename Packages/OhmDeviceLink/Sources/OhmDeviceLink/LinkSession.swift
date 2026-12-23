@@ -777,6 +777,17 @@ public struct RemoteChatSessionRequest: Codable, Sendable, Equatable {
     }
 }
 
+/// Asks a Mac what one step of a chat ran, changed or found.
+public struct RemoteStepWorkRequest: Codable, Sendable, Equatable {
+    public let sessionID: UUID
+    public let workID: UUID
+
+    public init(sessionID: UUID, workID: UUID) {
+        self.sessionID = sessionID
+        self.workID = workID
+    }
+}
+
 public struct RemoteChatChangeRequest: Codable, Sendable, Equatable {
     public let sessionID: UUID
     public let change: ChatChange
@@ -807,6 +818,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     /// The Space the chat belongs to, which the host refuses while it is locked or unknown there. Nil from a device
     /// that doesn't say.
     public let spaceID: UUID?
+    /// What the prompt quotes from the chat, whose words the prompt carries too. Nil from a device that doesn't say.
+    public let quotes: [ChatQuote]?
 
     public init(
         sessionID: UUID? = nil,
@@ -821,7 +834,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         modelID: String? = nil,
         effortID: String? = nil,
         takenOutPages: [String]? = nil,
-        spaceID: UUID? = nil
+        spaceID: UUID? = nil,
+        quotes: [ChatQuote]? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -836,6 +850,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.effortID = effortID
         self.takenOutPages = takenOutPages
         self.spaceID = spaceID
+        self.quotes = quotes
     }
 
     public init(from decoder: Decoder) throws {
@@ -853,6 +868,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         effortID = try c.decodeIfPresent(String.self, forKey: .effortID)
         takenOutPages = try c.decodeIfPresent([String].self, forKey: .takenOutPages)
         spaceID = try c.decodeIfPresent(UUID.self, forKey: .spaceID)
+        quotes = try c.decodeIfPresent([ChatQuote].self, forKey: .quotes)
     }
 }
 
@@ -935,6 +951,10 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     case toolCallStarted(id: String, toolName: String)
     case toolCallDetail(id: String, detail: String, kind: String? = nil, intent: String? = nil)
     case toolCallFinished(id: String, isError: Bool)
+    /// What a call ran, changed or found, as far as its agent has said.
+    case toolCallWork(id: String, AgentStepWork)
+    /// What a running command printed since the last of these.
+    case toolCallOutput(id: String, String)
     case approvalRequired(RemoteChatApproval)
     case completed(finalText: String?)
     case failed(message: String)
@@ -1051,6 +1071,14 @@ public struct DeviceLinkClient: Sendable {
         let reply = try await session.invoke(capability: "agents", method: "session", payload: data)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.session failed") }
         return try JSONDecoder().decode(RemoteChatSessionDetail.self, from: reply.payload)
+    }
+
+    /// What step `workID` of chat `sessionID` ran, changed or found. A Mac that predates it refuses.
+    public func fetchStepWork(_ workID: UUID, in sessionID: UUID) async throws -> AgentStepWork {
+        let data = try JSONEncoder().encode(RemoteStepWorkRequest(sessionID: sessionID, workID: workID))
+        let reply = try await session.invoke(capability: "agents", method: "work", payload: data)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.work failed") }
+        return try JSONDecoder().decode(AgentStepWork.self, from: reply.payload)
     }
 
     public func sendChatMessage(_ req: RemoteChatSendRequest) async throws -> RemoteChatSessionDetail {

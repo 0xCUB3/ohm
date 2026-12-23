@@ -139,6 +139,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                                 kind: kind.flatMap(BrowserAskStepKind.init(rawValue:)), intent: intent))
                     case .toolCallFinished(let id, let isError):
                         continuation.yield(.stepFinished(id: id, isError: isError))
+                    case .toolCallWork(let id, let work): continuation.yield(.stepWork(id: id, work))
+                    case .toolCallOutput(let id, let chunk): continuation.yield(.stepOutput(id: id, chunk))
                     case .approvalRequired(let approval):
                         liveApprovalEpoch += 1
                         liveApprovalSeenEpoch[approval.id] = liveApprovalEpoch
@@ -188,7 +190,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
             turnID: turnID.uuidString,
             providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
-            takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID)
+            takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID, quotes: request.page?.quotes)
         let sendStartEpoch = liveApprovalEpoch
         var detail: RemoteChatSessionDetail
         do {
@@ -412,6 +414,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             try await $0.fetchChatSession(sessionID)
         }
         return Self.turns(in: detail, on: hostDeviceID)
+    }
+
+    func work(_ workID: UUID, of sessionID: UUID, on hostDeviceID: UUID) async -> AgentStepWork? {
+        try? await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.fetchStepWork(workID, in: sessionID)
+        }
     }
 
     func chatChanges(on hostDeviceID: UUID) async -> AsyncStream<Void>? {
