@@ -2038,6 +2038,24 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "video-returns-to-its-tab",
+      "category": "fixed",
+      "message": "A floating video goes back into its page when you return to its tab, also when that tab was open as Ohm started.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-pictures-codex-makes",
+      "category": "fixed",
+      "message": "Ask shows the pictures Codex makes, and a chat with a large one in it keeps working.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-keeps-the-cursor",
+      "category": "fixed",
+      "message": "Ask keeps the cursor in the message field after a chat's first message.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "ask-chat-goes-on-with-another-agent",
       "category": "fixed",
       "message": "A chat whose agent is no longer on your Mac goes on with the one shown beside the message field, and returns to its own once that is back.",

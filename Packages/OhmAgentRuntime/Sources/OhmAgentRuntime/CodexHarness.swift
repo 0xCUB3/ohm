@@ -1049,12 +1049,13 @@ public actor CodexHarness: WarmSessionHarness {
                     "params": ["threadId": threadID, "sourceTurnId": turnID],
                 ], to: warm.child.inWriteFD)
         }
-        continuation.yield(.completed(finalText: turnState.finalText))
+        continuation.yield(.completed(finalText: turnState.answer))
         return (true, true, true)
     }
 
     struct AppServerTurnState {
         var finalText = ""
+        private var pictures: [String] = []
         var commentaryItemIDs: Set<String> = []
         var streamableItemIDs: Set<String> = []
         var streamedItemIDs: Set<String> = []
@@ -1077,6 +1078,20 @@ public actor CodexHarness: WarmSessionHarness {
             hasEmittedReasoning = true
             reasoningEndsWithNewline = out.hasSuffix("\n")
             return [.reasoningDelta(out)]
+        }
+
+        /// A picture Codex made, as a paragraph of the answer.
+        private mutating func picture(from item: [String: Any]) -> [HarnessEvent] {
+            guard let picture = CodexHarness.pictureMarkdown(from: item) else { return [] }
+            let out = (finalText.isEmpty ? "" : "\n\n") + picture
+            pictures.append(picture)
+            finalText.append(out)
+            return [.textDelta(out)]
+        }
+
+        /// The whole answer. What was said before a later call is no part of it, but every picture is.
+        var answer: String {
+            (pictures.filter { !finalText.contains($0) } + [finalText]).filter { !$0.isEmpty }.joined(separator: "\n\n")
         }
 
         mutating func processNotification(method: String, params: [String: Any]?) -> [HarnessEvent] {
@@ -1172,7 +1187,7 @@ public actor CodexHarness: WarmSessionHarness {
                         .toolCallDetail(
                             callID: itemID, kind: detail.kind, target: detail.target, count: detail.count,
                             intent: HarnessToolKind.intent(in: item)),
-                    ]
+                    ] + picture(from: item)
                 } else if itemType == "reasoning" {
                     if !streamedReasoningItemIDs.contains(itemID), let thought = CodexHarness.reasoningText(from: item)
                     {
@@ -1442,6 +1457,8 @@ public actor CodexHarness: WarmSessionHarness {
         if let base = baseInstructions, !base.isEmpty { threadParams["baseInstructions"] = base }
         if let resumeID = resumeThreadID, !resumeID.isEmpty {
             threadParams["threadId"] = resumeID
+            // Ohm keeps the chat itself, and all of it, pictures too, would come in one line.
+            threadParams["excludeTurns"] = true
             return ("thread/resume", threadParams)
         }
         threadParams["ephemeral"] = !request.persistSession
@@ -1711,6 +1728,15 @@ public actor CodexHarness: WarmSessionHarness {
         return []
     }
 
+    /// The picture a finished `imageGeneration` saved, as Markdown.
+    static func pictureMarkdown(from item: [String: Any]) -> String? {
+        guard item["type"] as? String == "imageGeneration", let path = item["savedPath"] as? String,
+            let source = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["(", ")"]))
+        else { return nil }
+        let prompt = (item["revisedPrompt"] as? String ?? "").filter { !"[]\\".contains($0) && !$0.isNewline }
+        return "![\(prompt.prefix(160))](\(source))"
+    }
+
     static func reasoningText(from item: [String: Any]) -> String? {
         if let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             return text
@@ -1819,6 +1845,7 @@ public actor CodexHarness: WarmSessionHarness {
 
         case "contextCompaction": return ("compact", .other, nil, nil)
         case "imageView": return ("read", .read, item["path"] as? String, nil)
+        case "imageGeneration": return ("image_generation", .other, nil, nil)
 
         default:
             return nil

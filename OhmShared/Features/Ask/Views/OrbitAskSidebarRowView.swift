@@ -86,7 +86,11 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
         let providerSymbol = ask.provider(providerID, for: thread.hostDeviceID)?.symbol ?? "cpu"
         var agents: [Agent] = []
         for id in thread.turns.compactMap(\.providerID) + [providerID].compactMap({ $0 }) {
-            agents.removeAll { $0.id == id }
+            // Two that look the same, as two Claude accounts do, are one icon.
+            let artwork = OrbitProviderArtwork.matching(providerID: id)
+            agents.removeAll {
+                $0.id == id || artwork != nil && OrbitProviderArtwork.matching(providerID: $0.id) == artwork
+            }
             agents.append(Agent(id: id, symbol: ask.provider(id, for: thread.hostDeviceID)?.symbol ?? "cpu"))
         }
         return OrbitAskSidebarRowSnapshot(

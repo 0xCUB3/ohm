@@ -40,6 +40,8 @@ internal sealed class Window {
     public Guid WorkspaceId { get; }
     /// Whether the window keeps its record in the device store.
     public bool Saved { get; }
+    /// Whether a person sees the window.
+    public bool HasScreen { get; internal set; } = true;
     public Guid ShownSpaceId { get; private set; }
 
     /// The tab the window shows in each Space it has shown.

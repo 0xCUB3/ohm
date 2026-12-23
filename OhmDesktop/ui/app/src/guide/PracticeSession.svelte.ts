@@ -147,6 +147,7 @@ export class PracticeSession {
                     showingSpaceId: null,
                     showingTabs: [],
                     restoresTabs: true,
+                    hasScreen: true,
                 }),
             );
             const [, preparedProgress] = await Promise.all([

@@ -12,7 +12,7 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0x76, 0xb4, 0xe0, 0xce, 0x2a, 0x0e, 0x57, 0xee, 0x8b, 0x34, 0x45, 0x0b, 0xf4, 0x12, 0x6f, 0xbb, 0x18, 0x61, 0xd9, 0x90, 0xc6, 0xe6, 0x74, 0x63, 0xb0, 0x58, 0x8d, 0x01, 0xd6, 0xe4, 0x3e, 0xb1
+        0x5c, 0x63, 0xe4, 0xc7, 0xc9, 0x52, 0x5c, 0x7b, 0x9d, 0xdd, 0x58, 0xeb, 0xcb, 0xd2, 0x9c, 0xfa, 0xa2, 0xd7, 0xbd, 0x65, 0xd9, 0x01, 0xdb, 0x60, 0xdf, 0x2a, 0x08, 0x43, 0x37, 0x66, 0xfc, 0x15
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
@@ -22793,6 +22793,7 @@ public static class ContractCodec {
             reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null,
             reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null,
             reader.ReadList(() => ReadShownTab(reader)),
+            reader.ReadBool(),
             reader.ReadBool());
     }
 
@@ -22819,6 +22820,7 @@ public static class ContractCodec {
             WriteShownTab(writer, itemShowingTabs);
         }
         writer.WriteBool(value.RestoresTabs);
+        writer.WriteBool(value.HasScreen);
     }
 
     public static OpenWorkspace ReadOpenWorkspace(WireReader reader) {
