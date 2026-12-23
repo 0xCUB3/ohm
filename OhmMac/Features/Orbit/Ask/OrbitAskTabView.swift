@@ -521,7 +521,7 @@ private struct OrbitAskTabContent: View {
     private func threadList(inline: Bool) -> some View {
         OrbitAskThreadSidebar(
             ask: ask,
-            selectedThreadID: activeThreadID,
+            selectedThreadID: header.threadID,
             isUndoOffered: header.recentlySettled != nil,
             onSelect: { id in
                 selectThread(id)
