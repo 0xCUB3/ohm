@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Downloads the filter lists the core says are due, the catalog's and the ones
 /// the person added, and hands each one back to the core, which keeps it,
@@ -9,7 +10,9 @@ import Foundation
 /// first window settles, then every hour while it runs, and whenever the lists
 /// change, so a list the person adds or turns on arrives at once. While the
 /// device lacks a list it subscribes to, as on its first launch, it asks at
-/// once and every minute instead: nothing blocks what only that list names. It
+/// once and every few seconds instead: nothing blocks what only that list names. It
+/// asks for nothing while the device is offline, so no download fails for that,
+/// and asks as soon as it is back. It
 /// sends no cookies or stored credentials, follows redirects to https addresses
 /// alone, and stops a download that grows past what the core keeps.
 @MainActor
@@ -34,7 +37,7 @@ final class BrowserFilterListUpdater {
 
     private static let interval: Duration = .seconds(60 * 60)
     /// How often it asks while a list is missing.
-    private static let missingInterval: Duration = .seconds(60)
+    private static let missingInterval: Duration = .seconds(15)
     /// How long after launch the first check waits.
     private static let launchDelay: Duration = .seconds(60)
     /// How long a list's server may go silent before the update gives up. The
@@ -52,6 +55,9 @@ final class BrowserFilterListUpdater {
     private var isChecking = false
     /// Whether a check came in while one ran.
     private var checksAgain = false
+    private let network = NWPathMonitor()
+    /// Whether the device reaches the network, as far as the system knows.
+    private(set) var isOnline = true
 
     /// Whether the device lacks a list it subscribes to.
     private var lacksList: Bool {
@@ -80,6 +86,15 @@ final class BrowserFilterListUpdater {
     /// the updater goes away.
     func start() {
         guard schedule == nil else { return }
+        network.pathUpdateHandler = { [weak self] path in
+            let isOnline = path.status == .satisfied
+            Task { @MainActor [weak self] in
+                guard let self, self.isOnline != isOnline else { return }
+                self.isOnline = isOnline
+                if isOnline { await self.check() }
+            }
+        }
+        network.start(queue: .main)
         schedule = Task { [weak self] in
             if self?.lacksList != true { try? await Task.sleep(for: Self.launchDelay) }
             self?.checkWhenListsChange()
@@ -110,6 +125,7 @@ final class BrowserFilterListUpdater {
     /// Downloads the lists due now together, and asks again when a check came
     /// in meanwhile.
     func check() async {
+        guard isOnline else { return }
         guard !isChecking else {
             checksAgain = true
             return

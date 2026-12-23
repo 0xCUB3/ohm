@@ -11,23 +11,25 @@ public sealed class FilterList {
     #region Static Variables
 
     private const string UBlock = "https://ublockorigin.github.io/uAssets/filters/";
+    /// Where uBlock Origin's project mirrors its own lists and EasyList's.
+    private const string UBlockMirror = "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/";
     private const string EasyListDownloads = "https://easylist-downloads.adblockplus.org/";
     internal const string AdGuard = "https://filters.adtidy.org/extension/ublock/filters/";
 
     public static readonly FilterList EasyList = new(name: "easylist", title: "EasyList", FilterListGroup.Ads,
-        source: "https://easylist.to/easylist/easylist.txt", isDefault: true, blocks: [ContentBlockKind.Ads]);
+        source: "https://easylist.to/easylist/easylist.txt", mirror: UBlockMirror + "thirdparties/easylist.txt", isDefault: true, blocks: [ContentBlockKind.Ads]);
     public static readonly FilterList EasyPrivacy = new(name: "easyprivacy", title: "EasyPrivacy", FilterListGroup.Ads,
-        source: "https://easylist.to/easylist/easyprivacy.txt", isDefault: true, blocks: [ContentBlockKind.Trackers]);
+        source: "https://easylist.to/easylist/easyprivacy.txt", mirror: UBlockMirror + "thirdparties/easyprivacy.txt", isDefault: true, blocks: [ContentBlockKind.Trackers]);
     public static readonly FilterList UBlockFilters = new(name: "ublock-filters", title: "uBlock filters", FilterListGroup.Ads,
-        source: UBlock + "filters.min.txt", isDefault: true, blocks: [ContentBlockKind.Ads]);
+        source: UBlock + "filters.min.txt", mirror: UBlockMirror + "filters/" + "filters.min.txt", isDefault: true, blocks: [ContentBlockKind.Ads]);
     public static readonly FilterList UBlockPrivacy = new(name: "ublock-privacy", title: "uBlock filters – Privacy",
-        FilterListGroup.Ads, source: UBlock + "privacy.min.txt", isDefault: true, blocks: [ContentBlockKind.Trackers]);
+        FilterListGroup.Ads, source: UBlock + "privacy.min.txt", mirror: UBlockMirror + "filters/" + "privacy.min.txt", isDefault: true, blocks: [ContentBlockKind.Trackers]);
     public static readonly FilterList UBlockBadware = new(name: "ublock-badware", title: "uBlock filters – Badware risks",
-        FilterListGroup.Ads, source: UBlock + "badware.min.txt", isDefault: true, blocks: [ContentBlockKind.Scams]);
+        FilterListGroup.Ads, source: UBlock + "badware.min.txt", mirror: UBlockMirror + "filters/" + "badware.min.txt", isDefault: true, blocks: [ContentBlockKind.Scams]);
     public static readonly FilterList UBlockQuickFixes = new(name: "ublock-quick-fixes", title: "uBlock filters – Quick fixes",
-        FilterListGroup.Ads, source: UBlock + "quick-fixes.min.txt", isDefault: true);
+        FilterListGroup.Ads, source: UBlock + "quick-fixes.min.txt", mirror: UBlockMirror + "filters/" + "quick-fixes.min.txt", isDefault: true);
     public static readonly FilterList UBlockUnbreak = new(name: "ublock-unbreak", title: "uBlock filters – Unbreak",
-        FilterListGroup.Ads, source: UBlock + "unbreak.min.txt", isDefault: true);
+        FilterListGroup.Ads, source: UBlock + "unbreak.min.txt", mirror: UBlockMirror + "filters/" + "unbreak.min.txt", isDefault: true);
     public static readonly FilterList AdGuardBase = new(name: "adguard-base", title: "AdGuard Base", FilterListGroup.Ads,
         source: AdGuard + "2_without_easylist.txt", isStrict: true, blocks: [ContentBlockKind.Ads]);
 
@@ -85,6 +87,10 @@ public sealed class FilterList {
     /// Where its maintainers publish it.
     public string Source { get; }
 
+    /// Where its maintainers, or uBlock Origin's, publish it too, for when
+    /// `Source` does not answer.
+    public string? Mirror { get; }
+
     /// On at every level that blocks, unless the person turns it off.
     public bool IsDefault { get; }
 
@@ -103,12 +109,13 @@ public sealed class FilterList {
 
     #region Constructors
 
-    private FilterList(string name, string title, FilterListGroup group, string source, bool isDefault = false,
+    private FilterList(string name, string title, FilterListGroup group, string source, string? mirror = null, bool isDefault = false,
         bool isStrict = false, IReadOnlyList<string>? languages = null, IReadOnlyList<ContentBlockKind>? blocks = null) {
         Name = name;
         Title = title;
         Group = group;
         Source = source;
+        Mirror = mirror;
         IsDefault = isDefault;
         IsStrict = isStrict;
         Languages = languages ?? [];

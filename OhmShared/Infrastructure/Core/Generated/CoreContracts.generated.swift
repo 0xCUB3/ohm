@@ -388,6 +388,7 @@ enum Change: Sendable {
     case cloudSyncAdvanced(CloudSyncAdvanced)
     case cloudTransportChanged(CloudTransportChanged)
     case contentRuleListsChanged(ContentRuleListsChanged)
+    case cosmeticFiltersChanged(CosmeticFiltersChanged)
     case dataDeleted(DataDeleted)
     case deviceAppearanceChanged(DeviceAppearanceChanged)
     case downloadApprovalAsked(DownloadApprovalAsked)
@@ -505,6 +506,11 @@ enum Change: Sendable {
     /// The `ContentRuleListsChanged` this change carries, or nil for another member.
     var contentRuleListsChanged: ContentRuleListsChanged? {
         if case .contentRuleListsChanged(let value) = self { value } else { nil }
+    }
+
+    /// The `CosmeticFiltersChanged` this change carries, or nil for another member.
+    var cosmeticFiltersChanged: CosmeticFiltersChanged? {
+        if case .cosmeticFiltersChanged(let value) = self { value } else { nil }
     }
 
     /// The `DataDeleted` this change carries, or nil for another member.
@@ -2585,6 +2591,7 @@ extension Change {
         case .cloudSyncAdvanced(let change): change.apply(to: state)
         case .cloudTransportChanged(let change): change.apply(to: state)
         case .contentRuleListsChanged(let change): change.apply(to: state)
+        case .cosmeticFiltersChanged(let change): change.apply(to: state)
         case .dataDeleted(let change): change.apply(to: state)
         case .deviceAppearanceChanged(let change): change.apply(to: state)
         case .downloadApprovalAsked(let change): change.apply(to: state)
@@ -2674,6 +2681,7 @@ extension Change {
         case .cloudSyncAdvanced(let change): change.apply(to: core, in: &batch)
         case .cloudTransportChanged(let change): change.apply(to: core, in: &batch)
         case .contentRuleListsChanged(let change): change.apply(to: core, in: &batch)
+        case .cosmeticFiltersChanged(let change): change.apply(to: core, in: &batch)
         case .dataDeleted(let change): change.apply(to: core, in: &batch)
         case .deviceAppearanceChanged(let change): change.apply(to: core, in: &batch)
         case .downloadApprovalAsked(let change): change.apply(to: core, in: &batch)
@@ -2763,6 +2771,7 @@ extension Change {
         case .cloudSyncAdvanced(let change): change.note(in: &receipts)
         case .cloudTransportChanged(let change): change.note(in: &receipts)
         case .contentRuleListsChanged(let change): change.note(in: &receipts)
+        case .cosmeticFiltersChanged(let change): change.note(in: &receipts)
         case .dataDeleted(let change): change.note(in: &receipts)
         case .deviceAppearanceChanged(let change): change.note(in: &receipts)
         case .downloadApprovalAsked(let change): change.note(in: &receipts)
@@ -4399,6 +4408,9 @@ struct CosmeticFilters: Equatable, Sendable {
     let procedural: [String]
     let collapse: [String]
     let pending: Bool
+}
+
+struct CosmeticFiltersChanged: CoreChange, Equatable, Sendable {
 }
 
 struct CreateFolder: Intent, SessionIntent, Equatable, Sendable {
@@ -18888,6 +18900,7 @@ struct FilterList: Hashable, Sendable {
     var title: String { facts.title }
     var group: FilterListGroup { facts.group }
     var source: String { facts.source }
+    var mirror: String? { facts.mirror }
     var isDefault: Bool { facts.isDefault }
     var isStrict: Bool { facts.isStrict }
     var languages: [String] { facts.languages }
@@ -18900,6 +18913,7 @@ struct FilterList: Hashable, Sendable {
         title: String,
         group: FilterListGroup,
         source: String,
+        mirror: String?,
         isDefault: Bool,
         isStrict: Bool,
         languages: [String],
@@ -18911,6 +18925,7 @@ struct FilterList: Hashable, Sendable {
             title: title,
             group: group,
             source: source,
+            mirror: mirror,
             isDefault: isDefault,
             isStrict: isStrict,
             languages: languages,
@@ -18924,6 +18939,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyList",
         group: FilterListGroup.ads,
         source: "https://easylist.to/easylist/easylist.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist.txt",
         isDefault: true,
         isStrict: false,
         languages: [],
@@ -18935,6 +18951,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyPrivacy",
         group: FilterListGroup.ads,
         source: "https://easylist.to/easylist/easyprivacy.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easyprivacy.txt",
         isDefault: true,
         isStrict: false,
         languages: [],
@@ -18946,6 +18963,7 @@ struct FilterList: Hashable, Sendable {
         title: "uBlock filters",
         group: FilterListGroup.ads,
         source: "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/filters.min.txt",
         isDefault: true,
         isStrict: false,
         languages: [],
@@ -18957,6 +18975,7 @@ struct FilterList: Hashable, Sendable {
         title: "uBlock filters – Privacy",
         group: FilterListGroup.ads,
         source: "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/privacy.min.txt",
         isDefault: true,
         isStrict: false,
         languages: [],
@@ -18968,6 +18987,7 @@ struct FilterList: Hashable, Sendable {
         title: "uBlock filters – Badware risks",
         group: FilterListGroup.ads,
         source: "https://ublockorigin.github.io/uAssets/filters/badware.min.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/badware.min.txt",
         isDefault: true,
         isStrict: false,
         languages: [],
@@ -18979,6 +18999,7 @@ struct FilterList: Hashable, Sendable {
         title: "uBlock filters – Quick fixes",
         group: FilterListGroup.ads,
         source: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/quick-fixes.min.txt",
         isDefault: true,
         isStrict: false,
         languages: [],
@@ -18990,6 +19011,7 @@ struct FilterList: Hashable, Sendable {
         title: "uBlock filters – Unbreak",
         group: FilterListGroup.ads,
         source: "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/unbreak.min.txt",
         isDefault: true,
         isStrict: false,
         languages: [],
@@ -19001,6 +19023,7 @@ struct FilterList: Hashable, Sendable {
         title: "AdGuard Base",
         group: FilterListGroup.ads,
         source: "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: true,
         languages: [],
@@ -19012,6 +19035,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyList Germany",
         group: FilterListGroup.regional,
         source: "https://easylist.to/easylistgermany/easylistgermany.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["de"],
@@ -19023,6 +19047,7 @@ struct FilterList: Hashable, Sendable {
         title: "Liste FR",
         group: FilterListGroup.regional,
         source: "https://easylist-downloads.adblockplus.org/liste_fr.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["fr"],
@@ -19034,6 +19059,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyList Italy",
         group: FilterListGroup.regional,
         source: "https://easylist-downloads.adblockplus.org/easylistitaly.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["it"],
@@ -19045,6 +19071,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyList Dutch",
         group: FilterListGroup.regional,
         source: "https://easylist-downloads.adblockplus.org/easylistdutch.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["nl"],
@@ -19056,6 +19083,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyList Spanish",
         group: FilterListGroup.regional,
         source: "https://easylist-downloads.adblockplus.org/easylistspanish.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["es"],
@@ -19067,6 +19095,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyList Polish",
         group: FilterListGroup.regional,
         source: "https://easylist-downloads.adblockplus.org/easylistpolish.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["pl"],
@@ -19078,6 +19107,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyList China",
         group: FilterListGroup.regional,
         source: "https://easylist-downloads.adblockplus.org/easylistchina.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["zh"],
@@ -19089,6 +19119,7 @@ struct FilterList: Hashable, Sendable {
         title: "AdGuard Japanese",
         group: FilterListGroup.regional,
         source: "https://filters.adtidy.org/extension/ublock/filters/7.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["ja"],
@@ -19100,6 +19131,7 @@ struct FilterList: Hashable, Sendable {
         title: "AdGuard Russian",
         group: FilterListGroup.regional,
         source: "https://filters.adtidy.org/extension/ublock/filters/1.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["ru", "uk", "be"],
@@ -19111,6 +19143,7 @@ struct FilterList: Hashable, Sendable {
         title: "AdGuard Turkish",
         group: FilterListGroup.regional,
         source: "https://filters.adtidy.org/extension/ublock/filters/13.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: false,
         languages: ["tr"],
@@ -19122,6 +19155,7 @@ struct FilterList: Hashable, Sendable {
         title: "EasyList Cookie List",
         group: FilterListGroup.annoyances,
         source: "https://secure.fanboy.co.nz/fanboy-cookiemonster_ubo.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: true,
         languages: [],
@@ -19133,6 +19167,7 @@ struct FilterList: Hashable, Sendable {
         title: "AdGuard Annoyances",
         group: FilterListGroup.annoyances,
         source: "https://filters.adtidy.org/extension/ublock/filters/14.txt",
+        mirror: nil,
         isDefault: false,
         isStrict: true,
         languages: [],
@@ -19179,6 +19214,7 @@ struct FilterList: Hashable, Sendable {
         let title: String
         let group: FilterListGroup
         let source: String
+        let mirror: String?
         let isDefault: Bool
         let isStrict: Bool
         let languages: [String]
@@ -19189,6 +19225,7 @@ struct FilterList: Hashable, Sendable {
             title: String,
             group: FilterListGroup,
             source: String,
+            mirror: String?,
             isDefault: Bool,
             isStrict: Bool,
             languages: [String],
@@ -19198,6 +19235,7 @@ struct FilterList: Hashable, Sendable {
             self.title = title
             self.group = group
             self.source = source
+            self.mirror = mirror
             self.isDefault = isDefault
             self.isStrict = isStrict
             self.languages = languages

@@ -32,7 +32,9 @@ grows past 15 MB (`FilterDownloadTooLarge`); the core refuses a list over that
 size or 300,000 rules, keeps the copy it held, and Settings says so under the
 list. It asks a minute after the app starts, every hour, and whenever the lists
 change, so a list the person adds or turns on arrives at once. While a list is
-missing, as on a new device, it asks as the app opens and every minute. Settings' Update Now
+missing, as on a new device, it asks as the app opens and every few seconds. It
+asks for nothing while the device is offline and at once when it is back, so
+being offline never counts as a failure. Settings' Update Now
 makes every list due (`RefreshFilterLists`) and asks at once. The core hashes, counts
 and writes a download before the turn that publishes it, never under the
 app's lock. The core keeps each copy as a file in a
@@ -40,7 +42,12 @@ app's lock. The core keeps each copy as a file in a
 and its recovery checkpoint. A list is due again when its `Expires` header
 says, kept between twelve hours and a week and spread by a tenth so devices do
 not ask at once; a failed download is retried later each time, from half an
-hour, or from a minute up to an hour for one the device never had.
+hour, or from one to five minutes for one the device never had. A list with a
+second official address (`FilterList.Mirror`) is asked for there at once when
+the first fails. What only a missing list names is not blocked, however current
+the others are: EasyList alone names Reddit's promoted posts. So a web page
+served in a list's place is refused, and lists that arrived wait a few seconds
+at most for the rest of their batch before they apply.
 
 The resources that scriptlets and redirect filters name are downloaded the same
 way, from uBlock Origin's own release, which
@@ -59,10 +66,11 @@ before the engine sees them: Safari's conditions for WebKit, plus `env_mobile`
 on iPhone and iPad, and Chromium's for Chromium.
 
 Until the first list arrives, Ohm's own baseline rules block third-party
-loads from well-known advertising and analytics hosts. A page open meanwhile
-hears that what it hides is pending, so it asks again and hides what the lists
-name once they arrive, without loading again. They stay beside the
-lists afterwards.
+loads from well-known advertising and analytics hosts, and they stay beside the
+lists afterwards. Whenever a new filter is in force, after a list arrived,
+updated or was turned on, the core says so (`CosmeticFiltersChanged`) and every
+open document asks again, so it hides what the new list names without loading
+again.
 
 YouTube needs a rule of Ohm's own. It holds the stream of a video back for
 several seconds when it was asked for with ads that then never play. uBlock
@@ -92,7 +100,8 @@ a persistent Space, even one a private Space turned off first; one turned off
 from any other Space, such as a private one, lasts as long as the process and
 goes with that Space. Turning a site on again removes it however it was kept,
 from any Space. `ContentBlockingApplies` answers whether a page blocks on a
-site.
+site, whichever Space it is in, one the core does not know included, as while
+sync replaces a Space.
 
 Settings has a page of its own for all of it: the level, the catalog's lists by
 group with Update Now, the lists the person added and the field that adds one,
@@ -273,7 +282,11 @@ scripts cannot reach them where the engine allows it:
   iPhone and iPad compile theirs with Safari's.
 
 The filter lists' hiding comes from the bridge on both engines: the sites'
-rules from its first answer, and the generic rules as elements appear. WebKit's
+rules from its first answer, and the generic rules as elements appear. An
+answer takes a frame or more, so the script that runs a document's isolated
+scriptlets also hides, from the document's start, what the lists hide on that
+site alone, in a sheet it takes back once the page has loaded and the bridge's
+own holds the same rules. WebKit's
 content rules would apply the generic ones before a page first renders, and
 sites that check whether a bait element was hidden at once take that for
 blocking and interrupt the page. An ad slot left with nothing to show also collapses: an

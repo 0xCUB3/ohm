@@ -520,6 +520,7 @@ export class CoreStateChanges implements ChangePerformer<ChangeApplication> {
     public cloudSyncAdvanced(): void {}
     public cloudTransportChanged(): void {}
     public contentRuleListsChanged(): void {}
+    public cosmeticFiltersChanged(): void {}
     public downloadStarted(): void {}
     public enginePreferencesChanged(): void {}
     public navigationRecorded(): void {}

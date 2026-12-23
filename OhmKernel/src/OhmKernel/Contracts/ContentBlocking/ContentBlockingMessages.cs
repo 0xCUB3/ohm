@@ -193,6 +193,10 @@ public sealed record FilterListsChanged(FilterLists Lists) : Change;
 /// navigation.
 public sealed record ContentRuleListsChanged(ContentRuleListSet Lists) : Change;
 
+/// The filter that says what a document hides was replaced, as after a list
+/// arrived or was turned on: every open document asks again.
+public sealed record CosmeticFiltersChanged : Change;
+
 /// The sites where Ohm blocks nothing changed.
 public sealed record SiteContentBlockingChanged(IReadOnlyList<SiteContentBlocking> Sites) : Change;
 

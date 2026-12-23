@@ -188,15 +188,11 @@ internal sealed partial class Device {
         }
     }
 
-    /// Whether a page of `spaceId` showing `origin` blocks ads and trackers:
+    /// Whether a page showing `origin` blocks ads and trackers, in any Space:
     /// the device blocks at a level that blocks, and blocking is not off for
-    /// the site. A Space no attached session holds blocks nothing. Called
-    /// without the device lock, since it reads the sessions.
-    internal bool Blocks(Guid spaceId, SiteOrigin? origin) {
+    /// the site. Called without the device lock, since it reads the session.
+    internal bool Blocks(SiteOrigin? origin) {
         if (!ContentBlockingLevel.BlocksContent) return false;
-        KeyValuePair<Guid, NativeSessionAuthority>[] attached;
-        lock (gate) attached = [.. workspaces];
-        if (!attached.Any(entry => entry.Value.Current.Space(spaceId) is not null)) return false;
         if (origin is null) return true;
         lock (gate) return !contentBlocking.IsExempt(origin);
     }

@@ -1200,6 +1200,12 @@
       "category": "improved",
       "message": "Clicking a chat's notification goes back to the page you were on, with the chat beside it.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ad-block-from-the-first-page",
+      "category": "fixed",
+      "message": "Promoted posts on Reddit and ads on similar sites stay hidden from the first page, even when a filter list is slow or its server is down, and pages already open catch up without reloading.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

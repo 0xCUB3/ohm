@@ -227,7 +227,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     /// Whether Ohm blocks content for `origin` in `spaceId`, read under the
     /// core's lock for a query that asks the filters outside it.
     internal bool BlocksContent(Guid spaceId, SiteOrigin? origin) {
-        lock (gate) return device.Blocks(spaceId, origin);
+        lock (gate) return device.Blocks(origin);
     }
 
     /// Runs `change` on the device's filter lists holding no core lock, since

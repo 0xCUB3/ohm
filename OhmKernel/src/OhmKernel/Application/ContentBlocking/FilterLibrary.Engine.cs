@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 
 using OhmKernel.Contracts;
 using OhmKernel.Domain;
@@ -107,12 +108,31 @@ internal sealed partial class FilterLibrary {
     /// through a `scriptletGlobals` object their runner declares, so the script
     /// declares it too, in a function of its own that keeps their names off the
     /// page, beside the `scriptletWorld` each scriptlet checks: the engine
-    /// answers every world's scriptlets together.
+    /// answers every world's scriptlets together. The isolated script also
+    /// hides what the lists hide on the site, so the document never paints it
+    /// before the cosmetic bridge's first answer.
     public DocumentScriptlets Scriptlets(string url, bool protectedPage = false) {
         ArgumentNullException.ThrowIfNull(url);
-        var script = Reading((current, _) => current?.ResourcesFor(url).InjectedScript ?? "", protectedPage);
-        return new(InWorld(PageWorld, script), InWorld(IsolatedWorld, script));
+        var (script, hidden) = Reading((current, _) => current is null ? ("", [])
+            : (current.ResourcesFor(url).InjectedScript, current.SiteSelectors(url)), protectedPage);
+        return new(InWorld(PageWorld, script), HidingFromTheStart(hidden) + InWorld(IsolatedWorld, script));
     }
+
+    /// A script that hides `selectors` until the bridge, whose own sheet holds
+    /// them too, has had time to answer; empty for none.
+    private static string HidingFromTheStart(IReadOnlyList<string> selectors) => selectors.Count == 0 ? "" : $$"""
+        (() => { try {
+        const sheet = new CSSStyleSheet();
+        for (const selector of {{new JsonArray([.. selectors.Select(selector => JsonValue.Create(selector))]).ToJsonString()}}) {
+          try { sheet.insertRule(selector + "{display:none!important}"); } catch {}
+        }
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        addEventListener("load", () => setTimeout(() => {
+          document.adoptedStyleSheets = document.adoptedStyleSheets.filter((other) => other !== sheet);
+        }, 1000), { once: true });
+        } catch {} })();
+
+        """;
 
     /// `script` as `world` runs it, or empty when no scriptlet in it runs there.
     private static string InWorld(string world, string script) =>
@@ -267,7 +287,7 @@ internal sealed partial class FilterLibrary {
         long writes) {
         ContentFilter? built = null;
         byte[]? compiled = null;
-        bool stale = false, again;
+        bool stale = false, again, installed = false;
         try {
             (key, inputs, var resources) = WithResources(key, inputs, writes);
             built = SavedEngine(key, inputs, resources);
@@ -329,6 +349,7 @@ internal sealed partial class FilterLibrary {
                         Retire(engine);
                         engine = built;
                         engineKey = key;
+                        installed = true;
                         PruneSavedEngines();
                     } else {
                         built?.Dispose();
@@ -336,6 +357,8 @@ internal sealed partial class FilterLibrary {
                 }
             }
         }
+        // Documents already open hide what the new filter names too.
+        if (installed) announce(new CosmeticFiltersChanged());
         if (again) RebuildEngine();
     }
 

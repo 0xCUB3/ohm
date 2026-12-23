@@ -772,22 +772,35 @@
     clearTimeout(sweepTimer);
   }
 
-  // A later batch sent while the filter was rebuilding gets `pending`:
-  // once the timer fires, re-survey the live document in budgeted slices
-  // so no element's classes, ids or resources are lost.
+  // Looks at the whole live document again, in budgeted slices, so every
+  // name and resource it shows is asked about afresh.
+  function lookAgain() {
+    seenClasses.clear();
+    seenIds.clear();
+    seenResources.clear();
+    const root = document.documentElement;
+    if (root) { look(root); roots.push(root); }
+    wake();
+  }
+
+  // The app has a new filter, as after a list arrived: the document asks
+  // for its site's rules and about everything it shows again.
+  function refresh() {
+    if (stopped) return;
+    first = true;
+    firstAsks = Math.max(firstAsks, 1);
+    send();
+    if (surveying) lookAgain();
+  }
+
+  // A later batch sent while the filter was rebuilding gets `pending`.
   function retryPending() {
     if (pendingRetry || stopped) return;
     const delay = firstRetryDelays[Math.min(pendingRetries, firstRetryDelays.length - 1)];
     pendingRetries++;
     pendingRetry = setTimeout(() => {
       pendingRetry = 0;
-      if (stopped || !surveying) return;
-      seenClasses.clear();
-      seenIds.clear();
-      seenResources.clear();
-      const root = document.documentElement;
-      if (root) { look(root); roots.push(root); }
-      wake();
+      if (!stopped && surveying) lookAgain();
     }, delay);
   }
 
@@ -1301,7 +1314,7 @@
 
   function command(name, selector) { picker?.command(name, selector ?? undefined); }
 
-  globalThis.__ohmCosmetics = Object.freeze({ apply, pick, command, reveal, describe });
+  globalThis.__ohmCosmetics = Object.freeze({ apply, refresh, pick, command, reveal, describe });
 
   // The first ask names only the document, so the site's filters can
   // apply before it renders; the survey of what it shows starts with

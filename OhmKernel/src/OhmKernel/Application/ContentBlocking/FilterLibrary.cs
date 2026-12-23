@@ -83,8 +83,12 @@ internal sealed partial class FilterLibrary {
 
     /// One thing the library downloads: a catalog list or one the person
     /// added, named on the device by `Name` and on the wire by `Id`. One added
-    /// as text comes from nowhere, so it is never downloaded.
-    private sealed record Download(string Name, Guid Id, string? Url);
+    /// as text comes from nowhere, so it is never downloaded. A download that
+    /// failed is asked for at its `Mirror` next, when it has one.
+    private sealed record Download(string Name, Guid Id, string? Url, string? Mirror = null) {
+        /// Where it comes from after `copy`'s failures.
+        public string? Address(Copy? copy) => Mirror is not null && copy?.Failures % 2 == 1 ? Mirror : Url;
+    }
 
     #endregion
 
@@ -147,10 +151,13 @@ internal sealed partial class FilterLibrary {
     private static readonly TimeSpan LongestRetry = TimeSpan.FromHours(12);
 
     /// The first and the longest wait before a download the device never had
-    /// is asked for again: without its lists nothing is blocked, and without
-    /// the resources no scriptlet runs.
+    /// is asked for again: what only a missing list names is not blocked, and
+    /// without the resources no scriptlet runs.
     private static readonly TimeSpan FirstMissingRetry = TimeSpan.FromMinutes(1);
-    private static readonly TimeSpan MissingRetry = TimeSpan.FromHours(1);
+    private static readonly TimeSpan MissingRetry = TimeSpan.FromMinutes(5);
+    /// How long lists that arrived wait for the rest of their batch before
+    /// they apply without it.
+    private static readonly TimeSpan SettleLimit = TimeSpan.FromSeconds(3);
     /// The most times a failed download's retry wait doubles from the first.
     private const int MostRetryDoublings = 16;
     /// How much later than its refresh a copy is due at most, as a share of
@@ -327,7 +334,7 @@ internal sealed partial class FilterLibrary {
 
     /// The lists the device subscribes to: the catalog's, then the person's.
     private IEnumerable<Download> Lists(FilterPreferences chosen) =>
-        FilterList.All.Where(list => IsOn(list, chosen)).Select(list => new Download(list.Name, IdOf(list), list.Source))
+        FilterList.All.Where(list => IsOn(list, chosen)).Select(list => new Download(list.Name, IdOf(list), list.Source, list.Mirror))
             .Concat(chosen.CustomLists.Where(list => list.IsOn).Select(list => new Download(NameOf(list), list.Id, list.Url)));
 
     /// Every download in force: the lists the device subscribes to, the
@@ -382,8 +389,9 @@ internal sealed partial class FilterLibrary {
                 if (copy is not null && copy.DueAt > now && !stale && !missing && !(needsNative && copy.Failures == 0)) continue;
                 if (leases.TryGetValue(source.Name, out var leased) && now - leased < FetchLease) continue;
                 leases[source.Name] = now;
-                bool holdsText = copy?.Digest is not null && !stale && !needsNative;
-                due.Add(new(source.Id, source.Url!, holdsText ? copy!.EntityTag : null, holdsText ? copy!.LastModified : null));
+                string address = source.Address(copy)!;
+                bool holdsText = copy?.Digest is not null && !stale && !needsNative && address == source.Url;
+                due.Add(new(source.Id, address, holdsText ? copy!.EntityTag : null, holdsText ? copy!.LastModified : null));
             }
             return due;
         }
@@ -415,7 +423,7 @@ internal sealed partial class FilterLibrary {
         // A custom list ID can coincide with a catalog ID. Only the address
         // the updater actually used can credit the catalog copy.
         return Downloads(preferences()).FirstOrDefault(source => source.Id == id
-            && (nativeAddress is null || source.Url == nativeAddress));
+            && (nativeAddress is null || source.Url == nativeAddress || source.Mirror == nativeAddress));
     }
 
     private static bool IsCatalog(Download source) => FilterList.Named(source.Name) is not null;
@@ -431,6 +439,11 @@ internal sealed partial class FilterLibrary {
         string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
         // Resources run in pages, so only the pinned bytes are kept.
         if (source == resourcesDownload && digest != resourcesDigest) {
+            Fail(source, tooLarge: false);
+            return true;
+        }
+        // A page served in a list's place, as by a network that wants a sign-in.
+        if (source != resourcesDownload && !IsList(text)) {
             Fail(source, tooLarge: false);
             return true;
         }
@@ -450,7 +463,9 @@ internal sealed partial class FilterLibrary {
                 WriteText(source.Name, bytes, text);
                 RecordCopyWrite(source.Name);
             }
-            copies[source.Name] = new(digest, entityTag, lastModified, now, Next(now, refresh), refresh, 0, listText.Title(),
+            // What the mirror says of its copy means nothing to the source.
+            bool mirrored = source.Address(previous) != source.Url;
+            copies[source.Name] = new(digest, mirrored ? null : entityTag, mirrored ? null : lastModified, now, Next(now, refresh), refresh, 0, listText.Title(),
                 Native: fromNative);
             leases.Remove(source.Name);
             SaveState();
@@ -460,12 +475,15 @@ internal sealed partial class FilterLibrary {
         return true;
     }
 
+    /// Whether `text` could be a filter list: a web page or a program in a
+    /// list's place starts as no rule does.
+    private static bool IsList(string text) => text.AsSpan().TrimStart() is [not ('<' or '{'), ..];
+
     /// Throws `Rejected` unless `text` is a filter list the core can use.
     public static void RequireUsable(string text) {
         ArgumentNullException.ThrowIfNull(text);
         int rules = new FilterListText(text).RuleCount();
-        // A web page or a program saved in a list's place starts as no rule does.
-        if (rules == 0 || text.AsSpan().TrimStart() is ['<', ..] or ['{', ..]) throw new Rejected(new FilterListTextInvalid());
+        if (rules == 0 || !IsList(text)) throw new Rejected(new FilterListTextInvalid());
         if (rules > MaximumListRules || Encoding.UTF8.GetByteCount(text) > MaximumListBytes) throw new Rejected(new FilterListTextTooLarge());
     }
 
@@ -527,7 +545,11 @@ internal sealed partial class FilterLibrary {
             int failures = copy.Failures + 1;
             tooLarge |= copy.TooLarge;
             var (first, longest) = copy.Digest is null && !tooLarge ? (FirstMissingRetry, MissingRetry) : (FirstRetry, LongestRetry);
-            var retry = TimeSpan.FromTicks(Math.Min(longest.Ticks, first.Ticks << Math.Min(failures - 1, MostRetryDoublings)));
+            // Its mirror is asked at once, before the wait.
+            bool asksMirror = source.Mirror is not null && failures % 2 == 1;
+            int waits = source.Mirror is null ? failures : failures / 2;
+            var retry = asksMirror ? TimeSpan.Zero
+                : TimeSpan.FromTicks(Math.Min(longest.Ticks, first.Ticks << Math.Min(waits - 1, MostRetryDoublings)));
             copies[source.Name] = copy with { DueAt = now + retry, Failures = failures, TooLarge = tooLarge };
             leases.Remove(source.Name);
             SaveState();
@@ -568,15 +590,26 @@ internal sealed partial class FilterLibrary {
     }
 
     /// Converts the lists again once no download handed out moments ago is
-    /// still to report, so a batch of downloads converts them once; `changed`
-    /// says this report changed a list.
+    /// still to report, so a batch of downloads converts them once, or after
+    /// `SettleLimit`, so a slow one never holds back the others; `changed` says
+    /// this report changed a list.
     private void RebuildWhenSettled(bool changed) {
         var now = clock.Now;
         lock (gate) {
-            rebuildDeferred |= changed;
+            if (changed && !rebuildDeferred) {
+                rebuildDeferred = true;
+                _ = Task.Delay(SettleLimit).ContinueWith(_ => RebuildDeferred(), TaskScheduler.Default);
+            }
             // The link-tracking list feeds no rules, so a download of it in
             // flight holds no rebuild back.
             if (!rebuildDeferred || leases.Any(lease => lease.Key != LinkTrackingName && now - lease.Value < FetchLease)) return;
+        }
+        RebuildDeferred();
+    }
+
+    private void RebuildDeferred() {
+        lock (gate) {
+            if (!rebuildDeferred) return;
             rebuildDeferred = false;
         }
         Rebuild();

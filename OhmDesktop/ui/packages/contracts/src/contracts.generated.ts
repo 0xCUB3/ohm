@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0xa3, 0x8e, 0xfa, 0xd5, 0x41, 0x5c, 0xce, 0xb6, 0x97, 0xb5, 0x07, 0xd8, 0x54, 0x19, 0x67, 0xdc, 0x97, 0xce, 0x33, 0x63, 0x68, 0x34, 0xc4, 0xd2, 0x7f, 0xc7, 0x5e, 0x13, 0xcb, 0x91, 0xef, 0x07);
+export const fingerprint = Uint8Array.of(0x95, 0x3c, 0xcf, 0x71, 0xeb, 0x15, 0x49, 0x75, 0x43, 0xa2, 0x94, 0x8e, 0x7c, 0x8e, 0xa3, 0x4a, 0x01, 0x21, 0x9a, 0xc7, 0xa4, 0x37, 0x55, 0xc8, 0xf6, 0x37, 0xfe, 0x30, 0x6b, 0x4b, 0xa5, 0x4e);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -4454,32 +4454,33 @@ export interface FilterList {
     readonly title: string;
     readonly group: FilterListGroup;
     readonly source: string;
+    readonly mirror: string | null;
     readonly isDefault: boolean;
     readonly isStrict: boolean;
     readonly languages: readonly string[];
     readonly blocks: readonly ContentBlockKind[];
 }
 
-const FilterList_EasyList: FilterList = Object.freeze({ tag: 0, name: "easylist", title: "EasyList", group: FilterListGroup_Ads, source: "https://easylist.to/easylist/easylist.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_EasyPrivacy: FilterList = Object.freeze({ tag: 1, name: "easyprivacy", title: "EasyPrivacy", group: FilterListGroup_Ads, source: "https://easylist.to/easylist/easyprivacy.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Trackers]) });
-const FilterList_UBlockFilters: FilterList = Object.freeze({ tag: 2, name: "ublock-filters", title: "uBlock filters", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/filters.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_UBlockPrivacy: FilterList = Object.freeze({ tag: 3, name: "ublock-privacy", title: "uBlock filters – Privacy", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Trackers]) });
-const FilterList_UBlockBadware: FilterList = Object.freeze({ tag: 4, name: "ublock-badware", title: "uBlock filters – Badware risks", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/badware.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Scams]) });
-const FilterList_UBlockQuickFixes: FilterList = Object.freeze({ tag: 5, name: "ublock-quick-fixes", title: "uBlock filters – Quick fixes", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([]) });
-const FilterList_UBlockUnbreak: FilterList = Object.freeze({ tag: 6, name: "ublock-unbreak", title: "uBlock filters – Unbreak", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([]) });
-const FilterList_AdGuardBase: FilterList = Object.freeze({ tag: 7, name: "adguard-base", title: "AdGuard Base", group: FilterListGroup_Ads, source: "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt", isDefault: false, isStrict: true, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_EasyListGermany: FilterList = Object.freeze({ tag: 8, name: "easylist-germany", title: "EasyList Germany", group: FilterListGroup_Regional, source: "https://easylist.to/easylistgermany/easylistgermany.txt", isDefault: false, isStrict: false, languages: Object.freeze(["de"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_ListeFr: FilterList = Object.freeze({ tag: 9, name: "liste-fr", title: "Liste FR", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/liste_fr.txt", isDefault: false, isStrict: false, languages: Object.freeze(["fr"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_EasyListItaly: FilterList = Object.freeze({ tag: 10, name: "easylist-italy", title: "EasyList Italy", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistitaly.txt", isDefault: false, isStrict: false, languages: Object.freeze(["it"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_EasyListDutch: FilterList = Object.freeze({ tag: 11, name: "easylist-dutch", title: "EasyList Dutch", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistdutch.txt", isDefault: false, isStrict: false, languages: Object.freeze(["nl"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_EasyListSpanish: FilterList = Object.freeze({ tag: 12, name: "easylist-spanish", title: "EasyList Spanish", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistspanish.txt", isDefault: false, isStrict: false, languages: Object.freeze(["es"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_EasyListPolish: FilterList = Object.freeze({ tag: 13, name: "easylist-polish", title: "EasyList Polish", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistpolish.txt", isDefault: false, isStrict: false, languages: Object.freeze(["pl"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_EasyListChina: FilterList = Object.freeze({ tag: 14, name: "easylist-china", title: "EasyList China", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistchina.txt", isDefault: false, isStrict: false, languages: Object.freeze(["zh"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_AdGuardJapanese: FilterList = Object.freeze({ tag: 15, name: "adguard-japanese", title: "AdGuard Japanese", group: FilterListGroup_Regional, source: "https://filters.adtidy.org/extension/ublock/filters/7.txt", isDefault: false, isStrict: false, languages: Object.freeze(["ja"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_AdGuardRussian: FilterList = Object.freeze({ tag: 16, name: "adguard-russian", title: "AdGuard Russian", group: FilterListGroup_Regional, source: "https://filters.adtidy.org/extension/ublock/filters/1.txt", isDefault: false, isStrict: false, languages: Object.freeze(["ru", "uk", "be"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_AdGuardTurkish: FilterList = Object.freeze({ tag: 17, name: "adguard-turkish", title: "AdGuard Turkish", group: FilterListGroup_Regional, source: "https://filters.adtidy.org/extension/ublock/filters/13.txt", isDefault: false, isStrict: false, languages: Object.freeze(["tr"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
-const FilterList_EasyListCookie: FilterList = Object.freeze({ tag: 18, name: "easylist-cookie", title: "EasyList Cookie List", group: FilterListGroup_Annoyances, source: "https://secure.fanboy.co.nz/fanboy-cookiemonster_ubo.txt", isDefault: false, isStrict: true, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_CookieNotices]) });
-const FilterList_AdGuardAnnoyances: FilterList = Object.freeze({ tag: 19, name: "adguard-annoyances", title: "AdGuard Annoyances", group: FilterListGroup_Annoyances, source: "https://filters.adtidy.org/extension/ublock/filters/14.txt", isDefault: false, isStrict: true, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Annoyances]) });
+const FilterList_EasyList: FilterList = Object.freeze({ tag: 0, name: "easylist", title: "EasyList", group: FilterListGroup_Ads, source: "https://easylist.to/easylist/easylist.txt", mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_EasyPrivacy: FilterList = Object.freeze({ tag: 1, name: "easyprivacy", title: "EasyPrivacy", group: FilterListGroup_Ads, source: "https://easylist.to/easylist/easyprivacy.txt", mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easyprivacy.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Trackers]) });
+const FilterList_UBlockFilters: FilterList = Object.freeze({ tag: 2, name: "ublock-filters", title: "uBlock filters", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/filters.min.txt", mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/filters.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_UBlockPrivacy: FilterList = Object.freeze({ tag: 3, name: "ublock-privacy", title: "uBlock filters – Privacy", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt", mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/privacy.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Trackers]) });
+const FilterList_UBlockBadware: FilterList = Object.freeze({ tag: 4, name: "ublock-badware", title: "uBlock filters – Badware risks", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/badware.min.txt", mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/badware.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Scams]) });
+const FilterList_UBlockQuickFixes: FilterList = Object.freeze({ tag: 5, name: "ublock-quick-fixes", title: "uBlock filters – Quick fixes", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt", mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/quick-fixes.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([]) });
+const FilterList_UBlockUnbreak: FilterList = Object.freeze({ tag: 6, name: "ublock-unbreak", title: "uBlock filters – Unbreak", group: FilterListGroup_Ads, source: "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt", mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/unbreak.min.txt", isDefault: true, isStrict: false, languages: Object.freeze([]), blocks: Object.freeze([]) });
+const FilterList_AdGuardBase: FilterList = Object.freeze({ tag: 7, name: "adguard-base", title: "AdGuard Base", group: FilterListGroup_Ads, source: "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt", mirror: null, isDefault: false, isStrict: true, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_EasyListGermany: FilterList = Object.freeze({ tag: 8, name: "easylist-germany", title: "EasyList Germany", group: FilterListGroup_Regional, source: "https://easylist.to/easylistgermany/easylistgermany.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["de"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_ListeFr: FilterList = Object.freeze({ tag: 9, name: "liste-fr", title: "Liste FR", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/liste_fr.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["fr"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_EasyListItaly: FilterList = Object.freeze({ tag: 10, name: "easylist-italy", title: "EasyList Italy", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistitaly.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["it"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_EasyListDutch: FilterList = Object.freeze({ tag: 11, name: "easylist-dutch", title: "EasyList Dutch", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistdutch.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["nl"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_EasyListSpanish: FilterList = Object.freeze({ tag: 12, name: "easylist-spanish", title: "EasyList Spanish", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistspanish.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["es"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_EasyListPolish: FilterList = Object.freeze({ tag: 13, name: "easylist-polish", title: "EasyList Polish", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistpolish.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["pl"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_EasyListChina: FilterList = Object.freeze({ tag: 14, name: "easylist-china", title: "EasyList China", group: FilterListGroup_Regional, source: "https://easylist-downloads.adblockplus.org/easylistchina.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["zh"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_AdGuardJapanese: FilterList = Object.freeze({ tag: 15, name: "adguard-japanese", title: "AdGuard Japanese", group: FilterListGroup_Regional, source: "https://filters.adtidy.org/extension/ublock/filters/7.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["ja"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_AdGuardRussian: FilterList = Object.freeze({ tag: 16, name: "adguard-russian", title: "AdGuard Russian", group: FilterListGroup_Regional, source: "https://filters.adtidy.org/extension/ublock/filters/1.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["ru", "uk", "be"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_AdGuardTurkish: FilterList = Object.freeze({ tag: 17, name: "adguard-turkish", title: "AdGuard Turkish", group: FilterListGroup_Regional, source: "https://filters.adtidy.org/extension/ublock/filters/13.txt", mirror: null, isDefault: false, isStrict: false, languages: Object.freeze(["tr"]), blocks: Object.freeze([ContentBlockKind_Ads]) });
+const FilterList_EasyListCookie: FilterList = Object.freeze({ tag: 18, name: "easylist-cookie", title: "EasyList Cookie List", group: FilterListGroup_Annoyances, source: "https://secure.fanboy.co.nz/fanboy-cookiemonster_ubo.txt", mirror: null, isDefault: false, isStrict: true, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_CookieNotices]) });
+const FilterList_AdGuardAnnoyances: FilterList = Object.freeze({ tag: 19, name: "adguard-annoyances", title: "AdGuard Annoyances", group: FilterListGroup_Annoyances, source: "https://filters.adtidy.org/extension/ublock/filters/14.txt", mirror: null, isDefault: false, isStrict: true, languages: Object.freeze([]), blocks: Object.freeze([ContentBlockKind_Annoyances]) });
 export const FilterList = Object.freeze({
     easyList: FilterList_EasyList,
     easyPrivacy: FilterList_EasyPrivacy,
@@ -14357,6 +14358,13 @@ export interface CosmeticFilters {
 export const CosmeticFiltersStatics = Object.freeze({
     none: Object.freeze({ blocks: false, style: "", procedural: Object.freeze([]), collapse: Object.freeze([]), pending: false }),
 });
+
+export interface CosmeticFiltersChanged {
+    readonly $kind: "CosmeticFiltersChanged";
+}
+export function CosmeticFiltersChanged(): CosmeticFiltersChanged {
+    return { $kind: "CosmeticFiltersChanged" };
+}
 
 export interface CreateFolder {
     readonly $kind: "CreateFolder";
@@ -26958,6 +26966,7 @@ export type Change =
     | CloudSyncAdvanced
     | CloudTransportChanged
     | ContentRuleListsChanged
+    | CosmeticFiltersChanged
     | DataDeleted
     | DeviceAppearanceChanged
     | DownloadApprovalAsked
@@ -27043,6 +27052,7 @@ export interface ChangePerformer<TContext = void> {
     cloudSyncAdvanced(value: CloudSyncAdvanced, context: TContext): void;
     cloudTransportChanged(value: CloudTransportChanged, context: TContext): void;
     contentRuleListsChanged(value: ContentRuleListsChanged, context: TContext): void;
+    cosmeticFiltersChanged(value: CosmeticFiltersChanged, context: TContext): void;
     dataDeleted(value: DataDeleted, context: TContext): void;
     deviceAppearanceChanged(value: DeviceAppearanceChanged, context: TContext): void;
     downloadApprovalAsked(value: DownloadApprovalAsked, context: TContext): void;
@@ -27129,6 +27139,7 @@ export function performChange<TContext = void>(value: Change, performer: ChangeP
         case "CloudSyncAdvanced": return performer.cloudSyncAdvanced(value, context);
         case "CloudTransportChanged": return performer.cloudTransportChanged(value, context);
         case "ContentRuleListsChanged": return performer.contentRuleListsChanged(value, context);
+        case "CosmeticFiltersChanged": return performer.cosmeticFiltersChanged(value, context);
         case "DataDeleted": return performer.dataDeleted(value, context);
         case "DeviceAppearanceChanged": return performer.deviceAppearanceChanged(value, context);
         case "DownloadApprovalAsked": return performer.downloadApprovalAsked(value, context);
@@ -27217,6 +27228,7 @@ export interface ChangeResponder<TContext = void, TResult = void> {
     cloudSyncAdvanced?(value: CloudSyncAdvanced, context: TContext): TResult | undefined;
     cloudTransportChanged?(value: CloudTransportChanged, context: TContext): TResult | undefined;
     contentRuleListsChanged?(value: ContentRuleListsChanged, context: TContext): TResult | undefined;
+    cosmeticFiltersChanged?(value: CosmeticFiltersChanged, context: TContext): TResult | undefined;
     dataDeleted?(value: DataDeleted, context: TContext): TResult | undefined;
     deviceAppearanceChanged?(value: DeviceAppearanceChanged, context: TContext): TResult | undefined;
     downloadApprovalAsked?(value: DownloadApprovalAsked, context: TContext): TResult | undefined;
@@ -27304,6 +27316,7 @@ export abstract class ChangeResponder<TContext = void, TResult = void> {
             case "CloudSyncAdvanced": return this.cloudSyncAdvanced?.(value, context);
             case "CloudTransportChanged": return this.cloudTransportChanged?.(value, context);
             case "ContentRuleListsChanged": return this.contentRuleListsChanged?.(value, context);
+            case "CosmeticFiltersChanged": return this.cosmeticFiltersChanged?.(value, context);
             case "DataDeleted": return this.dataDeleted?.(value, context);
             case "DeviceAppearanceChanged": return this.deviceAppearanceChanged?.(value, context);
             case "DownloadApprovalAsked": return this.downloadApprovalAsked?.(value, context);
@@ -31308,79 +31321,80 @@ export function readChange(reader: WireReader): Change {
         case 6: return readCloudSyncAdvanced(reader);
         case 7: return readCloudTransportChanged(reader);
         case 8: return readContentRuleListsChanged(reader);
-        case 9: return readDataDeleted(reader);
-        case 10: return readDeviceAppearanceChanged(reader);
-        case 11: return readDownloadApprovalAsked(reader);
-        case 12: return readDownloadDestinationAsked(reader);
-        case 13: return readDownloadPreferencesChanged(reader);
-        case 14: return readDownloadStarted(reader);
-        case 15: return readDownloadUpdated(reader);
-        case 16: return readDownloadsRemoved(reader);
-        case 17: return readEnginePreferencesChanged(reader);
-        case 18: return readEnginesChanged(reader);
-        case 19: return readExtensionInstallAsked(reader);
-        case 20: return readExtensionInstallChanged(reader);
-        case 21: return readFilterListsChanged(reader);
-        case 22: return readFoldersChanged(reader);
-        case 23: return readHistoryChanged(reader);
-        case 24: return readInstalledExtensionsChanged(reader);
-        case 25: return readLinkPreferencesChanged(reader);
-        case 26: return readNavigationRecorded(reader);
-        case 27: return readOfferedPageAdopted(reader);
-        case 28: return readOfferedWindowAdopted(reader);
-        case 29: return readPageBlockingChanged(reader);
-        case 30: return readPageChanged(reader);
-        case 31: return readPageOpened(reader);
-        case 32: return readPagePreferencesChanged(reader);
-        case 33: return readPageRehosted(reader);
-        case 34: return readPageRemoved(reader);
-        case 35: return readPageUnloaded(reader);
-        case 36: return readPermissionAsked(reader);
-        case 37: return readPlatformActionRequested(reader);
-        case 38: return readPromptSettled(reader);
-        case 39: return readProtectedMediaUnplayable(reader);
-        case 40: return readQuitWithDownloadsAsked(reader);
-        case 41: return readReleaseNotesDue(reader);
-        case 42: return readSaved(reader);
-        case 43: return readScriptDialogAsked(reader);
-        case 44: return readSearchCatalogChanged(reader);
-        case 45: return readSessionAdopted(reader);
-        case 46: return readSetupCompletedChanged(reader);
-        case 47: return readSetupDraftChanged(reader);
-        case 48: return readSetupFinished(reader);
-        case 49: return readSetupFlowChanged(reader);
-        case 50: return readSharedPinsChanged(reader);
-        case 51: return readShortcutsChanged(reader);
-        case 52: return readSidebarChanged(reader);
-        case 53: return readSiteContentBlockingChanged(reader);
-        case 54: return readSiteControlTopActionsChanged(reader);
-        case 55: return readSitePermissionsChanged(reader);
-        case 56: return readSiteZoomChanged(reader);
-        case 57: return readSpaceLockChanged(reader);
-        case 58: return readSpaceSettingsChanged(reader);
-        case 59: return readSpacesChanged(reader);
-        case 60: return readSplitGroupsChanged(reader);
-        case 61: return readStorageFailed(reader);
-        case 62: return readSyncJournalChanged(reader);
-        case 63: return readSyncRecordsSkipped(reader);
-        case 64: return readSyncStagingFailed(reader);
-        case 65: return readTabCopied(reader);
-        case 66: return readTabFaviconAssigned(reader);
-        case 67: return readTabPagePutAway(reader);
-        case 68: return readTabSavedImageChanged(reader);
-        case 69: return readTabsChanged(reader);
-        case 70: return readTabsImported(reader);
-        case 71: return readTabsOpened(reader);
-        case 72: return readTransientPageClosed(reader);
-        case 73: return readTransientPagePromoted(reader);
-        case 74: return readWebsiteDataRead(reader);
-        case 75: return readWindowBroughtForward(reader);
-        case 76: return readWindowChanged(reader);
-        case 77: return readWindowClosed(reader);
-        case 78: return readWindowRecordsAdopted(reader);
-        case 79: return readWorkspaceChanged(reader);
-        case 80: return readWorkspaceClosed(reader);
-        case 81: return readWorkspaceOpened(reader);
+        case 9: return readCosmeticFiltersChanged(reader);
+        case 10: return readDataDeleted(reader);
+        case 11: return readDeviceAppearanceChanged(reader);
+        case 12: return readDownloadApprovalAsked(reader);
+        case 13: return readDownloadDestinationAsked(reader);
+        case 14: return readDownloadPreferencesChanged(reader);
+        case 15: return readDownloadStarted(reader);
+        case 16: return readDownloadUpdated(reader);
+        case 17: return readDownloadsRemoved(reader);
+        case 18: return readEnginePreferencesChanged(reader);
+        case 19: return readEnginesChanged(reader);
+        case 20: return readExtensionInstallAsked(reader);
+        case 21: return readExtensionInstallChanged(reader);
+        case 22: return readFilterListsChanged(reader);
+        case 23: return readFoldersChanged(reader);
+        case 24: return readHistoryChanged(reader);
+        case 25: return readInstalledExtensionsChanged(reader);
+        case 26: return readLinkPreferencesChanged(reader);
+        case 27: return readNavigationRecorded(reader);
+        case 28: return readOfferedPageAdopted(reader);
+        case 29: return readOfferedWindowAdopted(reader);
+        case 30: return readPageBlockingChanged(reader);
+        case 31: return readPageChanged(reader);
+        case 32: return readPageOpened(reader);
+        case 33: return readPagePreferencesChanged(reader);
+        case 34: return readPageRehosted(reader);
+        case 35: return readPageRemoved(reader);
+        case 36: return readPageUnloaded(reader);
+        case 37: return readPermissionAsked(reader);
+        case 38: return readPlatformActionRequested(reader);
+        case 39: return readPromptSettled(reader);
+        case 40: return readProtectedMediaUnplayable(reader);
+        case 41: return readQuitWithDownloadsAsked(reader);
+        case 42: return readReleaseNotesDue(reader);
+        case 43: return readSaved(reader);
+        case 44: return readScriptDialogAsked(reader);
+        case 45: return readSearchCatalogChanged(reader);
+        case 46: return readSessionAdopted(reader);
+        case 47: return readSetupCompletedChanged(reader);
+        case 48: return readSetupDraftChanged(reader);
+        case 49: return readSetupFinished(reader);
+        case 50: return readSetupFlowChanged(reader);
+        case 51: return readSharedPinsChanged(reader);
+        case 52: return readShortcutsChanged(reader);
+        case 53: return readSidebarChanged(reader);
+        case 54: return readSiteContentBlockingChanged(reader);
+        case 55: return readSiteControlTopActionsChanged(reader);
+        case 56: return readSitePermissionsChanged(reader);
+        case 57: return readSiteZoomChanged(reader);
+        case 58: return readSpaceLockChanged(reader);
+        case 59: return readSpaceSettingsChanged(reader);
+        case 60: return readSpacesChanged(reader);
+        case 61: return readSplitGroupsChanged(reader);
+        case 62: return readStorageFailed(reader);
+        case 63: return readSyncJournalChanged(reader);
+        case 64: return readSyncRecordsSkipped(reader);
+        case 65: return readSyncStagingFailed(reader);
+        case 66: return readTabCopied(reader);
+        case 67: return readTabFaviconAssigned(reader);
+        case 68: return readTabPagePutAway(reader);
+        case 69: return readTabSavedImageChanged(reader);
+        case 70: return readTabsChanged(reader);
+        case 71: return readTabsImported(reader);
+        case 72: return readTabsOpened(reader);
+        case 73: return readTransientPageClosed(reader);
+        case 74: return readTransientPagePromoted(reader);
+        case 75: return readWebsiteDataRead(reader);
+        case 76: return readWindowBroughtForward(reader);
+        case 77: return readWindowChanged(reader);
+        case 78: return readWindowClosed(reader);
+        case 79: return readWindowRecordsAdopted(reader);
+        case 80: return readWorkspaceChanged(reader);
+        case 81: return readWorkspaceClosed(reader);
+        case 82: return readWorkspaceOpened(reader);
         default: throw new Error(`Unknown Change tag ${tag}.`);
     }
 }
@@ -38796,6 +38810,12 @@ export function writeCosmeticFilters(writer: WireWriter, value: CosmeticFilters)
         writer.writeString(collapseItem);
     }
     writer.writeBool(value.pending);
+}
+
+export function readCosmeticFiltersChanged(reader: WireReader): CosmeticFiltersChanged {
+    return { $kind: "CosmeticFiltersChanged" };
+}
+export function writeCosmeticFiltersChanged(writer: WireWriter, _value: CosmeticFiltersChanged): void {
 }
 
 export function readCreateFolder(reader: WireReader): CreateFolder {

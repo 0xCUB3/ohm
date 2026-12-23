@@ -91,6 +91,8 @@ internal sealed class ContentFilter : IDisposable {
     private readonly Dictionary<string, LinkedListNode<(string Url, PageResources Resources)>> cachedPages =
         new(StringComparer.Ordinal);
     private readonly LinkedList<(string Url, PageResources Resources)> recentPages = new();
+    /// The hiding rules every site gets with its own, once asked for.
+    private IReadOnlySet<string>? sharedSelectors;
     /// Counts the times the kept pages were let go of, so an answer the
     /// library gave from before is not kept after.
     private long cacheEpoch;
@@ -255,6 +257,15 @@ internal sealed class ContentFilter : IDisposable {
 
     #region Actions - Hiding
 
+    /// The hiding rules the lists write for the site at `url` alone.
+    public IReadOnlyList<string> SiteSelectors(string url) {
+        sharedSelectors ??= DescribedPage(NoSite).HideSelectors.ToHashSet(StringComparer.Ordinal);
+        return [.. ResourcesFor(url).HideSelectors.Where(selector => !sharedSelectors.Contains(selector))];
+    }
+
+    /// An address no list names, which gets only what every site does.
+    private const string NoSite = "https://site.invalid/";
+
     /// What a page at `url` hides by the filter's site rules: from the
     /// pages the filter answered lately, or from the library.
     public PageResources ResourcesFor(string url) {
@@ -264,6 +275,7 @@ internal sealed class ContentFilter : IDisposable {
             if (Recent(url) is { } cached) return cached;
             epoch = cacheEpoch;
         }
+        Interlocked.Increment(ref nativeResourceLookups);
         var resources = DescribedPage(url);
         lock (cacheGate) {
             // Another ask for the page may have kept it meanwhile, and
@@ -290,7 +302,6 @@ internal sealed class ContentFilter : IDisposable {
 
     /// What the library answers for a page at `url`.
     private unsafe PageResources DescribedPage(string url) {
-        Interlocked.Increment(ref nativeResourceLookups);
         var json = LendText(url, text => {
             Allocation buffer = default;
             Require(ohm_content_filter_page_resources(Handle, text, &buffer), "describe a page");

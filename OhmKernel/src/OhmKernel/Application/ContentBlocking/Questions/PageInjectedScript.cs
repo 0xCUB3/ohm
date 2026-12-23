@@ -12,7 +12,7 @@ public sealed record PageInjectedScript(Guid PageId, string SiteUrl, string Docu
 
     internal override DocumentScriptlets Answer(OhmApp app, Engine engine) =>
         app.Pages.Hosted(PageId) is { } page && ReferenceEquals(page.Engine, engine)
-            && app.Device.Blocks(page.SpaceId, new WebAddress(SiteUrl).Origin)
+            && app.Device.Blocks(new WebAddress(SiteUrl).Origin)
             ? app.Filters.Scriptlets(DocumentUrl, protectedPage: app.HasNativeLoginTestSession) : DocumentScriptlets.None;
 
     #endregion

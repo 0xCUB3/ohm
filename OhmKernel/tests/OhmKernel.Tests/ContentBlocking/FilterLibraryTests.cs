@@ -25,10 +25,13 @@ public sealed partial class FilterLibraryTests {
         public ContentBlockingLevel Level = ContentBlockingLevel.Balanced;
         public readonly BlockingCollection<ContentRuleListSet> Announced = new();
         public readonly FilterLibrary Filters;
+        /// How many times the filter documents hide by was replaced.
+        public int FiltersReplaced;
 
         public Library(IReadOnlyList<string>? languages = null, DevicePlatform? platform = null, string? resourcesDigest = null) {
             Filters = new(null, platform ?? DevicePlatform.Desktop, languages ?? ["en-US"], () => new FilterPreferences(Level, Choices, CustomLists, CustomFilters, CleansCopiedLinks: false), change => {
                 if (change is ContentRuleListsChanged changed) Announced.Add(changed.Lists);
+                if (change is CosmeticFiltersChanged) Interlocked.Increment(ref FiltersReplaced);
             }, Clock, resourcesDigest: resourcesDigest);
         }
 
@@ -160,20 +163,50 @@ public sealed partial class FilterLibraryTests {
         Assert.Equal(held, refused.UpdatedAt);
     }
 
-    /// Without its lists nothing is blocked and without the resources no
-    /// scriptlet runs, so what the device never had is asked for again a
-    /// minute after its first failure, and within the hour after any other.
+    /// What only a missing list names is not blocked, and without the
+    /// resources no scriptlet runs, so what the device never had is asked for
+    /// again within minutes, and a list at its mirror as soon as its source
+    /// fails.
     [Fact]
-    public void WhatTheDeviceNeverHadIsAskedForAgainAMinuteLaterThenWithinTheHour() {
+    public void WhatTheDeviceNeverHadIsAskedForAtItsMirrorAtOnceAndAgainWithinMinutes() {
         var library = new Library();
-        Guid[] missing = [FilterLibrary.ResourcesId, FilterLibrary.IdOf(FilterList.EasyList)];
-        IEnumerable<Guid> Due() => library.Filters.Due().Select(fetch => fetch.Id).Intersect(missing);
-        for (int failure = 0; failure < 10; failure++) {
-            Assert.Equal(missing.Order(), Due().Order());
-            foreach (var id in missing) library.Filters.Failed(id);
-            Assert.Empty(Due());
-            library.Clock.Now += failure == 0 ? TimeSpan.FromMinutes(1) : TimeSpan.FromHours(1);
+        string? Asked(FilterList list) => library.Filters.Due().SingleOrDefault(fetch => fetch.Id == FilterLibrary.IdOf(list))?.Url;
+        for (int round = 0; round < 10; round++) {
+            Assert.Equal(FilterList.EasyList.Source, Asked(FilterList.EasyList));
+            library.Filters.Failed(FilterLibrary.IdOf(FilterList.EasyList));
+            Assert.Equal(FilterList.EasyList.Mirror, Asked(FilterList.EasyList));
+            // A web page in the list's place is no list.
+            library.Filters.Fetched(FilterLibrary.IdOf(FilterList.EasyList), "<!doctype html><title>Sign in</title>", null, null);
+            Assert.Null(library.Filters.States().Lists.Single(state => state.List == FilterList.EasyList).UpdatedAt);
+            Assert.Null(Asked(FilterList.EasyList));
+            library.Clock.Now += round == 0 ? TimeSpan.FromMinutes(1) : TimeSpan.FromMinutes(5);
         }
+        // The mirror's validators say nothing of the source's copy.
+        library.Filters.Due();
+        library.Filters.Failed(FilterLibrary.IdOf(FilterList.EasyList));
+        library.Filters.Fetched(FilterLibrary.IdOf(FilterList.EasyList), "||ads.example^", "\"mirror\"", "yesterday");
+        library.Clock.Now += TimeSpan.FromDays(30);
+        var again = Assert.Single(library.Filters.Due(), fetch => fetch.Id == FilterLibrary.IdOf(FilterList.EasyList));
+        Assert.Equal((FilterList.EasyList.Source, null, null), (again.Url, again.EntityTag, again.LastModified));
+    }
+
+    /// A list still on its way never holds back the ones that arrived, and
+    /// documents already open hear of the filter that holds them.
+    [Fact]
+    public void ASlowListNeverHoldsBackTheOthersAndOpenDocumentsHearOfEachFilter() {
+        var library = new Library();
+        const string page = "https://news.example/story";
+        CosmeticFilters Ask() => library.Filters.Cosmetics(page, first: true, [], [], []);
+        Ask();
+        CompiledEngine(library.Filters);
+        library.Filters.Due();
+        int before = library.FiltersReplaced;
+        library.Filters.Fetched(FilterLibrary.IdOf(FilterList.EasyList), "news.example##sponsored-post", null, null);
+        Assert.True(SpinWait.SpinUntil(() => library.FiltersReplaced > before, TimeSpan.FromSeconds(30)));
+        Assert.Equal("sponsored-post{display:none!important}\n", Ask().Style);
+        // The site's own rules also hide from the document's start; what every site gets does not.
+        Assert.Contains("sponsored-post", library.Filters.Scriptlets(page).Isolated, StringComparison.Ordinal);
+        Assert.Equal("", library.Filters.Scriptlets("https://other.example/").Isolated);
     }
 
     [Fact]

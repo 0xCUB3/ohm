@@ -182,6 +182,12 @@ final class CoreState {
         set { publish(newValue, into: \.contentRuleListsStorage, as: \.contentRuleLists) }
     }
     @ObservationIgnored private var contentRuleListsStorage: ContentRuleListSet?
+    /// Counts the filters the core put in force for what documents hide.
+    var cosmeticFilterRevision: Int {
+        get { observed(\.cosmeticFilterRevisionStorage, as: \.cosmeticFilterRevision) }
+        set { publish(newValue, into: \.cosmeticFilterRevisionStorage, as: \.cosmeticFilterRevision) }
+    }
+    @ObservationIgnored private var cosmeticFilterRevisionStorage = 0
     /// The sites where Spaces block no ads or trackers.
     var blockingSites: [SiteContentBlocking] {
         get { observed(\.blockingSitesStorage, as: \.blockingSites) }
