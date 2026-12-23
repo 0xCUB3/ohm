@@ -2144,6 +2144,12 @@
       "category": "improved",
       "message": "The Ad Blocker’s panel leads with the switch for the site, and names what it blocked right there.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "covered-safari-stays-behind",
+      "category": "fixed",
+      "message": "Ask fills in a web page in Safari without bringing Safari to the front.",
+      "platforms": ["mac"]
     }
   ]
 }

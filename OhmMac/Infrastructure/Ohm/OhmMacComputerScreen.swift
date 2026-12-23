@@ -354,7 +354,11 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func parent(of element: Element) -> Element? { Self.element(element.native, kAXParentAttribute) }
 
-    func focus(_ element: Element) -> Bool { Self.set(element.native, kAXFocusedAttribute, kCFBooleanTrue) }
+    func focus(_ element: Element) -> Bool {
+        // Safari comes to the front for a field of a page that gets the keyboard, and gives it none behind.
+        guard isInFront || !Self.isInPage(element.native) else { return false }
+        return Self.set(element.native, kAXFocusedAttribute, kCFBooleanTrue)
+    }
 
     func isSecure(_ element: Element) -> Bool {
         [kAXSubroleAttribute, kAXRoleAttribute].contains { Self.string(element.native, $0) == Self.secureField }
