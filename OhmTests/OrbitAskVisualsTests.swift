@@ -182,9 +182,9 @@ final class OrbitAskVisualsTests: XCTestCase {
         let output = "return document.querySelector('[data-output]').textContent.trim()"
         let first = try await run(page, output)
         XCTAssertEqual(first as? String, "null|undefined|undefined|undefined|blocked|0")
-        let unsafe = try await run(
+        let unsafeCount = try await run(
             page, "return document.querySelectorAll('[data-output] :is([src],[onerror],iframe)').length")
-        XCTAssertEqual(unsafe as? Int, 0)
+        XCTAssertEqual(unsafeCount as? Int, 0)
         let center = try await run(
             page,
             "const b=document.querySelector('button').getBoundingClientRect(); return [b.x+b.width/2,b.y+b.height/2]")

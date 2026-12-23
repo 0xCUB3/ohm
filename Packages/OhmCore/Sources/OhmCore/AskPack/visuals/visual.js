@@ -47,8 +47,18 @@ class Cleaner {
 
   /** The cleaned nodes. The parser's document has no window, so nothing in it loads. */
   static nodes(source, scripts) {
+    // WebKit strips every script, including inert types, when page JavaScript
+    // is disabled. Keep only opt-in bodies with a real element in the parsed tree.
+    const programs = [];
+    if (scripts && source.includes("text/ohm")) {
+      source = source.replace(/<script\s+type\s*=\s*(["'])text\/ohm\1\s*>([\s\S]*?)<\/script\s*>/gi,
+        (_, quote, body) => `<template data-program="${programs.push(body) - 1}"></template>`);
+    }
     const parsed = new DOMParser().parseFromString(source, "text/html");
-    if (scripts) for (const script of Safe.all(parsed, 'script[type="text/ohm"]')) scripts.push(script.textContent);
+    if (programs.length) for (const node of Safe.all(parsed, "template[data-program]")) {
+      const program = programs[Number(node.dataset.program)];
+      if (typeof program === "string") scripts.push(program);
+    }
     for (const form of Safe.all(parsed, "form")) {
       const div = Document.prototype.createElement.call(parsed, "div");
       for (const name of Element.prototype.getAttributeNames.call(form)) {

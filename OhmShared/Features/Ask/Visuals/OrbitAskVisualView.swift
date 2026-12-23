@@ -74,6 +74,8 @@ struct OrbitAskVisualView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        // A streaming preview becoming interactive keeps the same viewport.
+        .onDisappear { model.moved(isNear: false, width: 0) }
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: block.isComplete)
         .sheet(item: $sheet) { page in
@@ -128,7 +130,6 @@ struct OrbitAskVisualView: View {
                     block: shown, theme: theme, state: host.states?[shown.key], turnID: host.turnID,
                     hasMoments: host.videoPage() != nil))
         }
-        .onDisappear { model.moved(isNear: false, width: 0) }
     }
 
     private func controls(chart: OrbitAskChartSpec?) -> OrbitAskVisualControls {

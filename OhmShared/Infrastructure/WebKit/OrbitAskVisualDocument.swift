@@ -74,9 +74,12 @@ final class OrbitAskVisualDocument: NSObject {
     // MARK: - Static Variables
 
     private static let offline = Task {
-        try await BrowserContentRuleListCompiler.compile(
-            identifier: "OhmAskVisualOffline",
-            source: #"[{"trigger":{"url-filter":"^(https?|wss?|ftp|file):"},"action":{"type":"block"}}]"#)
+        // WebKit content blockers do not accept regex alternation.
+        let rules = ["https?", "wss?", "ftp", "file"].map { scheme in
+            #"{"trigger":{"url-filter":"^\#(scheme):"},"action":{"type":"block"}}"#
+        }
+        return try await BrowserContentRuleListCompiler.compile(
+            identifier: "OhmAskVisualOffline", source: "[" + rules.joined(separator: ",") + "]")
     }
 
     static let handlerName = "ohmVisual"
