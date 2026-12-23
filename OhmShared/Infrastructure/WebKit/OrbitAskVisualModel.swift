@@ -55,6 +55,7 @@ final class OrbitAskVisualModel {
 
     /// Whether a visual that lands taller or shorter than its placeholder grows into place.
     @ObservationIgnored var glides = true
+    @ObservationIgnored var onState: ((String, OrbitAskVisualState) -> Void)?
     @ObservationIgnored var onRequest: (@MainActor (OrbitAskVisualRequest) -> Void)?
     @ObservationIgnored private var drawing: OrbitAskVisualDrawing?
     @ObservationIgnored private var record: Record?
@@ -69,14 +70,28 @@ final class OrbitAskVisualModel {
 
     /// Sets what to draw. A visual already drawn keeps its page and only takes the new look.
     func set(_ next: OrbitAskVisualDrawing) {
-        let isSame = drawing?.block == next.block && drawing?.hasMoments == next.hasMoments
+        let isSame =
+            drawing?.turnID == next.turnID && drawing?.block == next.block && drawing?.hasMoments == next.hasMoments
         let isRestyled = drawing?.theme != next.theme
         drawing = next
         if !isSame {
-            let key = next.block.key as NSString
+            work?.cancel()
+            glide?.cancel()
+            if let page {
+                // Returning a preview to the pool and immediately reclaiming it
+                // detaches WebKit without changing the SwiftUI view identity.
+                if isNear && next.block.isComplete {
+                    page.clear(detaching: false)
+                    isLive = false
+                } else {
+                    release(page)
+                }
+            }
+            let key = next.key as NSString
             record = Self.records.object(forKey: key)
             if record == nil {
                 let made = Record()
+                made.state = next.state
                 Self.records.setObject(made, forKey: key)
                 record = made
             }
@@ -84,7 +99,7 @@ final class OrbitAskVisualModel {
             isDrawing = record?.isDrawing ?? false
             phase = height == nil ? .waiting : .ready
             showPicture()
-            drawIfNear()
+            drawIfNear(replacing: true)
         } else if isRestyled {
             if isLive { page?.apply(next.theme) } else { showPicture() }
         }
@@ -124,14 +139,20 @@ final class OrbitAskVisualModel {
         drawIfNear()
     }
 
-    private func drawIfNear() {
-        guard isNear, width >= Self.narrowest, page == nil, let drawing, drawing.block.isComplete, phase.allowsDrawing
+    private func drawIfNear(replacing: Bool = false) {
+        guard isNear, width >= Self.narrowest, replacing || page == nil, let drawing, drawing.block.isComplete,
+            phase.allowsDrawing
         else { return }
-        let page = OrbitAskVisualPool.shared.page(for: self)
+        let page = page ?? OrbitAskVisualPool.shared.page(for: self)
         self.page = page
         page.onSize = { [weak self] size in
             // Until the visual shows, its placeholder keeps the room it has.
             if self?.isLive == true { self?.measured(size) }
+        }
+        page.onState = { [weak self, weak page] state in
+            guard let self, self.page === page, self.record?.state != state else { return }
+            self.record?.state = state
+            self.onState?(drawing.block.key, state)
         }
         page.onRequest = { [weak self] in self?.onRequest?($0) }
         page.onStop = { [weak self] in self?.stopped() }
@@ -146,7 +167,7 @@ final class OrbitAskVisualModel {
         work = Task { [weak self] in
             do {
                 let drawn = try await page.draw(drawing)
-                guard let self, self.page === page else { return }
+                guard !Task.isCancelled, let self, self.page === page else { return }
                 self.measured(drawn.size, from: self.phase == .waiting ? drawing.block.reservedHeight : nil)
                 self.isDrawing = drawn.isDrawing
                 self.record?.isDrawing = drawn.isDrawing
@@ -155,8 +176,10 @@ final class OrbitAskVisualModel {
                 self.phase = .ready
                 self.picture = nil
             } catch let failure as OrbitAskVisualFailure where failure != .stopped {
-                self?.fail(failure, in: page)
-            } catch {}
+                if !Task.isCancelled { self?.fail(failure, in: page) }
+            } catch {
+                if !Task.isCancelled { self?.fail(.stopped, in: page) }
+            }
         }
     }
 
@@ -217,22 +240,26 @@ final class OrbitAskVisualModel {
 
     /// Keeps the visual's look and the state of its controls, and gives its page up.
     func putAway() async {
-        guard let page else { return }
+        guard let page, let record, let drawing else { return }
         guard isLive else {
             work?.cancel()
             return release(page)
         }
         async let state = page.state()
         let look = await page.picture()
-        record?.state = await state
-        guard self.page === page else { return }
-        if let look, let drawing, let record {
+        let saved = await state
+        guard self.page === page, self.record === record else { return }
+        if let saved, saved != record.state {
+            record.state = saved
+            onState?(drawing.block.key, saved)
+        }
+        if let look {
             let encoded = await Self.encoded(look)
             record.picture = encoded
             record.pictureScheme = drawing.theme.scheme
-            Self.records.setObject(record, forKey: drawing.block.key as NSString, cost: encoded?.count ?? 0)
+            Self.records.setObject(record, forKey: drawing.key as NSString, cost: encoded?.count ?? 0)
         }
-        guard self.page === page else { return }
+        guard self.page === page, self.record === record else { return }
         if isNear { picture = look }
         release(page)
     }
@@ -251,7 +278,7 @@ final class OrbitAskVisualModel {
         }
         Task { [weak self] in
             let decoded = await Self.decoded(data)
-            guard let self, !self.isLive, self.isNear else { return }
+            guard let self, self.record === record, !self.isLive, self.isNear else { return }
             self.picture = decoded
         }
     }
@@ -273,6 +300,18 @@ final class OrbitAskVisualModel {
     func currentPicture() async -> CGImage? {
         if let page, isLive { return await page.picture() }
         return picture
+    }
+
+    func currentState() async -> OrbitAskVisualState? {
+        await page?.state() ?? record?.state
+    }
+
+    /// A sheet has its own viewport but edits the same visual.
+    func restore(_ state: OrbitAskVisualState) {
+        guard record?.state != state, let drawing else { return }
+        record?.state = state
+        onState?(drawing.block.key, state)
+        if let page { draw(in: page) }
     }
 
     func svg() async -> Data? {

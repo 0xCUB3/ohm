@@ -11,4 +11,4 @@ Finds the running Ohm itself; private windows stay out.
 - Pictures & JS: `ohm screenshot [--out <path>]`, `ohm repl <js>`, `ohm browse script -e 'await withTab(url, p => p.text())'`.
 - Macs & apps: `ohm devices`, `ohm computer tree|click --app <App>`.
 - Memory: `ohm memory search <q>`.
-- In Ask, draw with fenced `ohm-chart` JSON, `mermaid` or `ohm-visual` HTML (no JavaScript).
+- In Ask, draw with fenced `ohm-chart` JSON, `mermaid` or `ohm-visual` HTML (custom logic in text/ohm workers only).

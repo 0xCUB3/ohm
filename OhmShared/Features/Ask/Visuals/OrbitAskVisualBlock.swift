@@ -25,6 +25,9 @@ struct OrbitAskVisualBlock: Hashable, Sendable {
     var drawsDiagram: Bool {
         kind == .mermaid || (kind == .html && (source.contains("mermaid") || source.contains("data-diagram")))
     }
+    var needsPreflight: Bool {
+        kind == .html && (source.contains("text/ohm") || source.contains("data-steps"))
+    }
     var drawsMap: Bool { source.contains("data-map") }
 
     /// Names what this block draws, the same in every place that shows it.

@@ -341,6 +341,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     private(set) var id: UUID
     var prompt: String
     var reply = ""
+    var visualStates: [String: OrbitAskVisualState]?
     var reasoning = ""
     var steps: [BrowserAskStep] = []
     /// Queued pending approvals for this turn so concurrent MCP tool calls
@@ -478,7 +479,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var hasWorkLog: Bool { !steps.isEmpty || !reasoning.isEmpty }
 
     enum CodingKeys: String, CodingKey {
-        case id, prompt, reply, reasoning, steps, approval, pendingApprovals, state, providerID, modelID, modelTitle,
+        case id, prompt, reply, visualStates, reasoning, steps, approval, pendingApprovals, state, providerID, modelID,
+            modelTitle,
             startedAt
         case host, finishedAt, remoteMessageID, attachedPage, spaceID, memoryReceipts, actionReceipts, isSteered,
             attachments, readPage, endedByQuit, waited
@@ -508,6 +510,7 @@ extension BrowserAskTurn {
         id = try values.decode(UUID.self, forKey: .id)
         prompt = try values.decode(String.self, forKey: .prompt)
         reply = try values.decodeIfPresent(String.self, forKey: .reply) ?? ""
+        visualStates = try values.decodeIfPresent([String: OrbitAskVisualState].self, forKey: .visualStates)
         reasoning = try values.decodeIfPresent(String.self, forKey: .reasoning) ?? ""
         steps = try values.decodeIfPresent([BrowserAskStep].self, forKey: .steps) ?? []
         var queue = try values.decodeIfPresent([BrowserAskApproval].self, forKey: .pendingApprovals) ?? []
@@ -541,6 +544,7 @@ extension BrowserAskTurn {
         try container.encode(id, forKey: .id)
         try container.encode(prompt, forKey: .prompt)
         try container.encode(reply, forKey: .reply)
+        try container.encodeIfPresent(visualStates, forKey: .visualStates)
         try container.encode(reasoning, forKey: .reasoning)
         try container.encode(steps, forKey: .steps)
         try container.encodeIfPresent(pendingApprovals.first, forKey: .approval)

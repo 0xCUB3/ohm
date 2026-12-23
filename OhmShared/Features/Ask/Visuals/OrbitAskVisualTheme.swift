@@ -14,6 +14,7 @@ struct OrbitAskVisualTheme: Equatable, Sendable {
     // MARK: - Variables
 
     let isDark: Bool
+    let increasedContrast: Bool
     /// The accent the chat has, as `#rrggbb`.
     let accent: String
     /// The accent itself, for sliders and boxes, which the system brightens in the dark on its own.
@@ -57,6 +58,11 @@ struct OrbitAskVisualTheme: Equatable, Sendable {
             "mono": #"ui-monospace, "SF Mono", Menlo, monospace"#,
             "font-size": "\(fontSize)px",
         ]
+        if increasedContrast {
+            values["fg"] = "rgb(\(ink))"
+            values["muted"] = "rgba(\(ink), 0.8)"
+            values["border"] = "rgba(\(ink), 0.48)"
+        }
         for (index, color) in Self.chart.enumerated() {
             values["chart-\(index + 1)"] = "#" + (isDark ? color.1 : color.0)
         }
@@ -68,6 +74,7 @@ struct OrbitAskVisualTheme: Equatable, Sendable {
     init(colorScheme: ColorScheme, environment: EnvironmentValues, fontSize: CGFloat) {
         let isDark = colorScheme == .dark
         self.isDark = isDark
+        increasedContrast = environment.colorSchemeContrast == .increased
         let resolved = Color.accentColor.resolve(in: environment)
         // On a dark ground the accent is lifted a little, since visuals write with it too.
         let channels = [resolved.red, resolved.green, resolved.blue]
