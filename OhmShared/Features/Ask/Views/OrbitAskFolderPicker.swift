@@ -72,12 +72,15 @@ struct OrbitAskFolderPicker: View {
                 #endif
                 .padding(.horizontal, 12)
                 .frame(height: Self.rowHeight + 8)
-                .onSubmit { if let current { choose(current) } }
-                .onKeyPress(.downArrow) { highlight(1, in: folders) }
-                .onKeyPress(.upArrow) { highlight(-1, in: folders) }
+                // The field keeps this from an earlier list, so it looks at the one that shows now.
+                .onSubmit { if let folder = highlighted(in: self.folders) { choose(folder) } }
+                .onKeyPress(.downArrow) { highlight(1, in: self.folders) }
+                .onKeyPress(.upArrow) { highlight(-1, in: self.folders) }
                 .onKeyPress(.tab) {
-                    guard find != nil, let current, current.hostID == nil, current.path != nil else { return .ignored }
-                    complete(current)
+                    guard find != nil, let folder = highlighted(in: self.folders), folder.hostID == nil,
+                        folder.path != nil
+                    else { return .ignored }
+                    complete(folder)
                     return .handled
                 }
             Divider()
