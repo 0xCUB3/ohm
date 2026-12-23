@@ -152,6 +152,13 @@ public struct SpaceSetup: Sendable, Equatable, Decodable {
         return String(String.UnicodeScalarView(shown)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    // MARK: - Actions - Pages
+
+    /// A page by its address, a file by its path.
+    public static func path(of address: String) -> String {
+        URL(string: address).flatMap { $0.isFileURL ? $0.path : nil } ?? address
+    }
+
     // MARK: - Actions - Notes
 
     /// The note as memory keeps it in Space `spaceID`: about the chat's project, or else the whole Space. The same note
@@ -248,22 +255,25 @@ public struct SpaceSetupChanges: Sendable, Equatable {
         var lines = [spaceID == nil ? "Set up a new Space, “\(title)”" : "Change the Space “\(Self.shown(spaceName))”"]
         if let partner { lines.append("• Share sign-ins, history and the lock with “\(Self.shown(partner.name))”") }
         if newName != nil, spaceID != nil { lines.append("• Rename it “\(title)”") }
-        if let symbol { lines.append("• Give it the symbol \(Self.shown(symbol))") }
+        if let symbol { lines.append("• Give it the icon “\(Self.shown(symbol))”") }
         if let color { lines.append("• Make it \(color)") }
-        let pages = added.map { ("Add", $0) } + moved.map { ("Move", $0.page) }
-        for (verb, page) in pages {
-            let place = page.folder.map { "the folder “\(Self.shown($0))”" } ?? "\(page.place.rawValue) tabs"
-            let file = URL(string: page.url).flatMap { $0.isFileURL ? $0.path : nil }
-            lines.append("• \(verb) \(Self.shown(file ?? page.url)) to \(place)")
+        for (verb, pages) in [("Add", added), ("Move", moved.map(\.page))] {
+            var places: [(name: String, pages: [String])] = []
+            for page in pages {
+                let place = page.folder.map { "the folder “\(Self.shown($0))”" } ?? "\(page.place.rawValue) tabs"
+                if places.last?.name != place { places.append((place, [])) }
+                places[places.count - 1].pages.append(Self.shown(page: page.url))
+            }
+            lines += places.map { "• \(verb) to \($0.name): \($0.pages.joined(separator: ", "))" }
         }
         if let chat {
-            let folder = chat.folder.map { " that can work in \(Self.shown($0))" } ?? ""
+            let folder = chat.folder.map { " that can work in \(Self.shown(path: $0))" } ?? ""
             lines.append("• Start a chat\(folder)" + (chat.message.map { ": “\(Self.shown($0))”" } ?? ""))
         }
         if let note { lines.append("• Remember “\(Self.shown(note))”") }
         if let folder {
-            lines.append("• Have new chats work in \(Self.shown(folder.path))")
-            if let note = folder.note { lines.append("• Track the work in \(Self.shown(note))") }
+            let note = folder.note.map { " and keep \(Self.shown($0)) current" } ?? ""
+            lines.append("• Have new chats work in \(Self.shown(path: folder.path))\(note)")
         }
         if let instructions {
             lines.append(
@@ -331,6 +341,17 @@ public struct SpaceSetupChanges: Sendable, Equatable {
 
     // MARK: - Actions - Words
 
+    /// `url` as an address field shows it, or the path of a file.
+    private static func shown(page url: String) -> String {
+        if let file = URL(string: url), file.isFileURL { return shown(path: file.path) }
+        guard url.hasPrefix("https://") else { return shown(url) }
+        let rest = url.dropFirst("https://".count)
+        let address = rest.hasPrefix("www.") ? rest.dropFirst(4) : rest
+        return shown(String(address.hasSuffix("/") ? address.dropLast() : address))
+    }
+
+    private static func shown(path: String) -> String { shown((path as NSString).abbreviatingWithTildeInPath) }
+
     /// `text` on one line, without the characters that would let it pass for another line or read backwards.
     private static func shown(_ text: String) -> String {
         String(
@@ -379,6 +400,8 @@ public struct SpaceSetupReport: Sendable, Encodable {
     public let instructions: String?
     public let projectFolder: String?
     public let tracker: String?
+    /// The pages and files it keeps, pinned or saved, when nothing was asked of it but how it stands.
+    public let keeps: [String]?
 
     /// How things stand when `changes` leaves everything as it is.
     init(_ changes: SpaceSetupChanges, of current: AgentSpaceContents? = nil) {
@@ -386,6 +409,9 @@ public struct SpaceSetupReport: Sendable, Encodable {
         instructions = changes.instructions ?? current?.instructions
         projectFolder = folder?.path
         tracker = folder?.note
+        keeps =
+            changes.isEmpty && changes.kept.isEmpty
+            ? current?.pages.filter { $0.place != .open }.compactMap(\.addresses.first).map(SpaceSetup.path(of:)) : nil
         space = Item(id: changes.spaceID?.uuidString ?? "", status: "unchanged")
         pages = changes.kept.map { Page($0.page, tabID: $0.id, status: "unchanged") }
         chat = changes.chatID.map { Item(id: $0.uuidString, status: "unchanged") }

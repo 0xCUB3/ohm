@@ -226,6 +226,11 @@ struct OrbitTabFaviconView: View {
                 let name = host.split(separator: ".").first(where: { $0 != "www" })
             {
                 OrbitSiteLetterTile(name: String(name), size: size)
+                    .task(id: tab.address) {
+                        // A page that opens brings its own icon.
+                        guard let page = tab.address, (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                        await favicons.fetchIcon(of: tab.id, at: page)
+                    }
             } else {
                 Image(systemName: fallbackSymbol)
                     .font(.system(size: size * 0.68, weight: .medium))

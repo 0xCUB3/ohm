@@ -783,8 +783,14 @@ public actor OhmWorkspaceService {
         guard !trimmed.contains("\0") else { throw WorkspaceError.invalidArguments("Invalid path: \(raw)") }
         var relative = Substring(trimmed)
         if trimmed.hasPrefix("/") {
-            guard Self.isInside(trimmed, root: root) else { throw WorkspaceError.outsideWorkspace(raw) }
-            relative = trimmed.dropFirst(root.count)
+            // The root has no links in it, and the agent may name a file by a path that does.
+            let file = URL(filePath: trimmed)
+            let path =
+                Self.isInside(trimmed, root: root)
+                ? trimmed
+                : Self.canonicalPath(file.deletingLastPathComponent().path).map { $0 + "/" + file.lastPathComponent }
+            guard let path, Self.isInside(path, root: root) else { throw WorkspaceError.outsideWorkspace(raw) }
+            relative = path.dropFirst(root.count)
         }
         let components = relative.split(separator: "/").map(String.init).filter { $0 != "." }
         guard !components.contains("..") else { throw WorkspaceError.outsideWorkspace(raw) }

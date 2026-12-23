@@ -770,13 +770,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         )
     }
 
-    /// What the chat's own Space has every chat told, and its folder's note while the chat works there. Nothing while the
-    /// Space is locked or private, or when the chat names none: another Space's words are never a guess.
+    /// What the chat's own Space has every chat told, the pages it keeps, and its folder's note while the chat works
+    /// there. Nothing while the Space is locked or private, or when the chat names none: another Space's words are never
+    /// a guess.
     func spaceContext(for request: BrowserAskTurnRequest) -> String? {
         guard let space = spaces().first(where: { $0.id == request.spaceID }) else { return nil }
         let folder = BrowserSpaceFolders.shared[space.id]
         return SpaceFolder.agentContext(
-            instructions: space.settings.instructions, folder: folder?.path == request.workspacePath ? folder : nil)
+            instructions: space.settings.instructions, folder: folder?.path == request.workspacePath ? folder : nil,
+            pages: keptPages(in: space))
+    }
+
+    /// The pinned and saved pages of `space`, files by their path.
+    func keptPages(in space: SpaceModel) -> [String] {
+        (space.shownPins + space.tabs.models.filter { $0.placement == .saved })
+            .compactMap { $0.nativeView == nil ? $0.savedURL ?? $0.url : nil }.map(SpaceSetup.path(of:))
     }
 
     /// Metadata for an unlocked, non-private web tab without loading or reading its page.

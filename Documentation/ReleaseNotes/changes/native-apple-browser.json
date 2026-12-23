@@ -1338,6 +1338,30 @@
       "category": "improved",
       "message": "Ask renames a Space or changes its icon and color right away when you ask, with Undo.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "space-note-starts-with-next",
+      "category": "improved",
+      "message": "A Space’s start page shows what’s under its note’s first heading, not the introduction above it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "tab-icons-before-opening",
+      "category": "improved",
+      "message": "Pinned and saved tabs show their site’s icon before you open them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "space-setup-question-short",
+      "category": "improved",
+      "message": "When Ask sets up a Space, its question fits on a few lines.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "space-chats-know-its-pages",
+      "category": "improved",
+      "message": "Chats in a Space know the pages and files you keep there, and open them instead of searching for them.",
+      "platforms": ["mac"]
     }
   ]
 }

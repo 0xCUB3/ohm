@@ -283,6 +283,7 @@ struct OhmCLI {
             let instructions: String?
             let projectFolder: String?
             let tracker: String?
+            let keeps: [String]?
         }
         let open = try JSONDecoder().decode(
             [AgentSpaceSummary].self, from: Data(live.callTool("browser_spaces").utf8)
@@ -300,7 +301,7 @@ struct OhmCLI {
             open[0].id,
             SpaceFolder.agentContext(
                 instructions: held.instructions ?? "",
-                folder: held.projectFolder.map { SpaceFolder(path: $0, note: held.tracker) })
+                folder: held.projectFolder.map { SpaceFolder(path: $0, note: held.tracker) }, pages: held.keeps ?? [])
         )
     }
 
