@@ -36,11 +36,13 @@ public sealed record RestoreClearedTabs(Guid WorkspaceId, Guid WindowId, Guid Sp
 
     /// What `cleared`, as the Space held it before the clear, opens as: its
     /// latest record in `space`'s archive, back in the folder and split it sat
-    /// in, or itself for a Start Page, which the clear never archived. Null for
+    /// in, saved at the address it was, or itself for a Start Page, which the clear never archived. Null for
     /// a tab no longer in the archive.
     private static TabState? Returning(TabState cleared, SpaceState space) =>
         space.ArchivedTabs.LastOrDefault(archived => archived.Tab.Id == cleared.Id) is { } archived
-            ? archived.Tab with { Placement = cleared.Placement, FolderId = cleared.FolderId, SplitGroupId = cleared.SplitGroupId }
+            ? archived.Tab.SavedAt(cleared.SavedUrl) with {
+                Placement = cleared.Placement, FolderId = cleared.FolderId, SplitGroupId = cleared.SplitGroupId
+            }
             : cleared.IsStartPage ? cleared : null;
 
     #endregion
