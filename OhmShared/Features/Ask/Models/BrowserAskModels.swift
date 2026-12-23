@@ -200,7 +200,8 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         work = merged
         page = merged.page
         exitCode = merged.exitCode
-        if let line = merged.command?.split(whereSeparator: \.isNewline).first { detail = String(line.prefix(200)) }
+        // A command that only read or searched is told by what it read, and still opens as itself.
+        if kind == nil || kind == .command, let line = merged.headline { detail = String(line.prefix(200)) }
         if !merged.changes.isEmpty {
             addedLines = merged.changes.reduce(0) { $0 + $1.additions }
             removedLines = merged.changes.reduce(0) { $0 + $1.deletions }

@@ -26,6 +26,17 @@ struct AgentStepWorkTests {
         #expect(named.lines.last?.new == 4)
     }
 
+    @Test("A command is told by what it does, not by what it sets up first")
+    func headline() {
+        let cases = [
+            ("cd some/folder && python3 check.py", "python3 check.py"),
+            ("cd \"a b\"; FOO=1 BAR='x y' swift test\necho done", "swift test"),
+            ("set -euo pipefail\n# Build it\nmake all", "make all"),
+            ("cd some/folder", "cd some/folder"), ("KEY=value", "KEY=value"), ("ls -la", "ls -la"),
+        ]
+        for (command, headline) in cases { #expect(AgentStepWork(command: command).headline == headline) }
+    }
+
     @Test("Output past what a step keeps loses its beginning, never its end")
     func longOutput() {
         var work = AgentStepWork()

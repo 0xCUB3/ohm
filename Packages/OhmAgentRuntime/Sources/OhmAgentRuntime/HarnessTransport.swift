@@ -829,7 +829,8 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     /// Extracts the leading executable token (basename without path) from a shell command string,
     /// unwrapping outer shell wrappers (`sh`, `bash`, `zsh`, `env`, ...) and skipping `KEY=VALUE` assignments.
     public static func firstProgramToken(from command: String) -> String? {
-        var tokens = shellTokens(from: command)
+        // A folder it only moves to first says nothing of what it did.
+        var tokens = shellTokens(from: AgentStepWork(command: innerCommand(command)).headline ?? command)
         let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
         for _ in 0..<4 {
             var idx = 0

@@ -2066,7 +2066,9 @@ final class AskSessionStore {
         case .stepDetail(let callID, let detail, let kind, let intent):
             setTurn(turnID, in: id) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
-                if let detail, !detail.isEmpty, turn.steps[index].work?.command == nil {
+                if let detail, !detail.isEmpty,
+                    turn.steps[index].work?.command == nil || (kind ?? turn.steps[index].kind) != .command
+                {
                     turn.steps[index].detail = detail
                 }
                 if let kind {
@@ -2186,14 +2188,14 @@ final class AskSessionStore {
             update(id) { $0.remoteSessionID = sessionID }
         case .completed(let text):
             if let text, !text.isEmpty { setTurn(turnID, in: id) { $0.reply = text } }
-            endTurn(turnID, in: id, as: .done, steps: .completed, at: .now)
+            endTurn(turnID, in: id, as: .done, steps: .completed)
             markUnreadIfUnseen(id)
         case .failed(let message):
-            endTurn(turnID, in: id, as: .failed(message), steps: .failed, at: .now)
+            endTurn(turnID, in: id, as: .failed(message), steps: .failed)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
             markUnreadIfUnseen(id)
         case .stopped:
-            endTurn(turnID, in: id, as: .stopped, steps: .interrupted, at: .now)
+            endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
         case .lost:
             running[turnID] = nil
@@ -2208,7 +2210,7 @@ final class AskSessionStore {
         running[turnID] = nil
         closeTabsWhenIdle(of: id)
         let completedImplicitly = thread(id)?.turns.first { $0.id == turnID }?.state.isRunning == true
-        if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed, at: .now) }
+        if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
         let turnState = thread(id)?.turns.first { $0.id == turnID }?.state
         if turnState == .done { writeTitle(for: id, after: turnID) }
         if let currentThread = thread(id), currentThread.turns.last?.id == turnID, !currentThread.isRunning {
@@ -2259,12 +2261,12 @@ final class AskSessionStore {
 
     /// Leaves nothing of turn `turnID` waiting, and says how it went.
     private func endTurn(
-        _ turnID: UUID, in id: UUID, as state: BrowserAskTurnState, steps outcome: UnfinishedStepOutcome,
-        at finishedAt: Date? = nil
+        _ turnID: UUID, in id: UUID, as state: BrowserAskTurnState, steps outcome: UnfinishedStepOutcome
     ) {
         setTurn(turnID, in: id) {
             $0.state = state
-            $0.finishedAt = finishedAt ?? $0.finishedAt
+            // One the person stopped or redirected ends here too, or its time would go on.
+            $0.finishedAt = .now
             for approval in $0.pendingApprovals { answerDeliveries[approval.id] = nil }
             $0.approval = nil
             Self.settleUnfinishedSteps(of: &$0, as: outcome)

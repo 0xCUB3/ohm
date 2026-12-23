@@ -1512,6 +1512,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(steeredTurn.isSteered)
         let redirectedTurn = try XCTUnwrap(store.thread(thread.id)?.turns.first { $0.id == originalTurnID })
         XCTAssertFalse(redirectedTurn.isSteered)
+        XCTAssertNotNil(redirectedTurn.finishedAt, "A redirected turn is over, and so is its time.")
         let decodedSteered = try JSONDecoder().decode(BrowserAskTurn.self, from: JSONEncoder().encode(steeredTurn))
         XCTAssertTrue(decodedSteered.isSteered)
         XCTAssertEqual(redirectedTurn.steps.count, 2)

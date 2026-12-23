@@ -8,6 +8,10 @@ public struct AgentStepWork: Codable, Hashable, Sendable {
     /// How much output a step keeps, of which the end says the most.
     private static let outputLimit = 400_000
 
+    /// What a command starts with before it does anything: `cd folder &&`, `NAME=value`, `set -e;` or a comment.
+    nonisolated(unsafe) private static let preparation =
+        /(?:cd\s+(?:"[^"]*"|'[^']*'|(?:\\.|[^\s;&|])+)\s*(?:&&|;|\n)|set\s+[-+][^;&\n]*(?:&&|;|\n)|(?:export\s+)?[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|]*)(?:\s*(?:&&|;|\n)|\s)|#[^\n]*\n)\s*/
+
     // MARK: - Types
 
     /// One thing a plan says to do.
@@ -65,6 +69,16 @@ public struct AgentStepWork: Codable, Hashable, Sendable {
     public var plan: [Task] = []
     public var links: [Link] = []
     public var page: Page?
+
+    /// What the command does, on one line: without the folder it first moves to, the variables it sets and the like.
+    public var headline: String? {
+        guard let command else { return nil }
+        var rest = command[...].drop(while: \.isWhitespace)
+        while let step = rest.prefixMatch(of: Self.preparation), step.range.upperBound < rest.endIndex {
+            rest = rest[step.range.upperBound...]
+        }
+        return rest.split(whereSeparator: \.isNewline).first.map(String.init)
+    }
 
     /// Whether there is nothing in it to open; a page is gone to instead.
     public var isEmpty: Bool {
