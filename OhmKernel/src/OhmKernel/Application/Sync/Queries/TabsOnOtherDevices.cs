@@ -29,7 +29,7 @@ public sealed record TabsOnOtherDevices : Query<DeviceTabsList> {
         var since = app.Clock.Now - Quiet;
         return new([.. session.SyncedJournal().Journal.TabsElsewhere(spaces).Where(tab => tab.Url is not null).GroupBy(tab => tab.OpenOn!.Id)
             .Select(tabs => tabs.OrderByDescending(tab => tab.LastActivatedAt.ReferenceSeconds).ToArray())
-            .Where(tabs => tabs[0].LastActivatedAt.Moment > since).OrderByDescending(tabs => tabs[0].LastActivatedAt.ReferenceSeconds)
+            .Where(tabs => tabs.Any(tab => tab.LastUsedAt.Moment > since)).OrderByDescending(tabs => tabs[0].LastActivatedAt.ReferenceSeconds)
             .Select(tabs => new DeviceTabs(tabs[0].OpenOn!, [.. tabs.Select(tab => new TabElsewhere(tab.Id, tab.SpaceId,
                 string.IsNullOrWhiteSpace(tab.CustomTitle) ? tab.Title : tab.CustomTitle, tab.Url!.Value.Text, tab.LastActivatedAt.Moment))]))]);
     }

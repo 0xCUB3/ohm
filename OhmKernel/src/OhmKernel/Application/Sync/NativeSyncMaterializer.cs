@@ -273,7 +273,9 @@ public static class NativeSyncMaterializer {
                 previous?.Reason is { } kept && kept.SyncProjection(archived.Reason.Name) == archived.Reason.Name
                     ? kept : ArchiveReason.Received(archived.Reason.IsExplicitDeletion));
         }).ToList();
-        var projected = result.Select(archived => archived.Tab.Id).ToHashSet();
+        // One deleted from the archive too is gone for good.
+        var projected = result.Select(archived => archived.Tab.Id).Concat(records.Where(record => record.Kind == SyncRecordKind.Archive
+            && record.Tombstone?.Reason.IsExplicit == true).Select(record => record.Id)).ToHashSet();
         var localTabs = (local?.Tabs ?? []).Where(Portable).ToDictionary(tab => tab.Id);
         foreach (var record in records.Where(record => record.Kind == SyncRecordKind.Tab && record.SpaceId == space
             && record.Tombstone?.Reason.IsExplicit == true)) {

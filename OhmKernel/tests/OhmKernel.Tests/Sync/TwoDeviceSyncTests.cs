@@ -417,10 +417,34 @@ public sealed partial class BrowserContractsTests {
         Assert.Contains(closing.Session.KnownSpace(saved.Space).ArchivedTabs, archived => archived.Tab.Id == idle);
     }
 
-    /// A device nobody used for two weeks drops out of the lists, and comes
-    /// back with its tabs when it is used again.
+    /// A tab deleted elsewhere while a window here shows it stays in the
+    /// archive of both, though deleting the folder around it moved it meanwhile.
     [Fact]
-    public void AQuietDeviceDropsOutUntilItIsUsedAgain() {
+    public void ATabDeletedElsewhereSettlesThoughItsFolderIsDeletedHere() {
+        var clock = new TestClock(Start);
+        var saved = SavedSession();
+        using var showing = new SyncedDevice(saved.Document, clock);
+        using var deleting = new SyncedDevice(UntouchedSession().Document, clock, isUnused: true);
+        var (tab, folder) = (showing.Open(saved.Space, "https://example.com/watched", shows: true), Guid.NewGuid());
+        showing.Send(new CreateFolder(showing.Workspace, saved.Space, folder, TabPlacement.Saved, null, "Folder", null, null, [tab], LeavesSplits: true));
+        deleting.Link(showing);
+
+        deleting.Send(new DeleteTab(deleting.Workspace, deleting.Window, saved.Space, tab));
+        deleting.Link(showing);
+        showing.Send(new DeleteFolder(showing.Workspace, saved.Space, folder));
+        for (int round = 0; round < 3; round++) deleting.Link(showing);
+
+        Assert.Equal(0, deleting.Link(showing));
+        Assert.Equal(showing.Shared(), deleting.Shared());
+        Assert.Contains(deleting.Session.KnownSpace(saved.Space).ArchivedTabs, archived => archived.Tab.Id == tab);
+    }
+
+    /// A device nobody used for two weeks drops out of the lists, and comes
+    /// back with its tabs when it is used again, by showing a tab or moving one.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AQuietDeviceDropsOutUntilItIsUsedAgain(bool shows) {
         var clock = new TestClock(Start);
         var saved = SavedSession();
         using var mac = new SyncedDevice(saved.Document, clock);
@@ -432,7 +456,8 @@ public sealed partial class BrowserContractsTests {
         clock.Now += TimeSpan.FromDays(15);
         Assert.Empty(phone.TabsElsewhere);
         Assert.Equal([tab], mac.OpenTabs);
-        mac.Send(new ShowTab(mac.Window, saved.Space, tab));
+        if (shows) mac.Send(new ShowTab(mac.Window, saved.Space, tab));
+        else mac.Send(new CreateFolder(mac.Workspace, saved.Space, Guid.NewGuid(), TabPlacement.Current, null, "Folder", null, null, [tab], LeavesSplits: true));
         phone.Link(mac);
         Assert.Equal([tab], phone.TabsElsewhere);
     }

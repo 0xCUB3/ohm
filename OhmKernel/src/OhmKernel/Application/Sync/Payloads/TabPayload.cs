@@ -63,6 +63,10 @@ internal sealed record TabPayload(
     public override Guid SpaceId { get; } = SpaceId;
     public override SyncRecordKind Kind => SyncRecordKind.Tab;
 
+    /// When a person last showed, moved or renamed it.
+    public SyncTime LastUsedAt => new(new[] { LastActivatedAt, PositionModifiedAt ?? LastActivatedAt, TitleModifiedAt ?? LastActivatedAt }
+        .Max(moment => moment.ReferenceSeconds));
+
     /// Clients before native views synced cannot show one, so a native tab
     /// needs schema 3; clients before open folders synced cannot place a
     /// current tab in a folder, so one needs schema 2.

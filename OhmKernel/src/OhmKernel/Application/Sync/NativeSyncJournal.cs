@@ -195,7 +195,9 @@ public sealed class NativeSyncJournal {
                     continue;
                 }
                 if (spaceStays && removal is null && type.HidesWhenEmpty(value)) continue;
-                deletion = type.DeletionReason(value, archiveReasons.GetValueOrDefault(record.Id), spaceStays, removal ?? reason);
+                // A tab that left the archive because it is open again was not deleted, whatever the edit that opened it.
+                deletion = type == SyncPayloadType.Archive && desired.ContainsKey(SyncRecordKind.Tab.RecordName(record.Id)) ? SyncDeletionReason.Superseded
+                    : type.DeletionReason(value, archiveReasons.GetValueOrDefault(record.Id), spaceStays, removal ?? reason);
             }
             if (deletion is null) continue;
             draft.Records[name] = draft.Delete(json, deletion, now);
