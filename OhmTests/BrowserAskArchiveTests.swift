@@ -19,12 +19,12 @@ final class BrowserAskArchiveTests: XCTestCase {
     private func makeStore(
         local: (any BrowserAskBackend)? = nil, remote: any BrowserAskBackend = StubRemoteAskBackend(receipts: [:]),
         deviceLink: DeviceLinkSessionStore = DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
-        archive: OhmLocalArchive<[BrowserAskThread]>? = nil, folders: BrowserSpaceFolders = .shared,
+        archive: OhmLocalArchive<[BrowserAskThread]>? = nil, lastFolders: AskLastFolders = .shared,
         reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
     ) -> AskSessionStore {
         AskSessionStore(
             local: local, remote: remote, deviceLink: deviceLink, archive: archive ?? self.archive,
-            folders: folders, reconnectDelays: reconnectDelays)
+            lastFolders: lastFolders, reconnectDelays: reconnectDelays)
     }
 
     func testAnAttachedPassageGoesWithTheNextPromptOnlyAndIsKept() throws {
@@ -1787,12 +1787,14 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.threads.first?.lifecycleState, .unreadDone)
     }
 
-    private func hostedChat(_ title: String, on mac: UUID, at time: TimeInterval) -> BrowserAskHostedChat {
+    private func hostedChat(
+        _ title: String, on mac: UUID, at time: TimeInterval, folder: String? = nil
+    ) -> BrowserAskHostedChat {
         let id = UUID()
         return BrowserAskHostedChat(
             thread: BrowserAskThread(
                 id: id, title: title, hostDeviceID: mac, remoteSessionID: id, remoteVersion: "1",
-                updatedAt: Date(timeIntervalSince1970: time)))
+                workspacePath: folder, updatedAt: Date(timeIntervalSince1970: time)))
     }
 
     func testApprovalExpiredRemovesPendingAndRecordsTimedOutReceipt() async throws {
@@ -1930,6 +1932,88 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         XCTAssertFalse(emittedTurnIDs.isEmpty)
         XCTAssertTrue(emittedTurnIDs.allSatisfy { $0 == clientTurnID })
+    }
+
+    /// A new chat works in the folder last used in its Space, first the one an earlier version linked to the Space. A
+    /// chat that has begun keeps what it has, and an untouched one still counts as blank.
+    func testANewChatStartsInTheFolderLastUsedInItsSpace() throws {
+        let file = dir.appending(path: "folders.json")
+        let (space, other) = (UUID(), UUID())
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data(#"["\#(space)",{"path":"/tmp/gone-trip","note":"Tracker.md"}]"#.utf8).write(to: file)
+        let folders = AskLastFolders(file: file)
+        let store = makeStore(local: StubEventStreamBackend(), lastFolders: folders)
+        store.isSpaceLocked = { _ in false }
+        store.spaceIDForTab = { _ in nil }
+        func started(in spaceID: UUID?) -> UUID {
+            store.startThread(in: spaceID, select: false, adoptsUnsavedComposer: false).id
+        }
+
+        let chat = started(in: space)
+        XCTAssertEqual(store.thread(chat)?.workspacePath, "/tmp/gone-trip")
+        store.setWorkspace(nil, for: chat)
+        XCTAssertTrue(store.submit(prompt: "Hello", in: chat))
+        XCTAssertNil(store.thread(chat)?.workspacePath)
+        XCTAssertNil(store.thread(started(in: space))?.workspacePath)
+        let working = started(in: space)
+        store.setWorkspace("/tmp/gone-trip", for: working)
+        store.send("Hello", in: working)
+        // Going on in the chat without a folder changes nothing for new ones.
+        store.send("Go on", in: chat)
+
+        let blank = started(in: space)
+        XCTAssertNil(store.thread(started(in: other))?.workspacePath)
+        store.discardIfBlank(blank, leaving: UUID())
+        XCTAssertNil(store.thread(blank))
+
+        // From a paired device, which names the Space alone; the Mac's folder is gone, and the chat goes on.
+        func host(_ id: UUID?, path: String?) -> BrowserAskThread? {
+            store.hostTurn(
+                sessionID: id, prompt: "Hi", steer: false, workspacePath: path, clearWorkspace: false, page: nil,
+                spaceID: space)
+        }
+        let hosted = try XCTUnwrap(host(nil, path: nil))
+        XCTAssertEqual(hosted.spaceID, space)
+        XCTAssertEqual(hosted.workspacePath, "/tmp/gone-trip")
+        XCTAssertEqual(host(hosted.id, path: "/tmp/gone-trip")?.turns.count, 2)
+        XCTAssertNil(host(nil, path: "/tmp/gone-trip"))
+
+        folders[space] = "/tmp/elsewhere"
+        XCTAssertEqual(store.thread(hosted.id)?.workspacePath, "/tmp/gone-trip")
+        XCTAssertEqual(AskLastFolders(file: file)[space], "/tmp/elsewhere")
+    }
+
+    /// The folders to choose from are those of chats that may show, on every Mac there is, the one used last first and
+    /// each once. A chat at work stays on its Mac.
+    func testTheFoldersToChooseFromAreTheOnesChatsUsed() async throws {
+        let mini = UUID()
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: StubEventStreamBackend(), remote: backend)
+        let (open, locked) = (UUID(), UUID())
+        store.isSpaceLocked = { $0 == locked }
+        func use(_ path: String, in spaceID: UUID) throws -> UUID {
+            let folder = dir.appending(path: path)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let id = store.startThread(in: spaceID, workspacePath: folder.path, select: false).id
+            store.send("Hi", in: id)
+            return id
+        }
+        _ = try use("first", in: open)
+        _ = try use("secret", in: locked)
+        _ = try use("gone", in: open)
+        let last = try use("last", in: open)
+        try FileManager.default.removeItem(at: dir.appending(path: "gone"))
+        backend.hosted = [mini: [hostedChat("There", on: mini, at: 1, folder: "/Users/them/there")]]
+        await store.hearFolders(of: mini)
+        let folders = store.recentFolders(on: [nil, mini])
+        XCTAssertEqual(folders.map(\.name), ["last", "first", "there"])
+        XCTAssertEqual(folders.map(\.hostID), [nil, nil, mini])
+        XCTAssertEqual(folders.last?.place, "~")
+        XCTAssertEqual(store.recentFolders(on: [nil]).count, 2)
+
+        store.setFolder(AskFolder(hostID: mini, path: "/Users/them/there"), for: last)
+        XCTAssertNil(store.thread(last)?.hostDeviceID)
+        XCTAssertEqual(store.thread(last)?.workspaceName, "last")
     }
 
     func testDeleteThreadForgetsBackendAndClearsPerThreadState() {

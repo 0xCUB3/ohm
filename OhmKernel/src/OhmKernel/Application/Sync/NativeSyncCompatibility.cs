@@ -60,7 +60,8 @@ internal static class NativeSyncCompatibility {
         [K.Id] = Identity,
         [K.SpaceId] = Identity,
         [K.FolderId] = Identity,
-        [K.SplitGroupId] = Identity
+        [K.SplitGroupId] = Identity,
+        [SyncPayload.Key.OpenOn] = new([K.Id, K.Name, K.Symbol])
     });
 
     private static readonly Dictionary<string, Shape> Values = new() {

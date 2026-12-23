@@ -60,6 +60,7 @@ final class BrowserPagePoolTests: XCTestCase {
                 BrowserBlockedPopupContentBridge.source,
                 BrowserGeolocationContentBridge.source,
                 BrowserCosmeticFilterContentBridge.source,
+                BrowserPage.noteScript.source,
             ].sorted(),
             "Private pages allow browsing bridges, including link pulls and ad blocking, without credential or "
                 + "extension scripts."

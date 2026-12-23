@@ -131,20 +131,7 @@ struct OrbitApprovalCard: View {
                     .accessibilityElement(children: .combine)
             }
 
-            if let detail, approval.toolName == "browser_spaces" {
-                // The words a Space's chats would follow, which the person reads whole before they answer.
-                ScrollView {
-                    Text(verbatim: detail)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 200)
-                .fixedSize(horizontal: false, vertical: true)
-                .background(.fill.quaternary, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .accessibilityIdentifier("\(accessibilityPrefix)-instructions")
-            } else if detail != nil || !hiddenFields.isEmpty {
+            if detail != nil || !hiddenFields.isEmpty {
                 DisclosureGroup("Details", isExpanded: $showsDetail) {
                     VStack(alignment: .leading, spacing: 6) {
                         if !hiddenFields.isEmpty { diffList(hiddenFields) }

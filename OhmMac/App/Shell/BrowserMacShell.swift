@@ -121,7 +121,16 @@ final class BrowserMacShell {
         // Sync waits past the first frame, which it would otherwise contend with.
         Task {
             try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)
-            await application.cloudSync.start()
+            await application.sync.start()
+        }
+        // Another device may have changed something while this Mac slept or the person was elsewhere.
+        for (center, name) in [
+            (NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification),
+            (NotificationCenter.default, NSApplication.didBecomeActiveNotification),
+        ] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak application] _ in
+                MainActor.assumeIsolated { application?.sync.refresh() }
+            }
         }
         if !background { NSApp.activate(ignoringOtherApps: true) }
         openPending()

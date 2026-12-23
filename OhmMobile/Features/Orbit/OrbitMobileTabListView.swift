@@ -219,6 +219,17 @@ struct OrbitMobileTabMenu: View {
     }
 }
 
+/// A row of another device's tabs in the tab overview, as tall as a saved tab's.
+private struct OrbitMobileDeviceTabCard: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.subheadline)
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(.rect)
+    }
+}
+
 /// Rounded Favorites tile grid shown only when pinned favorites exist.
 struct OrbitFavoritesGridView: View {
     // MARK: - Variables
@@ -295,8 +306,11 @@ struct OrbitUnboxedTabListView: View {
     var query = ""
     let onSelectTab: (UUID) -> Void
 
+    @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// The card the finger picked up to move.
+    @State private var heldID: UUID?
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -359,8 +373,15 @@ struct OrbitUnboxedTabListView: View {
                                     .padding(.vertical, 1)
                             }
                         }
+                        if let sync, !browser.isPrivateBrowsing {
+                            ForEach(sync.devices(in: space.id), id: \.device.id) { deviceTabs($0, sync: sync) }
+                        }
                     }
+                    .padding(.bottom, 24)
                 }
+                // As in Safari, a tap beside the cards goes back to the page.
+                .contentShape(.rect)
+                .onTapGesture { model.send(.close) }
                 // The page shrinks into its card, so the card has to be there.
                 .onAppear { if let selectedTabID { scroll.scrollTo(selectedTabID, anchor: .center) } }
             }
@@ -443,6 +464,27 @@ struct OrbitUnboxedTabListView: View {
         .modifier(OrbitMobileBareRow(top: 4, bottom: 6))
     }
 
+    /// The tabs open on another device, below this one's own.
+    private func deviceTabs(_ device: DeviceTabs, sync: BrowserSync) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(device.heading).font(.title3.bold())
+                .padding(.horizontal, 20)
+                .padding(.top, 20)
+                .padding(.bottom, 6)
+                .accessibilityAddTraits(.isHeader)
+            ForEach(device.tabs, id: \.id) { tab in
+                BrowserDeviceTabRow(
+                    tab: tab, deviceName: device.device.name, sync: sync, card: OrbitMobileDeviceTabCard(),
+                    open: { url in
+                        model.open(url.absoluteString, inNewTab: true)
+                        model.send(.close)
+                    }
+                )
+                .padding(.horizontal, OrbitMobileBareRow.horizontalInset)
+            }
+        }
+    }
+
     private var sectionSeparatorRow: some View {
         Rectangle()
             .fill(Color(uiColor: .separator))
@@ -467,7 +509,9 @@ struct OrbitUnboxedTabListView: View {
                     alignment: .top)
         ]
         return LazyVGrid(columns: columns, spacing: 20) {
-            ForEach(tabs) { tabCard($0) }
+            ForEach(tabs) { tab in
+                tabCard(tab).modifier(OrbitMobileTabReorder(tab: tab, browser: browser, heldID: $heldID))
+            }
         }
         .frame(maxWidth: .infinity)
     }

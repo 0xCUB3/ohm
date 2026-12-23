@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Peer Browser-State Sync Wire Models (Tailscale & LAN)
+// MARK: - What linked devices send each other to sync
 
 /// Compact record metadata exchanged during manifest negotiation so peers only
 /// transfer missing or newer records instead of resending the entire journal.
@@ -11,6 +11,15 @@ public struct PeerSyncManifestEntry: Codable, Sendable, Equatable, Hashable {
     public let clock: UInt64
     public let deviceID: UUID
     public let isTombstone: Bool
+
+    public init(kind: String, id: UUID, spaceID: UUID, clock: UInt64, deviceID: UUID, isTombstone: Bool) {
+        self.kind = kind
+        self.id = id
+        self.spaceID = spaceID
+        self.clock = clock
+        self.deviceID = deviceID
+        self.isTombstone = isTombstone
+    }
 
     public var recordKey: PeerSyncRecordKey {
         PeerSyncRecordKey(kind: kind, id: id)
@@ -81,32 +90,34 @@ public struct PeerSyncRecord: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+/// Asks for a page of what a device holds. `known` names the manifest the
+/// asking device was told last, so only what changed since need travel.
 public struct PeerSyncManifestRequest: Codable, Sendable, Equatable {
     public let cursor: Int
     public let limit: Int
+    public let known: UUID?
 
-    public init(cursor: Int = 0, limit: Int = 2_000) {
+    public init(cursor: Int = 0, limit: Int = 2_000, known: UUID? = nil) {
         self.cursor = max(0, cursor)
         self.limit = max(1, min(limit, 5_000))
+        self.known = known
     }
 }
 
+/// A page of what a device holds, all of it or, with `since`, what changed
+/// since the manifest `since` names. `mark` names this one. An earlier Ohm
+/// names none and always tells all.
 public struct PeerSyncManifestResponse: Codable, Sendable, Equatable {
     public let entries: [PeerSyncManifestEntry]
-    public let skippedLockedCount: Int
     public let nextCursor: Int?
+    public let mark: UUID?
+    public let since: UUID?
 
-    public init(entries: [PeerSyncManifestEntry], skippedLockedCount: Int = 0, nextCursor: Int? = nil) {
+    public init(entries: [PeerSyncManifestEntry], nextCursor: Int? = nil, mark: UUID? = nil, since: UUID? = nil) {
         self.entries = entries
-        self.skippedLockedCount = skippedLockedCount
         self.nextCursor = nextCursor
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        entries = try c.decode([PeerSyncManifestEntry].self, forKey: .entries)
-        skippedLockedCount = try c.decodeIfPresent(Int.self, forKey: .skippedLockedCount) ?? 0
-        nextCursor = try c.decodeIfPresent(Int.self, forKey: .nextCursor)
+        self.mark = mark
+        self.since = since
     }
 }
 
@@ -118,6 +129,7 @@ public struct PeerSyncPullRequest: Codable, Sendable, Equatable {
     }
 }
 
+/// `skippedLockedCount` is always zero; an earlier Ohm expects it.
 public struct PeerSyncPullResponse: Codable, Sendable, Equatable {
     public let records: [PeerSyncRecord]
     public let skippedLockedCount: Int
@@ -136,6 +148,8 @@ public struct PeerSyncPushRequest: Codable, Sendable, Equatable {
     }
 }
 
+/// How many of the records it could read. The counts an earlier Ohm expects
+/// are always zero.
 public struct PeerSyncPushResponse: Codable, Sendable, Equatable {
     public let applied: Int
     public let skippedLockedCount: Int
@@ -145,34 +159,5 @@ public struct PeerSyncPushResponse: Codable, Sendable, Equatable {
         self.applied = applied
         self.skippedLockedCount = skippedLockedCount
         self.skippedUnreadableCount = skippedUnreadableCount
-    }
-}
-
-/// Summary of one peer sync run (also serialized directly for `ohm sync now --json`).
-public struct PeerSyncRunSummary: Codable, Sendable, Equatable {
-    public let peerID: UUID
-    public let peerName: String
-    public let routeKind: String?
-    public let pulled: Int
-    public let pushed: Int
-    public let skippedLocked: Int
-    public let syncedAt: Date
-
-    public init(
-        peerID: UUID,
-        peerName: String,
-        routeKind: String? = nil,
-        pulled: Int,
-        pushed: Int,
-        skippedLocked: Int = 0,
-        syncedAt: Date = Date()
-    ) {
-        self.peerID = peerID
-        self.peerName = peerName
-        self.routeKind = routeKind
-        self.pulled = pulled
-        self.pushed = pushed
-        self.skippedLocked = skippedLocked
-        self.syncedAt = syncedAt
     }
 }

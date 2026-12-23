@@ -50,16 +50,27 @@ public static class NativeSyncProjection {
     internal static SyncPreferences Preferences(JsonNode source) => new(
         source[NativeSyncJournal.Key.SavedStructure]!.GetValue<bool>(), source[NativeSyncJournal.Key.CurrentTabs]!.GetValue<bool>(), source[NativeSyncJournal.Key.HistoryAndArchive]!.GetValue<bool>());
 
-    public static JsonArray Project(JsonObject session, JsonNode preferences, IEnumerable<JsonObject> existingRecords) {
+    /// What `session` holds that syncs, given the records the journal holds.
+    /// Each open tab names `device` as the one it is open on once it is this
+    /// device's; see `Owner`.
+    public static JsonArray Project(JsonObject session, JsonNode preferences, IEnumerable<JsonObject> existingRecords, SyncDevice? device = null) {
         var policy = Preferences(preferences);
         var existing = new Dictionary<string, string?>(StringComparer.Ordinal);
         var archiveReasons = new Dictionary<Guid, string?>();
+        var openTabs = new Dictionary<Guid, SyncJournalRecord>();
+        var sharedGroups = new Dictionary<Guid, JsonArray>();
+        var groupsElsewhere = new HashSet<Guid>();
         foreach (var json in existingRecords) {
             var record = new SyncJournalRecord(json);
             if (record.Payload?[SyncPayload.Key.Value] is not JsonObject value) continue;
             var type = SyncPayloadType.Of(record.Payload);
             existing[type.Kind.RecordName(record.Id)] = Text(type.Subject(value)[SyncPayload.Key.OrderToken]);
             if (type == SyncPayloadType.Archive) archiveReasons[record.Id] = Text(value[StoredSessionCodec.Key.Reason]);
+            if (type == SyncPayloadType.Space && value[StoredSessionCodec.Key.SplitGroups] is JsonArray held) sharedGroups[record.Id] = held;
+            if (type != SyncPayloadType.Tab) continue;
+            openTabs[record.Id] = record;
+            if (TabPayload.Owner(value) is { } owner && owner != device?.Id && value[StoredSessionCodec.Key.SplitGroupId] is { } split)
+                groupsElsewhere.Add(Id(split));
         }
         var result = new JsonArray();
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -78,7 +89,11 @@ public static class NativeSyncProjection {
         var spaceTokens = Tokens(SyncPayloadType.Space, spaces);
         for (int i = 0; i < spaces.Length; i++) {
             var space = spaces[i];
-            var portable = Items(space, StoredSessionCodec.Key.Tabs).Where(t => PortableTab(t!)).Select(t => t!).ToArray();
+            // A tab another device closed that stays open here is in the archive, and syncs from there.
+            var closed = Items(space, StoredSessionCodec.Key.ArchivedTabs).Select(a => Id(a![StoredSessionCodec.Key.Tab]![StoredSessionCodec.Key.Id]))
+                .ToHashSet();
+            var portable = Items(space, StoredSessionCodec.Key.Tabs).Where(t => PortableTab(t!) && !closed.Contains(Id(t![StoredSessionCodec.Key.Id])))
+                .Select(t => t!).ToArray();
             var splitIds = portable.Where(t => t[StoredSessionCodec.Key.SplitGroupId] is not null)
                 .Select(t => Id(t[StoredSessionCodec.Key.SplitGroupId])).ToHashSet();
             // A Space's own profile, credentials choice, splits and position are
@@ -99,9 +114,13 @@ public static class NativeSyncProjection {
             SyncedText.SpaceName.Fit(spaceValue);
             SyncedText.SpaceSymbol.Fit(spaceValue);
             SyncedText.SpaceInstructions.Fit(spaceValue);
-            spaceValue[StoredSessionCodec.Key.SplitGroups] = new JsonArray(Items(space, StoredSessionCodec.Key.SplitGroups)
-                .Where(g => splitIds.Contains(Id(g![StoredSessionCodec.Key.Id]))).DistinctBy(g => Id(g![StoredSessionCodec.Key.Id]))
-                .Select(SplitGroup).ToArray());
+            // A split of tabs open on another device keeps its metadata here, in the order the record has it.
+            var splits = Items(space, StoredSessionCodec.Key.SplitGroups).Where(g => splitIds.Contains(Id(g![StoredSessionCodec.Key.Id])))
+                .DistinctBy(g => Id(g![StoredSessionCodec.Key.Id])).ToDictionary(g => Id(g![StoredSessionCodec.Key.Id]), SplitGroup);
+            var shared = (sharedGroups.GetValueOrDefault(Id(space[StoredSessionCodec.Key.Id])) ?? [])
+                .Where(g => Id(g![StoredSessionCodec.Key.Id]) is var id && (splits.ContainsKey(id) || groupsElsewhere.Contains(id)))
+                .Select(g => splits.Remove(Id(g![StoredSessionCodec.Key.Id]), out var own) ? own : g!.DeepClone()).ToArray();
+            spaceValue[StoredSessionCodec.Key.SplitGroups] = new JsonArray([.. shared, .. splits.Values]);
             spaceValue[SyncPayload.Key.OrderToken] = spaceTokens[i];
             Add(SyncPayloadType.Space, spaceValue);
 
@@ -132,8 +151,15 @@ public static class NativeSyncProjection {
 
             var tabs = portable.Where(t => policy.Includes(Placement(t))).ToArray();
             var tabTokens = Tokens(SyncPayloadType.Tab, tabs);
-            for (int j = 0; j < tabs.Length; j++)
-                Add(SyncPayloadType.Tab, Tab(tabs[j], space[StoredSessionCodec.Key.Id]!, tabTokens[j], archived: false));
+            for (int j = 0; j < tabs.Length; j++) {
+                var value = Tab(tabs[j], space[StoredSessionCodec.Key.Id]!, tabTokens[j], archived: false);
+                if (device is not null && !Placement(value).IsDurable) {
+                    if (openTabs.TryGetValue(Id(value[StoredSessionCodec.Key.Id]), out var held) && IsUnclaimed(held, value, device.Id))
+                        value = SyncPayload.ValueOf(held.Payload!).DeepClone().AsObject();
+                    else value[SyncPayload.Key.OpenOn] = TabPayload.Encode(device);
+                }
+                Add(SyncPayloadType.Tab, value);
+            }
             if (!policy.HistoryAndArchive) continue;
             foreach (var history in Items(space, StoredSessionCodec.Key.History)
                          .Where(h => SyncedAddress.Includes(Text(h![StoredSessionCodec.Key.Url])))) {
@@ -157,6 +183,18 @@ public static class NativeSyncProjection {
             });
         }
         return result;
+    }
+
+    /// Whether `held`, the record the journal holds of `tab`, was written on
+    /// another device by a build that named none for an open tab, and nobody
+    /// used the tab here since. Its record then stays exactly as it is, until
+    /// the device that used it last claims it.
+    private static bool IsUnclaimed(SyncJournalRecord held, JsonObject tab, Guid device) {
+        if (held.Payload is not { } payload || held.Version.DeviceId == device) return false;
+        var value = SyncPayload.ValueOf(payload);
+        return TabPayload.Owner(value) is null && Text(value[StoredSessionCodec.Key.Url]) == Text(tab[StoredSessionCodec.Key.Url])
+            && !new[] { StoredSessionCodec.Key.LastActivatedAt, StoredSessionCodec.Key.PositionModifiedAt, StoredSessionCodec.Key.TitleModifiedAt }
+                .Any(clock => SyncRecordStamp.Later(NativeSyncEvaluator.Date(tab, clock), NativeSyncEvaluator.Date(value, clock)) == 0);
     }
 
     private static JsonObject Tab(JsonNode source, JsonNode spaceId, string token, bool archived) {

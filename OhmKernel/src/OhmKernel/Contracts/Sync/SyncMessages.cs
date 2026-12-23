@@ -22,10 +22,11 @@ public sealed record PendingUploadList(IReadOnlyList<SyncRecordReference> Record
 /// launch made, which never syncs, every record is gone.
 public sealed record UploadBatch(IReadOnlyList<SyncRecord> Records, IReadOnlyList<SyncRecordReference> Gone);
 
-/// Every sendable record currently held in the stored session's sync journal,
-/// in the order of their record names. None while the stored session is the
-/// disposable seed a first launch made, which never syncs.
-public sealed record SyncJournalSnapshotList(IReadOnlyList<SyncRecord> Records);
+/// The other devices with tabs open, the one used last first.
+public sealed record DeviceTabsList(IReadOnlyList<DeviceTabs> Devices);
+
+/// Every record a device offers a linked one.
+public sealed record SyncManifest(IReadOnlyList<SyncManifestEntry> Entries);
 
 #endregion
 
@@ -95,5 +96,18 @@ public sealed record SyncRecord(SyncRecordKind Kind, Guid Id, Guid SpaceId, Sync
 /// kind. A tab and the archive entry it becomes share an identity, so the kind
 /// tells them apart.
 public sealed record SyncRecordReference(SyncRecordKind Kind, Guid Id);
+
+/// A device that syncs: its journal's identity, what the person calls it and
+/// the SF Symbol that stands for it.
+public sealed record SyncDevice(Guid Id, string Name, string Symbol);
+
+/// A tab open on another device, as this one lists it.
+public sealed record TabElsewhere(Guid Id, Guid SpaceId, string Title, string Url, DateTimeOffset LastUsedAt);
+
+/// Another device with tabs open, the ones used last first.
+public sealed record DeviceTabs(SyncDevice Device, IReadOnlyList<TabElsewhere> Tabs);
+
+/// One record a device offers a linked one, without what it holds.
+public sealed record SyncManifestEntry(SyncRecordReference Record, Guid SpaceId, SyncVersion Version, bool IsTombstone);
 
 #endregion

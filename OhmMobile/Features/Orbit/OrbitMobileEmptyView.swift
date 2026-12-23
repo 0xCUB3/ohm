@@ -20,7 +20,8 @@ struct OrbitMobileEmptyView: View {
                 } else if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
                     BrowserStartPage(
                         space: space, access: model.spaceAccess,
-                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab
+                        reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab,
+                        open: { model.open($0.absoluteString, inNewTab: false) }
                     ) {
                         favoritesGrid(space.shownPins)
                     }

@@ -550,7 +550,7 @@ public enum OhmCLIArgParser {
         "service", "computer", "vault", "space",
     ]
     private static let execValueFlags: Set<String> = [
-        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space",
+        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
     private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space"]
@@ -688,9 +688,8 @@ public enum OhmCLIArgParser {
             let value = args[i + 1]
             i += 2
             switch flag {
-            case "--name", "--symbol", "--color", "--note", "--instructions", "--tracker":
+            case "--name", "--symbol", "--color", "--note":
                 setup[String(flag.dropFirst(2))] = value
-            case "--project-folder": setup["projectFolder"] = path(value)
             case "--folder": folder = value
             case "--pin", "--save", "--open":
                 let isFile =
@@ -868,9 +867,9 @@ public enum OhmCLIArgParser {
                         "Invalid --permission '\(args[i + 1])' (expected ask|guard|full-access)")
                 }
                 i += 2
-            case "--cwd":
+            case "--cwd", "--folder":
                 guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --cwd")
+                    throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
                 }
                 opts.workingDirectoryPath = args[i + 1]
                 i += 2

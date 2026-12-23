@@ -1154,13 +1154,14 @@ public struct DeviceLinkClient: Sendable {
         return (authenticated, pinned)
     }
 
-    public func fetchSyncManifest(cursor: Int = 0, limit: Int = PeerSyncEngine.defaultManifestPageSize) async throws
-        -> PeerSyncManifestResponse
-    {
-        let data = try JSONEncoder().encode(PeerSyncManifestRequest(cursor: cursor, limit: limit))
+    public func fetchSyncManifest(
+        cursor: Int = 0, limit: Int = PeerSyncEngine.defaultManifestPageSize, known: UUID? = nil
+    ) async throws -> PeerSyncManifestResponse {
+        let data = try JSONEncoder().encode(PeerSyncManifestRequest(cursor: cursor, limit: limit, known: known))
         let reply = try await session.invoke(
             capability: "sync", method: "manifest", payload: data, timeoutSeconds: 15.0)
-        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "sync.manifest failed") }
+        // The first question of an exchange, which only a device whose sync is off turns down.
+        guard reply.ok else { throw PeerSyncError.refused }
         return try JSONDecoder().decode(PeerSyncManifestResponse.self, from: reply.payload)
     }
 
@@ -1176,6 +1177,11 @@ public struct DeviceLinkClient: Sendable {
         let reply = try await session.invoke(capability: "sync", method: "push", payload: data, timeoutSeconds: 20.0)
         guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "sync.push failed") }
         return try JSONDecoder().decode(PeerSyncPushResponse.self, from: reply.payload)
+    }
+
+    /// Tells the device that sync is off here now. An earlier Ohm doesn't know the word.
+    public func stopSync() async throws {
+        _ = try await session.invoke(capability: "sync", method: "stop", payload: Data(), timeoutSeconds: 5.0)
     }
 
     public func subscribeSyncChanged() async -> AsyncStream<Void> {

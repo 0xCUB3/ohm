@@ -39,15 +39,16 @@ internal static partial class StoredSessionCodec {
                 OptionalDate(value[Key.AccessPolicyModifiedAt]),
                 Flag(value[Key.SeparatesPinnedTabs]) ?? false,
                 OptionalDate(value[Key.SeparatesPinnedTabsModifiedAt]),
-                OptionalDate(value[Key.ProtectionModifiedAt]),
-                Text(value[Key.Instructions]) ?? "",
-                OptionalDate(value[Key.InstructionsModifiedAt])),
+                OptionalDate(value[Key.ProtectionModifiedAt])),
             [.. Items(value[Key.Folders]).Select(DecodeFolder)],
             [.. Items(value[Key.Tabs]).Select(DecodeTab)],
             [.. Items(value[Key.SplitGroups]).Select(DecodeSplitGroup)],
             [.. Items(value[Key.ArchivedTabs]).Select(DecodeArchivedTab)],
             [.. Items(value[Key.History]).Select(DecodeHistoryEntry)],
-            DecodeMembership(value));
+            DecodeMembership(value)) {
+            Instructions = OptionalDate(value[Key.InstructionsModifiedAt]) is { } writtenAt
+                ? new(TolerantText(value[Key.Instructions]) ?? "", writtenAt) : null
+        };
     }
 
     /// A Space's membership, or null for a Space that never joined a group:
@@ -84,8 +85,10 @@ internal static partial class StoredSessionCodec {
         if (settings.SeparatesPinnedTabs) value[Key.SeparatesPinnedTabs] = true;
         Put(value, Key.SeparatesPinnedTabsModifiedAt, settings.SeparatesPinnedTabsModifiedAt);
         Put(value, Key.ProtectionModifiedAt, settings.ProtectionModifiedAt);
-        if (settings.Instructions.Length > 0) value[Key.Instructions] = settings.Instructions;
-        Put(value, Key.InstructionsModifiedAt, settings.InstructionsModifiedAt);
+        if (space.Instructions is { } instructions) {
+            if (instructions.Text.Length > 0) value[Key.Instructions] = instructions.Text;
+            Put(value, Key.InstructionsModifiedAt, instructions.ModifiedAt);
+        }
         if (space.Membership is { } membership) {
             if (membership.PrimaryId is { } primary) value[Key.PrimarySpaceId] = WrappedIdentity(primary);
             if (membership.SharedProfileId is { } profile) value[Key.SharedProfileId] = BareIdentity(profile);

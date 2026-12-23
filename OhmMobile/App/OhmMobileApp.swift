@@ -53,7 +53,7 @@ struct OhmMobileApp: App {
 @MainActor
 private final class BrowserMobileApplication {
     let browser: BrowserStore
-    let cloudSync: BrowserCloudSyncController
+    let sync: BrowserSync
     let filterLists: BrowserFilterListUpdater
     let pages: MobileBrowserPageStore
     let spaceAccess: BrowserSpaceAccessController
@@ -101,9 +101,7 @@ private final class BrowserMobileApplication {
                         ?? core.state.workspaces.values.first { $0.kind == .persistent }?.defaultSpaceID
                 }
             }
-            if let core, let spaceAccess {
-                intelligence.deviceLink.attachPeerSync(core: core, spaceAccess: spaceAccess)
-            }
+            if let core { intelligence.deviceLink.attachSync(core: core) }
             return intelligence
         }
         self.ohm = ohm
@@ -122,11 +120,9 @@ private final class BrowserMobileApplication {
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)
             : BrowserCloudSyncController(core: core)
-        core.syncJournalChangeHandler = { [weak cloudSync, weak ohm] in
-            Task { await cloudSync?.localChangesDidStage() }
-            Task { @MainActor [weak ohm] in
-                ohm?.intelligence?.deviceLink.localChangesDidStage()
-            }
+        let sync = BrowserSync(core: core, cloud: cloudSync, ohm: ohm)
+        core.syncJournalChangeHandler = { [weak sync] in
+            Task { @MainActor in sync?.localChangesDidStage() }
         }
         let permissionCenter = BrowserSitePermissionCenter(core: core)
         permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)
@@ -150,7 +146,7 @@ private final class BrowserMobileApplication {
             transientBrowsing: BrowserTransientBrowsingCoordinator())
 
         self.browser = browser
-        self.cloudSync = cloudSync
+        self.sync = sync
         agentRuns = MobileAgentRuns(
             ohm: ohm, isIsolated: usesIsolatedLaunch, usesCloud: { [weak cloudSync] in cloudSync?.isEnabled == true },
             requiresUnlocking: { [weak core] spaceID in
@@ -221,7 +217,7 @@ private final class BrowserMobileApplication {
             downloads: downloads,
             privateDownloads: privateDownloads
         )
-        .environment(cloudSync)
+        .environment(sync)
         .environment(vault)
         .environment(ohm)
         .onContinueUserActivity("ASCredentialExchangeActivity") { activity in
@@ -240,7 +236,7 @@ private final class BrowserMobileApplication {
             self.filterLists.start()
             self.ohm.activateIfLinked()
             guard (try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)) != nil else { return }
-            await self.cloudSync.start()
+            await self.sync.start()
         }
     }
 }

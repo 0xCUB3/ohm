@@ -8,8 +8,8 @@ namespace OhmKernel.Application;
 /// browses, who may open it and when someone last chose, whether it uses
 /// Ohm Passwords once someone chose, its saved tabs' disclosure, the session
 /// it browses with as a Sub-Space or a primary once someone chose, its splits'
-/// metadata, what the person has its chats told once they wrote it, and its
-/// position among the Spaces. Where it keeps its passwords
+/// metadata, what an earlier version had its chats told, and its position among
+/// the Spaces. Where it keeps its passwords
 /// stays with each device.
 internal sealed partial record SpacePayload(
     Guid Id,

@@ -17,16 +17,21 @@ struct BrowserStartPage<Favorites: View>: View {
     let access: BrowserSpaceAccessController
     let reopen: (UUID) -> Void
     let openAsk: () -> Void
-    var editSpace: () -> Void = {}
+    /// Opens a page another device has open.
+    let open: (URL) -> Void
     var bottomOverlayInset: CGFloat = 0
     @ViewBuilder let favorites: () -> Favorites
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
+    @Environment(BrowserSync.self) private var sync: BrowserSync?
     @AppStorage("ohm.emptyPage.showsFavorites") private var storedShowsFavorites: Bool?
+    @AppStorage("ohm.emptyPage.showsDeviceTabs") private var showsDevices = true
     @AppStorage("ohm.emptyPage.showsRecentlyClosedTabs") private var showsClosed = true
     @AppStorage("ohm.emptyPage.showsRecentChats") private var showsChats = false
     @State private var editing = false
     @State private var expanded = false
+    /// The other devices whose tabs are all listed.
+    @State private var expandedDevices: Set<UUID> = []
 
     private var showsFavorites: Bool {
         storedShowsFavorites ?? !space.shownPins.isEmpty
@@ -37,6 +42,10 @@ struct BrowserStartPage<Favorites: View>: View {
             get: { showsFavorites },
             set: { storedShowsFavorites = $0 }
         )
+    }
+
+    private var devices: [DeviceTabs] {
+        showsDevices && !access.isLocked(space) ? sync?.devices(in: space.id) ?? [] : []
     }
 
     private var closed: [ArchivedTabState] {
@@ -59,11 +68,10 @@ struct BrowserStartPage<Favorites: View>: View {
             let threads = chats
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) {
-                    if let folder = BrowserSpaceFolders.shared[space.id], !access.isLocked(space) {
-                        BrowserStartPageNote(
-                            folder: folder, headingFont: Self.headingFont, editSpace: editSpace)
-                    }
                     if showsFavorites && !space.shownPins.isEmpty { favorites().frame(maxWidth: .infinity) }
+                    if let sync {
+                        ForEach(devices, id: \.device.id) { deviceTabs($0, sync: sync, columns: columns) }
+                    }
                     if !tabs.isEmpty {
                         VStack(spacing: 12) {
                             HStack {
@@ -134,6 +142,7 @@ struct BrowserStartPage<Favorites: View>: View {
             .popover(isPresented: $editing) {
                 VStack(alignment: .leading, spacing: 12) {
                     Toggle("Favorites", systemImage: "star", isOn: showsFavoritesBinding)
+                    Toggle("Tabs from Other Devices", systemImage: "macbook.and.iphone", isOn: $showsDevices)
                     Toggle("Recently Closed Tabs", systemImage: "clock.arrow.circlepath", isOn: $showsClosed)
                     Toggle("Recent Chats", systemImage: "bubble.left.and.bubble.right", isOn: $showsChats)
                 }
@@ -144,6 +153,30 @@ struct BrowserStartPage<Favorites: View>: View {
     }
 
     // MARK: - Actions - Shortcuts
+
+    /// The tabs `device` used last in this Space, and the rest once asked for.
+    private func deviceTabs(_ device: DeviceTabs, sync: BrowserSync, columns: Int) -> some View {
+        let isExpanded = expandedDevices.contains(device.device.id)
+        let few = max(4, columns * 2)
+        return VStack(spacing: 12) {
+            HStack {
+                Text(device.heading).font(Self.headingFont)
+                Spacer()
+                if device.tabs.count > few {
+                    Button(isExpanded ? "Show Less" : "Show All") {
+                        expandedDevices.formSymmetricDifference([device.device.id])
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns)) {
+                ForEach(device.tabs.prefix(isExpanded ? device.tabs.count : few), id: \.id) { tab in
+                    BrowserDeviceTabRow(
+                        tab: tab, deviceName: device.device.name, sync: sync, card: BrowserStartPageCard(), open: open)
+                }
+            }
+        }
+    }
 
     /// A chat with its state, when it last did something, and what it is doing or came to.
     @ViewBuilder

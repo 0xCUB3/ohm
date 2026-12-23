@@ -149,7 +149,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 return .failure(
                     callID: call.callID,
                     message:
-                        "Modifying \(localOnlyFields.joined(separator: ", ")) is local-only and cannot be changed over Device Link."
+                        "Modifying \(localOnlyFields.joined(separator: ", ")) can only be changed on that Mac."
                 )
             }
             guard let snapshot = await onUpdateProviderSettings(patch, peer) else {
@@ -179,23 +179,13 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     }
 }
 
-/// Peer browser-state sync capability over authenticated Device Link (Bonjour LAN & Tailscale).
-/// Host callbacks enforce `PeerSyncGate` (explicit opt-in, Private and locked Space isolation,
-/// echo suppression, and monotonic revocation epochs).
-public final class SyncLinkCapability: LinkCapability, @unchecked Sendable {
+/// Lets a linked device sync with this one, as its `PeerSyncEngine` allows.
+public final class SyncLinkCapability: LinkCapability {
     public let id = "sync"
-    private let onManifest: @Sendable (PeerSyncManifestRequest, PeerContext) async throws -> PeerSyncManifestResponse
-    private let onPull: @Sendable (PeerSyncPullRequest, PeerContext) async throws -> PeerSyncPullResponse
-    private let onPush: @Sendable (PeerSyncPushRequest, PeerContext) async throws -> PeerSyncPushResponse
+    private let engine: PeerSyncEngine
 
-    public init(
-        onManifest: @escaping @Sendable (PeerSyncManifestRequest, PeerContext) async throws -> PeerSyncManifestResponse,
-        onPull: @escaping @Sendable (PeerSyncPullRequest, PeerContext) async throws -> PeerSyncPullResponse,
-        onPush: @escaping @Sendable (PeerSyncPushRequest, PeerContext) async throws -> PeerSyncPushResponse
-    ) {
-        self.onManifest = onManifest
-        self.onPull = onPull
-        self.onPush = onPush
+    public init(engine: PeerSyncEngine) {
+        self.engine = engine
     }
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
@@ -211,15 +201,18 @@ public final class SyncLinkCapability: LinkCapability, @unchecked Sendable {
             } else {
                 request = try JSONDecoder().decode(PeerSyncManifestRequest.self, from: call.payload)
             }
-            let response = try await onManifest(request, peer)
+            let response = try await engine.serveManifest(request, for: peer)
             return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
         case "pull":
             let request = try JSONDecoder().decode(PeerSyncPullRequest.self, from: call.payload)
-            let response = try await onPull(request, peer)
+            let response = try await engine.servePull(request, for: peer)
             return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+        case "stop":
+            await engine.serveStop(for: peer)
+            return LinkReply(callID: call.callID, payload: Data())
         case "push":
             let request = try JSONDecoder().decode(PeerSyncPushRequest.self, from: call.payload)
-            let response = try await onPush(request, peer)
+            let response = try await engine.servePush(request, for: peer)
             return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
         default:
             return .failure(callID: call.callID, message: "Unknown sync method '\(call.method)'")
@@ -395,7 +388,14 @@ public actor DeviceLinkHostServer {
     public let identity: DeviceIdentity
     private let transport: any LinkListenerTransport
     private var capabilities: [any LinkCapability] = []
-    private var activeSessions: [String: ActivePeerSession] = [:]
+    private var activeSessions: [String: ActivePeerSession] = [:] {
+        didSet {
+            let connected = connectedPeers
+            guard connected != Set(oldValue.values.map(\.peerID)), let onConnectionsChange else { return }
+            Task { await onConnectionsChange(connected) }
+        }
+    }
+    private let onConnectionsChange: (@Sendable (Set<UUID>) async -> Void)?
     private var pendingHandshakes: [UUID: Task<Void, Never>] = [:]
     private var activePairing: ActivePairingCeremony?
     private var activePairingID: UUID?
@@ -420,7 +420,8 @@ public actor DeviceLinkHostServer {
         lookupPeer: @escaping @Sendable (String) async -> LinkedDevice?,
         onPeerPaired: @escaping @Sendable (LinkedDevice) async -> Void,
         onPeerLeft: (@Sendable (UUID) async -> Void)? = nil,
-        onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)? = nil
+        onLinkRequest: (@Sendable (UUID, DeviceLinkRequest?) async -> Void)? = nil,
+        onConnectionsChange: (@Sendable (Set<UUID>) async -> Void)? = nil
     ) {
         self.identity = identity
         self.transport = transport
@@ -428,6 +429,7 @@ public actor DeviceLinkHostServer {
         self.onPeerPaired = onPeerPaired
         self.onPeerLeft = onPeerLeft
         self.onLinkRequest = onLinkRequest
+        self.onConnectionsChange = onConnectionsChange
     }
 
     public var isHosting: Bool { listenerTask != nil }
@@ -463,11 +465,10 @@ public actor DeviceLinkHostServer {
 
     public func startPairingCeremony(
         routes: [LinkRoute],
-        grantsPeerSync: Bool = true,
         grantedScope: DeviceLinkScope = .approve
     ) -> DeviceInvitePayload {
         let ceremony = ActivePairingCeremony(
-            identity: identity, routes: routes, grantsPeerSync: grantsPeerSync, grantedScope: grantedScope)
+            identity: identity, routes: routes, grantedScope: grantedScope)
         activePairing = ceremony
         activePairingID = UUID()
         return ceremony.invite
@@ -561,6 +562,9 @@ public actor DeviceLinkHostServer {
 
     /// Number of currently connected, authenticated peers.
     public var connectedPeerCount: Int { activeSessions.count }
+
+    /// The paired devices with a link open now.
+    public var connectedPeers: Set<UUID> { Set(activeSessions.values.map(\.peerID)) }
 
     /// Pushes a live streaming event frame to all connected peers whose live paired record
     /// still authorizes `requiredScope`.
@@ -734,7 +738,6 @@ public actor DeviceLinkHostServer {
                 listenerTask != nil
             {
                 // Consume the single-use invite before suspending on persistence so concurrent handshakes cannot reuse it.
-                let grantsSync = activePairing?.grantsPeerSync ?? true
                 let defaultScope = activePairing?.grantedScope ?? .approve
                 activePairing = nil
                 activePairingID = nil
@@ -745,7 +748,6 @@ public actor DeviceLinkHostServer {
                     publicKeyFingerprint: peer.fingerprint,
                     publicKeyData: peer.publicKeyData,
                     grantedScope: defaultScope,
-                    syncGranted: grantsSync,
                     routes: []
                 )
                 await onPeerPaired(linked)
@@ -876,13 +878,11 @@ public actor DeviceLinkHostServer {
     private func agree(_ party: LinkRequestDesk.Party, to id: UUID) async throws {
         guard desk.agree(id, party) else { return }
         await onLinkRequest?(id, nil)
-        guard let peer = asking?.channel.peer else { return }
-        let known = await lookupPeer(peer.fingerprint)
         guard let asked = asking, asked.id == id else { return }
+        let peer = asked.channel.peer
         let device = LinkedDevice(
             id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
-            publicKeyData: peer.publicKeyData, grantedScope: asked.scope, syncGranted: true,
-            routes: [])
+            publicKeyData: peer.publicKeyData, grantedScope: asked.scope, routes: [])
         asking?.linked = device
         await onPeerPaired(device)
         guard await lookupPeer(peer.fingerprint) != nil else { throw DeviceLinkError.transportClosed }

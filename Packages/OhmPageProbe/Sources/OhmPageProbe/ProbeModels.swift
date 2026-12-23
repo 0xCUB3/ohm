@@ -164,16 +164,20 @@ public struct PageActionResult: Sendable, Equatable, Codable {
     public let error: String?
     public let rect: CGRect?
     public let navigatedURL: String?
+    /// Which of the page's code editors it is, by `PageEditors`, when its model is to be asked to take the text.
+    public let editor: Int?
 
     public init(
         succeeded: Bool,
         error: String? = nil,
         rect: CGRect? = nil,
-        navigatedURL: String? = nil
+        navigatedURL: String? = nil,
+        editor: Int? = nil
     ) {
         self.succeeded = succeeded
         self.error = error
         self.rect = rect
         self.navigatedURL = navigatedURL
+        self.editor = editor
     }
 }

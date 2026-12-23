@@ -254,20 +254,16 @@ collections that are never saved or staged, and close when the source Space
 goes or its group changes. A borrowed workspace never edits its Space's
 settings; the core refuses with `BorrowedProfileRequiresOwner`.
 
-A Space's instructions, what every agent chat in it is told, are one of its
-settings (`SetSpaceInstructions`) and merge by when someone wrote or cleared
-them; a record without that time holds no opinion. The folder a Space's chats
-work in and the note that tracks the work are each Mac's own
-(`BrowserSpaceFolders`) and never sync. `SpaceFolder.agentContext` words both
-for an agent, once per turn and for every provider, from an unlocked Space
-only. Instructions an agent proposes always wait for the person
-(`AgentActionGate`).
+The folder a chat works in is the chat's own. A new chat starts in the one last
+used in its Space on that Mac (`AskLastFolders`), which never syncs. An earlier
+version kept instructions with each Space; nothing reads them now, but the
+session and sync still carry them, so no text a person wrote is lost.
 
 The session model covers tab lifecycle and placement, folders, splits,
 multi-selection batches, cross-Space and cross-workspace moves, Quick Window
 and Peek promotion, history and archive with their retention, sidebar outlines
 and drop targets, imports, and Space creation, identity, appearance,
-preferences, instructions, access policy and deletion.
+preferences, access policy and deletion.
 
 ### Locked Spaces
 

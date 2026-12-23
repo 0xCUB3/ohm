@@ -54,6 +54,12 @@ internal sealed class NativeSyncTransaction : IDisposable {
         _ = Journal.Read();
     }
 
+    /// Names this device; see `NativeSyncJournal.Named`.
+    internal void Name(string name, string symbol) {
+        Journal = Journal.Named(name, symbol);
+        _ = Journal.Read();
+    }
+
     /// Takes `journal`, computed from this transaction's, as the journal it
     /// commits. Throws when the journal outgrows what sync keeps.
     internal void Adopt(NativeSyncJournal journal) {

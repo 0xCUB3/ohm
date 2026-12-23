@@ -217,22 +217,23 @@ struct LinkRequestTests {
         #expect(AuthenticatedPeer.displayName("iPad Pro 13-inch (M5)") == "iPad Pro 13-inch (M5)")
     }
 
-    @Test("Canceling while the Mac looks the device up keeps nothing")
+    @Test("Canceling as the question leaves the Mac's screen keeps nothing")
     func cancelBeatsAgreement() async throws {
         let listener = InMemoryListenerTransport()
         listener.acceptsDials = true
         let kept = LockedBox<[LinkedDevice]>([])
         let onScreen = LockedBox<DeviceLinkRequest?>(nil)
-        let lookups = LockedBox(0)
+        let isLeaving = LockedBox(false)
         let server = DeviceLinkHostServer(
             identity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), transport: listener,
-            lookupPeer: { _ in
-                lookups.mutate { $0 += 1 }
-                if lookups.value > 1 { try? await Task.sleep(for: .milliseconds(300)) }
-                return nil
-            },
+            lookupPeer: { _ in nil },
             onPeerPaired: { device in kept.mutate { $0.append(device) } },
-            onLinkRequest: { _, request in onScreen.mutate { $0 = request } })
+            onLinkRequest: { _, request in
+                onScreen.mutate { $0 = request }
+                guard request == nil else { return }
+                isLeaving.mutate { $0 = true }
+                try? await Task.sleep(for: .milliseconds(300))
+            })
         await server.startHosting()
         let channel = try await DeviceLinkRouteDialer.dial(
             routes: [LinkRoute(kind: .bonjourLAN, endpoint: "Mac mini", serviceName: "Mac mini")],
@@ -245,7 +246,7 @@ struct LinkRequestTests {
         let id = try #require(onScreen.value?.id)
         try await Task.sleep(for: .milliseconds(100))
         async let connecting: Void = server.answerLinkRequest(id, connects: true)
-        for _ in 0..<500 where lookups.value < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        for _ in 0..<500 where !isLeaving.value { try await Task.sleep(for: .milliseconds(5)) }
         await server.answerLinkRequest(id, connects: false)
         await connecting
         #expect(kept.value.isEmpty && onScreen.value == nil)

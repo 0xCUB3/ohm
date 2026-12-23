@@ -23,7 +23,7 @@ final class BrowserCloudSyncControllerTests: XCTestCase {
 
         await controller.start()
 
-        guard controller.phase == .failed else { return XCTFail("Sync started over a refused comparison.") }
+        guard controller.status.phase == .failed else { return XCTFail("Sync started over a refused comparison.") }
         XCTAssertTrue(factory.transports.isEmpty)
         XCTAssertNil(controller.conflict)
         XCTAssertTrue(try core.query(CloudTransport()).awaitsAccountDecision)
@@ -48,7 +48,7 @@ final class BrowserCloudSyncControllerTests: XCTestCase {
         await remote.resumeFirstSnapshot()
         await startTask.value
 
-        XCTAssertEqual(controller.phase, .disabled)
+        XCTAssertEqual(controller.status.phase, .disabled)
         XCTAssertEqual(try device.stored().session.spaces.map(\.id), originalSpaceIDs)
         XCTAssertTrue(factory.transports.isEmpty)
 

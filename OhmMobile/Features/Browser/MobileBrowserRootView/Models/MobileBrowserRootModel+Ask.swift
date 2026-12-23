@@ -250,7 +250,7 @@ extension MobileBrowserRootModel {
         askStore?.stop(chat.id, turn: turn.id)
     }
 
-    func chooseMac(_ id: UUID) {
+    private func chooseMac(_ id: UUID) {
         guard pairedMacs.contains(where: { $0.id == id && $0.isReachable }) else { return }
         if let chat = shownChat {
             guard id != chat.hostDeviceID, !chat.isRunning || chat.lifecycleState == .unreachable else { return }
@@ -262,6 +262,20 @@ extension MobileBrowserRootModel {
         } else {
             send(.chooseMac(id))
         }
+    }
+
+    /// Where the shown chat works, or a new one will.
+    var askFolder: AskFolder { AskFolder(hostID: askMac?.id, path: shownChat?.workspacePath) }
+
+    /// Has the chat work in `folder`, on that folder's Mac, starting the chat when there is none.
+    func chooseFolder(_ folder: AskFolder) {
+        guard let askStore, let mac = folder.hostID else { return }
+        chooseMac(mac)
+        guard askMac?.id == mac else { return }
+        let chat = shownChat
+        let id = chat?.id ?? startChat(in: askStore, on: mac).id
+        askStore.setFolder(folder, for: id)
+        if chat == nil { send(.started(threadID: id)) }
     }
 
     /// Chooses the model the chat runs on, starting the chat when there is

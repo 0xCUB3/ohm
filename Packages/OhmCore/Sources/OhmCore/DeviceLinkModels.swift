@@ -93,8 +93,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
     public var publicKeyData: Data
     /// Host-local grant controlling what this peer may ask THIS device to do.
     public var grantedScope: DeviceLinkScope
-    /// Host-local per-device opt-in allowing browser-state peer sync (Spaces, folders, tabs, history).
-    public var syncGranted: Bool
     public var routes: [LinkRoute]
     public var pairedAt: Date
     public var lastSeenAt: Date
@@ -113,7 +111,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint: String,
         publicKeyData: Data = Data(),
         grantedScope: DeviceLinkScope,
-        syncGranted: Bool = false,
         routes: [LinkRoute] = [],
         pairedAt: Date = Date(),
         lastSeenAt: Date = Date()
@@ -124,7 +121,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         self.publicKeyFingerprint = publicKeyFingerprint
         self.publicKeyData = publicKeyData
         self.grantedScope = grantedScope
-        self.syncGranted = syncGranted
         self.routes = routes
         self.pairedAt = pairedAt
         self.lastSeenAt = lastSeenAt
@@ -138,7 +134,6 @@ public struct LinkedDevice: Identifiable, Codable, Sendable, Hashable {
         publicKeyFingerprint = try c.decode(String.self, forKey: .publicKeyFingerprint)
         publicKeyData = try c.decodeIfPresent(Data.self, forKey: .publicKeyData) ?? Data()
         grantedScope = try c.decode(DeviceLinkScope.self, forKey: .grantedScope)
-        syncGranted = try c.decodeIfPresent(Bool.self, forKey: .syncGranted) ?? false
         let rawRoutes = try c.decodeIfPresent([LenientRoute].self, forKey: .routes) ?? []
         routes = rawRoutes.compactMap(\.route)
         pairedAt = try c.decode(Date.self, forKey: .pairedAt)

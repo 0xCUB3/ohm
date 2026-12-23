@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The shown tab's page, filling the window, and the pages either side of it
-/// while a swipe along the address bar moves between them.
+/// while a drag on the address bar moves them.
 ///
 /// Every page keeps one identity from the moment it slides in, so becoming the
 /// shown one changes nothing but where it is.
@@ -10,14 +10,15 @@ struct OrbitMobilePageStage: View {
 
     let model: MobileBrowserRootModel
     let tabs: [TabStateModel]
-    let swipe: OrbitMobileTabSwipe
+    let drag: OrbitMobilePageDrag
+    let isInCard: Bool
+    let canAddTab: Bool
     let topBarInset: CGFloat
     let safeArea: EdgeInsets
     let coversBottomSafeArea: Bool
     let bottomInset: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var width: CGFloat = 0
 
     private var browser: BrowserStore { model.browser }
 
@@ -25,31 +26,36 @@ struct OrbitMobilePageStage: View {
 
     var body: some View {
         ZStack {
-            ForEach(swipe.slots(shown: browser.shownTab, neighbor: neighbor)) { slot in
+            ForEach(drag.slots(shown: browser.shownTab, neighbor: neighbor, canAdd: canAddTab)) { slot in
                 page(in: slot)
-                    .clipShape(
-                        .rect(cornerRadius: swipe.isMoving ? OrbitMobileTokens.pageCornerRadius : 0, style: .continuous)
-                    )
-                    .modifier(
-                        OrbitMobileSlotPlacement(
-                            position: slot.side + swipe.travel, length: width + OrbitMobileTokens.pageGap,
-                            drawn: slot.side == 0 ? swipe.drawn : nil
-                        )
-                        .ignoredByLayout()
-                    )
+                    .modifier(OrbitMobileDraggedPage(drag: drag, side: slot.side, isNew: slot.isNew))
+                    .animation(OrbitMobileTokens.contentMotion) {
+                        $0.opacity(slot.side != 0 && (isInCard || drag.showsTabs) ? 0 : 1)
+                    }
+                    .zIndex(slot.isNew ? -1 : 0)
                     .transition(.identity)
             }
         }
-        .onGeometryChange(for: CGFloat.self) {
-            $0.size.width
+        .onGeometryChange(for: CGSize.self) {
+            $0.size
         } action: {
-            width = $0
+            drag.window = $0
         }
+        .onChange(of: isInCard) { _, isInCard in if !isInCard { drag.rest() } }
+        .gesture(OrbitMobilePagePinch(page: model.selectedPage, moved: drag.pinch, ended: endPinch))
+    }
+
+    private func endPinch(speed: CGFloat) {
+        drag.end(
+            velocity: CGSize(width: 0, height: drag.pinchLift(of: speed)),
+            shown: browser.shownTab, isAdding: false,
+            animation: reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
+            show: { _ in false }, showTabs: { model.send(.showOverview) }, rested: {})
     }
 
     // MARK: - Actions - Pages
 
-    private func page(in slot: OrbitMobileTabSwipe.Slot) -> some View {
+    private func page(in slot: OrbitMobilePageDrag.Slot) -> some View {
         let isShown = slot.side == 0
         let isLocked = model.selectedSpaceIsLocked
         // A tab on the Start Page or in Ask may have a page in memory that shows
@@ -64,7 +70,7 @@ struct OrbitMobilePageStage: View {
         let isBlank = (page?.committedNavigationCount ?? 0) == 0 && page?.live.failure == nil
         let awaitsPage =
             slot.tab?.surface == .webPage && !isLocked && (isShown ? isBlank && hasPicture : isBlank || hasPicture)
-            && slot.id != swipe.outgoingID
+            && slot.id != drag.outgoingID
 
         return ZStack {
             color(of: page, in: slot.tab).ignoresSafeArea()
@@ -120,6 +126,86 @@ struct OrbitMobilePageStage: View {
     }
 
     private func neighbor(_ direction: Int) -> TabStateModel? {
-        OrbitMobileTabSwipe.neighbor(direction, of: browser.shownTab, in: tabs)
+        OrbitMobilePageDrag.neighbor(direction, of: browser.shownTab, in: tabs)
+    }
+}
+
+/// Moves one page with the drag. It alone reads where the finger is, so the
+/// page inside isn't made again for every point of it.
+private struct OrbitMobileDraggedPage: ViewModifier {
+    let drag: OrbitMobilePageDrag
+    let side: CGFloat
+    let isNew: Bool
+
+    @Environment(\.pageLanded) private var landed
+
+    func body(content: Content) -> some View {
+        let position = side + drag.place.travel
+        content
+            .clipShape(.rect(cornerRadius: drag.isMoving ? OrbitMobileTokens.pageCornerRadius : 0, style: .continuous))
+            // Its own animation, since the page's way into its card, which is
+            // around this, would leave it with none.
+            .animation(drag.settling) {
+                $0.modifier(
+                    OrbitMobilePagePlacement(
+                        position: position, lift: drag.place.lift, isNew: isNew, landed: landed,
+                        drawn: side == 0 ? drag.drawn : nil
+                    )
+                    .ignoredByLayout()
+                )
+                .blur(radius: isNew ? OrbitMobileTokens.revealBlur * abs(position) : 0)
+                .opacity(isNew ? 1 - abs(position) : 1)
+            }
+    }
+}
+
+/// Two fingers closing on a page that is as small as it goes, which brings up
+/// the tab overview. Any other pinch is the page's own, to zoom with.
+private struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
+    // MARK: - Variables
+
+    let page: MobileBrowserPage?
+    let moved: (_ scale: CGFloat) -> Void
+    let ended: (_ speed: CGFloat) -> Void
+
+    // MARK: - Actions
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPinchGestureRecognizer {
+        let recognizer = UIPinchGestureRecognizer()
+        recognizer.delegate = context.coordinator
+        return recognizer
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPinchGestureRecognizer, context: Context) {
+        context.coordinator.scrollView = page?.webView.scrollView
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPinchGestureRecognizer, context: Context) {
+        switch recognizer.state {
+        case .began, .changed: moved(recognizer.scale)
+        case .ended: ended(recognizer.velocity)
+        case .cancelled, .failed: ended(0)
+        default: break
+        }
+    }
+
+    // MARK: - Types
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var scrollView: UIScrollView?
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pinch = gestureRecognizer as? UIPinchGestureRecognizer, pinch.scale < 1 else { return false }
+            return scrollView.map { $0.zoomScale <= $0.minimumZoomScale + 0.01 } ?? true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            otherGestureRecognizer is UIPinchGestureRecognizer
+        }
     }
 }

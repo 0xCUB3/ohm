@@ -333,6 +333,8 @@ extension UUID {
 @MainActor
 final class OhmIntelligenceHost {
     private(set) var intelligence: OhmIntelligence?
+    /// Called once Ohm's intelligence is made, whatever asked for it.
+    @ObservationIgnored var onActivate: ((OhmIntelligence) -> Void)?
     #if os(macOS)
         /// Why the `ohm` command line tool can't reach Ohm though the person
         /// turned it on, which Settings shows.
@@ -350,6 +352,7 @@ final class OhmIntelligenceHost {
         if let intelligence { return intelligence }
         let made = make()
         intelligence = made
+        onActivate?(made)
         return made
     }
 
@@ -358,19 +361,12 @@ final class OhmIntelligenceHost {
         if OhmDeviceLinkBridge.hasDevices { activate() }
     }
 
-    /// Makes Ohm's intelligence at launch only when the person left Device
-    /// Link hosting or peer sync on, and resumes them.
+    /// Makes Ohm's intelligence at launch only when the person lets other
+    /// devices connect to this Mac, and does so again.
     func resumeHostingIfChosen() {
-        let wantsHosting = UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey)
-        let wantsPeerSync = UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.peerSyncPreferenceKey)
-        guard wantsHosting || wantsPeerSync else { return }
+        guard UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey) else { return }
         let deviceLink = activate().deviceLink
-        if wantsHosting && deviceLink.canHost {
-            Task { await deviceLink.setHosting(true) }
-        }
-        if wantsPeerSync && !deviceLink.syncEligibleMacs.isEmpty {
-            Task { _ = await deviceLink.syncNow() }
-        }
+        if deviceLink.canHost { Task { await deviceLink.setHosting(true) } }
     }
 
     func shutdown() async {
