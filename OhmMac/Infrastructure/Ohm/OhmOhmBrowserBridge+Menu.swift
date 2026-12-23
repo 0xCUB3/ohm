@@ -72,7 +72,7 @@ extension OhmOhmBrowserBridge {
     /// Waits for the page's translation, which macOS may first have to get a language for.
     private func finishTranslating(_ page: BrowserPage?) async throws {
         guard let translation = page?.translation else { return }
-        let deadline = ContinuousClock.now + .seconds(60)
+        let deadline = ContinuousClock.now + .seconds(300)
         repeat { try await Task.sleep(for: .milliseconds(250)) } while translation.isWorking && .now < deadline
         if let problem = translation.problem { throw BrowserBridgeError.scriptError(problem.message) }
         guard translation.phase == .translated else {
