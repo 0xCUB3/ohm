@@ -15,6 +15,8 @@ struct AskMacModels: Codable, Sendable {
     var changes: [UUID: ChatChange]?
     /// The Spaces a chat may start in on the Mac.
     var spaceIDs: [UUID]?
+    /// The folders its chats use and when each last was, for a device that doesn't have those chats itself.
+    var folders: [String: Date]?
 }
 
 /// How far an answer to a paired Mac got. One that arrived is forgotten.
@@ -1153,8 +1155,7 @@ final class AskSessionStore {
     /// it.
     func setWorkspace(_ path: String?, for id: UUID) {
         let path = path?.isEmpty == false ? path : nil
-        if path == nil, thread(id)?.workspacePath != nil { clearedWorkspaces.insert(id) }
-        if path != nil { clearedWorkspaces.remove(id) }
+        if path == nil { clearedWorkspaces.insert(id) } else { clearedWorkspaces.remove(id) }
         update(id) { $0.workspacePath = path }
     }
 
