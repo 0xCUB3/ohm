@@ -593,6 +593,59 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(store.shellStatusThreads(within: noLockedSpaces).isEmpty)
     }
 
+    func testSettlingTheOpenChatOpensTheNextAndDropsABlankOne() async throws {
+        let done = BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)
+        var pinned = BrowserAskThread(id: UUID(), title: "Pinned", turns: [done])
+        pinned.isPinned = true
+        let first = BrowserAskThread(id: UUID(), title: "First", turns: [done], updatedAt: .now)
+        let last = BrowserAskThread(id: UUID(), title: "Last", turns: [done], updatedAt: .now - 60)
+        archive.write([pinned, first, last])
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        let scope = AskScope(isSpaceLocked: { _ in false })
+        func next(_ id: UUID) -> UUID? {
+            store.triageBuckets(workingShelfEnabled: true, within: scope).next(after: id)?.id
+        }
+
+        XCTAssertEqual(next(first.id), last.id)
+        XCTAssertEqual(next(last.id), pinned.id)
+        for chat in [first, last] { XCTAssertTrue(store.settleThread(chat.id)) }
+        XCTAssertNil(next(pinned.id))
+
+        // Undo puts a chat back as it was, pinned too.
+        XCTAssertTrue(store.settleThread(pinned.id))
+        store.undoSettle(of: pinned)
+        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true, within: scope).pinned.map(\.id), [pinned.id])
+
+        // An unsent draft is kept in Settled. A blank chat has nothing to keep.
+        let drafted = store.startThread()
+        store.setDraft("Unsent", for: drafted.id)
+        let blank = store.startThread()
+        for chat in [drafted, blank] { XCTAssertTrue(store.settleThread(chat.id)) }
+        XCTAssertEqual(store.thread(drafted.id)?.isSettled, true)
+        XCTAssertNil(store.thread(blank.id))
+
+        // One that is running says why it stays.
+        await store.refreshProviders()
+        let running = store.startThread()
+        store.send("Go", in: running.id)
+        await backend.waitForRun()
+        XCTAssertFalse(store.settleThread(running.id))
+        XCTAssertNotNil(store.thread(running.id)?.lifecycleState.settleBlocker)
+    }
+
+    func testSwipesOfferTheChosenActionsAChatCanTake() {
+        var swipes = AskChatSwipes.standard
+        swipes.full = .delete
+        XCTAssertEqual(swipes, AskChatSwipes(full: .delete, second: .settle))
+        XCTAssertEqual(AskChatSwipes(rawValue: swipes.rawValue), swipes)
+        XCTAssertNil(AskChatSwipes(rawValue: "pin,pin"))
+
+        let running = BrowserAskThread(id: UUID(), title: "Running", turns: [BrowserAskTurn(id: UUID(), prompt: "Hi")])
+        XCTAssertEqual(AskChatSwipes.standard.buttons(for: running), [.delete])
+        XCTAssertFalse(AskChatSwipes.standard.full.isAvailable(for: running))
+    }
+
     func testLockedSpaceVisibilityHidesAndRestoresThreads() throws {
 
         let lockedSpaceID = UUID()

@@ -252,6 +252,7 @@ struct OrbitAIMemorySettingsPane: View {
                 }
             }
             if macs.scope == .thisMac {
+                AskChatSwipeSettings()
                 if let memory = ohm?.intelligence?.memory {
                     OrbitSettingsRow("Memory") {
                         Button("Manage Memory…") { showsMemory = true }
@@ -338,6 +339,7 @@ struct OrbitAIMemorySettingsPane: View {
             Form {
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     mobileAskSection(deviceLink)
+                    AskChatSwipeSettings()
                     if let ask = ohm?.intelligence?.ask, let macID = defaultMacID(deviceLink) {
                         mobileMacSections(macScope(ask, deviceLink, defaultMacID: macID))
                     }

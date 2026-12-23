@@ -28,7 +28,8 @@ struct OrbitMobileAskChatList: View {
     var showsHeader = false
 
     @AppStorage("ohm.ask.workingShelfEnabled") private var shelvesWorking = true
-    @AppStorage("orbit.ask.settledShelfExpanded") private var showsDone = false
+    @AppStorage("orbit.ask.settledShelfExpanded") private var showsSettled = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var query = ""
     @State private var dialog: Dialog?
     @State private var newTitle = ""
@@ -42,14 +43,17 @@ struct OrbitMobileAskChatList: View {
             section("Active", shelves.active)
             section("Working", shelves.working)
             if !shelves.settled.isEmpty {
-                Section(isExpanded: query.isEmpty ? $showsDone : .constant(true)) {
+                Section(isExpanded: query.isEmpty ? $showsSettled : .constant(true)) {
                     ForEach(shelves.settled, content: row)
                 } header: {
-                    Text("Done")
+                    Text("Settled")
                 }
             }
         }
         .listStyle(.sidebar)
+        // What the person types filters at once. A chat that is settled, pinned or gone moves.
+        .transaction(value: query) { $0.animation = nil }
+        .animation(reduceMotion ? nil : .default, value: shelves.ids)
         .overlay {
             if shelves.isEmpty {
                 if query.isEmpty {
@@ -61,16 +65,6 @@ struct OrbitMobileAskChatList: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .modifier(OrbitMobileAskChatSearch(query: $query, header: showsHeader ? header : nil))
-        .confirmationDialog(
-            "Delete Chat?",
-            isPresented: Binding(get: { dialog?.deleting != nil }, set: { if !$0 { dialog = nil } }),
-            titleVisibility: .visible,
-            presenting: dialog?.deleting
-        ) { chat in
-            Button("Delete", role: .destructive) { delete(chat) }
-        } message: { chat in
-            Text("“\(chat.title)” will be permanently deleted.")
-        }
         .alert(
             "Rename Chat",
             isPresented: Binding(get: { dialog?.renaming != nil }, set: { if !$0 { dialog = nil } }),
@@ -112,34 +106,34 @@ struct OrbitMobileAskChatList: View {
             .tint(.primary)
             .listRowBackground(isShown ? Color(uiColor: .secondarySystemFill) : nil)
             .accessibilityAddTraits(isShown ? .isSelected : [])
-            .swipeActions(edge: .leading) {
-                if chat.canSettle || chat.isSettled {
-                    Button(
-                        chat.isSettled ? "Reopen" : "Done",
-                        systemImage: chat.isSettled ? "arrow.uturn.backward" : "checkmark"
-                    ) { model.toggleDone(chat) }
-                    .tint(.gray)
-                }
-            }
-            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                Button("Delete", systemImage: "trash", role: .destructive) { dialog = .delete(chat) }
+            .askChatSwipes(for: chat, perform: perform)
+            .confirmationDialog(
+                "Delete Chat?",
+                isPresented: Binding(get: { dialog?.deleting?.id == chat.id }, set: { if !$0 { dialog = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("Delete", role: .destructive) { model.perform(.delete, on: chat) }
+            } message: {
+                Text("“\(chat.title)” will be permanently deleted.")
             }
             .contextMenu {
-                OrbitMobileAskChatMenu(model: model, chat: chat)
+                OrbitMobileAskChatMenu(model: model, chat: chat, opensNext: showsHeader)
                 Divider()
                 Button("Rename", systemImage: "pencil") {
                     newTitle = chat.title
                     dialog = .rename(chat)
                 }
-                Button("Delete…", systemImage: "trash", role: .destructive) { dialog = .delete(chat) }
+                AskChatActionButton(action: .delete, chat: chat, perform: perform)
             }
         }
     }
 
-    private func delete(_ chat: BrowserAskThread) {
-        guard model.offers(chat) else { return }
-        model.askStore?.deleteThread(chat.id)
-        model.reconcileChat()
+    private func perform(_ action: AskChatAction, _ chat: BrowserAskThread) {
+        guard action != .delete else {
+            dialog = .delete(chat)
+            return
+        }
+        model.perform(action, on: chat, opensNext: showsHeader)
     }
 }
 
@@ -190,10 +184,19 @@ private struct OrbitMobileAskChatHeader: View {
 /// The chats in a sheet, over the chat they lead to.
 struct OrbitMobileAskChatSheet: View {
     let model: MobileBrowserRootModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
             OrbitMobileAskChatList(model: model)
+                .overlay(alignment: .bottom) {
+                    if let notice = model.pages.notices.shown {
+                        OrbitMobileNoticeToastView(notice: notice)
+                            .padding(.bottom, 8)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+                .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: model.pages.notices.shown)
                 .navigationTitle("Chats")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -214,20 +217,13 @@ struct OrbitMobileAskChatMenu: View {
     let model: MobileBrowserRootModel
     let chat: BrowserAskThread
     var offersTakeOver = false
+    /// Whether the list is beside the chat, which moves on to the next one when it is settled.
+    var opensNext = false
 
     var body: some View {
         if model.offers(chat), let ask = model.askStore {
-            if chat.canSettle || chat.isSettled {
-                Button(
-                    chat.isSettled ? "Reopen" : "Mark as Done",
-                    systemImage: chat.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                ) { model.toggleDone(chat) }
-            }
-            Button(chat.isPinned ? "Unpin" : "Pin", systemImage: chat.isPinned ? "pin.slash" : "pin") {
-                ask.togglePin(chat.id)
-            }
-            if chat.hasCompletedRun {
-                Button("Mark Unread", systemImage: "circle.badge") { ask.markUnread(chat.id) }
+            ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
+                AskChatActionButton(action: action, chat: chat) { model.perform($0, on: $1, opensNext: opensNext) }
             }
             if offersTakeOver, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
                 Button(

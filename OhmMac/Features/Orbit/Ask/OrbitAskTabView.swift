@@ -217,7 +217,7 @@ private struct OrbitAskTabContent: View {
             if let activeThreadID { ask.discardIfBlank(activeThreadID, leaving: surfaceID) }
         }
         .onChange(of: activeThreadID) { left, _ in
-            header.showsThreadList = false
+            if header.recentlySettled?.chat.id != left { header.showsThreadList = false }
             if let left { ask.discardIfBlank(left, leaving: surfaceID) }
         }
         .onChange(of: externalFocusRequest) { _, _ in
@@ -243,11 +243,11 @@ private struct OrbitAskTabContent: View {
                 boundThreadID?.wrappedValue = nil
                 header.showsThreadList = false
             }
-            if let settledID = header.recentlySettledID,
-                ask.visibleThread(id: settledID, within: scope) == nil
+            if let settled = header.recentlySettled,
+                ask.visibleThread(id: settled.chat.id, within: scope) == nil
             {
                 undoClearTask?.cancel()
-                header.recentlySettledID = nil
+                header.recentlySettled = nil
             }
             if let pending = threadPendingDeletion,
                 !ask.isThreadVisible(pending, within: scope)
@@ -518,14 +518,13 @@ private struct OrbitAskTabContent: View {
         OrbitAskThreadSidebar(
             ask: ask,
             selectedThreadID: activeThreadID,
-            recentlySettledID: header.recentlySettledID,
+            isUndoOffered: header.recentlySettled != nil,
             onSelect: { id in
                 selectThread(id)
                 requestComposerFocus()
             },
-            onSettle: settleWithUndo,
             onUndoSettle: undoSettle,
-            onRequestDelete: { threadPendingDeletion = $0 },
+            perform: perform,
             scope: scope,
             onNewThread: inline ? { newThread() } : nil,
             onExitSearch: {
@@ -547,15 +546,8 @@ private struct OrbitAskTabContent: View {
     private var threadActions: some View {
         Group {
             if let thread {
-                if thread.canSettle || thread.isSettled {
-                    Button(
-                        thread.isSettled ? "Reopen" : "Settle",
-                        systemImage: thread.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
-                    ) { toggleSettle(thread) }
-                }
-                Button(thread.isPinned ? "Unpin" : "Pin", systemImage: thread.isPinned ? "pin.slash" : "pin") {
-                    ask.togglePin(thread.id)
-                }
+                AskChatActionButton(action: .settle, chat: thread, perform: perform)
+                AskChatActionButton(action: .pin, chat: thread, perform: perform)
                 if thread.boundTabID != nil && (thread.isRunning || thread.leaseHeldByUser) {
                     Button(
                         thread.leaseHeldByUser ? "Resume" : "Take Over",
@@ -564,9 +556,7 @@ private struct OrbitAskTabContent: View {
                         if thread.leaseHeldByUser { ask.handBack(thread.id) } else { ask.takeOver(thread.id) }
                     }
                 }
-                if !thread.turns.isEmpty {
-                    Button("Copy Transcript", systemImage: "doc.on.doc") { copyTranscript(thread) }
-                }
+                AskChatActionButton(action: .copy, chat: thread, perform: perform)
                 if let workspacePath = thread.workspacePath {
                     Divider()
                     if thread.hostDeviceID == nil {
@@ -596,84 +586,58 @@ private struct OrbitAskTabContent: View {
         .labelStyle(.titleAndIcon)
     }
 
-    private func copyTranscript(_ thread: BrowserAskThread) {
-        let youLabel = String(localized: "**You**")
-        let sections = thread.turns.flatMap { turn -> [String] in
-            var parts = ["\(youLabel)\n\(turn.displayPrompt)"]
-            let reply = turn.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !reply.isEmpty { parts.append(reply) }
-            return parts
-        }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(sections.joined(separator: "\n\n---\n\n"), forType: .string)
-    }
-
-    private func selectThread(_ id: UUID?) {
-        guard let id else {
-            if let boundThreadID {
-                boundThreadID.wrappedValue = nil
-            } else {
-                ask.selectThread(nil, within: scope)
-            }
-            header.showsThreadList = false
-            return
-        }
-        guard ask.visibleThread(id: id, within: scope) != nil else {
-            return
-        }
-        if let boundThreadID {
-            boundThreadID.wrappedValue = id
-            ask.markRead(id)
-        } else {
-            ask.selectThread(id, within: scope)
-        }
+    private func selectThread(_ id: UUID) {
+        show(id)
         header.showsThreadList = false
     }
 
-    private func toggleSettle(_ thread: BrowserAskThread) {
-        guard ask.isThreadVisible(thread, within: scope) else { return }
-        if thread.isSettled {
-            ask.unsettleThread(thread.id)
+    private func show(_ id: UUID?) {
+        guard id.map({ ask.visibleThread(id: $0, within: scope) != nil }) ?? true else { return }
+        if let boundThreadID {
+            boundThreadID.wrappedValue = id
+            if let id { ask.markRead(id) }
         } else {
-            settleWithUndo(thread.id)
+            ask.selectThread(id, within: scope)
         }
     }
 
-    private func settleWithUndo(_ id: UUID) {
-        guard ask.visibleThread(id: id, within: scope) != nil else {
-            return
+    private func perform(_ action: AskChatAction, on chat: BrowserAskThread) {
+        guard ask.isThreadVisible(chat, within: scope) else { return }
+        switch action {
+        case .settle where chat.isSettled: ask.unsettleThread(chat.id)
+        case .settle: settle(chat)
+        case .pin: ask.togglePin(chat.id)
+        case .copy:
+            OrbitAskMarkdownView.copyString(chat.transcript)
+            model?.chrome.showNotice(.copied)
+        case .markUnread: ask.markUnread(chat.id)
+        case .delete: threadPendingDeletion = chat
         }
-        let wasSelected = activeThreadID == id
-        guard ask.settleThread(id) else { return }
-        if wasSelected {
-            let buckets = ask.triageBuckets(
-                workingShelfEnabled: workingShelfEnabled,
-                within: scope
-            )
-            if isDrawer {
-                selectThread(nil)
-            } else {
-                selectThread(buckets.pinned.first?.id ?? buckets.active.first?.id ?? buckets.working.first?.id)
-            }
-        }
-        header.recentlySettledID = id
+    }
+
+    /// Settles `chat` and offers to undo it. The open one makes way for the next in the list, or for a new chat.
+    private func settle(_ chat: BrowserAskThread) {
+        let isOpen = chat.id == activeThreadID
+        let shelves = ask.triageBuckets(workingShelfEnabled: workingShelfEnabled, within: scope)
+        let next = isDrawer ? nil : shelves.next(after: chat.id)?.id
+        guard ask.settleThread(chat.id) else { return }
+        // A blank chat is gone rather than settled.
+        header.recentlySettled = ask.thread(chat.id) == nil ? nil : .init(chat: chat, wasOpen: isOpen)
+        if isOpen { show(next) }
         undoClearTask?.cancel()
         undoClearTask = Task {
             try? await Task.sleep(for: .seconds(4))
-            if !Task.isCancelled && header.recentlySettledID == id {
-                withAnimation(.easeOut(duration: 0.18)) { header.recentlySettledID = nil }
-            }
+            if !Task.isCancelled { header.recentlySettled = nil }
         }
     }
 
     private func undoSettle() {
-        guard let id = header.recentlySettledID,
-            ask.visibleThread(id: id, within: scope) != nil
+        guard let settled = header.recentlySettled, ask.visibleThread(id: settled.chat.id, within: scope) != nil
         else { return }
         undoClearTask?.cancel()
-        ask.unsettleThread(id)
-        selectThread(id)
-        withAnimation(.easeOut(duration: 0.16)) { header.recentlySettledID = nil }
+        ask.undoSettle(of: settled.chat)
+        if settled.wasOpen { show(settled.chat.id) }
+        header.recentlySettled = nil
     }
 
     private func ensureActiveThread() -> BrowserAskThread {
