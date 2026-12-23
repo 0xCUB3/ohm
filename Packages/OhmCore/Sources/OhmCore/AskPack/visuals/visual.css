@@ -150,6 +150,8 @@ span.ohm-moment { color: var(--accent); }
   .stepper small { min-width: 4em; text-align: center; font-variant-numeric: tabular-nums; }
   .stepper button:disabled { opacity: .45; }
   canvas { display: block; height: auto; }
+  canvas[data-shader] { width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; cursor: grab; }
+  canvas[data-shader]:active { cursor: grabbing; }
 }
 @media (prefers-reduced-motion: reduce) {
   #ohm-root *, #ohm-root *::before, #ohm-root *::after { animation: none !important; transition: none !important; }
@@ -157,4 +159,6 @@ span.ohm-moment { color: var(--accent); }
 .ohm-bar { display: grid; grid-template-columns: minmax(0, 30%) 1fr auto; align-items: center; gap: .75em; margin-top: .55em; font-variant-numeric: tabular-nums; }
 .ohm-bar > div { height: .72em; border-radius: .16em; }
 [data-drag], canvas { touch-action: none; }
+/* A finger turns a shader's scene sideways, and still scrolls the chat past it. */
+canvas[data-shader] { touch-action: pan-y; }
 .ohm-icon { display: inline-block; width: 1.1em; height: 1.1em; vertical-align: -.17em; }

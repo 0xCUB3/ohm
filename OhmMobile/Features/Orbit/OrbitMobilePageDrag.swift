@@ -69,8 +69,14 @@ final class OrbitMobilePageDrag {
 
     // MARK: - Variables
 
-    private(set) var place = Place()
-    private(set) var phase = Phase.resting
+    private(set) var place = Place() { didSet { moveBar() } }
+    private(set) var phase = Phase.resting { didSet { moveBar() } }
+    /// The bar makes way for a page on its way up, unless letting go would
+    /// show the tab beside.
+    private(set) var hidesBar = false
+    /// Where the bar has the page: as the finger does, until it makes way. It
+    /// would be drawn again for every point of a finger that has gone up.
+    private(set) var barTravel: CGFloat = 0
     /// How the page comes to rest, or nil while the finger has it.
     private(set) var settling: Animation?
     /// The tab just left, until it is off screen.
@@ -89,10 +95,6 @@ final class OrbitMobilePageDrag {
 
     /// Whether the tabs are up behind the page the fingers have.
     var showsTabs: Bool { phase == .overTabs || phase == .pinched }
-
-    /// The bar makes way for a page on its way up, unless letting go would
-    /// show the tab beside.
-    var hidesBar: Bool { showsTabs || phase == .lifted && abs(place.travel) < Self.commitShare }
 
     // MARK: - Actions - Pages
 
@@ -159,6 +161,12 @@ final class OrbitMobilePageDrag {
         var transaction = Transaction()
         transaction.tracksVelocity = true
         withTransaction(transaction) { place = next }
+    }
+
+    private func moveBar() {
+        let hides = showsTabs || phase == .lifted && abs(place.travel) < Self.commitShare
+        if hides != hidesBar { hidesBar = hides }
+        if !hides, barTravel != place.travel { barTravel = place.travel }
     }
 
     /// Lets go with the finger moving at `velocity`. `show` goes to the tab in

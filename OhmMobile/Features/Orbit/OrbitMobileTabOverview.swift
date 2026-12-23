@@ -5,8 +5,9 @@ import UIKit
 /// tabs and folders under them, and the Spaces along the bottom.
 ///
 /// It lies under the page, which shrinks into its card here, so its own bar is
-/// `OrbitMobileOverviewBar`, over the page.
-struct OrbitMobileTabOverview: View {
+/// `OrbitMobileOverviewBar`, over the page. It is there before anyone asks for
+/// it, scrolled to the shown tab.
+struct OrbitMobileTabOverview: View, Equatable {
     // MARK: - Static Variables
 
     private static let controlSize: CGFloat = 44
@@ -38,6 +39,7 @@ struct OrbitMobileTabOverview: View {
         ZStack {
             if let space = browser.shownSpace, !model.selectedSpaceIsLocked {
                 OrbitUnboxedTabListView(model: model, space: space, cardFrames: frames, query: query) { id in
+                    if id != browser.shownTab?.id { model.tabPictures.landingTabID = id }
                     model.selectTab(id)
                     model.send(.close)
                 }
@@ -59,18 +61,15 @@ struct OrbitMobileTabOverview: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAction(.escape) { if isSearching { endSearch() } else { model.send(.close) } }
-        .onAppear(perform: pictureShownPage)
-        // A page still loading as the tabs came up has its picture once it has loaded.
-        .onChange(of: model.selectedPage?.live.isLoading == true) { _, isLoading in
-            if !isLoading { pictureShownPage() }
-        }
+        .modifier(OrbitMobileOverviewLanding(model: model, frames: frames, left: endSearch))
         .onDisappear { frames.forgetAll() }
     }
 
-    // MARK: - Actions - Pictures
+    // MARK: - Actions - Comparing
 
-    private func pictureShownPage() {
-        if let page = model.selectedPage { model.tabPictures.capture(page) }
+    /// Everything else it shows it reads from the model, so nothing around it makes its cards again.
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        one.frames === other.frames && one.hasDownloads == other.hasDownloads
     }
 
     // MARK: - Actions - Bars
@@ -141,6 +140,7 @@ struct OrbitMobileTabOverview: View {
     }
 
     private func endSearch() {
+        guard isSearching else { return }
         isFieldFocused = false
         isSearching = false
         query = ""
@@ -162,6 +162,43 @@ struct OrbitMobileTabOverview: View {
                 .frame(width: Self.controlSize, height: Self.controlSize)
                 .contentShape(.circle)
         }
+    }
+}
+
+/// Pictures the shown page whenever it has come to rest, in its card or over it, and clears the search once the
+/// overview is gone. Picturing takes the main thread, so it never happens while anything moves.
+private struct OrbitMobileOverviewLanding: ViewModifier {
+    // MARK: - Types
+
+    private struct Rest: Equatable {
+        let isShown: Bool
+        let tabID: UUID?
+        let isLoading: Bool
+        let isAway: Bool
+    }
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let frames: OrbitMobileCardFrames
+    let left: () -> Void
+
+    // MARK: - Body
+
+    func body(content: Content) -> some View {
+        let page = model.selectedPage
+        let rest = Rest(
+            isShown: model.presentation.surface == .overview, tabID: page?.tabID,
+            isLoading: page?.live.isLoading == true, isAway: frames.isShownAway)
+        content
+            .onChange(of: rest.isShown, initial: true) { _, isShown in if isShown { model.tabPictures.expect(page) } }
+            .task(id: rest) {
+                guard !rest.isAway, (try? await Task.sleep(for: OrbitMobileTokens.landing)) != nil else { return }
+                model.tabPictures.landingTabID = nil
+                if !rest.isShown { left() }
+                guard let page, !model.selectedSpaceIsLocked, rest.isShown || !rest.isLoading else { return }
+                model.tabPictures.capture(page)
+            }
     }
 }
 

@@ -60,14 +60,26 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     var isInFront: Bool { Self.frontApp?.processIdentifier == app.processIdentifier }
 
-    /// The app that has the keyboard at this moment, as Accessibility says. `NSWorkspace` hears of a change only through
-    /// the main thread, seconds late while that is busy, and serves for an app in front with nothing to focus.
+    /// The app that has the keyboard at this moment, as the window server says. `NSWorkspace` hears of a change only
+    /// through the main thread, seconds late while that is busy. Accessibility would ask Ohm itself while Ohm is in
+    /// front, on this thread, where its windows must not answer.
     private static var frontApp: NSRunningApplication? {
+        var process = ProcessSerialNumber()
         var pid: pid_t = 0
-        guard let front = element(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
-            AXUIElementGetPid(front.native, &pid) == .success
+        guard let frontProcess, let processID, frontProcess(&process) == noErr, processID(&process, &pid) == noErr
         else { return NSWorkspace.shared.frontmostApplication }
         return NSRunningApplication(processIdentifier: pid)
+    }
+
+    /// Swift leaves these two out, and nothing else says it on any thread.
+    private static let frontProcess = symbol(
+        "GetFrontProcess", as: (@convention(c) (UnsafeMutablePointer<ProcessSerialNumber>) -> OSStatus).self)
+    private static let processID = symbol(
+        "GetProcessPID",
+        as: (@convention(c) (UnsafePointer<ProcessSerialNumber>, UnsafeMutablePointer<pid_t>) -> OSStatus).self)
+
+    private static func symbol<Function>(_ name: String, as type: Function.Type) -> Function? {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), name).map { unsafeBitCast($0, to: type) }
     }
 
     /// A window behind others in every one of these places is as good as covered.
@@ -552,7 +564,11 @@ struct OhmMacComputerScreen: ComputerScreen {
     /// does it for any app, as a click in the Dock would.
     private func activate(_ app: NSRunningApplication) -> Bool {
         func isThere() -> Bool { Self.frontApp?.processIdentifier == app.processIdentifier }
-        _ = Self.set(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute, kCFBooleanTrue)
+        if app.processIdentifier == getpid() {
+            DispatchQueue.main.async { NSApp.activate(ignoringOtherApps: true) }
+        } else {
+            _ = Self.set(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute, kCFBooleanTrue)
+        }
         for _ in 0..<15 where !isThere() { pause(0.02) }
         if !isThere(), let url = app.bundleURL {
             let configuration = NSWorkspace.OpenConfiguration()
@@ -645,18 +661,20 @@ struct OhmMacComputerScreen: ComputerScreen {
     private func lies(under point: CGPoint) -> Bool {
         var hit: AXUIElement?
         var pid: pid_t = 0
-        if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
-            == .success, let hit, AXUIElementGetPid(hit, &pid) == .success
+        let windows = OhmMacComputerWindow.onScreen()
+        // Where Ohm has a window, its pointer's included, Accessibility would ask Ohm on this thread.
+        if !windows.contains(where: { $0.pid == getpid() && $0.bounds.contains(point) }),
+            AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+                == .success, let hit, AXUIElementGetPid(hit, &pid) == .success
         {
             if pid == app.processIdentifier { return true }
             let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            // Ohm's own pointer may answer first, and what is under it decides.
-            guard owner.hasPrefix("com.apple.WebKit.") || pid == getpid() else { return false }
+            guard owner.hasPrefix("com.apple.WebKit.") else { return false }
         }
         // The Dock and the window server keep clear windows over the whole screen.
         let passed = Set(
             NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").map(\.processIdentifier))
-        let top = OhmMacComputerWindow.onScreen().first {
+        let top = windows.first {
             $0.bounds.contains(point) && !passed.contains($0.pid) && !$0.isPointer
                 && ($0.pid == app.processIdentifier || NSRunningApplication(processIdentifier: $0.pid) != nil)
         }

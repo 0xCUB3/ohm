@@ -3,7 +3,7 @@ import AppKit
 @MainActor
 final class BrowserMacExternalOpening {
     struct LinkDestination {
-        let placement: ExternalLinkPlacement
+        let window: ReopenedWindow
         let assignment: BrowserSpaceRuntimeAssignment
     }
 
@@ -24,7 +24,7 @@ final class BrowserMacExternalOpening {
     @discardableResult
     func openLink(_ url: URL) async -> Bool {
         guard let destination = await destination(for: url),
-            let request = preparedWindow(destination.placement.windowID, opens: destination.placement.opensWindow),
+            let request = preparedWindow(destination.window.windowID, opens: destination.window.opensWindow),
             application.openExternalLink(url, in: destination.assignment, window: request.id)
         else { return false }
         present(request)
@@ -58,10 +58,13 @@ final class BrowserMacExternalOpening {
             let spaceID = placement.spaceID, let space = browser.spaceModel(spaceID)
         else { return nil }
         let assignment = BrowserSpaceRuntimeAssignment(space: space)
-        guard await application.spaceAccess.unlock(space), browser.spaceModel(matching: assignment) != nil else {
-            return nil
-        }
-        return LinkDestination(placement: placement, assignment: assignment)
+        // The core has a small window of the link's own in mind where none is open. On the Mac a link opens as a tab,
+        // in the window a click in the Dock would bring back.
+        guard await application.spaceAccess.unlock(space), browser.spaceModel(matching: assignment) != nil,
+            let window = placement.windowID.map({ ReopenedWindow(windowID: $0, opensWindow: placement.opensWindow) })
+                ?? (try? browser.core.query(WindowToReopen(windowIDs: application.stackedWindowIDs)))
+        else { return nil }
+        return LinkDestination(window: window, assignment: assignment)
     }
 
     private func preparedWindow(_ windowID: UUID?, opens: Bool) -> BrowserMacWindowRequest? {

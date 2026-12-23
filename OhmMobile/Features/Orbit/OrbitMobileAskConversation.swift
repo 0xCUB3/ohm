@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The chat this Space shows: its turns, or why there are none yet. The Ask
-/// tab and the address field both show this one.
+/// A chat's turns, or why there can be none. The Ask tab and the address field
+/// both show this one.
 struct OrbitMobileAskConversation: View {
     // MARK: - Static Variables
 
@@ -10,6 +10,7 @@ struct OrbitMobileAskConversation: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    let chatID: UUID?
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -25,11 +26,8 @@ struct OrbitMobileAskConversation: View {
 
     /// The chat being read, which clears its unread mark.
     private var viewedID: UUID? {
-        scenePhase == .active && model.presentation.sheet == nil ? model.shownChat?.id : nil
+        scenePhase == .active && model.presentation.sheet == nil ? chatID : nil
     }
-
-    /// The Mac whose models the prompt bar shows, while the app is in front.
-    private var shownMacID: UUID? { scenePhase == .active && ask != nil ? model.askMac?.id : nil }
 
     // MARK: - Body
 
@@ -41,7 +39,7 @@ struct OrbitMobileAskConversation: View {
                     description: Text("Ask isn’t available in Private Browsing."))
             } else if ohm?.intelligence != nil, model.pairedMacs.isEmpty {
                 pairingPrompt
-            } else if let chat = model.shownChat, !chat.turns.isEmpty, let ask {
+            } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty {
                 transcript(of: chat, in: ask)
             } else {
                 Color.clear
@@ -49,13 +47,10 @@ struct OrbitMobileAskConversation: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { ohm?.activate() }
-        .task(id: model.shownChat?.id) {
-            guard let id = model.shownChat?.id else { return }
-            await ask?.loadTurns(of: id)
-            await ask?.refreshMemoryReceipts(in: id)
-        }
-        .task(id: shownMacID) {
-            if let shownMacID { await ask?.keepRemoteProvidersFresh(for: shownMacID) }
+        .task(id: chatID) {
+            guard let chatID else { return }
+            await ask?.loadTurns(of: chatID)
+            await ask?.refreshMemoryReceipts(in: chatID)
         }
         .onChange(of: viewedID, initial: true) { _, id in ask?.setViewedThread(id, forSurface: surfaceID) }
         .onDisappear { ask?.setViewedThread(nil, forSurface: surfaceID) }
@@ -129,40 +124,5 @@ struct OrbitMobileAskConversation: View {
         .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
         .scrollDismissesKeyboard(.interactively)
         .modifier(OrbitAskFinding(finder: model.askFinder, turns: chat.turns))
-    }
-}
-
-/// The buttons over a chat, in the groups Safari's own toolbars use.
-struct OrbitMobileAskToolbar: ToolbarContent {
-    // MARK: - Variables
-
-    let model: MobileBrowserRootModel
-    /// Whether the chat list sits beside the chat, which leaves nothing to
-    /// open it.
-    var showsChatsBeside = false
-    /// Opens the chat from the address field in a tab of its own.
-    var expand: (() -> Void)?
-
-    // MARK: - Body
-
-    var body: some ToolbarContent {
-        if !showsChatsBeside {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Chats", systemImage: "list.bullet") { model.send(.present(.threads)) }
-            }
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
-                .disabled(model.shownChat == nil)
-            if let expand {
-                Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)
-            } else if let chat = model.shownChat {
-                Menu {
-                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
-                } label: {
-                    Label("More", systemImage: "ellipsis")
-                }
-            }
-        }
     }
 }

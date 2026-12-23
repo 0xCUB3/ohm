@@ -119,8 +119,12 @@ extension BrowserStore {
         let assignment = BrowserTabRuntimeAssignment(tabID: id, spaceID: spaceID, profileID: space.profileID)
         // The core asks the tab's page whether it may go before it closes the tab.
         return performPageDismissal(of: [assignment]) { [weak self] in
-            guard let self, self.spaceModel(spaceID) != nil else { return false }
-            return self.closeSessionTab(id, in: spaceID)
+            guard let self, let space = self.spaceModel(spaceID) else { return false }
+            // Saved and pinned tabs are there whether a window is open or not.
+            let isLast = !space.tabs.models.contains { $0.id != id && !$0.placement.isDurable && $0.agentID == nil }
+            guard self.closeSessionTab(id, in: spaceID) else { return false }
+            if isLast, BrowserAppPreferenceStore.shared.closesWindowWithLastTab { self.closesWithLastTab?() }
+            return true
         }
     }
 

@@ -26,7 +26,7 @@ struct OrbitAskVisualBlock: Hashable, Sendable {
         kind == .mermaid || (kind == .html && (source.contains("mermaid") || source.contains("data-diagram")))
     }
     var needsPreflight: Bool {
-        kind == .html && (source.contains("text/ohm") || source.contains("data-steps"))
+        kind == .html && (source.contains("text/ohm") || source.contains("text/glsl") || source.contains("data-steps"))
     }
     var drawsMap: Bool { source.contains("data-map") }
 

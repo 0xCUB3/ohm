@@ -2074,6 +2074,72 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "ask-draws-on-the-gpu",
+      "category": "new",
+      "message": "Ask’s visuals can trace rays and draw 3D scenes on the GPU, which you turn by dragging.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "tab-close-button-has-room",
+      "category": "fixed",
+      "message": "A tab’s close button no longer touches its icon.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-a-sent-message-at-once",
+      "category": "fixed",
+      "message": "A message you send in Ask shows at once, also in a long chat.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-with-ohm-in-front",
+      "category": "fixed",
+      "message": "Ohm no longer quits when Ask uses another app while Ohm is in front.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "switching-to-a-shorter-chat",
+      "category": "fixed",
+      "message": "Ohm no longer quits when you go from a long chat to a shorter one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "links-open-without-a-window",
+      "category": "fixed",
+      "message": "A link from another app opens when Ohm runs with no window open.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "last-tab-closes-the-window",
+      "category": "new",
+      "message": "Closing a window’s last tab closes the window, which Settings > Tabs can turn off.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ready-to-type-when-ohm-opens",
+      "category": "improved",
+      "message": "The address field is ready to type in when Ohm opens on the Start Page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "address-suggestions-stay-put",
+      "category": "fixed",
+      "message": "Suggestions in the address field stay in place as you type instead of blinking out with every letter, and web addresses no longer show up as searches.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "iphone-ask-opens-on-your-chats",
+      "category": "improved",
+      "message": "Ask opens on your chats on iPhone and iPad. Tap one to open it, swipe back for the list, or just type to start a new one.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-tabs-keep-up-with-your-finger",
+      "category": "fixed",
+      "message": "Swiping up to your tabs on iPhone keeps up with your finger however many are open, and each tab's close button is there as soon as the tab is.",
+      "platforms": ["ios"]
+    },
+    {
       "id": "ask-files-from-the-mac",
       "category": "new",
       "message": "Pictures, videos and sounds in a chat on your Mac now show on your iPhone and iPad, and stay there when the Mac is away.",

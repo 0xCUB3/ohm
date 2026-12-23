@@ -27,7 +27,10 @@ struct OrbitMobileTabReorder: ViewModifier {
                 return provider
             }
             .onDrop(of: [.json], delegate: Drop(passed: takePlace, ended: { heldID = nil }))
-            .sensoryFeedback(.selection, trigger: tabs.map(\.id)) { _, _ in heldID == tab.id }
+            // Only the held tab looks at them all. Each one doing so is a lot of looking.
+            .sensoryFeedback(.selection, trigger: heldID == tab.id ? tabs.map(\.id) : []) { old, new in
+                !old.isEmpty && !new.isEmpty
+            }
     }
 
     // MARK: - Actions

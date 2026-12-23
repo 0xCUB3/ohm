@@ -66,6 +66,9 @@ final class BrowserStore {
         BrowserSessionRevision(session: workspaceModel?.sessionRevision, window: windowRevision)
     }
 
+    /// Closes the window once its last open tab closed, where the platform has windows to close.
+    @ObservationIgnored var closesWithLastTab: (@MainActor () -> Void)?
+
     var selectedSpaceID: UUID { windowModel?.shownSpaceID ?? lastWindow.shownSpace }
 
     var isPrivateBrowsing: Bool { workspaceKind.isPrivate }

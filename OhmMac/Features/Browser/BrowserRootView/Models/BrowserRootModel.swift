@@ -84,6 +84,8 @@ extension BrowserRootModel {
             defersContentBlocking = true
             isPrepared = true
             synchronizeSelection()
+            // As in Safari, a window without a page is ready to type in.
+            if browser.shownTab?.surface == .startPage { chrome.openLocation() }
             return
         }
         // A page waits for its content rules itself, a moment at most, so the

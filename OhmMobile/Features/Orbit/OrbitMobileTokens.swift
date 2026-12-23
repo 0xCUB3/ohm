@@ -43,6 +43,8 @@ enum OrbitMobileTokens {
 
     /// A whole page moving: into its card and back, or aside for the next.
     static let pageMotion = Animation.smooth(duration: 0.35)
+    /// How long `pageMotion` takes to come to rest, for what would hold it up.
+    static let landing: Duration = .milliseconds(400)
     /// Tabs, bars and panes, at the pace the Mac's tabs move.
     static let tabMotion = Animation.smooth(duration: 0.28)
     /// A small part of a control changing in place.
@@ -199,7 +201,8 @@ struct OrbitMobilePageCardView: View {
                     default: OrbitMobileEmptyView(model: model, onTap: onFocusTap ?? model.editAddress)
                     }
                 }
-                .simultaneousGesture(focusTap)
+                // It keeps a list's rows from being tapped, so it is there only for a pane to focus.
+                .simultaneousGesture(focusTap, including: onFocusTap == nil ? .subviews : .all)
             }
         }
         .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
