@@ -98,7 +98,7 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
     }
 
     private func profile(of context: WKWebExtensionContext) -> WebKitExtensionProfile? {
-        profiles.values.first { $0.controller === context.webExtensionController }
+        profiles.values.first { $0.identifier(of: context) != nil }
     }
 
     private func pools(showing profileID: UUID) -> [BrowserPagePool] {
@@ -241,12 +241,15 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
         guard command.accepted, let package = installs[question.installID]?.package,
             let profile = opened(question.profileID)
         else { return fail(question.installID, in: question.profileID, for: .canceled) }
+        // The core shows the installs a person began, and none that only
+        // brings WebKit an extension the Space already had.
+        let isAdded = core?.state.extensionInstalls[question.installID] != nil
         Task { [weak self] in
             do {
                 try await profile.install(
                     WebKitExtensionRecord(
                         id: question.extensionID, granting: question.web, onlyOnSites: command.withholdsSiteAccess,
-                        package: package))
+                        package: package), isAdded: isAdded)
                 self?.icons[question.extensionID] = nil
                 self?.held[question.profileID]?.remove(question.extensionID)
                 self?.binding?.report(
@@ -398,6 +401,7 @@ extension WebKitExtensionStore: WKWebExtensionControllerDelegate {
             pages.showIfPersonActed(url, of: context)
             return nil
         }
+        guard pages.hasPersonActed || !profile.mayRepeatFirstRun(context) else { return nil }
         let asked = (configuration.window as? WebKitExtensionWindow)?.pool
         guard let pool = asked ?? pools(showing: profile.id).first, let space = pool.browser.shownSpace else {
             return nil

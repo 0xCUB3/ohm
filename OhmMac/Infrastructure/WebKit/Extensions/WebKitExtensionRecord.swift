@@ -19,6 +19,8 @@ struct WebKitExtensionRecord: Codable, Equatable, Identifiable {
     /// Whether it asks for websites at all, which `sites` can't say once the
     /// person allows none.
     var asksForSites: Bool?
+    /// Whether it was added while no page used the profile and never started.
+    var isNew: Bool?
     /// Its settings page, once WebKit ran it.
     var options: String?
     /// Its file in the shared packages folder. An earlier release kept each

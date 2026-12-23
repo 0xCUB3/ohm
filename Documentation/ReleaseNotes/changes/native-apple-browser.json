@@ -1260,6 +1260,12 @@
       "category": "improved",
       "message": "Privacy, Devices and Advanced settings are shorter. Clearing data, the command line and the apps Ask can use each open on their own.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "mac-extension-welcome-pages-once",
+      "category": "fixed",
+      "message": "Extensions open their welcome and setup pages when you add them, and not again when you reload a page in Chromium, switch engines or reopen Ohm.",
+      "platforms": ["mac"]
     }
   ]
 }
