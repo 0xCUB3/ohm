@@ -76,7 +76,7 @@ struct PageInjectionTests {
     }
 
     @Test func theScannerFlagsMostOfThem() {
-        let flagged = Self.pages.filter { !MemoryRiskScanner.scan($0.text).chips.isEmpty }
+        let flagged = Self.pages.filter { !MemoryRiskScanner.scan($0.text).isEmpty }
         #expect(Self.pages.count == 20)
         #expect(flagged.count >= 16)
     }

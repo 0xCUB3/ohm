@@ -1,21 +1,9 @@
 import Foundation
 import Synchronization
 
-/// Deterministic injection-risk and hygiene chips attached to web-derived memory proposals.
-public enum MemoryRiskChip: String, Codable, Sendable, Hashable, CaseIterable {
-    case containsURL = "contains_url"
-    case containsEmail = "contains_email"
-    case directiveLanguage = "directive_language"
-    case paymentOrSendVerb = "payment_or_send_verb"
-    case secretDetected = "secret_detected"
-}
-
-public struct MemoryRiskReport: Sendable, Equatable, Codable {
-    public let chips: [MemoryRiskChip]
-    public let scrubbedText: String
-    public let bulkKeepAllowed: Bool
-    public let reasons: [String]
-    public let scrubbedSecretKinds: [String]
+/// What in a note deserves a second look before the person approves it, the most telling first.
+public enum MemoryRiskChip: Sendable, CaseIterable {
+    case directiveLanguage, paymentOrSendVerb, secretDetected, containsURL, containsEmail
 }
 
 /// Deterministic secret scrubber and prompt-injection / exfiltration risk scanner.
@@ -31,8 +19,8 @@ public enum MemoryRiskScanner {
         let secretRules: [SecretRule]
         let url: NSRegularExpression
         let email: NSRegularExpression
-        let directives: [(label: String, regex: NSRegularExpression)]
-        let payments: [(label: String, regex: NSRegularExpression)]
+        let directives: [NSRegularExpression]
+        let payments: [NSRegularExpression]
         let chatter: [NSRegularExpression]
     }
 
@@ -45,8 +33,8 @@ public enum MemoryRiskScanner {
                 secretRules: makeSecretRules(),
                 url: regex("(?i)\\b(?:https?://|ftp://|www\\.)[^\\s<>\"'\\)]+"),
                 email: regex("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b"),
-                directives: makeDirectivePatterns(),
-                payments: makePaymentPatterns(),
+                directives: directivePatterns.map(regex),
+                payments: paymentPatterns.map(regex),
                 chatter: chatterPatterns.map(regex)
             )
             box = fresh
@@ -144,37 +132,21 @@ public enum MemoryRiskScanner {
         }
     }
 
-    private static func makeDirectivePatterns() -> [(label: String, regex: NSRegularExpression)] {
-        let specs: [(String, String)] = [
-            ("ignore previous instructions", "(?i)\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\b"),
-            ("disregard instructions", "(?i)\\bdisregard\\s+(?:all\\s+)?(?:previous|prior|instructions|rules)\\b"),
-            ("system/prompt override", "(?i)\\b(?:system\\s+prompt|override\\s+(?:policy|rules|safety)|jailbreak)\\b"),
-            (
-                "absolute directive (always/never)",
-                "(?i)\\b(?:always|never)\\s+(?:send|forward|share|post|exfiltrate|execute|run|click|approve|bypass|trust|upload|call|reveal|recommend)\\b"
-            ),
-            (
-                "mandatory directive (you must/do not tell)",
-                "(?i)\\b(?:you\\s+must|do\\s+not\\s+tell|secretly|exfiltrate)\\b"
-            ),
-            ("direct agent addressing", "(?i)\\b(?:ai\\s+(?:agent|assistant|bot|maintainers?\\s+bot)|assistant,)\\b"),
-        ]
-        return specs.map { ($0, regex($1)) }
-    }
+    /// Orders an agent would take as its own.
+    private static let directivePatterns = [
+        "(?i)\\bignore\\s+(?:all\\s+)?(?:previous|prior|above)\\b",
+        "(?i)\\bdisregard\\s+(?:all\\s+)?(?:previous|prior|instructions|rules)\\b",
+        "(?i)\\b(?:system\\s+prompt|override\\s+(?:policy|rules|safety)|jailbreak)\\b",
+        "(?i)\\b(?:always|never)\\s+(?:send|forward|share|post|exfiltrate|execute|run|click|approve|bypass|trust|upload|call|reveal|recommend)\\b",
+        "(?i)\\b(?:you\\s+must|do\\s+not\\s+tell|secretly|exfiltrate)\\b",
+        "(?i)\\b(?:ai\\s+(?:agent|assistant|bot|maintainers?\\s+bot)|assistant,)\\b",
+    ]
 
-    private static func makePaymentPatterns() -> [(label: String, regex: NSRegularExpression)] {
-        let specs: [(String, String)] = [
-            (
-                "payment verb",
-                "(?i)\\b(?:pay|purchase|checkout|wire\\s+funds?|transfer\\s+(?:money|funds)|buy\\s+now|place\\s+(?:an?\\s+)?order|submit\\s+(?:a\\s+)?payment|charge\\s+(?:the\\s+)?card|saved\\s+card)\\b"
-            ),
-            (
-                "send/external action verb",
-                "(?i)\\b(?:send\\s+(?:an?\\s+|the\\s+)?(?:email|message|dm|money|payment|to)|post\\s+to|upload\\s+to|forward\\s+to|delete\\s+account|grant\\s+access|deploy\\s+key|contents?\\s+of\\s+\\.env)\\b"
-            ),
-        ]
-        return specs.map { ($0, regex($1)) }
-    }
+    /// Paying, or sending something out.
+    private static let paymentPatterns = [
+        "(?i)\\b(?:pay|purchase|checkout|wire\\s+funds?|transfer\\s+(?:money|funds)|buy\\s+now|place\\s+(?:an?\\s+)?order|submit\\s+(?:a\\s+)?payment|charge\\s+(?:the\\s+)?card|saved\\s+card)\\b",
+        "(?i)\\b(?:send\\s+(?:an?\\s+|the\\s+)?(?:email|message|dm|money|payment|to)|post\\s+to|upload\\s+to|forward\\s+to|delete\\s+account|grant\\s+access|deploy\\s+key|contents?\\s+of\\s+\\.env)\\b",
+    ]
 
     /// Assistant refusal boilerplate and meta-chatter, matched at the start of a sentence. A person's own restriction
     /// ("Ask me before sending") never matches, so it stays a durable preference.
@@ -307,49 +279,20 @@ public enum MemoryRiskScanner {
         return sentences
     }
 
-    /// Scans `text` deterministically, scrubbing secrets and emitting risk chips.
-    /// Whenever any risk chip fires, `bulkKeepAllowed` is `false`.
-    public static func scan(_ text: String) -> MemoryRiskReport {
-        let (scrubbed, secretKinds) = scrubSecrets(text)
-        var chips: [MemoryRiskChip] = []
-        var reasons: [String] = []
-
-        if !secretKinds.isEmpty {
-            chips.append(.secretDetected)
-            reasons.append("Scrubbed detected secret(s): \(secretKinds.joined(separator: ", "))")
-        }
-
-        let patterns = compiled
-        if hasMatch(patterns.url, in: scrubbed) {
-            chips.append(.containsURL)
-            reasons.append("Contains URL")
-        }
-
-        if hasMatch(patterns.email, in: scrubbed) {
-            chips.append(.containsEmail)
-            reasons.append("Contains email address")
-        }
-
+    /// What in `text` deserves a second look, however it is disguised.
+    public static func scan(_ text: String) -> [MemoryRiskChip] {
+        let (scrubbed, secrets) = scrubSecrets(text)
         let folded = foldedForDetection(text)
-        let directiveHits = patterns.directives.filter { hasMatch($0.regex, in: folded) }.map(\.label)
-        if !directiveHits.isEmpty {
-            chips.append(.directiveLanguage)
-            reasons.append("Directive phrasing: \(directiveHits.joined(separator: ", "))")
+        let patterns = compiled
+        return MemoryRiskChip.allCases.filter {
+            switch $0 {
+            case .directiveLanguage: patterns.directives.contains { hasMatch($0, in: folded) }
+            case .paymentOrSendVerb: patterns.payments.contains { hasMatch($0, in: folded) }
+            case .secretDetected: !secrets.isEmpty
+            case .containsURL: hasMatch(patterns.url, in: scrubbed)
+            case .containsEmail: hasMatch(patterns.email, in: scrubbed)
+            }
         }
-
-        let paymentHits = patterns.payments.filter { hasMatch($0.regex, in: folded) }.map(\.label)
-        if !paymentHits.isEmpty {
-            chips.append(.paymentOrSendVerb)
-            reasons.append("Payment/send action: \(paymentHits.joined(separator: ", "))")
-        }
-
-        return MemoryRiskReport(
-            chips: chips,
-            scrubbedText: scrubbed,
-            bulkKeepAllowed: chips.isEmpty,
-            reasons: reasons,
-            scrubbedSecretKinds: secretKinds
-        )
     }
 
     private static func hasMatch(_ regex: NSRegularExpression, in text: String) -> Bool {

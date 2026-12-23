@@ -4020,6 +4020,15 @@
     "Contains" : {
 
     },
+    "Contains a link" : {
+
+    },
+    "Contains a password or key" : {
+
+    },
+    "Contains an email address" : {
+
+    },
     "Content blocking" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -7342,6 +7351,9 @@
     "Meeting notes" : {
 
     },
+    "Mentions paying or sending something" : {
+
+    },
     "Microphone" : {
 
     },
@@ -9551,6 +9563,9 @@
       }
     },
     "Reading…" : {
+
+    },
+    "Reads like instructions to an agent" : {
 
     },
     "Ready" : {

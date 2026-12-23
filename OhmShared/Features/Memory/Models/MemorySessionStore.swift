@@ -60,6 +60,8 @@ struct BrowserMemoryProposal: Identifiable, Hashable, Sendable {
     /// The digest of exactly this text, which approving it names.
     let digest: String
     let updatedAt: Date
+    /// Why to read it twice before approving it, in one line, or nil for nothing.
+    let warning: String?
 }
 
 /// One change the vault can still undo.

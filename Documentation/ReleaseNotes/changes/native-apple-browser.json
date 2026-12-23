@@ -211,6 +211,12 @@
       "platforms": ["mac"]
     },
     {
+      "id": "memory-review-warnings",
+      "category": "improved",
+      "message": "A memory note waiting for your review says when it reads like instructions to an agent, mentions paying, or holds a link, an address or a password.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ask-approval-picture",
       "category": "new",
       "platforms": ["mac"],

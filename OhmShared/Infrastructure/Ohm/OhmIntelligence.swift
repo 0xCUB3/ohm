@@ -61,19 +61,23 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
 
     private var made: (vault: MemoryVault, router: MemoryRouter, index: MemorySearchIndex)?
     private var hasReconciled = false
+    private let root: URL
 
     /// The vault, made now when it isn't yet; making it touches no file.
     var vault: MemoryVault { service.vault }
 
     private var service: (vault: MemoryVault, router: MemoryRouter, index: MemorySearchIndex) {
         if let made { return made }
-        let root = MemoryVault.defaultRootDirectory
         let index = MemorySearchIndex(databaseURL: root.appending(path: ".index/memory-fts5.sqlite"))
         let vault = MemoryVault(rootDirectory: root, searchIndex: index)
         let service = (vault, MemoryRouter(vault: vault), index)
         made = service
         return service
     }
+
+    // MARK: - Initializers
+
+    init(root: URL = MemoryVault.defaultRootDirectory) { self.root = root }
 
     // MARK: - Actions - Turns
 
@@ -186,11 +190,13 @@ final class OhmLocalMemoryBackend: BrowserMemoryBackend {
     }
 
     private static func proposal(_ record: MemoryNoteRecord) -> BrowserMemoryProposal {
-        BrowserMemoryProposal(
+        let risks = MemoryRiskScanner.scan(record.body).map(\.warning)
+        return BrowserMemoryProposal(
             id: record.metadata.id, title: record.title, body: record.body, kind: record.metadata.kind.rawValue,
             scopeLabel: record.metadata.scope.label, filePath: record.relativePath,
             source: record.metadata.source.rawValue, sourceReference: record.metadata.sourceRef,
-            digest: record.approvalDigest, updatedAt: record.metadata.updatedAt)
+            digest: record.approvalDigest, updatedAt: record.metadata.updatedAt,
+            warning: risks.isEmpty ? nil : risks.joined(separator: " · "))
     }
 
     /// Runs `body`, turning the vault's errors into ones the person can read.
@@ -371,5 +377,18 @@ final class OhmIntelligenceHost {
 
     func shutdown() async {
         await intelligence?.shutdown()
+    }
+}
+
+extension MemoryRiskChip {
+    /// What the person reviewing the note is told.
+    fileprivate var warning: String {
+        switch self {
+        case .directiveLanguage: String(localized: "Reads like instructions to an agent")
+        case .paymentOrSendVerb: String(localized: "Mentions paying or sending something")
+        case .secretDetected: String(localized: "Contains a password or key")
+        case .containsURL: String(localized: "Contains a link")
+        case .containsEmail: String(localized: "Contains an email address")
+        }
     }
 }

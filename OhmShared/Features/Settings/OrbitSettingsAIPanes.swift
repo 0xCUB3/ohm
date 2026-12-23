@@ -267,7 +267,9 @@ struct OrbitAIMemorySettingsPane: View {
                     if !proposals.isEmpty {
                         Section("Pending Review") {
                             ForEach(proposals) { proposal in
-                                memoryRow(proposal.title, proposal.body) { proposalButtons(proposal, memory) }
+                                memoryRow(proposal.title, proposal.body, warning: proposal.warning) {
+                                    proposalButtons(proposal, memory)
+                                }
                             }
                         }
                     }
@@ -285,11 +287,16 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
-        private func memoryRow(_ title: String, _ text: String, @ViewBuilder buttons: () -> some View) -> some View {
+        private func memoryRow(
+            _ title: String, _ text: String, warning: String? = nil, @ViewBuilder buttons: () -> some View
+        ) -> some View {
             HStack {
                 VStack(alignment: .leading) {
                     Text(verbatim: title)
-                    Text(verbatim: text).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    // One that needs a second look is there to read whole.
+                    Text(verbatim: text).font(.subheadline).foregroundStyle(.secondary)
+                        .lineLimit(warning == nil ? 2 : nil)
+                    memoryWarning(warning)
                 }
                 Spacer()
                 buttons()
@@ -341,6 +348,13 @@ struct OrbitAIMemorySettingsPane: View {
                     Text("This permanently removes “\(note.title)” from your Memory Vault.")
                 }
             }
+    }
+
+    @ViewBuilder
+    private func memoryWarning(_ warning: String?) -> some View {
+        if let warning {
+            Label(warning, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+        }
     }
 
     @ViewBuilder
@@ -590,6 +604,7 @@ struct OrbitAIMemorySettingsPane: View {
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .fixedSize(horizontal: false, vertical: true)
+                                memoryWarning(proposal.warning)
                             }
                             Spacer()
                             proposalButtons(proposal, memory)
