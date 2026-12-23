@@ -340,6 +340,36 @@ public sealed record SpaceState(
 
     #endregion
 
+    #region Actions - Tabs closed elsewhere
+
+    /// The tabs another device closed while a window here showed them: each is
+    /// in the archive, as every device has it, and stays open here until no
+    /// window shows it. It syncs as the archived tab it is.
+    internal IEnumerable<Guid> ClosedElsewhere => ArchivedTabs.Count == 0 ? []
+        : Tabs.Select(tab => tab.Id).Intersect(ArchivedTabs.Select(archived => archived.Tab.Id));
+
+    /// The Space without its tabs `closed` names, on a Start Page when none is left.
+    internal SpaceState Closing(IReadOnlySet<Guid> closed, DateTimeOffset now) {
+        if (!Tabs.Any(tab => closed.Contains(tab.Id))) return this;
+        IReadOnlyList<TabState> open = [.. Tabs.Where(tab => !closed.Contains(tab.Id))];
+        return this with { Tabs = open.Count > 0 ? open : [TabState.NewStartPage(Guid.NewGuid(), now)] };
+    }
+
+    /// The Space, an edit of `before`, with what the edit did to the tabs
+    /// another device closed settled: one the person went on using, by loading
+    /// a page or placing it, is open again everywhere, and one they closed is
+    /// in the archive once.
+    internal SpaceState Settling(SpaceState before) {
+        var closed = before.ClosedElsewhere.ToHashSet();
+        if (closed.Count == 0) return this;
+        var was = before.Tabs.Where(tab => closed.Contains(tab.Id)).ToDictionary(tab => tab.Id);
+        var used = Tabs.Where(tab => was.TryGetValue(tab.Id, out var old) && (tab.Url != old.Url || tab.Placement != old.Placement
+            || tab.FolderId != old.FolderId || tab.CustomTitle != old.CustomTitle)).Select(tab => tab.Id).ToHashSet();
+        return this with { ArchivedTabs = [.. ArchivedTabs.Where(archived => !used.Contains(archived.Tab.Id)).DistinctBy(archived => archived.Tab.Id)] };
+    }
+
+    #endregion
+
     #region Actions - Equality
 
     public bool Equals(SpaceState? other) => ReferenceEquals(this, other) || other is not null

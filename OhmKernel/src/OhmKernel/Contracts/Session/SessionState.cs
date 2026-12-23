@@ -166,7 +166,7 @@ public sealed record SessionState(
             var pinned = values.GetValueOrDefault(owner.Id) ?? owner;
             values[owner.Id] = pinned with { Tabs = [.. pins, .. pinned.Tabs.Where(tab => !tab.IsPinned)] };
         }
-        return this with { Spaces = [.. Spaces.Select(space => values.GetValueOrDefault(space.Id) ?? space)] };
+        return this with { Spaces = [.. Spaces.Select(space => values.GetValueOrDefault(space.Id)?.Settling(space) ?? space)] };
     }
 
     /// `space` as its sidebar shows it: with the pinned tabs of the Space whose

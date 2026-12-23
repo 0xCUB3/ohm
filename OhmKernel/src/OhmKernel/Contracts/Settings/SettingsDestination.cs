@@ -224,13 +224,13 @@ public sealed class SettingsDestination {
         placement: SettingsSidebarPlacement.Trailing,
         supportedOn: platform => platform.OffersAsk);
 
-    /// Device Link: pairing an iPhone, iPad or another Mac, what each may do,
-    /// and whether this Mac hosts.
+    /// Sync, and the devices this one is linked with: connecting an iPhone,
+    /// iPad or another Mac, what each may do, and whether others can connect.
     public static readonly SettingsDestination Devices = new(
         name: "devices",
         title: "Devices",
-        subtitle: "Pairing and access",
-        searchTerms: "Device Link pair iPhone iPad Mac link invite code QR host access tabs only Ask and tabs revoke nearby local network",
+        subtitle: "Sync and linked devices",
+        searchTerms: "sync iCloud iPhone iPad Mac link connect invite pair access tabs Ask remove nearby",
         symbol: "laptopcomputer.and.iphone",
         color: Sage,
         placement: SettingsSidebarPlacement.Trailing,

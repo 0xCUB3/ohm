@@ -211,7 +211,7 @@ public sealed partial class BrowserContractsTests {
         var groupEmptied = Staged(tabMoved, gone, SyncDeletionReason.ExplicitDelete, f.OpenFolder);
         NativeSyncSessionTransition Received(NativeSyncSessionTransition seen, NativeSyncJournal from) =>
             NativeSyncSessionTransition.Prepare(seen.Journal, seen.Session, Records(from).AsArray(), replacing: false,
-                StoredSessionCodec.Date(now), emptySpace: null, access: null, new TestIds());
+                StoredSessionCodec.Date(now), emptySpace: null, access: null, new TestIds(), new HashSet<Guid>());
 
         var seen = Transition(NativeSyncJournal.Fresh(Guid.NewGuid()), grouped, Records(sender), replacing: true, now);
         var afterMove = Received(seen, tabMoved);

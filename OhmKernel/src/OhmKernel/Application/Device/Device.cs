@@ -237,6 +237,11 @@ internal sealed partial class Device {
         }
     }
 
+    /// The tabs the workspace's windows show on screen over `session`.
+    public IReadOnlySet<Guid> OnScreen(Guid workspaceId, SessionState session) {
+        lock (gate) return open.Values.Where(window => window.WorkspaceId == workspaceId).SelectMany(window => window.OnScreen(session)).ToHashSet();
+    }
+
     /// A workspace accepted `next` in place of `previous`: what the session
     /// changed is published first, then what the command did that the states
     /// cannot tell, then each window that shows something else. The window

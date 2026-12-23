@@ -120,8 +120,13 @@ public sealed unsafe partial class BrowserContractsTests {
             Assert.Equal(27, journal["pendingRecordIDs"]!.AsArray().Count);
         }
 
-        // The launch save found nothing to change, and recovery kept the file as it was.
-        AssertSameParts(original, StoredParts(directory.File));
+        // The launch save changed nothing but whose the open tabs this device wrote are, and recovery kept the file as it was.
+        var launched = StoredParts(directory.File);
+        var records = JsonNode.Parse(launched["journal"])!["records"]!.AsArray();
+        foreach (var record in records.Where(record => record!["payload"]?["value"]?["openOn"] is not null))
+            Assert.Equal(JsonNode.Parse(launched["journal"])!["deviceID"]!.GetValue<string>(), record!["payload"]!["value"]!["openOn"]!["id"]!.GetValue<string>());
+        Assert.Equal(JsonNode.Parse(original["journal"])!["records"]!.AsArray().Count, records.Count);
+        AssertSameParts(original.Where(part => part.Key != "journal").ToDictionary(), launched.Where(part => part.Key != "journal").ToDictionary());
         AssertSameParts(original, StoredParts(directory.Recovery));
     }
 

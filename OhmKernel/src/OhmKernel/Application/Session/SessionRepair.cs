@@ -112,16 +112,19 @@ internal sealed class SessionRepair(IIdSource ids, DateTimeOffset now) {
     }
 
     /// The Space's archived tabs but its Start Pages, each with an identity of
-    /// its own, as current tabs in no folder or split.
-    private List<ArchivedTabState> Archive(SpaceState space) => [.. space.ArchivedTabs.Where(archived => !archived.Tab.IsStartPage)
-        .Select(archived => archived with {
+    /// its own, as current tabs in no folder or split. One that stays open
+    /// here since another device closed it shares the open tab's.
+    private List<ArchivedTabState> Archive(SpaceState space) {
+        var open = space.ClosedElsewhere.ToHashSet();
+        return [.. space.ArchivedTabs.Where(archived => !archived.Tab.IsStartPage).Select(archived => archived with {
             Tab = (archived.Tab.SavedAt(null) with {
-                Id = tabIds.Claim(archived.Tab.Id),
+                Id = open.Remove(archived.Tab.Id) ? archived.Tab.Id : tabIds.Claim(archived.Tab.Id),
                 Placement = TabPlacement.Current,
                 FolderId = null,
                 SplitGroupId = null
             }).Normalized()
         })];
+    }
 
     #endregion
 

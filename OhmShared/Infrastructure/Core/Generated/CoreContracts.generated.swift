@@ -4030,6 +4030,10 @@ struct CloseTab: Intent, SessionIntent, Equatable, Sendable {
     let returnTabID: UUID?
 }
 
+struct CloseTabOnOtherDevice: Intent, CloudSyncIntent, Equatable, Sendable {
+    let tabID: UUID
+}
+
 struct CloseTabs: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let windowID: UUID
@@ -4975,6 +4979,15 @@ struct DeviceAppearance: Equatable, Sendable {
 
 struct DeviceAppearanceChanged: CoreChange, Equatable, Sendable {
     let appearance: DeviceAppearance
+}
+
+struct DeviceTabs: Equatable, Sendable {
+    let device: SyncDevice
+    let tabs: [TabElsewhere]
+}
+
+struct DeviceTabsList: Equatable, Sendable {
+    let devices: [DeviceTabs]
 }
 
 struct DiscardStagedLink: Intent, PageIntent, Equatable, Sendable {
@@ -7117,6 +7130,11 @@ struct NameSplit: Intent, SessionIntent, Equatable, Sendable {
     let spaceID: UUID
     let groupID: UUID
     let name: String?
+}
+
+struct NameSyncDevice: Intent, CloudSyncIntent, Equatable, Sendable {
+    let name: String
+    let symbol: String
 }
 
 struct NativeTabContent: Equatable, Sendable {
@@ -11292,19 +11310,32 @@ struct SymbolMenuIcon: Equatable, Sendable {
     let symbol: String
 }
 
+struct SyncDevice: Equatable, Sendable, Identifiable {
+    let id: UUID
+    let name: String
+    let symbol: String
+}
+
 struct SyncJournalChanged: CoreChange, Equatable, Sendable {
     let workspaceID: UUID
     let pendingRecords: Int
     let records: Int
 }
 
-struct SyncJournalSnapshot: Query, Equatable, Sendable {
-    typealias Answer = SyncJournalSnapshotList
+struct SyncJournalManifest: Query, Equatable, Sendable {
+    typealias Answer = SyncManifest
 
 }
 
-struct SyncJournalSnapshotList: Equatable, Sendable {
-    let records: [SyncRecord]
+struct SyncManifest: Equatable, Sendable {
+    let entries: [SyncManifestEntry]
+}
+
+struct SyncManifestEntry: Equatable, Sendable {
+    let record: SyncRecordReference
+    let spaceID: UUID
+    let version: SyncVersion
+    let isTombstone: Bool
 }
 
 struct SyncRecord: Equatable, Sendable, Identifiable {
@@ -11376,6 +11407,14 @@ struct TabCopied: CoreChange, Equatable, Sendable {
     let workspaceID: UUID
     let sourceTabID: UUID
     let copyTabID: UUID
+}
+
+struct TabElsewhere: Equatable, Sendable, Identifiable {
+    let id: UUID
+    let spaceID: UUID
+    let title: String
+    let url: String
+    let lastUsedAt: Date
 }
 
 struct TabFavicon: Equatable, Sendable {
@@ -11553,6 +11592,11 @@ struct TabsChanged: CoreChange, Equatable, Sendable {
 struct TabsImported: CoreChange, Equatable, Sendable {
     let workspaceID: UUID
     let tabs: [ImportedTab]
+}
+
+struct TabsOnOtherDevices: Query, Equatable, Sendable {
+    typealias Answer = DeviceTabsList
+
 }
 
 struct TabsOpened: CoreChange, Equatable, Sendable {
@@ -28671,8 +28715,8 @@ struct SettingsDestination: Hashable, Sendable {
         formAccessibilityIdentifier: "settings-form-devices",
         title: LocalizedStringResource("Devices"),
         navigationTitle: LocalizedStringResource("Devices"),
-        subtitle: LocalizedStringResource("Pairing and access"),
-        searchTerms: LocalizedStringResource("Device Link pair iPhone iPad Mac link invite code QR host access tabs only Ask and tabs revoke nearby local network"),
+        subtitle: LocalizedStringResource("Sync and linked devices"),
+        searchTerms: LocalizedStringResource("sync iCloud iPhone iPad Mac link connect invite pair access tabs Ask remove nearby"),
         symbol: "laptopcomputer.and.iphone",
         color: BrandColor(red: 0.5529411764705883, green: 0.7490196078431373, blue: 0.6039215686274509, alpha: 1),
         placement: SettingsSidebarPlacement.trailing,
