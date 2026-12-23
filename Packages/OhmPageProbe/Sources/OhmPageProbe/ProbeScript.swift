@@ -81,7 +81,7 @@ public enum ProbeScript {
                       }
                     }
                     const tag = el.tagName ? el.tagName.toLowerCase() : '';
-                    const type = (el.getAttribute('type') || el.type || '').toLowerCase();
+                    const type = String(el.getAttribute('type') || el.type || '').toLowerCase();
                     if (tag === 'input' && type === 'password') return true;
                     const acRaw = (el.getAttribute('autocomplete') || '').trim().toLowerCase();
                     if (acRaw) {
@@ -223,7 +223,7 @@ public enum ProbeScript {
                     if (tag === 'nav') return 'navigation';
                     if (/^h[1-6]$/.test(tag)) return 'heading';
                     if (tag === 'input') {
-                      const t = (el.getAttribute('type') || el.type || 'text').toLowerCase();
+                      const t = String(el.getAttribute('type') || el.type || 'text').toLowerCase();
                       if (t === 'submit' || t === 'reset' || t === 'button') return 'button';
                       if (t === 'checkbox') return 'checkbox';
                       if (t === 'radio') return 'radio';
@@ -240,7 +240,7 @@ public enum ProbeScript {
                   // label/button wraps or labels, e.g. MUI `<Button component="label"><input hidden>`.
                   const fileInputFor = (el) => {
                     const isFile = (n) => Boolean(n && n.tagName && n.tagName.toLowerCase() === 'input' &&
-                      (n.getAttribute('type') || n.type || '').toLowerCase() === 'file');
+                      String(n.getAttribute('type') || n.type || '').toLowerCase() === 'file');
                     if (isFile(el)) return el;
                     const tag = el.tagName.toLowerCase();
                     if (tag !== 'label' && tag !== 'button' && (el.getAttribute('role') || '').toLowerCase() !== 'button') return null;
@@ -272,7 +272,7 @@ public enum ProbeScript {
                     const tag = el.tagName.toLowerCase();
                     const id = el.id || '';
                     const name = el.getAttribute('name') || '';
-                    const type = tag === 'input' ? ((el.getAttribute('type') || el.type || 'text').toLowerCase()) : '';
+                    const type = tag === 'input' ? (String(el.getAttribute('type') || el.type || 'text').toLowerCase()) : '';
                     let sibIndex = 0;
                     if (el.parentElement) {
                       const siblings = el.parentElement.children;
@@ -294,7 +294,8 @@ public enum ProbeScript {
         showHidden: Bool = false,
         selector: String? = nil,
         previousTree: String? = nil,
-        rootRef: String? = nil
+        rootRef: String? = nil,
+        frameBase: Int = 0
     ) -> String {
         let selectorJSON = encodeJSONString(selector)
         let prevTreeJSON = encodeJSONString(previousTree)
@@ -311,7 +312,7 @@ public enum ProbeScript {
               const PREV_TREE = \(prevTreeJSON);
               const ROOT_REF = \(rootRefJSON);
               const snapshotWalker = globalThis.\(snapshotWalkerName) ??= \(snapshotWalkerSource);
-              return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF);
+              return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, \(frameBase));
             })()
             """
     }
@@ -321,10 +322,10 @@ public enum ProbeScript {
 
     /// The snapshot walker. Every piece of per-run state is declared inside it, so a cached walker starts fresh.
     private static let snapshotWalkerSource = """
-        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF) => {
+        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, FRAME_BASE) => {
           const REDACTED = "[REDACTED]";
-          const MAX_REFS = 400;
-          const MAX_CONTENT_LINES = 250;
+          const MAX_REFS = 20000;
+          const MAX_CONTENT_LINES = 20000;
           const MAX_SUMMARY_LINES = 15;
 
           if (!(globalThis.__ohmProbeMap instanceof Map)) {
@@ -477,7 +478,7 @@ public enum ProbeScript {
               // Only custom-styled controls need their label as the click target; a visible control is its
               // own ref, so its label is a duplicate even when styled cursor:pointer.
               if (target && ['input', 'select', 'textarea'].includes((target.tagName || '').toLowerCase())) {
-                return ['radio', 'checkbox'].includes((target.getAttribute('type') || target.type || '').toLowerCase()) &&
+                return ['radio', 'checkbox'].includes(String(target.getAttribute('type') || target.type || '').toLowerCase()) &&
                   !(isRenderedVisible(target) && rectOf(target).width > 0);
               }
             }
@@ -561,10 +562,10 @@ public enum ProbeScript {
           const extractElementSafeText = (node, win) => {
             const tag = node.tagName ? node.tagName.toLowerCase() : '';
             if (SKIP_TAGS.has(tag)) return '';
+            if (tag === 'input' || tag === 'textarea' || tag === 'select') return '';
             if (isSensitiveElement(node)) return REDACTED;
             if (!isVisibleEl(node, win)) return '';
             if (!SHOW_HIDDEN && isTransparent(node, styleOf(node, win || window))) return '';
-            if (tag === 'input' || tag === 'textarea' || tag === 'select') return '';
             let out = '';
             for (const child of node.childNodes) {
               const part = extractSafeText(child, win);
@@ -613,7 +614,7 @@ public enum ProbeScript {
               if (t) return t;
             }
             if (tag === 'input') {
-              const t = (el.getAttribute('type') || el.type || 'text').toLowerCase();
+              const t = String(el.getAttribute('type') || el.type || 'text').toLowerCase();
               if (t === 'submit' || t === 'button' || t === 'reset') {
                 return clean(el.value) || clean(el.getAttribute('placeholder')) || t;
               }
@@ -767,7 +768,7 @@ public enum ProbeScript {
           let startRoot = null;
           let startDoc = document;
           let startWin = window;
-          let startFrameID = 0;
+          let startFrameID = FRAME_BASE;
           let startFrameChain = [];
           let startOffset = { x: 0, y: 0 };
 
@@ -999,7 +1000,7 @@ public enum ProbeScript {
                   const raw = 'g' + REF_GEN + '-f' + frameID + '-e' + idx;
                   // A plain scrolling container (chat log, table viewport) reads as a scrollbox named by
                   // its label or id; its whole text would repeat every row and message inside it.
-                  const typeLower = tag === 'input' ? (el.getAttribute('type') || el.type || 'text').toLowerCase() : '';
+                  const typeLower = tag === 'input' ? String(el.getAttribute('type') || el.type || 'text').toLowerCase() : '';
                   const plainScroller = scrollableBox && roleOf(el) === tag && !el.isContentEditable;
                   // A label standing in for a hidden custom radio/checkbox reads as that control, with its state.
                   const proxied = tag === 'label' && el.control && ['radio', 'checkbox'].includes((el.control.type || '').toLowerCase()) ? el.control : null;
@@ -1022,7 +1023,7 @@ public enum ProbeScript {
                     ariaRange ||
                     tag === 'textarea' ||
                     el.isContentEditable ||
-                    (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes((el.getAttribute('type') || el.type || 'text').toLowerCase()))
+                    (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes(String(el.getAttribute('type') || el.type || 'text').toLowerCase()))
                   );
                   // A button outside a form submits nothing, whatever its type says.
                   const submitLike = (tag === 'button' && !!el.form && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
@@ -1030,7 +1031,8 @@ public enum ProbeScript {
 
                   let val = null;
                   if (sensitive) {
-                    val = REDACTED;
+                    // An empty one holds nothing to hide, and says nobody has filled it.
+                    if (typeof el.value !== 'string' || el.value) val = REDACTED;
                   } else if (tag === 'select' && el.multiple) {
                     const picked = Array.from(el.selectedOptions, (o) => clean(o.textContent)).join(', ');
                     if (picked) val = picked.slice(0, 120);
@@ -1287,16 +1289,24 @@ public enum ProbeScript {
     /// Generates an isolated-world script to validate and optionally execute an action on `ref`.
     /// When `prepareOnly == true`, validates ref/fingerprint/origin, brings it into view if it isn't, and returns
     /// live rect coordinates for native CDP event dispatch.
+    ///
+    /// `point`, in the page's viewport, is where in the element a press goes instead of its middle.
     public static func actOnRefScript(
         ref: String,
         action: PageActionKind,
         expectedOrigin: String? = nil,
-        prepareOnly: Bool = false
+        prepareOnly: Bool = false,
+        point: CGPoint? = nil
     ) -> String {
-        let actionDict: [String: Any]
+        var actionDict: [String: Any]
         switch action {
-        case .click:
-            actionDict = ["kind": "click"]
+        case .click, .doubleClick, .rightClick:
+            // The DOM numbers the right button 2.
+            actionDict = [
+                "kind": "click", "button": action == .rightClick ? 2 : 0, "count": action == .doubleClick ? 2 : 1,
+            ]
+        case .drag(let to, let toRef):
+            actionDict = ["kind": "drag", "toRef": toRef ?? "", "toX": to?.x ?? 0, "toY": to?.y ?? 0]
         case .type(let text, let clearFirst):
             actionDict = ["kind": "type", "text": text, "clearFirst": clearFirst]
         case .select(let value):
@@ -1307,18 +1317,19 @@ public enum ProbeScript {
             actionDict = ["kind": "focus"]
         case .hover:
             actionDict = ["kind": "hover"]
-        case .upload(let fileName, let content, let mimeType):
-            actionDict = ["kind": "upload", "fileName": fileName, "content": content, "mimeType": mimeType]
+        case .upload:
+            actionDict = ["kind": "upload"]
         case .press(let keys):
             actionDict = ["kind": "press", "keys": keys]
         }
+        if let point { actionDict["at"] = ["x": point.x, "y": point.y] }
         let actionJSON = encodeJSONDictionary(actionDict)
         let refJSON = encodeJSONString(ref)
         let originJSON = encodeJSONString(expectedOrigin)
         let prepareFlag = prepareOnly ? "true" : "false"
 
         return """
-            (() => {
+            (async () => {
               const REF = \(refJSON);
               const ACTION = \(actionJSON);
               const EXPECTED_ORIGIN = \(originJSON);
@@ -1360,13 +1371,16 @@ public enum ProbeScript {
               const tag = el.tagName.toLowerCase();
               const role = roleOf(el);
               const fp = fingerprintFor(el, role);
-              if (entry.fingerprint && entry.fingerprint !== fp && !REF.includes('-p')) {
+              // One that only moved among its siblings is still the same control.
+              const moved = (entry.fingerprint || '').replace(/\\|\\d+$/, '') === fp.replace(/\\|\\d+$/, '') &&
+                entry.text === clean(el.textContent).slice(0, 160);
+              if (entry.fingerprint && entry.fingerprint !== fp && !moved && !REF.includes('-p')) {
                 return { succeeded: false, error: 'Element fingerprint mutated since snapshot' };
               }
 
             \(inViewJSHelper)
               // An element the person can already see is acted on where it is; the page moves only for one they can't.
-              if (!inView(el, entry.frameChain)) {
+              if (!ACTION.at && !inView(el, entry.frameChain)) {
                 for (const f of entry.frameChain || []) f?.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
                 el.scrollIntoView?.({ block: 'center', inline: 'center', behavior: 'instant' });
               }
@@ -1375,12 +1389,15 @@ public enum ProbeScript {
               const off = viewportOffsetForFrameChain(entry.frameChain);
               const rectObj = { x: r.x + off.x, y: r.y + off.y, width: r.width, height: r.height };
               const elWin = el.ownerDocument?.defaultView || window;
+              // Where a press lands, in the element's own document.
+              const spot = ACTION.at ? { x: ACTION.at.x - off.x, y: ACTION.at.y - off.y } : { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+              if (ACTION.at) { rectObj.x = ACTION.at.x; rectObj.y = ACTION.at.y; rectObj.width = 0; rectObj.height = 0; }
 
               // One gate ahead of both paths: Compatibility mode's prepare pass hands these coordinates to
               // trusted CDP input, so it must refuse exactly what Fast mode's execute pass refuses.
               // `:disabled` covers the attribute and fieldset[disabled] inheritance (minus the first-legend
               // exemption). aria-disabled blocks activation but, per ARIA, not focus or keys.
-              const GATE = { click: 'aria', select: 'aria', upload: 'aria', type: 'write', focus: 'native', press: 'native' }[ACTION.kind];
+              const GATE = { click: 'aria', drag: 'native', select: 'aria', upload: 'aria', type: 'write', focus: 'native', press: 'native' }[ACTION.kind];
               if (GATE) {
                 const target = ACTION.kind === 'upload' ? (fileInputFor(el) || el) : el;
                 const reason = target.matches(':disabled') ? (target.disabled ? 'disabled' : 'inside a disabled fieldset')
@@ -1427,18 +1444,8 @@ public enum ProbeScript {
                   return { succeeded: false, error: 'Element is not an <input type="file"> or a label/button for one', rect: rectObj };
                 }
                 const dt = new win.DataTransfer();
-                // Binary files arrive as a base64 `data:` URL; text arrives as is.
-                const raw = actionObj.content ?? 'Sample document';
-                const encoded = /^data:[^,]*;base64,/.exec(raw);
-                const body = encoded
-                  ? win.Uint8Array.from(win.atob(raw.slice(encoded[0].length)), (c) => c.charCodeAt(0))
-                  : raw;
-                const file = new win.File(
-                  [body],
-                  actionObj.fileName || 'document.txt',
-                  { type: actionObj.mimeType || 'text/plain' }
-                );
-                dt.items.add(file);
+                for (const f of globalThis.__ohmFiles || []) dt.items.add(new win.File(f.parts, f.name, { type: f.type }));
+                globalThis.__ohmFiles = [];
                 fileEl.files = dt.files;
                 fileEl.dispatchEvent(new win.Event('input', { bubbles: true }));
                 fileEl.dispatchEvent(new win.Event('change', { bubbles: true }));
@@ -1580,26 +1587,67 @@ public enum ProbeScript {
                 if (text) step('insertText', text);
               };
 
-              // Mirrors a real primary click: pointer/mouse down (focus unless prevented), up, then click.
+              // Mirrors a real press: pointer/mouse down (focus unless prevented), up, then what the button means.
               // Widgets such as MUI Select or RNW Pressables open on mousedown/pointerdown, not click.
-              const realisticClick = (target, win) => {
-                const b = target.getBoundingClientRect();
-                const base = { bubbles: true, cancelable: true, composed: true, view: win, button: 0,
-                  clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 };
-                const pointer = (type, buttons) => {
-                  if (typeof win.PointerEvent === 'function') {
-                    target.dispatchEvent(new win.PointerEvent(type, Object.assign({ pointerId: 1, isPrimary: true, pointerType: 'mouse', buttons }, base)));
-                  }
-                };
-                pointer('pointerover', 0);
-                target.dispatchEvent(new win.MouseEvent('mouseover', base));
-                pointer('pointerdown', 1);
-                if (target.dispatchEvent(new win.MouseEvent('mousedown', Object.assign({ buttons: 1 }, base)))) {
-                  focusWithEvents(target, win);
+              const pointerSender = (win, extra) => (type, target, at, buttons, more) => {
+                const isPointer = type.startsWith('pointer');
+                if (isPointer && typeof win.PointerEvent !== 'function') return true;
+                const Kind = isPointer ? win.PointerEvent : win.MouseEvent;
+                return target.dispatchEvent(new Kind(type, Object.assign({ bubbles: true, cancelable: true, composed: true, view: win,
+                  clientX: at.x, clientY: at.y, screenX: at.x, screenY: at.y, buttons }, isPointer ? { pointerId: 1, isPrimary: true, pointerType: 'mouse', pressure: buttons ? 0.5 : 0 } : {}, extra, more)));
+              };
+              const realisticClick = (target, win, at, button, count) => {
+                const send = pointerSender(win, { button });
+                const held = button === 2 ? 2 : 1;
+                for (const type of ['pointerover', 'mouseover', 'pointermove', 'mousemove']) send(type, target, at, 0, { button: 0 });
+                for (let detail = 1; detail <= count; detail++) {
+                  send('pointerdown', target, at, held);
+                  if (send('mousedown', target, at, held, { detail })) focusWithEvents(target, win);
+                  send('pointerup', target, at, 0);
+                  send('mouseup', target, at, 0, { detail });
+                  if (button === 2) send('contextmenu', target, at, 0, { detail });
+                  else if (ACTION.at || detail > 1) send('click', target, at, 0, { detail });
+                  else target.click();
                 }
-                pointer('pointerup', 0);
-                target.dispatchEvent(new win.MouseEvent('mouseup', base));
-                target.click();
+                if (count === 2) send('dblclick', target, at, 0, { detail: 2 });
+              };
+
+              // Takes what is at one place to another: HTML drag and drop where the page declares it, and otherwise the
+              // pointer moves with its button held, as canvases, sliders and sortable lists follow.
+              const dragTo = async (target, win, from, to) => {
+                const doc = target.ownerDocument, tick = () => new Promise((done) => setTimeout(done, 16));
+                const under = (p) => { let n = doc.elementFromPoint(p.x, p.y); while (n?.shadowRoot?.elementFromPoint(p.x, p.y) && n.shadowRoot.elementFromPoint(p.x, p.y) !== n) n = n.shadowRoot.elementFromPoint(p.x, p.y); return n || doc.documentElement; };
+                const send = pointerSender(win, { button: 0 });
+                const at = (i) => ({ x: from.x + (to.x - from.x) * i / 12, y: from.y + (to.y - from.y) * i / 12 });
+                const source = target.closest?.('[draggable="true"]') || (target.matches?.('a[href], img') ? target : null);
+                send('pointerover', target, from, 0); send('pointermove', target, from, 0); send('mousemove', target, from, 0);
+                send('pointerdown', target, from, 1); send('mousedown', target, from, 1, { detail: 1 });
+                if (source && source.draggable) {
+                  const data = new win.DataTransfer();
+                  const drag = (type, node, p) => node.dispatchEvent(new win.DragEvent(type, { bubbles: true, cancelable: true, composed: true, view: win, clientX: p.x, clientY: p.y, dataTransfer: data }));
+                  if (drag('dragstart', source, from)) {
+                    let over = null, accepted = false;
+                    for (let i = 1; i <= 12; i++) {
+                      const p = at(i), node = under(p);
+                      drag('drag', source, p);
+                      if (node !== over) { if (over) drag('dragleave', over, p); drag('dragenter', node, p); over = node; }
+                      accepted = !drag('dragover', node, p);
+                      await tick();
+                    }
+                    if (accepted) drag('drop', over, to);
+                    drag('dragend', source, to);
+                    return accepted ? null : 'nothing there takes what was dragged';
+                  }
+                }
+                // A target that captures the pointer goes on hearing of it wherever it is.
+                for (let i = 1; i <= 12; i++) {
+                  const p = at(i), node = target.hasPointerCapture?.(1) ? target : under(p);
+                  send('pointermove', node, p, 1); send('mousemove', node, p, 1);
+                  await tick();
+                }
+                const end = target.hasPointerCapture?.(1) ? target : under(to);
+                send('pointerup', end, to, 0); send('mouseup', end, to, 0, { detail: 1 });
+                return null;
               };
 
               const KEY_ALIASES = { enter: 'Enter', return: 'Enter', tab: 'Tab', escape: 'Escape', esc: 'Escape',
@@ -1623,7 +1671,7 @@ public enum ProbeScript {
                 if (t === 'textarea') return true;
                 if (t !== 'input') return false;
                 return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden']
-                  .includes((node.getAttribute('type') || node.type || 'text').toLowerCase());
+                  .includes(String(node.getAttribute('type') || node.type || 'text').toLowerCase());
               };
               const nextFocusable = (from, backwards) => {
                 const doc = from.ownerDocument || document;
@@ -1755,7 +1803,7 @@ public enum ProbeScript {
 
               switch (ACTION.kind) {
                 case 'click':
-                  realisticClick(el, elWin);
+                  realisticClick(el, elWin, spot, ACTION.button, ACTION.count);
                   break;
                 case 'type': {
                   focusWithEvents(el, elWin);
@@ -1799,6 +1847,18 @@ public enum ProbeScript {
                   }
                   break;
                 }
+                case 'drag': {
+                  let to = { x: ACTION.toX - off.x, y: ACTION.toY - off.y };
+                  if (ACTION.toRef) {
+                    const end = resolveProbeEntry(map, ACTION.toRef);
+                    if (!end?.el?.isConnected) return { succeeded: false, error: 'Ref not found or expired: ' + ACTION.toRef };
+                    const b = end.el.getBoundingClientRect();
+                    to = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+                  }
+                  const err = await dragTo(el, elWin, spot, to);
+                  if (err) return { succeeded: false, error: err, rect: rectObj };
+                  break;
+                }
                 case 'select':
                   if (tag !== 'select') return { succeeded: false, error: 'Element is not a <select>', rect: rectObj };
                   applySelectValue(el, ACTION.value, elWin);
@@ -1824,6 +1884,108 @@ public enum ProbeScript {
               return { succeeded: true, rect: rectObj, navigatedURL: location.href };
             })()
             """
+    }
+
+    /// The ref of what is at a point of the viewport, or without one of what has the keyboard: the control the last outline lists there, or a ref made for whatever
+    /// else it is, such as a canvas or another site's frame.
+    public static func refAtPointScript(_ point: CGPoint?) -> String {
+        """
+        (() => {
+          const clean = (s) => (s ?? '').replace(/\\s+/g, ' ').trim();
+          const X = \(point?.x ?? 0), Y = \(point?.y ?? 0), FOCUSED = \(point == nil);
+        \(resolveProbeEntryJSHelper)
+        \(roleAndFingerprintJSHelper)
+          const map = globalThis.__ohmProbeMap instanceof Map ? globalThis.__ohmProbeMap : (globalThis.__ohmProbeMap = new Map());
+          const gen = globalThis.__ohmLatestGen ??= 0;
+          const chain = [];
+          let doc = document, x = X, y = Y, el = null;
+          for (;;) {
+            el = FOCUSED ? doc.activeElement || doc.body : doc.elementFromPoint(x, y);
+            while (FOCUSED && el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+            while (!FOCUSED && el?.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+            let inside = null;
+            try { inside = el?.tagName === 'IFRAME' ? el.contentDocument : null; } catch (_) {}
+            if (!inside) break;
+            chain.push(el);
+            const o = viewportOffsetForFrameChain(chain);
+            doc = inside; x = X - o.x; y = Y - o.y;
+          }
+          if (!el) return null;
+          const known = new Map();
+          let last = 0;
+          for (const [raw, entry] of map) {
+            const m = /^g(\\d+)-f(\\d+)-e(\\d+)$/.exec(raw);
+            if (!m || Number(m[1]) !== gen) continue;
+            known.set(entry.el, raw);
+            if (m[2] === '0') last = Math.max(last, Number(m[3]));
+          }
+          for (let n = el; n; n = FOCUSED ? null : n.parentElement || n.getRootNode()?.host) if (known.has(n)) return { known: known.get(n) };
+          const role = roleOf(el), raw = 'g' + gen + '-f0-e' + (last + 1), r = el.getBoundingClientRect();
+          const origin = originForDocument(el.ownerDocument, 'null'), fingerprint = fingerprintFor(el, role);
+          map.set(raw, { el, fingerprint, origin, frameID: 0, frameChain: chain });
+          return { raw, generation: gen, frameID: 0, elementIndex: last + 1, role, tag: el.tagName.toLowerCase(), origin, fingerprint,
+            name: clean(el.getAttribute('aria-label') || el.getAttribute('title')).slice(0, 80),
+            rect: { x: r.x, y: r.y, width: r.width, height: r.height } };
+        })()
+        """
+    }
+
+    /// For the next second, remembers a file field the page's own scripts press until it has files, and unless the chooser
+    /// `opens` keeps it from opening. A page may hold such a field nowhere else, and one nothing holds can go before its
+    /// files come. It runs in the page's world, whose scripts press it.
+    public static func catchFileField(opens: Bool) -> String {
+        """
+        (() => {
+          const kept = {};
+          globalThis.__ohmFileField = null;
+          for (const name of ['click', 'showPicker']) {
+            const own = HTMLInputElement.prototype[name];
+            if (typeof own !== 'function' || own.__ohm) continue;
+            kept[name] = own;
+            const stand = function (...values) {
+              if (this.type !== 'file') return own.apply(this, values);
+              globalThis.__ohmFileField = this;
+              // The page may empty the field as it takes the files, so their count says nothing.
+              this.addEventListener('change', () => { globalThis.__ohmFileField = null; }, { capture: true, once: true });
+              if (\(opens)) return own.apply(this, values);
+            };
+            stand.__ohm = true;
+            HTMLInputElement.prototype[name] = stand;
+          }
+          setTimeout(() => Object.assign(HTMLInputElement.prototype, kept), 1000);
+          return 'ok';
+        })()
+        """
+    }
+
+    public static let hasCaughtFileField = "globalThis.__ohmFileField ? 'yes' : 'no'"
+    /// Gives the field the files handed over before it.
+    public static let fillCaughtFileField = """
+        (() => {
+          const field = globalThis.__ohmFileField, data = new DataTransfer();
+          for (const f of globalThis.__ohmFiles || []) data.items.add(new File(f.parts, f.name, { type: f.type }));
+          globalThis.__ohmFiles = [];
+          globalThis.__ohmFileField = null;
+          field.files = data.files;
+          for (const type of ['input', 'change']) field.dispatchEvent(new Event(type, { bubbles: true }));
+          return 'ok';
+        })()
+        """
+
+    /// Hands the page's agent world one piece of a file, for the upload that follows. The first of a file starts it.
+    public static func filePartScript(
+        _ base64: String, name: String, type: String, startsFile: Bool, startsUpload: Bool
+    )
+        -> String
+    {
+        """
+        (() => {
+          if (\(startsUpload)) globalThis.__ohmFiles = [];
+          if (\(startsFile)) globalThis.__ohmFiles.push({ name: \(encodeJSONString(name)), type: \(encodeJSONString(type)), parts: [] });
+          globalThis.__ohmFiles.at(-1).parts.push(Uint8Array.from(atob("\(base64)"), (c) => c.charCodeAt(0)));
+          return true;
+        })()
+        """
     }
 
     /// Computes a deterministic line-level diff between two snapshot trees.
@@ -1937,8 +2099,8 @@ public enum ProbeScript {
     public static func readableContentScript(
         maxChars: Int = 14_000, maxLinks: Int = 45, offset: Int = 0, includesHidden: Bool = false, fromTop: Bool = false
     ) -> String {
-        let charBudget = max(1_000, min(maxChars, 40_000))
-        let linkBudget = max(5, min(maxLinks, 120))
+        let charBudget = max(1_000, maxChars)
+        let linkBudget = max(5, maxLinks)
         return #"""
             (() => {
               const MAX_CHARS = __OHM_MAX_CHARS__;

@@ -33,8 +33,7 @@ struct OrbitEmptyWebView: View {
                                 },
                                 editSpace: { model.spaceSheet = .edit(space.id) }
                             ) {
-                                let pins = Array(space.shownPins.prefix(8))
-                                if !pins.isEmpty { OrbitStartFavoritesGrid(tabs: pins, model: model) }
+                                OrbitStartFavoritesGrid(tabs: space.shownPins, model: model)
                             }
                             .id(space.id)
                         }
@@ -46,6 +45,10 @@ struct OrbitEmptyWebView: View {
 }
 
 struct OrbitStartFavoritesGrid: View {
+    // MARK: - Static Variables
+
+    private static let tileWidth: CGFloat = 84
+
     // MARK: - Variables
 
     let tabs: [TabStateModel]
@@ -54,8 +57,8 @@ struct OrbitStartFavoritesGrid: View {
     // MARK: - Body
 
     var body: some View {
-        let columns = Array(repeating: GridItem(.fixed(84), spacing: 10), count: min(tabs.count, 4))
-        LazyVGrid(columns: columns, spacing: 12) {
+        let column = GridItem(.adaptive(minimum: Self.tileWidth, maximum: Self.tileWidth), spacing: 10)
+        LazyVGrid(columns: [column], spacing: 12) {
             ForEach(tabs) { tab in
                 let title = tab.shownTitle(in: model.browser.core.state)
                 OrbitStartFavoriteTileView(
@@ -79,5 +82,7 @@ struct OrbitStartFavoritesGrid: View {
                 .help(title)
             }
         }
+        // As many in a row as the window fits, in the middle when there are fewer.
+        .frame(maxWidth: CGFloat(tabs.count) * (Self.tileWidth + 10))
     }
 }

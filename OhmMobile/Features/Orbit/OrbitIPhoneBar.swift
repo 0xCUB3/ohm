@@ -303,7 +303,8 @@ struct OrbitIPhoneBar: View {
             width: max(40, fullWidth - (isPlaceholder ? 28 + barHeight : 2 * Self.labelInset)),
             alignment: isPlaceholder && !isSpaceLocked ? .leading : .center
         )
-        .offset(x: isPlaceholder && !isSpaceLocked ? 14 - barHeight / 2 : 0)
+        // Beside the field's leading edge, as Safari's, with room for the button at the other end.
+        .offset(x: isPlaceholder && !isSpaceLocked ? -barHeight / 2 : 0)
         .scaleEffect(1 + (Self.tuckedLabelScale - 1) * tuck)
         .accessibilityHidden(!isShown)
     }

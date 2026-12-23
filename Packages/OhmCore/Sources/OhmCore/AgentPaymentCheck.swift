@@ -123,6 +123,17 @@ public struct AgentPaymentCheck: Sendable {
         self.hasCardFields = hasCardFields
     }
 
+    /// What two documents of one page show, each as the JSON of its title, text and card fields, as one.
+    public static func joining(_ page: String, _ frame: String) -> String {
+        func read(_ json: String) -> [String: Any]? {
+            (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any]
+        }
+        guard var whole = read(page), let part = read(frame) else { return page }
+        whole["text"] = "\(whole["text"] as? String ?? "") \(part["text"] as? String ?? "")"
+        whole["hasCardFields"] = whole["hasCardFields"] as? Bool == true || part["hasCardFields"] as? Bool == true
+        return (try? JSONSerialization.data(withJSONObject: whole)).map { String(decoding: $0, as: UTF8.self) } ?? page
+    }
+
     // MARK: - Reading the Page
 
     /// The page takes an order or a payment, going by its card fields, or by its address and text together.
@@ -163,7 +174,8 @@ public struct AgentPaymentCheck: Sendable {
             // A press that names no key counts as a click, so nothing that turns it into one gets past this check.
             if let keys = AgentPressedKeys(typed) {
                 guard keys.activates else { return false }
-                if keys.activatesAnotherControl { return true }
+                // What Tab reaches is a control nobody has looked at.
+                if keys.activatesAnotherControl { return isCheckout }
             }
         default: return false
         }

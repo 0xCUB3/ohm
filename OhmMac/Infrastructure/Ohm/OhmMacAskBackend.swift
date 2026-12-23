@@ -12,7 +12,7 @@ import OhmMemory
 /// reuse the same socket path and nonce so warm Codex and ACP sessions keep
 /// their continuity, while concurrent threads stay completely isolated from
 /// each other's hand, grants, and approvals. Each turn resets its thread's
-/// dispatcher taint scope and loop breaker, checks turn ownership across every
+/// dispatcher taint scope, checks turn ownership across every
 /// suspension point so a canceled turn can never displace its replacement, and
 /// receives the memory notes its snapshotted Space, page, and project match.
 /// It also owns the routines this Mac runs: each one's prompt becomes a turn
@@ -1142,12 +1142,11 @@ final class OhmMacAskBackend: BrowserAskBackend {
         kind == .claudeCode || kind == .codex || kind == .pi
     }
 
-    /// Resets per-turn taint scope and loop breaker on the thread's dispatcher
+    /// Resets the per-turn taint scope on the thread's dispatcher
     /// and binds it to the turn's tabs, the first the one it works in, dropping any previous turn's tab grants.
     private func prepareDispatcher(
         _ dispatcher: AgentToolDispatcher, for tabIDs: [UUID], request: BrowserAskTurnRequest
     ) async {
-        await dispatcher.resetLoopBreaker()
         await dispatcher.replaceAttachedTab(tabIDs.first, with: Array(tabIDs.dropFirst()))
         await dispatcher.resetScopeForNewRun(
             personWords: request.personWords, personRequest: request.personRequest,
@@ -1355,7 +1354,9 @@ final class OhmAskApprovalRouter {
         }
         // Full Access works in the folder the agent found once the person let agents edit files and run commands.
         let permissions = OhmAskTrust.saved.permissions
-        if permissions.hasFullAccess, permissions.runsCommands, request.kind == .confirmCandidate {
+        if permissions.hasFullAccess && permissions.runsCommands || permissions.asksNothing,
+            request.kind == .confirmCandidate
+        {
             return WorkspaceApprovalDecision(allowed: true)
         }
         let requestID = request.requestID

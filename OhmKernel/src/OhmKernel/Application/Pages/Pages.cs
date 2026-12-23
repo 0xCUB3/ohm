@@ -454,7 +454,9 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     /// The tab pages the core may unload to give memory back, off screen
     /// longest first: off screen, live on an engine that can bring them back,
     /// showing a document, owned by a tab that does not keep its page
-    /// loaded, and running no media. A page that has shown no
+    /// loaded, and running no media. An agent's own tabs stay until it is done
+    /// with them, since what it did in one is not in the state its engine
+    /// brings back. A page that has shown no
     /// document yet stays: nothing of it could come back, and a popup waiting
     /// for its first document would lose the page that opened it. The caller
     /// stamps the pages first.
@@ -462,7 +464,7 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         [.. open.Values
             .Where(page => page.TabId is not null && page.Phase == PagePhase.Live && page.HiddenSince is not null
                 && page.Live.Url is not null && page.Engine.Supports(EngineCapability.PageResidency) && !page.RunsMedia
-                && Tab(page) is { KeepsPageLoaded: false })
+                && Tab(page) is { KeepsPageLoaded: false, AgentId: null })
             .OrderBy(page => page.HiddenSince).ThenBy(page => page.Id)];
 
     /// Unloads a tab's page, which closes keeping its state for its tab.

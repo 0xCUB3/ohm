@@ -106,7 +106,7 @@ final class BrowserStoreTests: XCTestCase {
         XCTAssertEqual(try harness.storedJournal().record(.archive, tabID)?.deletionReason, .superseded)
     }
 
-    func testDeletingASpacePurgesCredentialsAndStagesExplicitSyncTombstones() async throws {
+    func testDeletingASpaceKeepsItsPasswordsAndStagesExplicitSyncTombstones() async throws {
         let harness = try await BrowserStoredSessionHarness.uploaded(
             seed: .preview, syncDeviceID: UUID(uuidString: "00000000-0000-0000-0000-000000000011")!)
         let store = harness.store
@@ -142,9 +142,7 @@ final class BrowserStoreTests: XCTestCase {
         )
         XCTAssertTrue(deletedDescriptors.isEmpty)
         XCTAssertEqual(
-            retainedDescriptors,
-            [retainedCredential.descriptor]
-        )
+            Set(retainedDescriptors.map(\.id)), [retainedCredential.descriptor.id, deletedCredential.descriptor.id])
         let deletedRecord = try XCTUnwrap(try harness.storedJournal().record(.space, deletedSpace.id))
         XCTAssertTrue(deletedRecord.isTombstone)
         XCTAssertEqual(deletedRecord.deletionReason, .explicitDelete)

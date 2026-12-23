@@ -289,8 +289,6 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "workspace_locate": ToolMeta(category: .read, done: "Located project", active: "Locating project"),
         "locate": ToolMeta(category: .read, done: "Listed files", active: "Listing files"),
         "workspace_run": ToolMeta(category: .command, done: "Ran command", active: "Running"),
-        "skills_list": ToolMeta(category: .read, done: "Listed skills", active: "Listing skills"),
-        "skills_show": ToolMeta(category: .read, done: "Read skill", active: "Reading skill"),
         "browser_wait_for_sign_in": ToolMeta(
             category: .site, done: "Waited for your sign-in", active: "Waiting for you to sign in"),
         "vault_list": ToolMeta(category: .login, done: "Checked saved logins", active: "Checking saved logins"),
@@ -558,7 +556,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         if name.hasPrefix("memory_") {
             return ToolMeta(category: .memory, done: "Checked memory", active: "Checking memory")
         }
-        if name.hasPrefix("skills_") || name.hasPrefix("workspace_") {
+        if name.hasPrefix("workspace_") {
             return ToolMeta(category: .read, done: "Read file", active: "Reading")
         }
         let humanized = name.replacingOccurrences(of: "_", with: " ").trimmingCharacters(in: .whitespaces)

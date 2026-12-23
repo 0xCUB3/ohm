@@ -667,7 +667,7 @@ struct OrbitSpacesSettingsPane: View {
                 }
                 Button("Cancel", role: .cancel) { deletingSpace = nil }
             } message: {
-                Text("This removes the Space and clears its isolated browsing profile.")
+                Text("Its tabs, history and website data are deleted. Your passwords and passkeys are kept.")
             }
     }
 

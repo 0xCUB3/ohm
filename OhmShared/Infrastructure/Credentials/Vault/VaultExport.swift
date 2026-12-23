@@ -126,7 +126,7 @@ final class VaultExport {
                     && ids?.contains(record.credential.descriptor.id) ?? true
             }
         var passkeys: [VaultPasskeyRecord] = []
-        for metadata in try await passkeyStore.passkeys(in: spaceID) where ids?.contains(metadata.id) ?? true {
+        for metadata in try await passkeyStore.usablePasskeys(in: spaceID) where ids?.contains(metadata.id) ?? true {
             guard let record = try await passkeyStore.passkeyRecord(id: metadata.id, in: spaceID) else { continue }
             passkeys.append(record)
         }

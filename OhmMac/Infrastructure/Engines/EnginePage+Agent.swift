@@ -9,23 +9,30 @@ extension EnginePage {
 
     /// Runs `source`, the body of an async function, in the page's main
     /// frame in `world`, and answers how it settled, or nil when the page
-    /// has no document, went away, or took longer than `timeout`.
+    /// has no document, went away, took longer than `timeout`, or the caller was cancelled.
     func evaluate(
         _ source: String, in world: PageScriptWorld, timeout: Duration
     ) async -> PageScriptEvaluated? {
         let evaluationID = UUID()
-        return await withCheckedContinuation { continuation in
-            agentWaits.wait(forEvaluation: evaluationID, continuation)
-            guard !closed,
-                pages.request(
-                    EvaluatePageScript(pageID: id, evaluationID: evaluationID, source: source, world: world))
-            else {
-                agentWaits.expire(evaluationID)
-                return
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                agentWaits.wait(forEvaluation: evaluationID, continuation)
+                guard !Task.isCancelled, !closed,
+                    pages.request(
+                        EvaluatePageScript(pageID: id, evaluationID: evaluationID, source: source, world: world))
+                else {
+                    agentWaits.expire(evaluationID)
+                    return
+                }
+                expire(evaluationID, after: timeout)
             }
-            expire(evaluationID, after: timeout)
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.agentWaits.expire(evaluationID) }
         }
     }
+
+    /// The page's frames of other sites that scripts reach one by one.
+    func agentFrames() async -> [any EnginePageFrame] { closed ? [] : await pages.agentFrames(in: id) }
 
     // MARK: - Actions - Input
 

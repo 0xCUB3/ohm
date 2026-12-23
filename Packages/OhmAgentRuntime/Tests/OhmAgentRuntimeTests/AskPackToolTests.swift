@@ -32,7 +32,13 @@ struct AskPackToolTests {
             let process = Process()
             let errors = Pipe()
             process.executableURL = program
-            process.arguments = ["skills", "list"]
+            // What it lists its tools with is in the pack.
+            process.arguments = ["mcp", "--socket", folder.appending(path: "none.sock").path]
+            let request = Pipe()
+            let list = #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"# + "\n"
+            request.fileHandleForWriting.write(Data(list.utf8))
+            try request.fileHandleForWriting.close()
+            process.standardInput = request
             process.standardOutput = FileHandle.nullDevice
             process.standardError = errors
             try process.run()

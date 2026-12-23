@@ -455,8 +455,6 @@ public struct OhmCLIExecOptions: Sendable, Equatable {
 }
 
 public enum OhmCLISkillsCommand: Sendable, Equatable {
-    case list
-    case show(String)
     case installAuto
     case status(asJSON: Bool)
 }
@@ -638,14 +636,12 @@ public enum OhmCLIArgParser {
 
     public static func parseSkills(_ args: [String]) throws -> OhmCLISkillsCommand {
         switch (args.first, Array(args.dropFirst())) {
-        case ("list", []): return .list
-        case ("show", let rest) where rest.count == 1: return .show(rest[0])
         case ("install", []), ("install", ["--auto"]): return .installAuto
         case ("status", []): return .status(asJSON: false)
         case ("status", ["--json"]): return .status(asJSON: true)
         default:
             throw AgentSessionRegistryError.invalidInput(
-                "Usage: ohm skills list | show <name> | install [--auto] | status [--json]")
+                "Usage: ohm skills install [--auto] | status [--json]")
         }
     }
 

@@ -36,7 +36,7 @@ public enum TrustDialMode: String, Codable, Sendable, Hashable, CaseIterable {
                 "Reads and browses freely. Asks before it submits, signs in, sends, deletes, uploads, downloads, runs a script, buys, or opens a new site after a page you’re signed in to."
         case .handsFree:
             return
-                "Does everything on its own, including signing in with saved passwords you let agents use. Asks before it pays, and before it sends text from a page you’re signed in to somewhere else."
+                "Does everything on its own, including signing in with saved passwords you let agents use. Asks before it pays, and before it sends text from a page you’re signed in to somewhere else, unless you turn that off."
         }
     }
 

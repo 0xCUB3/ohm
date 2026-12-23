@@ -245,7 +245,7 @@ final class DeviceLinkSessionStore {
 
     /// Links with the Mac whose invite link `input` is.
     @discardableResult
-    func link(using input: String, grantSync: Bool = false) async throws -> BrowserLinkedDevice {
+    func link(using input: String, grantSync: Bool = true) async throws -> BrowserLinkedDevice {
         guard Self.isInviteLink(input) else { throw OhmDeviceLinkBridge.Failure.unreadableInvite }
         let device = try await bridge.link(using: input, grantSync: grantSync)
         if isPeerSyncEnabled && device.syncGranted {
@@ -374,7 +374,7 @@ final class DeviceLinkSessionStore {
 
     /// Makes an invite link while this Mac hosts, good once and for two
     /// minutes. It never turns hosting on: the person allows linked devices first.
-    func makeInvite(grantsPeerSync: Bool = false, access: BrowserDeviceLinkAccess = .askAndTabs) async
+    func makeInvite(grantsPeerSync: Bool = true, access: BrowserDeviceLinkAccess = .askAndTabs) async
         -> BrowserDeviceInvite?
     {
         guard let hosting, hosting.isHosting else { return nil }

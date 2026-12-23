@@ -3,6 +3,12 @@ import Foundation
 
 /// Stable reference to a live DOM element captured inside an isolated probe world.
 public struct PageRef: Sendable, Codable, Equatable {
+    /// Frames of other sites number theirs from here on, each with as many to itself.
+    public static let otherSiteFrames = 100
+
+    /// Whether it is in a frame of another site than the page's own.
+    public var isInOtherSite: Bool { frameID >= Self.otherSiteFrames }
+
     public let raw: String
     public let generation: Int
     public let frameID: Int
@@ -135,14 +141,21 @@ public struct PageSnapshot: Sendable, Codable, Equatable {
 /// Supported actions executed on a validated `PageRef`.
 public enum PageActionKind: Sendable, Equatable, Codable {
     case click
+    case doubleClick
+    case rightClick
+    /// Takes the element to a point of the viewport, or to the middle of another ref.
+    case drag(to: CGPoint?, toRef: String?)
     case type(text: String, clearFirst: Bool)
     case select(value: String)
     case scroll(deltaX: Double, deltaY: Double)
     case focus
     case hover
-    case upload(fileName: String, content: String, mimeType: String)
+    /// Gives a file field the files handed over before it.
+    case upload
     /// Space-separated key names, each optionally with modifiers (`Enter`, `ArrowRight ArrowRight`, `Shift+Tab`).
     case press(keys: String)
+
+    public var isPress: Bool { if case .press = self { true } else { false } }
 }
 
 /// Outcome of executing a `PageActionKind` against a live `PageRef`.

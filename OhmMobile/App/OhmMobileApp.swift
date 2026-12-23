@@ -138,6 +138,7 @@ private final class BrowserMobileApplication {
         self.spaceAccess = spaceAccess
         downloadNotices.open = { [weak pages] download in pages?.openDownload(download.id, in: .quickLook) }
         let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
+        vault.sharePasskeys { [weak browser] in browser?.credentialSpaceIDs(of: $0) ?? [$0] }
         vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)

@@ -343,7 +343,7 @@ public final class REPLEvaluationToken: Sendable {
 /// Persistent sandboxed JavaScriptCore REPL.
 /// Runs on a dedicated serial queue with NO Node, NO `import`/`require`, NO arbitrary filesystem/network escape,
 /// persistent top-level scope bindings across calls, Playwright-style `page`/`locator` APIs,
-/// strictly-jailed `./artifacts/` `fs`, FIFO evaluation serialization, cancellation propagation, and a 120s timeout.
+/// strictly-jailed `./artifacts/` `fs`, FIFO evaluation serialization, cancellation propagation, and an hour to finish.
 public final class OhmJSREPL: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ohm.jsrepl.serial")
     private let evaluationGate = EvaluationGate()
@@ -361,7 +361,7 @@ public final class OhmJSREPL: @unchecked Sendable {
 
     public init(
         dispatcher: AgentToolDispatcher,
-        timeoutSeconds: TimeInterval = 120.0,
+        timeoutSeconds: TimeInterval = 3_600,
         artifactsDirectory: URL? = nil
     ) {
         self.dispatcher = dispatcher
@@ -930,8 +930,9 @@ public final class OhmJSREPL: @unchecked Sendable {
                 ...(opts?.base64 ? { contentBase64: String(opts.base64) } : {})
               });
               // Playwright's setInputFiles: a local path, or { name, mimeType, buffer: base64 }.
-              const fileArgs = (file) => typeof file === 'string'
-                ? uploadArgs('', { path: file })
+              const fileArgs = (file) => Array.isArray(file) && file.every((f) => typeof f === 'string')
+                ? { paths: file }
+                : Array.isArray(file) ? fileArgs(file[0]) : typeof file === 'string' ? { paths: [file] }
                 : uploadArgs('', { fileName: file?.name, mimeType: file?.mimeType, base64: file?.buffer });
               const requireKey = (key) => {
                 if (key === undefined || key === null || key === '') {
@@ -975,7 +976,9 @@ public final class OhmJSREPL: @unchecked Sendable {
 
               const makeLocator = (tabID, ref) => ({
                 ref,
-                click: () => act(tabID, ref, 'click'),
+                click: (opts) => act(tabID, ref, opts?.button === 'right' ? 'rightclick' : 'click'),
+                dblclick: () => act(tabID, ref, 'doubleclick'),
+                dragTo: (target) => act(tabID, ref, 'drag', { toRef: String(target?.ref ?? target) }),
                 fill: (value) => act(tabID, ref, 'type', text(value)),
                 type: (value) => act(tabID, ref, 'type', text(value)),
                 press: (key) => act(tabID, ref, 'press', requireKey(key)),
@@ -984,7 +987,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 focus: () => act(tabID, ref, 'focus'),
                 scroll: (direction) => act(tabID, ref, 'scroll', text(direction ?? 'down')),
                 upload: (content, opts) => act(tabID, ref, 'upload', uploadArgs(content, opts)),
-                setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file)),
+                setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(file)),
                 textContent: () => refText(tabID, ref),
                 innerText: () => refText(tabID, ref)
               });
@@ -1201,7 +1204,7 @@ public final class OhmJSREPL: @unchecked Sendable {
               globalThis.focus = (ref) => act(undefined, ref, 'focus');
               globalThis.scroll = (ref, direction) => act(undefined, ref, 'scroll', text(direction ?? 'down'));
               globalThis.upload = (ref, fileName, content) => act(undefined, ref, 'upload', uploadArgs(content ?? 'Sample content', { fileName: fileName ?? 'document.txt' }));
-              globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file));
+              globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(file));
               globalThis.batch = (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] });
               globalThis.navigate = (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: String(url ?? '') });
               globalThis.read = () => __ohmDispatch('browser_read', {});
@@ -1211,8 +1214,6 @@ public final class OhmJSREPL: @unchecked Sendable {
               globalThis.computer = (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: String(action ?? '') });
 
               globalThis.memorySearch = (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) });
-              globalThis.skillsList = () => __ohmDispatch('skills_list', {});
-              globalThis.skillsShow = (name) => __ohmDispatch('skills_show', { name: String(name ?? '') });
 
               // Live `page`/`tabs` getters; a top-level `const page = …` / `const tabs = …` (rewritten to a
               // globalThis assignment) replaces the getter with the user's value instead of silently dropping it.

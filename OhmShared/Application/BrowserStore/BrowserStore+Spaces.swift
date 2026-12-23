@@ -40,8 +40,8 @@ extension BrowserStore {
     /// deletion begins, the platform erases the data of the profiles it
     /// erases and the Space's passwords, then the Space goes. A primary that
     /// leads Sub-Spaces hands its group to `newPrimaryID`, one of them, or to
-    /// the first, which takes the group's passwords before the primary's are
-    /// erased. A relaunch resumes a deletion that began, with the operation it
+    /// the first, which takes the group's passwords; any other Space's go to
+    /// one that stays. A relaunch resumes a deletion that began, with the operation it
     /// recorded. Throws the rule the core applied or why erasing failed; the
     /// Space is then kept.
     func deleteSpace(
@@ -67,12 +67,13 @@ extension BrowserStore {
             throw BrowserSpaceDeletionError.missingSpace
         }
 
-        if let successorID = deletion.successorID {
-            try await credentialVault.copyAll(from: id, to: successorID)
-            let sourceLoginIDs = try await credentialVault.descriptors(in: id).map(\.id)
-            let destinationLoginIDs = Set(try await credentialVault.descriptors(in: successorID).map(\.id))
-            let sharedLoginIDs = sourceLoginIDs.filter { destinationLoginIDs.contains($0) }
-            try await agentVault?.copySpaceVault(from: id, to: successorID, loginCredentialIDs: sharedLoginIDs)
+        // Passwords and passkeys outlive their Space, whoever deleted it. Only those behind a lock go with it.
+        if let heirID = deletion.successorID ?? heir(of: id) {
+            try await credentialVault.copyAll(from: id, to: heirID)
+            let kept = Set(try await credentialVault.descriptors(in: heirID).map(\.id))
+            let logins = try await credentialVault.descriptors(in: id).map(\.id)
+            guard logins.allSatisfy(kept.contains) else { throw CredentialVaultError.missingCredential }
+            try await agentVault?.copySpaceVault(from: id, to: heirID, loginCredentialIDs: logins)
         }
         try await dataDeleter.deleteData(for: deletion)
         try await credentialVault.deleteAll(in: id)
@@ -85,6 +86,14 @@ extension BrowserStore {
             from: self)
         // Only where the folder is goes, never the folder.
         BrowserSpaceFolders.shared[id] = nil
+    }
+
+    /// The Space that takes the passwords of the Space `id`, which goes: the default one, or the first that stays.
+    private func heir(of id: UUID) -> UUID? {
+        guard spaceModel(id)?.settings.requiresAuthentication == false else { return nil }
+        let leaving = Set((workspaceModel?.spaceDeletions ?? []).map(\.spaceID))
+        let staying = spaceModels.map(\.id).filter { $0 != id && !leaving.contains($0) }
+        return staying.first { $0 == workspaceModel?.defaultSpaceID } ?? staying.first
     }
 
     func resumePendingSpaceDeletions(dataDeleter: any BrowserSpaceDataDeleting) async {

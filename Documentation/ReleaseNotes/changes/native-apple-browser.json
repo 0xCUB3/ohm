@@ -1244,6 +1244,42 @@
       "platforms": ["mac"]
     },
     {
+      "id": "ask-answers-page-questions",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask answers a page's own dialogs and file choosers itself, so none come up in your window while it works in the background."
+    },
+    {
+      "id": "ask-reaches-everything-on-a-page",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask can use forms embedded from other sites, drawings and maps, and it can drag, double-click and right-click."
+    },
+    {
+      "id": "ask-uploads-any-size",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask uploads several files at once, of any size."
+    },
+    {
+      "id": "ask-browser-commands",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask can use Ohm itself: Reader, translation, zoom, pinning, muting, your downloads and history, full-page pictures and saving a page as a PDF."
+    },
+    {
+      "id": "ask-long-pages",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask reads long pages and big PDFs to the end, repeats a step as often as you ask, and fills in several fields in one go without starting over."
+    },
+    {
+      "id": "ask-no-questions-switch",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "One switch in Ask settings lets Full Access do everything without asking, after Touch ID or your password. It's off by default and stays on this Mac. If you had already let Ask pay without asking, that stays exactly as it was."
+    },
+    {
       "id": "mac-settings-pictures",
       "category": "improved",
       "message": "Choose the appearance, what the command bar opens with and what agents may do from small pictures in Settings, as you choose a tab layout.",
@@ -1340,6 +1376,30 @@
       "platforms": ["mac"]
     },
     {
+      "id": "ask-knows-when-you-are-signed-in",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask no longer takes a page for one you're signed in to because it mentions passwords or accounts, and names the right page when it asks."
+    },
+    {
+      "id": "ask-reads-project-files-quietly",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Reading your own project's files no longer makes Ask check with you before each search and new site. It still asks before it sends a passage from one, and names the file."
+    },
+    {
+      "id": "mac-whole-page-pictures",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "A picture of a whole page shows all of it, not only what the window had room for."
+    },
+    {
+      "id": "ask-keeps-its-pages-loaded",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "The pages Ask works in stay as it left them when your Mac runs low on memory."
+    },
+    {
       "id": "space-note-starts-with-next",
       "category": "improved",
       "message": "A Space’s start page shows what’s under its note’s first heading, not the introduction above it.",
@@ -1362,6 +1422,60 @@
       "category": "improved",
       "message": "Chats in a Space know the pages and files you keep there, and open them instead of searching for them.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "start-page-every-favorite",
+      "category": "improved",
+      "message": "The start page shows every pinned site, as many in a row as fit.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-settings-show-everything",
+      "category": "fixed",
+      "message": "Settings on iPhone and iPad lists every memory note and every site with stored data.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "settings-plain-words-2",
+      "category": "improved",
+      "message": "Settings speaks plainly about memory, passwords and using Ask on your Mac.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-address-placeholder",
+      "category": "fixed",
+      "message": "The search field’s placeholder on iPhone sits at its leading edge, as in Safari.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "site-skills-removed",
+      "category": "internal",
+      "message": "Removes the site skills agents had to look up, which didn't make them faster or more accurate.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "linking-starts-sync",
+      "category": "fixed",
+      "message": "Linking an iPhone or another Mac is all it takes to sync with it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-compact-pin-opens",
+      "category": "improved",
+      "message": "In Compact, a pinned tab opens into the address where it is, as in Safari, instead of moving every tab.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "passwords-outlive-spaces",
+      "category": "fixed",
+      "message": "Your passwords and passkeys stay when a Space is deleted, on this device or another.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passkeys-shared-like-passwords",
+      "category": "fixed",
+      "message": "Spaces that share sign-ins share passkeys as well as passwords.",
+      "platforms": ["mac", "ios"]
     },
     {
       "id": "remember-provider-sign-ins",

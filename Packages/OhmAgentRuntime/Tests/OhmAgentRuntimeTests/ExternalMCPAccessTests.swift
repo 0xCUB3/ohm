@@ -283,7 +283,7 @@ struct SmartStdioBridgeTests {
             (try await bridge.request(5, "resources/list")["result"] as? [String: Any])?["resources"]
                 as? [[String: Any]])
         let uris = Set(resources.compactMap { $0["uri"] as? String })
-        #expect(uris.isSuperset(of: ["ohm://tabs", "ohm://spaces", "ohm://skills/github"]))
+        #expect(uris.isSuperset(of: ["ohm://tabs", "ohm://spaces"]))
         let templates =
             (try await bridge.request(6, "resources/templates/list")["result"] as? [String: Any])?["resourceTemplates"]
             as? [[String: Any]]
@@ -339,7 +339,8 @@ struct SmartStdioBridgeTests {
         let keyURL = dir.appendingPathComponent("mcp.key")
         let key = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
         let server = OhmUnixMCPServer(
-            socketURL: socketURL, sessionNonce: key, dispatcherFactory: { _ in AgentToolDispatcher() })
+            socketURL: socketURL, sessionNonce: key,
+            dispatcherFactory: { _ in AgentToolDispatcher(bridge: MockBrowserBridge()) })
         defer { Task { await server.stop() } }
         let bridge = StdioHarness(
             options: .init(
@@ -355,9 +356,9 @@ struct SmartStdioBridgeTests {
                     return true
                 }
             ))
-        let reply = try await bridge.request(1, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+        let reply = try await bridge.request(1, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
         #expect(!isToolError(reply))
-        #expect(toolText(reply).contains("github"))
+        #expect(toolText(reply).contains("url"))
         #expect(await bridge.finish() == 0)
     }
 }
@@ -423,7 +424,7 @@ struct ExternalClientAccessTests {
             dispatcherFactory: { identity in
                 made.increment()
                 identities.withLock { $0.append(identity) }
-                return AgentToolDispatcher(loopThreshold: 2)
+                return AgentToolDispatcher(bridge: MockBrowserBridge())
             },
             clientAuthorizationHandler: { identity in
                 identity.clientName == "blocked-app" ? .deny(reason: "The user hasn't allowed this app.") : .allow
@@ -444,7 +445,7 @@ struct ExternalClientAccessTests {
 
         #expect(
             !isToolError(
-                try await bridge.request(3, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])))
+                try await bridge.request(3, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])))
         #expect(made.count == 1)
         let identity = try #require(identities.withLock { $0.first })
         #expect(identity.clientName == "claude-code" && identity.clientVersion == "2.1.0")
@@ -453,15 +454,12 @@ struct ExternalClientAccessTests {
         #expect(server.connectedClients.map(\.identity.displayName) == ["Claude Code"])
         #expect(snapshots.withLock { $0.contains { $0.count == 1 } })
 
-        // Same connection reuses its dispatcher; with loopThreshold 2 the second identical call trips its breaker...
-        let repeatCall = try await bridge.request(
-            4, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+        // The same connection reuses its dispatcher, and a second client has its own.
         #expect(
-            toolText(repeatCall).contains(
-                AgentDispatchError.loopBreakerTripped(tool: "skills_list", consecutiveCount: 2).description))
+            !isToolError(
+                try await bridge.request(4, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])))
         #expect(made.count == 1)
 
-        // ...but a second client has its own dispatcher and loop breaker.
         let other = try connectRaw(dir.appendingPathComponent("mcp.sock").path)
         defer { close(other) }
         let auth = try await rawRPC(
@@ -475,7 +473,7 @@ struct ExternalClientAccessTests {
             other,
             [
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                "params": ["name": "skills_list", "arguments": [String: Any]()],
+                "params": ["name": "browser_tabs", "arguments": [String: Any]()],
             ])
         #expect(!isToolError(otherCall))
         #expect(made.count == 2)
@@ -546,7 +544,7 @@ struct ExternalClientAccessTests {
 
         // A reconnecting agent is told to stop instead of silently retrying.
         let bridge = StdioHarness(options: .init(socketPath: socketPath, socketIsExplicit: false, keyFileURL: keyURL))
-        let retry = try await bridge.request(3, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+        let retry = try await bridge.request(3, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
         #expect(isToolError(retry) && toolText(retry).contains("stopped_by_user"))
         let resource = try await bridge.request(4, "resources/read", ["uri": "ohm://tabs"])
         #expect((resource["error"] as? [String: Any])?["code"] as? Int == -32004)
@@ -555,14 +553,14 @@ struct ExternalClientAccessTests {
         #expect(!server.isStopped)
         #expect(
             !isToolError(
-                try await bridge.request(5, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])))
+                try await bridge.request(5, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])))
 
         // disconnectClient stops just that client's process.
         let clientID = try #require(server.connectedClients.first?.id)
         #expect(server.disconnectClient(id: clientID))
         await waitUntil { server.connectedClients.isEmpty }
         try? await Task.sleep(for: .milliseconds(50))
-        let again = try await bridge.request(6, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+        let again = try await bridge.request(6, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
         #expect(toolText(again).contains("stopped_by_user"))
         #expect(await bridge.finish() == 0)
     }
@@ -591,7 +589,7 @@ struct ExternalClientAccessTests {
         await waitUntil { await browser.screenshotCancelled }
         #expect(await browser.screenshotCancelled)
 
-        let next = try await bridge.request(2, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+        let next = try await bridge.request(2, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
         #expect(next["id"] as? Int == 2, "the cancelled request never answers")
         #expect(await bridge.finish() == 0)
     }
@@ -712,10 +710,6 @@ struct NewMCPToolTests {
                     AgentDispatchError.deniedByTrustDial(mode: .look, tool: "browser_evaluate").description)
         )
 
-        let tooLong = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate",
-            ["tabID": local, "expression": String(repeating: "x", count: 8_193)])
-        #expect(tooLong.isError && tooLong.contentJSON.contains("8192"))
         #expect(await browser.evaluatedScripts.count == 3)
 
         // Legacy typed presets still go through the read-only path.
@@ -805,15 +799,16 @@ struct NewMCPToolTests {
             await call(dispatcher, "browser_network", ["urlContains": "secret-tok"]).contentJSON)
         #expect((oracleCheck?["count"] as? Int) == 0)
 
-        for blocked in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi"] {
-            let result = await call(dispatcher, "browser_open", ["url": blocked, "returnSnapshot": false])
-            #expect(result.isError && result.contentJSON.contains("http or https"), "\(blocked)")
+        // A file on this Mac opens only once the person allows it, and a script is no address.
+        for blocked in ["file:///etc/passwd", "/etc/passwd", "javascript:alert(1)", "data:text/html,hi"] {
+            #expect(
+                await call(dispatcher, "browser_open", ["url": blocked, "returnSnapshot": false]).isError, "\(blocked)")
         }
         let allowed = await call(dispatcher, "browser_open", ["url": "https://example.com/", "returnSnapshot": false])
         #expect(!allowed.isError)
     }
 
-    @Test("resources/read serves tabs, spaces, tab text, and skills, and never a Private Space tab")
+    @Test("resources/read serves tabs, spaces and tab text, and never a Private Space tab")
     func resourcesRead() async throws {
         let dir = tempDir("res")
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -841,7 +836,6 @@ struct NewMCPToolTests {
         #expect(text(try await read(2, "ohm://spaces")).contains("Work"))
         let page = text(try await read(3, "ohm://tab/\(browser.remoteTab.id.uuidString)/text"))
         #expect(page.hasPrefix("# Shop") && page.contains("Hello from Shop."))
-        #expect(text(try await read(4, "ohm://skills/github")).contains("#"))
         // Re-reading never trips the loop breaker.
         for id in 5...8 { #expect(try await read(id, "ohm://tabs")["error"] == nil) }
 

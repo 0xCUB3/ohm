@@ -51,6 +51,20 @@ struct BrowserFetchServiceUpgradeTests {
         </body></html>
         """
 
+    @Test("A long page reads on from where the part before it ended, with nothing lost or twice")
+    func longPagesReadOn() {
+        let words = (0..<4_000).map { "word\($0)" }.joined(separator: " ")
+        let html = "<main><p>\(words)</p></main>"
+        var (read, offset) = ("", Optional(0))
+        while let start = offset {
+            let part = BrowserFetchService.extractHTML(
+                html, baseURL: URL(string: "https://a.test")!, budget: 5_000, linkCap: 5, grepTerms: [], offset: start)
+            read += part.1.hasSuffix("…") ? String(part.1.dropLast()) : part.1
+            offset = part.4
+        }
+        #expect(read == words)
+    }
+
     @Test func specTablesAndDefinitionListsComeOutCleanWithRepeatedCellsKept() throws {
         let base = try #require(URL(string: "https://shop.example.com/aurora-16-pro"))
         let page = BrowserFetchService.extractHTML(

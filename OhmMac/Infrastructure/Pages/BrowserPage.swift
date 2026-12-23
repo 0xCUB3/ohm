@@ -726,6 +726,9 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     // MARK: - Actions - Agents
 
+    /// Takes what the page asks for the agent at work in it.
+    @ObservationIgnored weak var agentDesk: OhmPageDesk?
+
     /// Runs `act`, which sends an agent's input to the page, with Ohm's
     /// credential suggestions shut: the popup on show closes before any of
     /// the input reaches the page, and no field offers one and no key
@@ -920,12 +923,20 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// something else or its engine runs no content scripts; throws when the
     /// document can't be read, what was read isn't a PDF, such as a sign-in
     /// page the address serves now, or the page left the document meanwhile.
-    private func shownPDFDocument() async throws -> Data? {
-        guard let scripting = pageEngine.contentScripting else { return nil }
+    ///
+    /// `run` runs the body of an async function in the page for a caller with a world of its own there.
+    func shownPDFDocument(running run: (@MainActor (String) async throws -> Any?)? = nil) async throws -> Data? {
+        let scripting = pageEngine.contentScripting
+        guard
+            let run = run
+                ?? scripting.map({ scripting in
+                    { try await scripting.callAsyncJavaScriptInMainFrame($0, arguments: [:]) }
+                })
+        else { return nil }
         let documentURL = live.documentURL
         guard
-            let answer = try await scripting.callAsyncJavaScriptInMainFrame(
-                Self.shownPDFDocumentScript, arguments: ["limit": Self.maximumShownPDFDocumentBytes])
+            let answer = try await run(
+                "const limit = \(Self.maximumShownPDFDocumentBytes);\n" + Self.shownPDFDocumentScript)
                 as? [String: Any],
             answer["isPDF"] as? Bool == true
         else { return nil }

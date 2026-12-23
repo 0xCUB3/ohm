@@ -24,8 +24,6 @@ struct OrbitAIMemorySettingsPane: View {
         @Binding var focusedProviderID: String?
         @State private var showsMemory = false
         @State private var showsTrustedSites = false
-        @State private var paysWithoutAsking = OhmAskPayments.areAllowed
-        @State private var confirmsPayments = false
         @AppStorage("ohm.ask.notifies") private var notifies = true
         @AppStorage("ohm.ask.notifiesOnlyWhenNeeded") private var notifiesOnlyWhenNeeded = false
         @State private var chosenScope = ProviderSettingsScope.thisMac
@@ -136,8 +134,7 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
-        /// What agents may do. Payments without asking belong to this Mac alone: `OhmAskPayments` keeps them out of
-        /// every sync, and only the person's own yes here turns them on.
+        /// What agents may do.
         @ViewBuilder
         private func permissionRows(_ macs: OrbitAskMacScope) -> some View {
             if let permissions = macs.snapshot?.permissions {
@@ -165,35 +162,7 @@ struct OrbitAIMemorySettingsPane: View {
                 .padding(.top, 4)
             }
             if macs.scope == .thisMac {
-                Toggle(
-                    "Allow payments without asking",
-                    isOn: Binding(
-                        get: { paysWithoutAsking },
-                        set: { wanted in
-                            confirmsPayments = wanted
-                            if !wanted { OhmAskPayments.allow(false) }
-                            paysWithoutAsking = OhmAskPayments.areAllowed
-                        })
-                )
-                .accessibilityIdentifier("orbit-ask-payments-without-asking")
-                .alert("Let Ask spend money without asking?", isPresented: $confirmsPayments) {
-                    Button("Cancel", role: .cancel) {}
-                        .keyboardShortcut(.defaultAction)
-                    Button("Allow Payments", role: .destructive) {
-                        OhmAskPayments.allow(true)
-                        paysWithoutAsking = OhmAskPayments.areAllowed
-                    }
-                } message: {
-                    Text(
-                        "Ask will be able to spend real money with the cards and accounts you’re signed in to. A page can mislead it into buying something you don’t want, and purchases may not be refundable."
-                    )
-                }
-                OrbitSettingsCaption(
-                    Text(
-                        macs.ask.trust.dial == .handsFree
-                            ? "For this Mac only. Each payment made this way is noted in its chat."
-                            : "For this Mac only, and only with Full Access."),
-                    underCheckbox: true)
+                OrbitAskQuestionsRow(hasFullAccess: macs.ask.trust.dial == .handsFree)
             }
         }
 
@@ -374,7 +343,7 @@ struct OrbitAIMemorySettingsPane: View {
                 Button("Cancel", role: .cancel) { pendingForgetNote = nil }
             } message: {
                 if let note = pendingForgetNote {
-                    Text("This permanently removes “\(note.title)” from your Memory Vault.")
+                    Text("This permanently removes “\(note.title)” from memory.")
                 }
             }
     }
@@ -475,16 +444,12 @@ struct OrbitAIMemorySettingsPane: View {
                     }
                 }
             } header: {
-                Text("Ask via Linked Mac")
+                Text("Ask on Your Mac")
             } footer: {
                 if deviceLink.pairedMacs.isEmpty {
-                    Text(
-                        "Pair a Mac in Settings → Devices to run Ask from this device. Ask runs on your paired Mac over Device Link and respects its agent and workspace permissions."
-                    )
+                    Text("Ask runs on your Mac. Connect to one in Settings > Devices.")
                 } else {
-                    Text(
-                        "Ask runs on your paired Mac over Device Link and respects its agent and workspace permissions."
-                    )
+                    Text("Ask runs on your Mac and follows the permissions you set there.")
                 }
             }
         }
@@ -642,7 +607,7 @@ struct OrbitAIMemorySettingsPane: View {
                 }
             }
 
-            Section("Memory Vault") {
+            Section("Memory") {
                 if let failure = memory.failure, !failure.isEmpty {
                     Text(failure)
                         .font(.caption)
@@ -650,17 +615,17 @@ struct OrbitAIMemorySettingsPane: View {
                 }
 
                 if let summary = memory.summary {
-                    LabeledContent("Shared Notes", value: "\(summary.sharedNotes)")
-                    LabeledContent("Space Notes", value: "\(summary.spaceNotes)")
+                    LabeledContent("Notes for Every Space", value: "\(summary.sharedNotes)")
+                    LabeledContent("Notes for One Space", value: "\(summary.spaceNotes)")
                 }
 
-                TextField("Filter memory notes…", text: $memoryQuery)
+                TextField("Search", text: $memoryQuery)
 
                 if memoryNotes.isEmpty {
-                    Text("No saved memory notes")
+                    Text("No Notes")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(memoryNotes.prefix(30)) { note in
+                    ForEach(memoryNotes) { note in
                         HStack(alignment: .top, spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(note.title)

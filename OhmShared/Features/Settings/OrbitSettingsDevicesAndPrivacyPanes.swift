@@ -593,7 +593,7 @@ struct OrbitPrivacySettingsPane: View {
                             Text("No stored website data")
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(sites.prefix(40), id: \.site) { site in
+                            ForEach(sites, id: \.site) { site in
                                 HStack {
                                     Text(site.site)
                                         .lineLimit(1)

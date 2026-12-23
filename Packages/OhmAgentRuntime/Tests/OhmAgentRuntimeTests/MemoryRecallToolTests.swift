@@ -332,7 +332,6 @@ struct MemoryRecallToolTests {
         for hasWindow in [true, false] {
             fixture.bridge.hasWindow.withLock { $0 = hasWindow }
             fixture.bridge.bringBack.withLock { $0 = nil }
-            await fixture.dispatcher.resetLoopBreaker()
             let allowed = await fixture.dispatcher.dispatch(
                 AgentToolCall(name: "memory_forget", argumentsJSON: #"{"id":"overleaf-source"}"#),
                 context: AgentPolicyContext(
