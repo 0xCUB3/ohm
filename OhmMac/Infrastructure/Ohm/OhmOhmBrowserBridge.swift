@@ -1098,7 +1098,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     if known?.actions.contains("upload") == true {
                         return (PageActionResult(succeeded: false, error: OhmPageDesk.fileHint), true)
                     }
-                    _ = try await self.probe(page, world: .page).evaluate(ProbeScript.catchFileField)
+                    _ = try await self.probe(page, world: .page).evaluate(ProbeScript.catchFileField(opens: false))
                 }
                 if kind == .upload {
                     let result = try await upload(
@@ -1139,19 +1139,27 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         _ files: [URL], to ref: String, hasField: Bool, origin: String?, page: BrowserPage, probe: OhmPageProbeExecutor,
         desk: OhmPageDesk
     ) async throws -> PageActionResult {
+        // A page may make its field only as it is pressed.
+        let pageScripts = self.probe(page, world: .page)
+        var isMade = false
         if page.corePage.state?.engine == .webKit {
+            _ = try await pageScripts.evaluate(ProbeScript.catchFileField(opens: true))
             desk.give(files)
             defer { desk.takeBackFiles() }
             let pressed = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
             guard pressed.succeeded else { return pressed }
             for _ in 0..<20 where desk.hasFiles { try await Task.sleep(for: .milliseconds(50)) }
-            if !desk.hasFiles { return pressed }
-        }
-        // An engine with a chooser of its own gets the files in the field itself, which a page may make as it is pressed.
-        let pageScripts = self.probe(page, world: .page)
-        var isMade = false
-        if !hasField {
-            _ = try await pageScripts.evaluate(ProbeScript.catchFileField)
+            if !desk.hasFiles {
+                for _ in 0..<20 {
+                    guard try await pageScripts.evaluate(ProbeScript.caughtFileFieldState) == "empty" else {
+                        return pressed
+                    }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                isMade = true
+            }
+        } else if !hasField {
+            _ = try await pageScripts.evaluate(ProbeScript.catchFileField(opens: false))
             _ = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
             isMade = try await pageScripts.evaluate(ProbeScript.hasCaughtFileField) == "yes"
         }

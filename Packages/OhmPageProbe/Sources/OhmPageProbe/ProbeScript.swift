@@ -1930,9 +1930,11 @@ public enum ProbeScript {
         """
     }
 
-    /// For the next second, keeps a file field the page's own scripts press from opening the engine's chooser, and
-    /// remembers it. It runs in the page's world, whose scripts press it.
-    public static let catchFileField = """
+    /// For the next second, remembers a file field the page's own scripts press, and unless the chooser `opens` keeps it
+    /// from opening. A page may hold such a field nowhere else, and one nothing holds can go before its files come. It runs
+    /// in the page's world, whose scripts press it.
+    public static func catchFileField(opens: Bool) -> String {
+        """
         (() => {
           const kept = {};
           globalThis.__ohmFileField = null;
@@ -1941,8 +1943,8 @@ public enum ProbeScript {
             if (typeof own !== 'function' || own.__ohm) continue;
             kept[name] = own;
             const stand = function (...values) {
-              if (this.type !== 'file') return own.apply(this, values);
-              globalThis.__ohmFileField = this;
+              if (this.type === 'file') globalThis.__ohmFileField = this;
+              if (this.type !== 'file' || \(opens)) return own.apply(this, values);
             };
             stand.__ohm = true;
             HTMLInputElement.prototype[name] = stand;
@@ -1951,7 +1953,12 @@ public enum ProbeScript {
           return 'ok';
         })()
         """
+    }
+
     public static let hasCaughtFileField = "globalThis.__ohmFileField ? 'yes' : 'no'"
+    /// "empty" when the page pressed a field that has no file yet.
+    public static let caughtFileFieldState =
+        "!globalThis.__ohmFileField ? 'none' : globalThis.__ohmFileField.files.length ? 'filled' : 'empty'"
     /// Gives the field the files handed over before it.
     public static let fillCaughtFileField = """
         (() => {
