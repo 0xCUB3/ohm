@@ -128,16 +128,46 @@ final class WebKitEnginePages: EnginePages {
         guard let dimensions = measured as? [NSNumber], dimensions.count == 2 else { return nil }
         let width = min(max(CGFloat(dimensions[0].doubleValue), webView.bounds.width), 6_000)
         let height = min(max(CGFloat(dimensions[1].doubleValue), webView.bounds.height), 24_000)
-        let configuration = WKSnapshotConfiguration()
-        configuration.rect = CGRect(x: 0, y: 0, width: width, height: height)
-        configuration.afterScreenUpdates = true
-        configuration.snapshotWidth = NSNumber(value: requestedWidth > 0 ? requestedWidth : min(width, 1_600))
-        guard let image = try? await webView.takeSnapshot(configuration: configuration),
-            let snapshot = BrowserPlatformWebKit.bitmap(of: image)
-        else { return nil }
-        return await Task.detached(priority: .userInitiated) { Self.png(snapshot.image, scale: snapshot.scale) }
-            .value
+        let area = CGRect(x: 0, y: 0, width: width, height: height)
+        let shownWidth = requestedWidth > 0 ? requestedWidth : min(width, 1_600)
+        #if os(macOS)
+            // A Mac's web view paints only what its window shows, and leaves the rest of a snapshot blank. Its PDF has
+            // the whole page.
+            let pdf = WKPDFConfiguration()
+            pdf.rect = area
+            guard let document = try? await webView.pdf(configuration: pdf) else { return nil }
+            return await Task.detached(priority: .userInitiated) {
+                Self.png(ofPage: document, size: area.size, scale: 2 * shownWidth / width)
+            }.value
+        #else
+            let configuration = WKSnapshotConfiguration()
+            configuration.rect = area
+            configuration.afterScreenUpdates = true
+            configuration.snapshotWidth = NSNumber(value: shownWidth)
+            guard let image = try? await webView.takeSnapshot(configuration: configuration),
+                let snapshot = BrowserPlatformWebKit.bitmap(of: image)
+            else { return nil }
+            return await Task.detached(priority: .userInitiated) { Self.png(snapshot.image, scale: snapshot.scale) }
+                .value
+        #endif
     }
+
+    #if os(macOS)
+        /// The one page of `document` as a PNG with `scale` pixels to each of its points.
+        private nonisolated static func png(ofPage document: Data, size: CGSize, scale: CGFloat) -> Data? {
+            guard let page = CGDataProvider(data: document as CFData).flatMap(CGPDFDocument.init)?.page(at: 1),
+                let context = CGContext(
+                    data: nil, width: Int(size.width * scale), height: Int(size.height * scale), bitsPerComponent: 8,
+                    bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+            context.scaleBy(x: scale, y: scale)
+            context.drawPDFPage(page)
+            return context.makeImage().flatMap { png($0, scale: scale) }
+        }
+    #endif
 
     /// Presents `image` as a PNG once it is encoded away from the main
     /// thread, which encoding a whole view's pixels would hold up.

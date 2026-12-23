@@ -37,6 +37,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         "Refused to autofill into a document where custom agent JavaScript has run. Reload the page first."
     private static let untrustedNote =
         "The page's engine took the input as script events, which some pages ignore. If nothing changed, try another way."
+    private static let uploadNote =
+        "The page has the files and may still be sending them. Look again before you say how it went."
     /// Process-wide snapshot generation state shared across all bridge instances
     /// because the in-page probe owns one ref map per tab.
     private static var nextSnapshotGeneration = 0
@@ -311,6 +313,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         guard await page.move(to: target) else { return false }
         forget(tabID)
+        // The other engine neither renders the page for the agent yet nor keeps its console.
+        held[tabID] = nil
+        observed[tabID] = nil
         if let reloaded = try? self.page(tabID) {
             await settle(reloaded)
         }
@@ -1072,9 +1077,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         // Ohm's credential suggestions stay shut for the whole action.
         let outcome = try await desk.whileActing { [self] in
             try await page.whileAgentActs { () async throws -> (PageActionResult, Bool) in
+                if kind == .click, page.corePage.state?.engine != .webKit {
+                    if known?.actions.contains("upload") == true {
+                        return (PageActionResult(succeeded: false, error: OhmPageDesk.fileHint), true)
+                    }
+                    _ = try await self.probe(page, world: .page).evaluate(ProbeScript.catchFileField)
+                }
                 if kind == .upload {
                     let result = try await upload(
-                        files, to: target, origin: known?.origin, page: page, probe: probe, desk: desk)
+                        files, to: target, hasField: known?.actions.contains("upload") == true, origin: known?.origin,
+                        page: page, probe: probe, desk: desk)
                     return (result, true)
                 }
                 if scripts == nil,
@@ -1094,14 +1106,20 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             return AgentActResult(ok: true, ref: ref, action: action, detail: desk.report)
         }
         if page.committedNavigationCount != document { forget(tabID) }
-        let detail = [result.error ?? (trusted ? "" : Self.untrustedNote), desk.report].filter { !$0.isEmpty }
+        if kind == .click, page.corePage.state?.engine != .webKit,
+            (try? await self.probe(page, world: .page).evaluate(ProbeScript.hasCaughtFileField)) == "yes"
+        {
+            desk.note(OhmPageDesk.fileHint)
+        }
+        let note = kind == .upload ? Self.uploadNote : trusted ? "" : Self.untrustedNote
+        let detail = [result.error ?? note, desk.report].filter { !$0.isEmpty }
         return AgentActResult(ok: result.succeeded, ref: ref, action: action, detail: detail.joined(separator: " "))
     }
 
     /// Gives `files` to the chooser that pressing `ref` opens, or to the file field it is or labels where the engine
     /// opens a chooser of its own.
     private func upload(
-        _ files: [URL], to ref: String, origin: String?, page: BrowserPage, probe: OhmPageProbeExecutor,
+        _ files: [URL], to ref: String, hasField: Bool, origin: String?, page: BrowserPage, probe: OhmPageProbeExecutor,
         desk: OhmPageDesk
     ) async throws -> PageActionResult {
         if page.corePage.state?.engine == .webKit {
@@ -1112,6 +1130,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             for _ in 0..<20 where desk.hasFiles { try await Task.sleep(for: .milliseconds(50)) }
             if !desk.hasFiles { return pressed }
         }
+        // An engine with a chooser of its own gets the files in the field itself, which a page may make as it is pressed.
+        let pageScripts = self.probe(page, world: .page)
+        var isMade = false
+        if !hasField {
+            _ = try await pageScripts.evaluate(ProbeScript.catchFileField)
+            _ = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
+            isMade = try await pageScripts.evaluate(ProbeScript.hasCaughtFileField) == "yes"
+        }
+        let probe = isMade ? pageScripts : probe
         for (index, file) in files.enumerated() {
             let handle = try FileHandle(forReadingFrom: file)
             defer { try? handle.close() }
@@ -1127,7 +1154,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 isStart = false
             } while true
         }
-        return try await probe.act(ref: ref, action: .upload, expectedOrigin: origin)
+        guard isMade else { return try await probe.act(ref: ref, action: .upload, expectedOrigin: origin) }
+        _ = try await probe.evaluate(ProbeScript.fillCaughtFileField)
+        return PageActionResult(succeeded: true)
     }
 
     private static func files(_ text: String?) -> [URL] {
@@ -1452,19 +1481,21 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         let point = PagePoint(x: rect.midX, y: rect.midY)
-        guard let trusted = await deliver(inputs(point), to: page) else { return nil }
+        guard let trusted = await deliver(inputs(point), to: page, paced: kind.isPress) else { return nil }
         return (PageActionResult(succeeded: true, rect: rect, navigatedURL: page.live.url), trusted)
     }
 
     /// Delivers `inputs` to `page` in order; answers whether all were
     /// trusted, or nil when the engine refused the first.
-    private func deliver(_ inputs: [EnginePageInput], to page: BrowserPage) async -> Bool? {
+    private func deliver(_ inputs: [EnginePageInput], to page: BrowserPage, paced: Bool = false) async -> Bool? {
         var trusted = true
         for (index, input) in inputs.enumerated() {
             guard let delivered = await page.enginePage.deliver(input, timeout: Self.inputTimeout),
                 delivered.delivered
             else { return index == 0 ? nil : trusted }
             trusted = trusted && delivered.trusted
+            // As fast as a person presses keys. What still answers the last one, such as a game, drops the next.
+            if paced { try? await Task.sleep(for: .milliseconds(100)) }
         }
         return trusted
     }

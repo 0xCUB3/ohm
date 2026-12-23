@@ -1023,6 +1023,8 @@ public actor AgentToolDispatcher {
                 side = longest
             }
             let image = await ScreenshotScaler.encode(rawData, maxDimension: side, format: requested)
+            // The refs drawn on it are a new outline's, which the next action names.
+            if annotated { _ = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context) }
             let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
             recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
             return encodeJSON([
@@ -1585,7 +1587,13 @@ public actor AgentToolDispatcher {
                 tabID: tabID, bridge: bridge)
             // A page it opened is where the work goes on.
             let opened = await bridge.listTabs(includePrivate: false).filter { !tabsBefore.contains($0.id) }
-            if let snap = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context) {
+            var after = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
+            // A page says what it did with a file once it has sent it.
+            for _ in 0..<10 where lowerAction == "upload" && after?.diff.isEmpty == true && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                after = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
+            }
+            if let snap = after {
                 let navigated = !previousURL.isEmpty && snap.url != previousURL
                 return encodeJSON([
                     "openedTabs": opened.map { ["id": $0.id.uuidString, "title": $0.title, "url": $0.urlString] },

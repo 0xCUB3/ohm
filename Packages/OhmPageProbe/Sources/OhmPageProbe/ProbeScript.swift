@@ -81,7 +81,7 @@ public enum ProbeScript {
                       }
                     }
                     const tag = el.tagName ? el.tagName.toLowerCase() : '';
-                    const type = (el.getAttribute('type') || el.type || '').toLowerCase();
+                    const type = String(el.getAttribute('type') || el.type || '').toLowerCase();
                     if (tag === 'input' && type === 'password') return true;
                     const acRaw = (el.getAttribute('autocomplete') || '').trim().toLowerCase();
                     if (acRaw) {
@@ -223,7 +223,7 @@ public enum ProbeScript {
                     if (tag === 'nav') return 'navigation';
                     if (/^h[1-6]$/.test(tag)) return 'heading';
                     if (tag === 'input') {
-                      const t = (el.getAttribute('type') || el.type || 'text').toLowerCase();
+                      const t = String(el.getAttribute('type') || el.type || 'text').toLowerCase();
                       if (t === 'submit' || t === 'reset' || t === 'button') return 'button';
                       if (t === 'checkbox') return 'checkbox';
                       if (t === 'radio') return 'radio';
@@ -240,7 +240,7 @@ public enum ProbeScript {
                   // label/button wraps or labels, e.g. MUI `<Button component="label"><input hidden>`.
                   const fileInputFor = (el) => {
                     const isFile = (n) => Boolean(n && n.tagName && n.tagName.toLowerCase() === 'input' &&
-                      (n.getAttribute('type') || n.type || '').toLowerCase() === 'file');
+                      String(n.getAttribute('type') || n.type || '').toLowerCase() === 'file');
                     if (isFile(el)) return el;
                     const tag = el.tagName.toLowerCase();
                     if (tag !== 'label' && tag !== 'button' && (el.getAttribute('role') || '').toLowerCase() !== 'button') return null;
@@ -272,7 +272,7 @@ public enum ProbeScript {
                     const tag = el.tagName.toLowerCase();
                     const id = el.id || '';
                     const name = el.getAttribute('name') || '';
-                    const type = tag === 'input' ? ((el.getAttribute('type') || el.type || 'text').toLowerCase()) : '';
+                    const type = tag === 'input' ? (String(el.getAttribute('type') || el.type || 'text').toLowerCase()) : '';
                     let sibIndex = 0;
                     if (el.parentElement) {
                       const siblings = el.parentElement.children;
@@ -478,7 +478,7 @@ public enum ProbeScript {
               // Only custom-styled controls need their label as the click target; a visible control is its
               // own ref, so its label is a duplicate even when styled cursor:pointer.
               if (target && ['input', 'select', 'textarea'].includes((target.tagName || '').toLowerCase())) {
-                return ['radio', 'checkbox'].includes((target.getAttribute('type') || target.type || '').toLowerCase()) &&
+                return ['radio', 'checkbox'].includes(String(target.getAttribute('type') || target.type || '').toLowerCase()) &&
                   !(isRenderedVisible(target) && rectOf(target).width > 0);
               }
             }
@@ -614,7 +614,7 @@ public enum ProbeScript {
               if (t) return t;
             }
             if (tag === 'input') {
-              const t = (el.getAttribute('type') || el.type || 'text').toLowerCase();
+              const t = String(el.getAttribute('type') || el.type || 'text').toLowerCase();
               if (t === 'submit' || t === 'button' || t === 'reset') {
                 return clean(el.value) || clean(el.getAttribute('placeholder')) || t;
               }
@@ -1000,7 +1000,7 @@ public enum ProbeScript {
                   const raw = 'g' + REF_GEN + '-f' + frameID + '-e' + idx;
                   // A plain scrolling container (chat log, table viewport) reads as a scrollbox named by
                   // its label or id; its whole text would repeat every row and message inside it.
-                  const typeLower = tag === 'input' ? (el.getAttribute('type') || el.type || 'text').toLowerCase() : '';
+                  const typeLower = tag === 'input' ? String(el.getAttribute('type') || el.type || 'text').toLowerCase() : '';
                   const plainScroller = scrollableBox && roleOf(el) === tag && !el.isContentEditable;
                   // A label standing in for a hidden custom radio/checkbox reads as that control, with its state.
                   const proxied = tag === 'label' && el.control && ['radio', 'checkbox'].includes((el.control.type || '').toLowerCase()) ? el.control : null;
@@ -1023,7 +1023,7 @@ public enum ProbeScript {
                     ariaRange ||
                     tag === 'textarea' ||
                     el.isContentEditable ||
-                    (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes((el.getAttribute('type') || el.type || 'text').toLowerCase()))
+                    (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'hidden', 'file', 'image'].includes(String(el.getAttribute('type') || el.type || 'text').toLowerCase()))
                   );
                   // A button outside a form submits nothing, whatever its type says.
                   const submitLike = (tag === 'button' && !!el.form && (el.getAttribute('type') || 'submit').toLowerCase() === 'submit') ||
@@ -1670,7 +1670,7 @@ public enum ProbeScript {
                 if (t === 'textarea') return true;
                 if (t !== 'input') return false;
                 return !['button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image', 'range', 'color', 'hidden']
-                  .includes((node.getAttribute('type') || node.type || 'text').toLowerCase());
+                  .includes(String(node.getAttribute('type') || node.type || 'text').toLowerCase());
               };
               const nextFocusable = (from, backwards) => {
                 const doc = from.ownerDocument || document;
@@ -1928,6 +1928,41 @@ public enum ProbeScript {
         })()
         """
     }
+
+    /// For the next second, keeps a file field the page's own scripts press from opening the engine's chooser, and
+    /// remembers it. It runs in the page's world, whose scripts press it.
+    public static let catchFileField = """
+        (() => {
+          const kept = {};
+          globalThis.__ohmFileField = null;
+          for (const name of ['click', 'showPicker']) {
+            const own = HTMLInputElement.prototype[name];
+            if (typeof own !== 'function' || own.__ohm) continue;
+            kept[name] = own;
+            const stand = function (...values) {
+              if (this.type !== 'file') return own.apply(this, values);
+              globalThis.__ohmFileField = this;
+            };
+            stand.__ohm = true;
+            HTMLInputElement.prototype[name] = stand;
+          }
+          setTimeout(() => Object.assign(HTMLInputElement.prototype, kept), 1000);
+          return 'ok';
+        })()
+        """
+    public static let hasCaughtFileField = "globalThis.__ohmFileField ? 'yes' : 'no'"
+    /// Gives the field the files handed over before it.
+    public static let fillCaughtFileField = """
+        (() => {
+          const field = globalThis.__ohmFileField, data = new DataTransfer();
+          for (const f of globalThis.__ohmFiles || []) data.items.add(new File(f.parts, f.name, { type: f.type }));
+          globalThis.__ohmFiles = [];
+          globalThis.__ohmFileField = null;
+          field.files = data.files;
+          for (const type of ['input', 'change']) field.dispatchEvent(new Event(type, { bubbles: true }));
+          return 'ok';
+        })()
+        """
 
     /// Hands the page's agent world one piece of a file, for the upload that follows. The first of a file starts it.
     public static func filePartScript(

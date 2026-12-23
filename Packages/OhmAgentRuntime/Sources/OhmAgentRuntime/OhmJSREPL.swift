@@ -976,7 +976,9 @@ public final class OhmJSREPL: @unchecked Sendable {
 
               const makeLocator = (tabID, ref) => ({
                 ref,
-                click: () => act(tabID, ref, 'click'),
+                click: (opts) => act(tabID, ref, opts?.button === 'right' ? 'rightclick' : 'click'),
+                dblclick: () => act(tabID, ref, 'doubleclick'),
+                dragTo: (target) => act(tabID, ref, 'drag', { toRef: String(target?.ref ?? target) }),
                 fill: (value) => act(tabID, ref, 'type', text(value)),
                 type: (value) => act(tabID, ref, 'type', text(value)),
                 press: (key) => act(tabID, ref, 'press', requireKey(key)),

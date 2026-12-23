@@ -21,6 +21,8 @@ final class OhmPageDesk {
     /// How long what a page asks still answers the agent's last action.
     private static let echo: Duration = .seconds(1)
 
+    static let fileHint = "The page asks for a file. Use the upload action on the same ref, with `paths`."
+
     // MARK: - Variables
 
     private var waiting = Waiting.nothing
@@ -67,6 +69,8 @@ final class OhmPageDesk {
         }
         return question == nil ? try await task.value : nil
     }
+
+    func note(_ text: String) { notes.append(text) }
 
     func give(_ files: [URL]) { waiting = .files(files) }
 
@@ -119,7 +123,7 @@ final class OhmPageDesk {
     func files() -> [URL]? {
         guard isAgents else { return nil }
         guard case .files(let files) = waiting else {
-            notes.append("The page asks for a file. Use the upload action on the same ref, with `paths`.")
+            notes.append(Self.fileHint)
             return []
         }
         waiting = .nothing

@@ -154,6 +154,8 @@ public enum PageActionKind: Sendable, Equatable, Codable {
     case upload
     /// Space-separated key names, each optionally with modifiers (`Enter`, `ArrowRight ArrowRight`, `Shift+Tab`).
     case press(keys: String)
+
+    public var isPress: Bool { if case .press = self { true } else { false } }
 }
 
 /// Outcome of executing a `PageActionKind` against a live `PageRef`.
