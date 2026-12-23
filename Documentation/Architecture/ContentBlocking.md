@@ -247,7 +247,8 @@ the document lives:
   the next frame, never in a frame callback. A frame's document runs its frame
   callbacks after the top document's, in the middle of that frame. A hidden
   page is looked at on a timer.
-- **Asks:** they gather briefly before they go out, so a new ad is usually
+- **Asks:** in a page's first second they go out at once, so what it opens
+  with is hidden before it is seen. Later they gather briefly, so a new ad is usually
   hidden within a few tenths of a second.
 - **On a quiet page:** a page that keeps asking about new names without
   anything to hide, for over a minute, is looked at less often and its asks

@@ -41,6 +41,10 @@
   const procedural = [];
   const isTop = globalThis.top === globalThis;
   let stopped = false, first = true, blocking = false, surveying = false;
+  // Until when the page opens: what it shows first is asked about at once, so
+  // it is hidden before it is seen, and later names are gathered for a moment.
+  const openingTime = 1000;
+  let openUntil = 0;
   let sendTimer = 0, proceduralTimer = 0, sweepTimer = 0, sheet = null, observer = null, inserted = 0;
   // Whether the survey looked at an element, saw one or text removed,
   // or saw an ad label arrive since it last asked for a sweep.
@@ -350,14 +354,15 @@
     const fresh = () => { sawHidden(); wake(); };
     addEventListener("popstate", fresh);
     try { globalThis.navigation?.addEventListener("currententrychange", fresh); } catch (_) {}
-    wake();
+    openUntil = performance.now() + openingTime;
+    survey();
   }
 
   function schedule() {
-    if (!sendTimer && !stopped) {
-      const gather = pace().gather;
-      sendTimer = setTimeout(() => whenIdle(send, gather), gather);
-    }
+    if (sendTimer || stopped) return;
+    if (performance.now() < openUntil) { send(); return; }
+    const gather = pace().gather;
+    sendTimer = setTimeout(() => whenIdle(send, gather), gather);
   }
 
   function send() {
