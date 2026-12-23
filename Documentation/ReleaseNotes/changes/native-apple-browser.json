@@ -1200,6 +1200,18 @@
       "category": "improved",
       "message": "Clicking a chat's notification goes back to the page you were on, with the chat beside it.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "mac-tab-titles-steady",
+      "category": "fixed",
+      "message": "Tabs in the toolbar open, close and change size without their titles shimmering or jumping ahead.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-close-settings-shortcut",
+      "category": "fixed",
+      "message": "Command-W closes Settings and other windows that aren't browser windows.",
+      "platforms": ["mac"]
     }
   ]
 }

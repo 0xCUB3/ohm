@@ -72,10 +72,6 @@ final class BrowserMacWindows {
         quickWindow(showing: NSApp.keyWindow) != nil
     }
 
-    var isShellWindowKey: Bool {
-        controller(showing: NSApp.keyWindow) != nil
-    }
-
     var windowToBringForward: BrowserMacWindowController? {
         if let window = activeBrowserWindow, let controller = controller(showing: window) { return controller }
         return controllers.first { $0.kind == .private }

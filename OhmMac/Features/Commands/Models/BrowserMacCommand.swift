@@ -29,10 +29,10 @@ struct BrowserMacCommand {
         .newPrivateWindow, withoutWindow: .always { $0.openPrivateWindow() },
         run: { $0.openPrivateWindow() })
     static let closeTabOrWindow = BrowserMacCommand(
-        .closeTabOrWindow, withoutWindow: .closesShellWindow, managesPalette: true,
+        .closeTabOrWindow, withoutWindow: .closesKeyWindow, managesPalette: true,
         run: { $0.closeTabOrWindow() })
     static let closeWindow = BrowserMacCommand(
-        .closeWindow, withoutWindow: .closesShellWindow, run: { $0.closeKeyWindow() })
+        .closeWindow, withoutWindow: .closesKeyWindow, run: { $0.closeKeyWindow() })
     static let back = BrowserMacCommand(
         .back, actsOnPage: true, isAvailable: { $0.commandPage?.live.canGoBack == true },
         run: { $0.commandPage?.goBack() })
@@ -323,15 +323,16 @@ struct BrowserMacCommand {
 }
 
 /// What a command does while no browser window is key: a new window opens
-/// from nothing, and a window the shell opened, such as a Quick Window or
-/// setup, closes itself.
+/// from nothing, and any other window, such as Settings or a Quick
+/// Window, closes itself.
 @MainActor
 struct BrowserMacWindowlessCommand {
     // MARK: - Static Variables
 
-    /// Closes the key window when it is one the shell opened.
-    static let closesShellWindow = BrowserMacWindowlessCommand(
-        isAvailable: { $0.isShellWindowKey }, run: { _ in NSApp.keyWindow?.performClose(nil) })
+    /// Closes the key window, such as Settings or a Quick Window, when it can close.
+    static let closesKeyWindow = BrowserMacWindowlessCommand(
+        isAvailable: { _ in NSApp.keyWindow?.styleMask.contains(.closable) == true },
+        run: { _ in NSApp.keyWindow?.performClose(nil) })
     static let opensNextExtensionOverKeyPopup = BrowserMacWindowlessCommand(
         isAvailable: { $0.keyChildParentPageActions?.canOpenNextExtension == true },
         run: { $0.keyChildParentPageActions?.openNextExtension() })

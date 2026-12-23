@@ -197,11 +197,9 @@ private struct OrbitTabCellView: View {
                         isLoading: isLoading
                     )
                 }
-                Text(verbatim: displayTitle)
+                OrbitFadingTitle(text: displayTitle)
                     .font(centered ? .system(size: 13) : OrbitSidebarMetrics.titleFont)
                     .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
                     .modifier(FadesBeforeCloseButton(isUsed: !centered, isFaded: isHovered && audioSession == nil))
             }
             // The icon and title keep together as the tab changes width, which each would follow on its own.

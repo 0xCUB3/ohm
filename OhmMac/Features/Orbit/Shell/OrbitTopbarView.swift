@@ -244,6 +244,8 @@ struct OrbitTopbarView: View {
                                     Rectangle().fill(.separator).frame(width: 1, height: 16)
                                 }
                             }
+                            // What comes into a tab as it changes roles moves with it, not straight to where it ends up.
+                            .geometryGroup()
                             .id(entry.id)
                             .transition(entrance(isLast: entry.id == entries.last?.id, width: width))
                     }

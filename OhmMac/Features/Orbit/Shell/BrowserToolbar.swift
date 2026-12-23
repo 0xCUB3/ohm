@@ -381,7 +381,7 @@ struct BrowserLocationButton: View {
                             .frame(width: 16)
                             .opacity(showsCloseButton ? 0 : 1)
                     }
-                    Text(verbatim: label).lineLimit(1).truncationMode(.middle)
+                    OrbitFadingTitle(text: label)
                 }
                 .font(inSidebar || isPlaceholder ? .system(size: 13, weight: .medium) : .body)
                 .foregroundStyle(isPlaceholder && !inSidebar ? .secondary : .primary)
