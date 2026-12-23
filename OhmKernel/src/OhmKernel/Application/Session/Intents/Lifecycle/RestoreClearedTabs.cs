@@ -41,7 +41,9 @@ public sealed record RestoreClearedTabs(Guid WorkspaceId, Guid WindowId, Guid Sp
     private static TabState? Returning(TabState cleared, SpaceState space) =>
         space.ArchivedTabs.LastOrDefault(archived => archived.Tab.Id == cleared.Id) is { } archived
             ? archived.Tab.SavedAt(cleared.SavedUrl) with {
-                Placement = cleared.Placement, FolderId = cleared.FolderId, SplitGroupId = cleared.SplitGroupId
+                Placement = cleared.Placement,
+                FolderId = cleared.FolderId,
+                SplitGroupId = cleared.SplitGroupId
             }
             : cleared.IsStartPage ? cleared : null;
 
