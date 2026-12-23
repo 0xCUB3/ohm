@@ -173,7 +173,7 @@ struct ComputerPermissionTests {
         #expect(await mac.calls == ["click"])
     }
 
-    @Test("Full Access asks only for payments, one by one, and commands")
+    @Test("Full Access asks only for payments, one by one")
     func fullAccess() async {
         let mac = FakeMac()
         let person = Person(hasFullAccess: true)
@@ -187,7 +187,10 @@ struct ComputerPermissionTests {
         #expect(person.questions == ["pay", "pay"])
         let terminal = FakeMac(protection: .alwaysAsk)
         #expect(await !AgentToolDispatcher(bridge: terminal).dispatch(call("click"), context: person.context).isError)
-        #expect(person.questions == ["pay", "pay", "command"])
+        #expect(person.questions == ["pay", "pay"])
+        let asking = Person()
+        #expect(await !AgentToolDispatcher(bridge: terminal).dispatch(call("click"), context: asking.context).isError)
+        #expect(asking.questions == ["use", "command"])
     }
 
     @Test("What the app really is decides, whatever the agent calls it")

@@ -290,7 +290,7 @@ struct ACPLatencyTests {
             Issue.record("expected failure on empty reply after Guard denial, got \(events)")
             return
         }
-        #expect(message.contains("Guard Mode"))
+        #expect(message.contains("only in a folder"))
     }
 
     @Test("An agent that exits during initialize reports its stderr and is reaped")
