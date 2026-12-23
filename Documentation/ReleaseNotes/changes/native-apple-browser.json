@@ -1332,6 +1332,12 @@
       "category": "fixed",
       "message": "Pages an agent opens with ohm exec --space go to that Space, whichever one is on screen.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "agents-rename-spaces-unasked",
+      "category": "improved",
+      "message": "Ask renames a Space or changes its icon and color right away when you ask, with Undo.",
+      "platforms": ["mac"]
     }
   ]
 }

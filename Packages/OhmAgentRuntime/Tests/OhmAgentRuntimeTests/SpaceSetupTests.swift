@@ -219,6 +219,17 @@ struct SpaceSetupTests {
         #expect(desk.questions.count == (reason == "declined" ? 1 : 0))
     }
 
+    @Test("A new name, icon or color for a Space needs no question, and Read only still refuses it")
+    func dressesUnasked() async throws {
+        let desk = try Desk()
+        _ = await desk.setUp(["space": "Prep"])
+        let look = ["space": "Prep", "name": "Interviews", "symbol": "book", "color": "teal"]
+        #expect(await desk.setUp(look, mode: .look).isError)
+        #expect(await desk.setUp(look).isError == false)
+        #expect(await desk.bridge.spaces.map(\.name) == ["Interviews"])
+        #expect(desk.questions.count == 1)
+    }
+
     @Test("Full Access asks only for a folder agents haven't worked in, once")
     func fullAccessAsksForNewFolder() async throws {
         let desk = try Desk()

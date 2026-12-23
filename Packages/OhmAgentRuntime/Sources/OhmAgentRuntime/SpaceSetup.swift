@@ -233,8 +233,13 @@ public struct SpaceSetupChanges: Sendable, Equatable {
     public let partner: AgentSpaceSummary?
 
     public var isEmpty: Bool {
-        spaceID != nil && newName == nil && symbol == nil && color == nil && added.isEmpty && moved.isEmpty
-            && chat == nil && note == nil && instructions == nil && folder == nil
+        isOnlyLook && newName == nil && symbol == nil && color == nil
+    }
+
+    /// Whether it only names or dresses a Space that is there, which Undo puts back.
+    var isOnlyLook: Bool {
+        spaceID != nil && added.isEmpty && moved.isEmpty && chat == nil && note == nil && instructions == nil
+            && folder == nil
     }
 
     /// Every change, one a line. The instructions themselves go with the question, whole.
