@@ -32,6 +32,26 @@ public actor ACPHarness: WarmSessionHarness {
         var nextRPCID = 1
     }
 
+    /// A setting a session advertises, with the values it takes.
+    struct ConfigOption: Sendable, Equatable {
+        let id: String?
+        let category: String?
+        var current: String?
+        let values: [String]
+
+        init(_ option: [String: Any]) {
+            id = option["id"] as? String
+            category = option["category"] as? String
+            current = option["currentValue"] as? String
+            let entries = option["options"] as? [[String: Any]] ?? []
+            values = entries.flatMap { $0["options"] as? [[String: Any]] ?? [$0] }.compactMap { $0["value"] as? String }
+        }
+
+        static func all(in reply: [String: Any]) -> [ConfigOption] {
+            (reply["configOptions"] as? [[String: Any]] ?? []).map(ConfigOption.init)
+        }
+    }
+
     struct WarmSession: WarmAgentSession {
         let key: WarmKey
         var connection: Connection
@@ -42,7 +62,7 @@ public actor ACPHarness: WarmSessionHarness {
         var didFallbackFromResume: Bool
         let initialModelID: String?
         var resolvedModelID: String?
-        let effortConfigID: String?
+        var options: [ConfigOption]
         var appliedEffortValue: String?
 
         var child: SubprocessLifecycle.PersistentChild { connection.child }
@@ -59,7 +79,7 @@ public actor ACPHarness: WarmSessionHarness {
             self.didFallbackFromResume = didFallbackFromResume
             initialModelID = ACPHarness.currentModel(in: reply)
             resolvedModelID = initialModelID
-            effortConfigID = ACPHarness.extractEffortConfigID(from: reply)
+            options = ConfigOption.all(in: reply)
         }
     }
 
@@ -88,6 +108,7 @@ public actor ACPHarness: WarmSessionHarness {
     private let authMethodID: String?
     private let extraEnvironment: [String: String]
     private let strippedEnvironmentKeys: Set<String>
+    private let accessOption: HarnessProviderDescriptor.AccessOption?
     var warm: WarmSessionState<WarmSession>
     public private(set) var lastSessionID: String?
 
@@ -108,7 +129,8 @@ public actor ACPHarness: WarmSessionHarness {
         spareWarmIdleTimeoutSeconds: TimeInterval = 90.0,
         authMethodID: String? = nil,
         extraEnvironment: [String: String] = [:],
-        strippedEnvironmentKeys: Set<String> = []
+        strippedEnvironmentKeys: Set<String> = [],
+        accessOption: HarnessProviderDescriptor.AccessOption? = nil
     ) {
         self.executablePath = executablePath
         self.arguments = arguments
@@ -119,6 +141,7 @@ public actor ACPHarness: WarmSessionHarness {
         self.authMethodID = authMethodID
         self.extraEnvironment = extraEnvironment
         self.strippedEnvironmentKeys = strippedEnvironmentKeys
+        self.accessOption = accessOption
         warm = WarmSessionState(idleTimeout: warmIdleTimeoutSeconds, spareIdleTimeout: spareWarmIdleTimeoutSeconds)
     }
 
@@ -375,32 +398,74 @@ public actor ACPHarness: WarmSessionHarness {
             supportsLoadSession: loadSupported, didLoad: false, didFallbackFromResume: resumeID != nil)
     }
 
+    /// Sets one of the session's own settings, whose answer can change what the others offer.
+    private nonisolated func set(
+        _ optionID: String, to value: String, on session: inout WarmSession, in turn: TurnContext
+    ) async throws(CallError) {
+        let reply = try await call(
+            "session/set_config_option", ["sessionId": session.sessionID, "configId": optionID, "value": value],
+            on: &session.connection, in: turn)
+        let options = ConfigOption.all(in: reply)
+        if !options.isEmpty {
+            session.options = options
+        } else if let index = session.options.firstIndex(where: { $0.id == optionID }) {
+            session.options[index].current = value
+        }
+    }
+
+    /// Has an agent that can act on its own ask first in Guard. One that won't doesn't run there.
+    private nonisolated func applyAccess(
+        to session: inout WarmSession, in turn: TurnContext
+    ) async throws(CallError) {
+        guard let accessOption, let option = session.options.first(where: { $0.id == accessOption.id }) else { return }
+        let isGuard = turn.request.effectivePermissionMode == .guardMode
+        let value = isGuard ? accessOption.guarded : accessOption.full
+        guard option.current != value else { return }
+        do throws(CallError) {
+            try await set(accessOption.id, to: value, on: &session, in: turn)
+        } catch {
+            if isGuard { throw CallError(message: "\(displayName) won't ask before it acts, so Ohm didn't start it.") }
+        }
+    }
+
     private nonisolated func applyModelAndEffort(
         to session: inout WarmSession, in turn: TurnContext
     ) async throws(CallError) {
+        try await applyAccess(to: &session, in: turn)
         let request = turn.request
         let target = request.model == "default" ? session.initialModelID : request.model
         if let model = target?.trimmingCharacters(in: .whitespacesAndNewlines),
             !model.isEmpty, model != session.resolvedModelID
         {
-            _ = try await call(
-                "session/set_model", ["sessionId": session.sessionID, "modelId": model],
-                on: &session.connection, in: turn)
+            try await setModel(model, on: &session, in: turn)
             session.resolvedModelID = model
             session.appliedEffortValue = nil
         }
-        guard let configID = session.effortConfigID else { return }
-        let isPi = displayName == "Pi"
-        let effort = isPi ? request.reasoningEffort.rawValue : Self.acpEffortValue(for: request.reasoningEffort)
+        guard let option = Self.effortOption(in: session.options), let id = option.id else { return }
+        let offered = option.values.compactMap(HarnessReasoningEffort.init(rawValue:))
+        let effort =
+            offered.isEmpty
+            ? Self.acpEffortValue(for: request.reasoningEffort)
+            : request.reasoningEffort.clamped(to: offered).rawValue
         guard effort != session.appliedEffortValue else { return }
+        if (try? await set(id, to: effort, on: &session, in: turn)) != nil { session.appliedEffortValue = effort }
+    }
+
+    /// Sets the model the way the session offers it, or with the older method some agents only have.
+    private nonisolated func setModel(
+        _ model: String, on session: inout WarmSession, in turn: TurnContext
+    ) async throws(CallError) {
+        let older: [String: Any] = ["sessionId": session.sessionID, "modelId": model]
+        guard let id = session.options.first(where: { $0.id == "model" || $0.category == "model" })?.id else {
+            _ = try await call("session/set_model", older, on: &session.connection, in: turn)
+            return
+        }
         do throws(CallError) {
-            _ = try await call(
-                "session/set_config_option",
-                ["sessionId": session.sessionID, "configId": configID, "value": effort],
-                on: &session.connection, in: turn)
-            session.appliedEffortValue = effort
+            try await set(id, to: model, on: &session, in: turn)
         } catch {
-            if isPi { throw error }
+            guard error.code != nil,
+                (try? await call("session/set_model", older, on: &session.connection, in: turn)) != nil
+            else { throw error }
         }
     }
 
@@ -482,20 +547,18 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     static func currentModel(in session: [String: Any]) -> String? {
-        let options = session["configOptions"] as? [[String: Any]]
-        let model = options?.first { $0["category"] as? String == "model" || $0["id"] as? String == "model" }
-        let id =
-            model?["currentValue"] as? String ?? (session["models"] as? [String: Any])?["currentModelId"] as? String
+        let model = ConfigOption.all(in: session).first { $0.category == "model" || $0.id == "model" }
+        let id = model?.current ?? (session["models"] as? [String: Any])?["currentModelId"] as? String
         return id?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func extractEffortConfigID(from session: [String: Any]) -> String? {
-        let known: Set<String> = ["thought_level", "reasoning_effort", "thinking_level", "effort", "thinking"]
-        let options = session["configOptions"] as? [[String: Any]]
-        return options?.first {
-            known.contains(($0["id"] as? String)?.lowercased() ?? "")
-                || known.contains(($0["category"] as? String)?.lowercased() ?? "")
-        }?["id"] as? String
+    static func effortOption(in options: [ConfigOption]) -> ConfigOption? {
+        let known: Set<String> = [
+            "thought_level", "reasoning_effort", "thinking_level", "effort", "effortlevel", "thinking",
+        ]
+        return options.first { option in
+            [option.id, option.category].contains { known.contains($0?.lowercased() ?? "") }
+        }
     }
 
     private static func acpEffortValue(for effort: HarnessReasoningEffort) -> String {
@@ -569,12 +632,6 @@ public actor ACPHarness: WarmSessionHarness {
 
             switch kind {
             case "agent_message_chunk":
-                if let meta = update["_meta"] as? [String: Any],
-                    let pi = meta["pi"] as? [String: Any],
-                    pi["event"] as? String == "turn_stats"
-                {
-                    return []
-                }
                 if let text = ACPHarness.extractChunkText(from: update), !text.isEmpty {
                     finalText.append(text)
                     return [.textDelta(text)]

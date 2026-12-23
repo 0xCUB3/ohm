@@ -6,14 +6,6 @@ import OhmCore
 import Security
 import Synchronization
 
-public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
-    case authenticated
-    case configured
-    case unauthenticated
-    case unavailable
-    case unknown
-}
-
 private func isMissingFileError(_ error: Error) -> Bool {
     let nsError = error as NSError
     if nsError.domain == NSCocoaErrorDomain {
@@ -749,6 +741,10 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 ohmMCPBaseArgs: ohmMCPBaseArgs,
                 extraEnvironment: resolvedExtraEnv
             )
+        case .pi:
+            return PiHarness(
+                executablePath: executablePath, ohmBinaryPath: ohmBinaryPath, ohmMCPBaseArgs: ohmMCPBaseArgs,
+                extraEnvironment: extraEnvironment)
         case .acp, .foundationModels, .swiftLite:
             var args = acpArguments
             var resolvedAuthMethod = authMethod
@@ -794,7 +790,8 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 ohmMCPBaseArgs: ohmMCPBaseArgs,
                 authMethodID: resolvedAuthMethod,
                 extraEnvironment: resolvedExtraEnv,
-                strippedEnvironmentKeys: resolvedStrippedEnv
+                strippedEnvironmentKeys: resolvedStrippedEnv,
+                accessOption: HarnessProviderDescriptor.descriptor(forIDOrBinary: effectiveBaseKindID)?.accessOption
             )
         }
     }
@@ -817,15 +814,24 @@ public struct HarnessDiscoveryReport: Sendable, Codable, Equatable {
     }
 }
 
-/// Discovers installed on-demand CLI harnesses (`claude`, `codex`, and ACP agents such as Antigravity)
+/// Discovers installed on-demand CLI harnesses (`claude`, `codex`, `pi`, and ACP agents such as Antigravity)
 /// using the user's real login shell PATH. Runs only on demand; spawns no background processes.
 public enum HarnessDiscovery {
     // MARK: - Static Variables
 
-    private enum CachedVersion: Sendable {
-        case version(String)
-        case unavailable
+    /// How running a found program went.
+    private enum Launch: Sendable {
+        case runs(version: String?)
+        case broken(reason: String)
+        case timedOut
     }
+
+    enum ProbeFailure: Error {
+        case timedOut
+        case notStarted(reason: String)
+    }
+
+    private typealias Answer = (status: HarnessAuthStatus, detail: String?)
 
     /// One scan that every caller asking for the same thing meanwhile waits on.
     private final class SharedScan: Sendable {
@@ -847,9 +853,10 @@ public enum HarnessDiscovery {
 
     private typealias Located = (index: Int, descriptor: HarnessProviderDescriptor, binary: String, path: String)
 
-    private static let supportedKinds: Set<HarnessKind> = [.claudeCode, .codex, .acp]
     private static let cacheTTL: TimeInterval = 30.0
     private static let versionCacheTTL: TimeInterval = 300.0
+    /// How long an agent may take to answer. A first start after an update can take seconds.
+    private static let answerTimeout: TimeInterval = 10.0
     private static let shellRCFiles = [
         ".zshrc",
         ".zprofile",
@@ -860,7 +867,7 @@ public enum HarnessDiscovery {
         ".config/fish/config.fish",
     ]
     private static let pathCache = Mutex<[String: (rcStamp: String, entries: [String])]>([:])
-    private static let versionCache = Mutex<[String: (version: CachedVersion, expiresAt: Date)]>([:])
+    private static let versionCache = Mutex<[String: (version: String?, expiresAt: Date)]>([:])
     private static let scanCache = Mutex<[String: (report: HarnessDiscoveryReport, expiresAt: Date)]>([:])
     private static let runningScans = Mutex<[String: SharedScan]>([:])
     /// What each agent last said about itself, by provider and executable, however long ago.
@@ -980,12 +987,30 @@ public enum HarnessDiscovery {
         if useCache, let hit = pathCache.withLock({ $0[key] }), hit.rcStamp == stamp {
             return hit.entries
         }
-        let raw = runProbe(executable: shell, arguments: ["-lc", "printf '%s' \"$PATH\""], timeoutSeconds: 2.0)
+        let raw = shellPATH(shell)
         let entries = deduplicated(
             (raw ?? "").split(separator: ":").map(String.init) + assumedPATH(homeDirectory: homeDirectory))
         // A shell too busy to answer says nothing about PATH, so the next scan asks it again.
         if raw != nil { pathCache.withLock { $0[key] = (stamp, entries) } }
         return entries
+    }
+
+    /// The PATH Terminal has. fnm, nvm and mise are set up in files only an interactive shell reads, so it is asked as
+    /// one first. Startup files can print too, so the answer is what stands between two marks.
+    private static func shellPATH(_ shell: String) -> String? {
+        let mark = "__OHM_PATH__"
+        for candidate in deduplicated([shell, "/bin/zsh"]) {
+            for (flags, timeout) in [("-ilc", 5.0), ("-lc", 2.0)] {
+                let answer = try? probe(
+                    executable: candidate, arguments: [flags, "echo \(mark); /usr/bin/printenv PATH; echo \(mark)"],
+                    environment: ProcessInfo.processInfo.environment.merging(["TERM": "dumb"]) { $1 },
+                    timeoutSeconds: timeout)
+                let parts = answer?.output.components(separatedBy: mark) ?? []
+                let path = parts.count > 2 ? parts[parts.count - 2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                if !path.isEmpty { return path }
+            }
+        }
+        return nil
     }
 
     /// Where agents are usually installed, for when the login shell hasn't said.
@@ -999,6 +1024,9 @@ public enum HarnessDiscovery {
             "\(home)/.local/bin",
             "\(home)/.bun/bin",
             "\(home)/.cargo/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.asdf/shims",
+            "\(home)/.local/share/mise/shims",
             "/opt/homebrew/bin",
             "/usr/local/bin",
             "/usr/bin",
@@ -1018,7 +1046,7 @@ public enum HarnessDiscovery {
         in pathEntries: [String], homeDirectory: URL, customBinaryPaths: [String: String]
     ) -> [Located] {
         var found: [Located] = []
-        let descriptors = HarnessProviderDescriptor.builtIn.filter { supportedKinds.contains($0.harnessKind) }
+        let descriptors = HarnessProviderDescriptor.builtIn.filter { HarnessKind.agents.contains($0.harnessKind) }
         for (index, descriptor) in descriptors.enumerated() {
             if let rawCustom = customBinaryPaths[descriptor.id]?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !rawCustom.isEmpty
@@ -1066,15 +1094,22 @@ public enum HarnessDiscovery {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 let known = lastKnown.withLock { $0[knownKey(item)] }
-                var auth = probeAuth(
-                    providerID: item.descriptor.id, executablePath: item.path, pathEntries: pathEntries)
-                // Claude Code and Codex say nothing only when too busy to answer, which isn't news.
-                if auth.status == .unknown, item.descriptor.harnessKind != .acp, let known {
-                    auth = (known.authStatus, known.authDetail)
+                var version = known?.version
+                var auth: Answer = (.unknown, nil)
+                var models: [HarnessListedModel]?
+                switch probeLaunch(item, pathEntries: pathEntries) {
+                case .broken(let reason): auth = (.broken, reason)
+                case .timedOut: auth = (.timedOut, nil)
+                case .runs(let found):
+                    version = found ?? version
+                    (auth, models) = ask(item, pathEntries: pathEntries)
+                    if item.descriptor.harnessKind == .codex {
+                        _ = CodexHarness.supportedFeatures(forExecutable: item.path)
+                    }
                 }
-                let version = probeVersion(executablePath: item.path, pathEntries: pathEntries) ?? known?.version
-                if item.descriptor.harnessKind == .codex {
-                    _ = CodexHarness.supportedFeatures(forExecutable: item.path)
+                // An agent too busy to answer isn't news.
+                if !auth.status.isAnswer, let known, known.authStatus.isAnswer, known.authStatus != .broken {
+                    auth = (known.authStatus, known.authDetail)
                 }
                 let harness = DiscoveredHarness(
                     name: item.binary,
@@ -1083,7 +1118,7 @@ public enum HarnessDiscovery {
                     providerID: item.descriptor.id,
                     version: version,
                     authDetail: auth.detail,
-                    listedModels: listModels(of: item, pathEntries: pathEntries) ?? known?.listedModels ?? []
+                    listedModels: models ?? known?.listedModels ?? []
                 )
                 lastKnown.withLock { $0[knownKey(item)] = harness }
                 results.withLock { $0[item.index] = harness }
@@ -1108,44 +1143,134 @@ public enum HarnessDiscovery {
         return nil
     }
 
+    /// How `item` is signed in and which models it lists now, or nil for models when it didn't say.
+    private static func ask(_ item: Located, pathEntries: [String]) -> (auth: Answer, models: [HarnessListedModel]?) {
+        if let commands = AgentCommands.byAgent[item.descriptor.id], commands.models != nil {
+            return ask(item, commands, pathEntries: pathEntries)
+        }
+        guard item.descriptor.harnessKind == .pi else {
+            return (
+                probeAuth(providerID: item.descriptor.id, executablePath: item.path, pathEntries: pathEntries),
+                listModels(of: item, pathEntries: pathEntries)
+            )
+        }
+        // Pi offers only the models it has a sign-in for, so one answer says both.
+        do throws(ProbeFailure) {
+            let result = try probe(
+                executable: item.path, arguments: PiHarness.listModelsArguments,
+                environment: environment(pathEntries: pathEntries), input: PiHarness.listModelsInput,
+                timeoutSeconds: answerTimeout)
+            guard let listed = PiHarness.listedModels(from: result.output) else {
+                return ((.broken, reason(exitCode: result.exitCode, output: result.output)), nil)
+            }
+            return ((listed.models.isEmpty ? .unauthenticated : .authenticated, listed.provider), listed.models)
+        } catch {
+            return (answer(for: error), nil)
+        }
+    }
+
+    private static func ask(
+        _ item: Located, _ commands: AgentCommands, pathEntries: [String]
+    ) -> (auth: Answer, models: [HarnessListedModel]?) {
+        func answer<Value>(to question: AgentCommands.Question<Value>) throws(ProbeFailure) -> Value {
+            let result = try probe(
+                executable: item.path, arguments: question.arguments,
+                environment: environment(pathEntries: pathEntries), timeoutSeconds: answerTimeout)
+            return question.read(result.exitCode, result.output)
+        }
+        do throws(ProbeFailure) {
+            var auth: Answer = (.unknown, nil)
+            if let signIn = commands.signIn { auth = try answer(to: signIn) }
+            guard auth.status != .unauthenticated, let question = commands.models else { return (auth, nil) }
+            let models = try answer(to: question)
+            // An agent that only lists the models it can run is signed in when it has any.
+            if commands.signIn == nil, !models.isEmpty { auth.status = .authenticated }
+            return (auth, models.isEmpty ? nil : models)
+        } catch {
+            return (self.answer(for: error), nil)
+        }
+    }
+
     /// The models `item`'s own catalog lists now, or nil when it didn't say.
     private static func listModels(of item: Located, pathEntries: [String]) -> [HarnessListedModel]? {
         let models: [HarnessListedModel]
         switch item.descriptor.harnessKind {
         case .claudeCode:
-            var env = ProcessInfo.processInfo.environment
-            if !pathEntries.isEmpty { env["PATH"] = pathEntries.joined(separator: ":") }
+            var env = environment(pathEntries: pathEntries)
             env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
-            models =
-                runProbeWithStatus(
-                    executable: item.path, arguments: ClaudeCodeHarness.listModelsArguments, environment: env,
-                    input: ClaudeCodeHarness.listModelsInput, timeoutSeconds: 2.5
-                ).map { ClaudeCodeHarness.listedModels(from: $0.output) } ?? []
+            let result = try? probe(
+                executable: item.path, arguments: ClaudeCodeHarness.listModelsArguments, environment: env,
+                input: ClaudeCodeHarness.listModelsInput, timeoutSeconds: answerTimeout)
+            models = result.map { ClaudeCodeHarness.listedModels(from: $0.output) } ?? []
         case .codex: models = CodexHarness.listedModels()
-        case .acp, .foundationModels, .swiftLite: models = []
+        case .acp, .pi, .foundationModels, .swiftLite: models = []
         }
         return models.isEmpty ? nil : models
     }
 
-    private static func probeVersion(executablePath: String, pathEntries: [String]) -> String? {
+    /// Whether the program Ohm found runs, and its version. One that failed is asked again next time.
+    private static func probeLaunch(_ item: Located, pathEntries: [String]) -> Launch {
         let now = Date()
-        let cacheKey = SubprocessLifecycle.fileStatStamp(executablePath)
+        let cacheKey = SubprocessLifecycle.fileStatStamp(item.path)
         if let cacheKey, let cached = versionCache.withLock({ $0[cacheKey] }), cached.expiresAt > now {
-            switch cached.version {
-            case .version(let version): return version
-            case .unavailable: return nil
+            return .runs(version: cached.version)
+        }
+        do throws(ProbeFailure) {
+            let environment = environment(pathEntries: pathEntries)
+            let result = try probe(
+                executable: item.path, arguments: ["--version"], environment: environment,
+                timeoutSeconds: answerTimeout)
+            let version = extractVersionString(from: result.output)
+            if result.exitCode != 0, version == nil {
+                return .broken(reason: reason(exitCode: result.exitCode, output: result.output))
+            }
+            if let question = AgentCommands.byAgent[item.descriptor.id]?.runsAgent {
+                let answer = try probe(
+                    executable: item.path, arguments: question.arguments, environment: environment,
+                    timeoutSeconds: answerTimeout)
+                guard question.read(answer.exitCode, answer.output) else {
+                    return .broken(reason: "it isn't the \(item.descriptor.displayName) agent, or needs an update")
+                }
+            }
+            if let cacheKey {
+                versionCache.withLock { $0[cacheKey] = (version, now.addingTimeInterval(versionCacheTTL)) }
+            }
+            return .runs(version: version)
+        } catch {
+            switch error {
+            case .timedOut: return .timedOut
+            case .notStarted(let reason): return .broken(reason: reason)
             }
         }
-        var env = ProcessInfo.processInfo.environment
-        if !pathEntries.isEmpty { env["PATH"] = pathEntries.joined(separator: ":") }
-        let parsed: String? = runProbe(
-            executable: executablePath, arguments: ["--version"], environment: env, timeoutSeconds: 2.0
-        ).flatMap(extractVersionString(from:))
-        if let cacheKey {
-            let entry = (parsed.map(CachedVersion.version) ?? .unavailable, now.addingTimeInterval(versionCacheTTL))
-            versionCache.withLock { $0[cacheKey] = entry }
+    }
+
+    private static func environment(pathEntries: [String]) -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        if !pathEntries.isEmpty { environment["PATH"] = pathEntries.joined(separator: ":") }
+        // A mise shim would first download what it stands for.
+        environment["MISE_OFFLINE"] = "1"
+        return environment
+    }
+
+    private static func answer(for failure: ProbeFailure) -> Answer {
+        switch failure {
+        case .timedOut: (.timedOut, nil)
+        case .notStarted(let reason): (.broken, reason)
         }
-        return parsed
+    }
+
+    /// Why a program that was found didn't run, as it says itself.
+    private static func reason(exitCode: Int32, output: String) -> String {
+        if let program = missingProgram(in: output) { return "\(program) is missing" }
+        if exitCode == 128 + SIGKILL { return "macOS stopped it. Install it again" }
+        let line = output.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
+        return line.isEmpty ? "it stopped with code \(exitCode)" : ApprovalTextSanitizer.bounded(line, limit: 120)
+    }
+
+    /// The program a script needed and the shell couldn't find, such as `node`.
+    static func missingProgram(in output: String) -> String? {
+        output.firstMatch(of: /env: ([\w.\-]+): No such file|([\w.\-]+): (?:command )?not found/)
+            .flatMap { $0.output.1 ?? $0.output.2 }.map(String.init)
     }
 
     public static func extractVersionString(from raw: String) -> String? {
@@ -1166,8 +1291,7 @@ public enum HarnessDiscovery {
         homePath: String? = nil
     ) -> (status: HarnessAuthStatus, detail: String?) {
         let args: [String]
-        var env = ProcessInfo.processInfo.environment
-        if !pathEntries.isEmpty { env["PATH"] = pathEntries.joined(separator: ":") }
+        var env = environment(pathEntries: pathEntries)
         let expandedHome = expandTildePath(homePath)
         switch providerID {
         case "claude":
@@ -1182,12 +1306,12 @@ public enum HarnessDiscovery {
         default:
             return (.unknown, nil)
         }
-        guard
-            let expandedExecutable = expandTildePath(executablePath),
-            let result = runProbeWithStatus(
-                executable: expandedExecutable, arguments: args, environment: env, timeoutSeconds: 2.5)
-        else {
-            return (.unknown, nil)
+        let result: (exitCode: Int32, output: String)
+        do throws(ProbeFailure) {
+            result = try probe(
+                executable: executablePath, arguments: args, environment: env, timeoutSeconds: answerTimeout)
+        } catch {
+            return answer(for: error)
         }
         let status: HarnessAuthStatus = result.exitCode == 0 ? .authenticated : .unauthenticated
         guard status == .authenticated else { return (status, nil) }
@@ -1255,33 +1379,23 @@ public enum HarnessDiscovery {
         return result != -1
     }
 
-    private static func runProbe(
-        executable: String,
-        arguments: [String],
-        environment: [String: String]? = nil,
-        timeoutSeconds: TimeInterval
-    ) -> String? {
-        runProbeWithStatus(
-            executable: executable, arguments: arguments, environment: environment, timeoutSeconds: timeoutSeconds)?
-            .output
-    }
-
-    static func runProbeWithStatus(
+    static func probe(
         executable: String,
         arguments: [String],
         environment: [String: String]? = nil,
         input: Data? = nil,
         timeoutSeconds: TimeInterval
-    ) -> (exitCode: Int32, output: String)? {
-        guard let expandedExecutable = expandTildePath(executable),
-            FileManager.default.isExecutableFile(atPath: expandedExecutable),
-            let child = try? SubprocessLifecycle.spawnChild(
-                arguments: [expandedExecutable] + arguments,
-                environment: environment ?? ProcessInfo.processInfo.environment,
-                workingDirectory: input == nil ? nil : FileManager.default.temporaryDirectory,
-                pipeStdin: input != nil
-            ).get()
-        else { return nil }
+    ) throws(ProbeFailure) -> (exitCode: Int32, output: String) {
+        let child: SubprocessLifecycle.SpawnedChild
+        switch SubprocessLifecycle.spawnChild(
+            arguments: [expandTildePath(executable) ?? executable] + arguments,
+            environment: environment ?? ProcessInfo.processInfo.environment,
+            workingDirectory: input == nil ? nil : FileManager.default.temporaryDirectory,
+            pipeStdin: input != nil, ownSession: true)
+        {
+        case .success(let spawned): child = spawned
+        case .failure(let error): throw .notStarted(reason: error.reason)
+        }
         if let input, let inFD = child.stdin {
             // One short line, which the pipe holds whether or not the child ever reads it.
             SubprocessLifecycle.disableSigpipe(fd: inFD)
@@ -1296,7 +1410,7 @@ public enum HarnessDiscovery {
         guard Self.setNonBlocking(fd: outFD) else {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
             SubprocessLifecycle.reap(pid: pid, blocking: true)
-            return nil
+            throw .timedOut
         }
 
         let maxOutputBytes = 2 * 1024 * 1024
@@ -1344,7 +1458,7 @@ public enum HarnessDiscovery {
             if clock.now >= deadline {
                 SubprocessLifecycle.terminateProcessGroup(pid: pid)
                 SubprocessLifecycle.reap(pid: pid, blocking: true)
-                return nil
+                throw .timedOut
             }
             let pollMs = remainingMilliseconds(until: deadline, cap: 50)
             if stdoutOpen {
@@ -1370,7 +1484,7 @@ public enum HarnessDiscovery {
         guard let status = reapedStatus else {
             SubprocessLifecycle.terminateProcessGroup(pid: pid)
             SubprocessLifecycle.reap(pid: pid, blocking: true)
-            return nil
+            throw .timedOut
         }
 
         // Child exited before EOF (or with buffered output remaining): drain briefly without hanging on descendants.
@@ -1403,8 +1517,8 @@ public enum HarnessDiscovery {
 
 /// Persists provider enablement, custom instances, display names, default model/effort, and
 /// optional custom CLI path/args under `~/Library/Application Support/Ohm/Ask/providers.json`,
-/// storing API key secrets in Keychain and driving only the 3 shared transports
-/// (`CodexHarness`, `ClaudeCodeHarness`, `ACPHarness`).
+/// storing API key secrets in Keychain and driving only the shared transports
+/// (`CodexHarness`, `ClaudeCodeHarness`, `PiHarness`, `ACPHarness`).
 public final class LocalProviderSettingsService: @unchecked Sendable {
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "ProviderSettings")
 
@@ -1803,7 +1917,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         guard asksAgent else { return known }
         let answer = HarnessDiscovery.probeAuth(
             providerID: kindID, executablePath: executablePath, pathEntries: discoveryPATH, homePath: home)
-        if answer.status == .unknown { return known }
+        guard answer.status.isAnswer else { return known.status.isAnswer ? known : answer }
         homeSignIns.withLock { $0[key] = answer }
         return answer
     }
@@ -2073,7 +2187,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
                 isInstalled: resolved != nil,
                 isEnabled: userConfig.isEnabled,
                 version: resolved?.version,
-                authStatus: resolved?.authStatus.rawValue ?? "unavailable",
+                authStatus: (resolved?.authStatus ?? .unavailable).rawValue,
                 authDetail: resolved?.authDetail,
                 signInHint: descriptor?.signInHint,
                 detectedBinaryPath: resolved?.executablePath,

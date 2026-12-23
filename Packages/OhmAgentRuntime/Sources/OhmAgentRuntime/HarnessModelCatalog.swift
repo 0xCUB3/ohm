@@ -36,7 +36,7 @@ public struct HarnessModelCatalog: Sendable, Equatable {
             switch engine {
             case .claudeCode: pack.claude
             case .codex: pack.codex
-            case .acp: agentName.flatMap { pack.acp[HarnessProviderDescriptor.canonicalID(for: $0)] } ?? []
+            case .acp, .pi: agentName.flatMap { pack.acp[HarnessProviderDescriptor.canonicalID(for: $0)] } ?? []
             case .foundationModels, .swiftLite: [HarnessModel]()
             }
         guard let first = listed.first else { return known }
@@ -77,7 +77,7 @@ public struct HarnessModelCatalog: Sendable, Equatable {
         switch kind {
         case .claudeCode: ClaudeCodeHarness.smallTier
         case .codex: CodexHarness.smallTier
-        case .acp, .foundationModels, .swiftLite: nil
+        case .acp, .pi, .foundationModels, .swiftLite: nil
         }
     }
 

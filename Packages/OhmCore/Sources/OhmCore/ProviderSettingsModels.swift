@@ -199,6 +199,45 @@ public struct RemoteProviderModel: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+/// How an agent's CLI on a Mac stands, the one state Settings shows. Sent by raw value.
+public enum HarnessAuthStatus: String, Sendable, Codable, Equatable {
+    case authenticated
+    case configured
+    case unauthenticated
+    /// Not installed.
+    case unavailable
+    /// Installed, but it doesn't start. The detail says why.
+    case broken
+    /// Installed, but it didn't answer in time.
+    case timedOut
+    case unknown
+
+    /// Whether the agent said something, where the others only mean it is worth asking again.
+    public var isAnswer: Bool { self != .unknown && self != .timedOut }
+
+    /// Whether a turn can start with it, as far as anyone knows.
+    public var isReady: Bool {
+        switch self {
+        case .authenticated, .configured, .unknown, .timedOut: true
+        case .unauthenticated, .unavailable, .broken: false
+        }
+    }
+
+    fileprivate func line(detail: String?) -> String {
+        let title =
+            switch self {
+            case .authenticated: "Signed in"
+            case .configured: "Configured"
+            case .unauthenticated: "Not signed in"
+            case .unavailable: "Not installed"
+            case .broken: "Installed, but it can't run"
+            case .timedOut: "Installed · Didn't answer in time"
+            case .unknown: "Installed"
+            }
+        return [title, detail].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · ")
+    }
+}
+
 /// Live status + configuration of one CLI provider instance on a local or linked Mac.
 public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
     public let id: String
@@ -313,27 +352,12 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
 
     /// Quiet single-line status shown under the provider name in Settings.
     public var compactStatusLine: String {
-        if !isInstalled { return "Not installed" }
-        if !isEnabled { return "Disabled" }
-        switch authStatus {
-        case "authenticated":
-            if let authDetail, !authDetail.isEmpty {
-                return "Signed in · \(authDetail)"
-            }
-            return "Signed in"
-        case "configured":
-            if let authDetail, !authDetail.isEmpty {
-                return "Configured · \(authDetail)"
-            }
-            return "Configured"
-        case "unauthenticated":
-            return "Not signed in"
-        default:
-            if baseKindID == "antigravity" {
-                return "Installed · Sign-in not checked"
-            }
-            return "Installed"
-        }
+        if isInstalled, !isEnabled { return "Disabled" }
+        return state.line(detail: state == .unknown && baseKindID == "antigravity" ? "Sign-in not checked" : authDetail)
+    }
+
+    public var state: HarnessAuthStatus {
+        isInstalled ? HarnessAuthStatus(rawValue: authStatus) ?? .unknown : .unavailable
     }
 
     /// The model a new chat with the provider starts with.
@@ -342,8 +366,7 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var isReadyToRun: Bool {
-        isInstalled && isEnabled
-            && (authStatus == "authenticated" || authStatus == "configured" || authStatus == "unknown")
+        isEnabled && state.isReady
     }
 
     /// Returns a copy with host-local filesystem paths, custom arguments, auth details, and cloud project IDs stripped.
