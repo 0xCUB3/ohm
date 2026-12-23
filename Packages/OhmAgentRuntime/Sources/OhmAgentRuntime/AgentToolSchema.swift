@@ -1637,8 +1637,9 @@ public actor AgentToolDispatcher {
             ref = given
         } else if place.at != nil || action == "press" || action == "type" {
             // Keys with no place of their own go to whatever has the keyboard, as in a drawing or a game.
-            place.isFound = true
-            ref = try await bridge.ref(at: place.at, tabID: tabID)
+            let found = try await bridge.ref(at: place.at, tabID: tabID)
+            place.found = found
+            ref = found.raw
         } else {
             throw AgentDispatchError.invalidArguments("Give `ref`, or `x` and `y`")
         }
@@ -2984,7 +2985,7 @@ public actor AgentToolDispatcher {
             cachedRefs?.first(where: { $0.raw == ref })
             ?? cachedRefs?.first(where: { Self.refMatches($0, target: ref) })
         // What was found at its place has a ref of its own, which another outline would end.
-        if matchedRef == nil, !place.isFound,
+        if matchedRef == nil, place.found == nil,
             let fresh = try? await bridge.snapshot(
                 tabID: tabID, interactiveOnly: false, showHidden: false, selector: nil, rootRef: nil)
         {
@@ -2994,7 +2995,8 @@ public actor AgentToolDispatcher {
                 updatedRefs?.first(where: { $0.raw == ref })
                 ?? updatedRefs?.first(where: { Self.refMatches($0, target: ref) })
         }
-        let expectedGeneration = latestGenerationByTabID[tabID]
+        // A ref just made for what is there owes nothing to an earlier outline.
+        let expectedGeneration = place.found != nil ? nil : latestGenerationByTabID[tabID]
         let resolvedRef = matchedRef?.raw ?? ref
         let isClick = action == "click" || action == "doubleclick"
         let mutates = !["hover", "focus", "scroll", "rightclick"].contains(action)
@@ -3043,7 +3045,11 @@ public actor AgentToolDispatcher {
                 Self.isAddress(text) && matchedRef.map { Self.takesAddress($0.name) } == true
             let carried =
                 action == "upload" || isOwnAddress
-                ? nil : signedInTextCarried(by: [text ?? ""], to: targetOrigin, target: targetOrigin ?? domain)
+                ? nil
+                : signedInTextCarried(
+                    // What is typed into a frame Ohm can't look in may go to any site.
+                    by: [text ?? ""], to: place.found?.tag == "iframe" ? nil : targetOrigin,
+                    target: targetOrigin ?? domain)
             let downloads = isClick && Self.downloads(matchedRef)
             let request = AgentApprovalRequest(
                 toolName: toolName, domain: domain,

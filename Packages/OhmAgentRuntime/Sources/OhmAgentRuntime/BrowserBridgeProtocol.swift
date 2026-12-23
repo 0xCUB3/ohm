@@ -299,14 +299,14 @@ public struct AgentActResult: Sendable, Codable, Hashable {
 }
 
 /// Where in the page an action goes, when a ref alone doesn't say.
-public struct AgentActPlace: Sendable, Hashable {
+public struct AgentActPlace: Sendable, Equatable {
     /// The point of the viewport it starts at, in place of the middle of its ref.
     public var at: CGPoint?
     /// Where a drag ends: a point, or another ref.
     public var to: CGPoint?
     public var toRef: String?
-    /// Whether its ref was made for what is there rather than listed in an outline.
-    var isFound = false
+    /// What was found there, or with the keyboard, when the action named no ref.
+    var found: PageRef?
 
     public init(at: CGPoint? = nil, to: CGPoint? = nil, toRef: String? = nil) {
         self.at = at
@@ -647,7 +647,7 @@ public protocol OhmBrowserBridge: Sendable {
     ) async throws -> AgentActResult
     /// The ref of what is at `point` of the viewport, or of what has the keyboard, made for it when the last outline
     /// doesn't list it.
-    func ref(at point: CGPoint?, tabID: UUID) async throws -> String
+    func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef
     /// What the dialog the page shows says, or nil when it shows none.
     func pageQuestion(tabID: UUID) async -> String?
     /// What Ohm's menus do now for `tabID`, or the tab shown.
@@ -852,7 +852,7 @@ extension OhmBrowserBridge {
             expectedGeneration: expectedGeneration)
     }
 
-    public func ref(at point: CGPoint?, tabID: UUID) async throws -> String {
+    public func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
         throw BrowserBridgeError.unsupportedAction("act at a point")
     }
 

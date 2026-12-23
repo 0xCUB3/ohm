@@ -111,6 +111,12 @@ private actor RefundRunBridge: OhmBrowserBridge {
     }
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
     func pageQuestion(tabID: UUID) async -> String? { question }
+    func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
+        PageRef(
+            raw: "g1-f0-e1", generation: 1, frameID: 0, elementIndex: 1, role: "iframe", name: "", tag: "iframe",
+            rect: .zero, fingerprint: "", origin: "https://play.google.com", isSensitive: false, isEditable: false,
+            isSubmitLike: false)
+    }
     func act(
         tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
         place: AgentActPlace
@@ -215,6 +221,17 @@ struct PermissionModeRunTests {
         await asking.bridge.opens("Delete the list?")
         #expect(await asking.call("browser_act", ["action": "accept"]).isError)
         #expect(await asking.bridge.asked.count == 1)
+    }
+
+    @Test("Signed-in text typed into a frame Ohm can't look in waits, even on the page that showed it")
+    func closedFrames() async {
+        let run = await Run(.handsFree)
+        await run.bridge.show(RefundRunBridge.orders)
+        await run.read()
+        let typed: [String: Any] = ["action": "type", "x": 10, "y": 10, "text": "GPA.3312-4478-9921-55501"]
+        #expect(await run.call("browser_act", typed).isError)
+        #expect(await run.bridge.asked.first?.signedInTextSource != nil)
+        #expect(await !run.call("browser_act", typed.merging(["text": "Rosa"]) { $1 }).isError)
     }
 
     @Test("A menu command that can lose something waits in Ask, and none runs in Read only")

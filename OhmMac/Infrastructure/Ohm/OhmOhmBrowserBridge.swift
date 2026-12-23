@@ -318,6 +318,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         observed[tabID] = nil
         if let reloaded = try? self.page(tabID) {
             await settle(reloaded)
+            // The page counts as loaded from its last engine until this one shows the document.
+            for _ in 0..<60 {
+                let state = try? await probe(reloaded, timeout: .milliseconds(500)).evaluate(
+                    "location.href === 'about:blank' ? 'loading' : document.readyState")
+                if state == "interactive" || state == "complete" { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
         }
         return true
     }
@@ -941,13 +948,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return OhmFrameScripts(frame: found[ref.frameID / PageRef.otherSiteFrames - 1])
     }
 
-    func ref(at point: CGPoint?, tabID: UUID) async throws -> String {
+    func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
         let page = try page(tabID)
         guard
             let answer = try await probe(page).evaluateJSON(ProbeScript.refAtPointScript(point))
                 as? [String: Any]
         else { throw BrowserBridgeError.scriptError("Nothing is at that point of the page.") }
-        if let known = answer["known"] as? String { return known }
+        if let known = answer["known"] as? String, let listed = refs[tabID]?.first(where: { $0.raw == known }) {
+            return listed
+        }
         guard let made = ProbeScript.decodeRef(answer) else {
             throw BrowserBridgeError.scriptError("Nothing is at that point of the page.")
         }
@@ -956,7 +965,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 "That is inside another site's frame. Use the refs the snapshot lists under “frame from”.")
         }
         refs[tabID, default: []].append(made)
-        return made.raw
+        return made
     }
 
     func pageQuestion(tabID: UUID) async -> String? { desks[tabID]?.question?.message }
