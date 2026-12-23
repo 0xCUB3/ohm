@@ -62,6 +62,7 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Static Variables
 
+    private static var archive: OhmLocalArchive<[LinkedDevice]> { .init("DeviceLink", "paired.json") }
     /// Whether this device is linked with any, read without making anything.
     static var hasDevices: Bool {
         guard let data = try? Data(contentsOf: archive.url) else { return false }
