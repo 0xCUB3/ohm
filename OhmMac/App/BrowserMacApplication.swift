@@ -27,6 +27,7 @@ final class BrowserMacApplication {
     let passkeyAccess: BrowserPasskeyAccessController
     /// Ohm Vault: Keychain-backed passkeys, agent access policies, CXF import, and audit log.
     let vault: OhmAgentVaultController
+    let savedSignIns: SavedSignInWatch
     /// Ohm's Ask and Device Link, which hold nothing until first used.
     private(set) lazy var ohm: OhmIntelligenceHost = {
         let base = OhmIntelligenceHost.mac(self)
@@ -174,6 +175,13 @@ final class BrowserMacApplication {
         let passkeyAccess = BrowserPasskeyAccessController(core: core)
         let vault = vault ?? OhmAgentVaultController(isolated: usesIsolatedLaunch, locks: core.credentialLocks)
         OhmAgentVaultController.active = vault
+        savedSignIns = SavedSignInWatch(
+            vault: browser.credentialVault, passkeys: vault.passkeyStore,
+            locks: { [weak core] in core?.spaceLocks ?? [:] })
+        if !usesIsolatedLaunch {
+            savedSignIns.start(
+                came: NSApplication.didBecomeActiveNotification, left: NSApplication.didResignActiveNotification)
+        }
         let cloudSync =
             usesIsolatedLaunch
             ? BrowserCloudSyncController.isolated(core: core)

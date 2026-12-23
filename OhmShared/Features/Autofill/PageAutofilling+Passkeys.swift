@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import OhmCore
 import OhmPageProbe
 
@@ -38,7 +38,7 @@ struct PasskeyChoiceRequest {
 
 // MARK: - Actions - Passkeys
 
-extension BrowserPageAutofill {
+extension PageAutofilling {
     /// The passkeys saved for the sign-in that waits, for a
     /// field of the page that asked: only ones of the site it named, and of
     /// those only the ones it would take.
@@ -65,10 +65,14 @@ extension BrowserPageAutofill {
             let vault = OhmAgentVaultController.active, await passkeys(for: request).contains(where: { $0.id == id })
         else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
         let spaceID = page.spaceID
+        let verify: @MainActor (String, String) async -> Bool = { [passkeyAuthenticator] site, userName in
+            let reason = String(localized: "sign in to \(site) as \(userName)")
+            return (try? await passkeyAuthenticator.authenticate(reason: reason)) ?? false
+        }
         let context = VirtualAuthenticatorContext(
             spaceID: spaceID, spaceDefaultPolicy: .ask, policyOverride: { _ in .ask }, actor: "person",
             isSpaceLockedCheck: { [weak page] in await MainActor.run { page?.isSpaceLockedForVault ?? true } },
-            requestConfirmation: { [weak self] in await self?.verifyPerson(signingInTo: $0, as: $1) ?? false })
+            requestConfirmation: { await verify($0, $1) })
         let signed: WebAuthnAssertionResponse
         do {
             signed = try await vault.authenticator.assert(
@@ -92,10 +96,5 @@ extension BrowserPageAutofill {
                 "userHandle": signed.userHandleBase64URL,
             ], requestID: waiting.id, expectedOrigin: waiting.origin)
         page.credentialState.dismissFillRequest()
-    }
-
-    private func verifyPerson(signingInTo site: String, as userName: String) async -> Bool {
-        let reason = String(localized: "sign in to \(site) as \(userName)")
-        return (try? await passkeyAuthenticator.authenticate(reason: reason)) ?? false
     }
 }

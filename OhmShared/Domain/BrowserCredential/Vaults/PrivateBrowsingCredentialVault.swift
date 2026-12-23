@@ -1,6 +1,8 @@
 import Foundation
 
 actor PrivateBrowsingCredentialVault: CredentialVault {
+    func lookAgain() async {}
+
     func descriptors() async throws -> [CredentialDescriptor] { [] }
 
     func descriptors(matching origin: CredentialOrigin) async throws -> [CredentialDescriptor] { [] }
@@ -17,11 +19,15 @@ actor PrivateBrowsingCredentialVault: CredentialVault {
 
     func credential(id: UUID) async throws -> BrowserCredential? { nil }
 
+    func earlier(than id: UUID) async throws -> [BrowserCredential] { [] }
+
     func records() async throws -> [CredentialVaultRecord] { [] }
 
     func save(_ credential: BrowserCredential) async throws {
         throw CredentialVaultError.unavailableInPrivateBrowsing
     }
+
+    func noteUse(of id: UUID, at date: Date) async throws {}
 
     func delete(id: UUID) async throws {}
 

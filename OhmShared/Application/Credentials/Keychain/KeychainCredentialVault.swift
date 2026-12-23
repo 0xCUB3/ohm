@@ -10,12 +10,16 @@ import Foundation
 actor KeychainCredentialVault: CredentialVault {
     // MARK: - Variables
 
-    private let store: any CredentialKeychainStoring
-    private let service: String
-    private let extrasService: String
+    private let library: CredentialLibrary
+    private let uses: CredentialUses
     private let locks: CredentialSpaceLocks
-    /// Brings in what earlier builds filed under Spaces.
+    /// Whether what is saved goes to iCloud.
+    private let syncs: @Sendable () -> Bool
+    /// Brings in what earlier builds filed under Spaces, and takes what only
+    /// this device has into iCloud.
     private let move: CredentialLibraryMove
+    /// Told as anything saved here changed.
+    private let changed: @Sendable () -> Void
     private let codec = CredentialKeychainCodec()
     /// Whether passwords saved for each origin fill a page at the first, in
     /// order, which the core answers in production.
@@ -30,17 +34,19 @@ actor KeychainCredentialVault: CredentialVault {
         store: any CredentialKeychainStoring,
         servicePrefix: String = CredentialKeychainNamespace.productionPrefix,
         locks: @escaping CredentialSpaceLocks = { _ in [:] },
+        syncs: @escaping @Sendable () -> Bool = { false },
+        changed: @escaping @Sendable () -> Void = {},
         fills: @escaping @Sendable (CredentialOrigin, [CredentialOrigin]) throws -> [Bool] = { page, saved in
             saved.map { $0 == page }
         }
     ) {
-        self.store = store
         self.locks = locks
+        self.syncs = syncs
+        self.changed = changed
         self.fills = fills
-        service = CredentialKeychainNamespace.service(prefix: servicePrefix)
-        extrasService = CredentialKeychainNamespace.extrasService(prefix: servicePrefix)
-        move = CredentialLibraryMove(
-            CredentialLibraryMigration(store: store, prefix: servicePrefix, shelf: .logins, locks: locks))
+        library = CredentialLibrary(store: store, prefix: servicePrefix, shelf: .logins)
+        uses = CredentialUses(store: store, prefix: servicePrefix)
+        move = CredentialLibraryMove(library, locks: locks, syncs: syncs)
     }
 
     /// A vault that keeps its passwords in memory, for launches and windows
@@ -50,6 +56,8 @@ actor KeychainCredentialVault: CredentialVault {
     }
 
     // MARK: - Actions - Reading
+
+    func lookAgain() async { await move.lookAgain() }
 
     func descriptors() async throws -> [CredentialDescriptor] {
         try await shownDescriptors().sorted(by: Self.descriptorOrder)
@@ -79,7 +87,7 @@ actor KeychainCredentialVault: CredentialVault {
         let descriptors = try await descriptors()
         let shown = Set(descriptors.map(\.id))
         var extras: [UUID: BrowserCredentialExtrasSummary] = [:]
-        for item in try await store.descriptorItems(in: extrasService) {
+        for item in try await companions() {
             guard let owned = codec.extrasSummary(from: item), shown.contains(owned.ownerID) else { continue }
             extras[owned.ownerID] = owned.summary
         }
@@ -88,62 +96,101 @@ actor KeychainCredentialVault: CredentialVault {
 
     func homes() async throws -> [UUID: UUID] {
         await move.finish()
-        return try await store.descriptorItems(in: service).reduce(into: [:]) { homes, item in
-            if let login = try? codec.descriptor(from: item) { homes[login.id] = login.spaceID }
-        }
+        return try await library.entries().reduce(into: [:]) { $0[$1.current.label.id] = $1.current.label.spaceID }
     }
 
     func credential(id: UUID) async throws -> BrowserCredential? {
         await move.finish()
-        guard let item = try await store.item(account: codec.account(for: id), in: service) else { return nil }
+        guard let item = try await library.item(id) else { return nil }
         let credential = try codec.credential(from: item, expectedID: id)
-        return try await shown([credential.descriptor]).isEmpty ? nil : credential
+        guard let shown = await shown([credential.descriptor]).first else { return nil }
+        return BrowserCredential(descriptor: shown, password: credential.password)
+    }
+
+    func earlier(than id: UUID) async throws -> [BrowserCredential] {
+        await move.finish()
+        var found: [BrowserCredential] = []
+        var passwords = Set([try await credential(id: id)?.password])
+        let entry = try await library.shown(under: locks).first { $0.current.label.id == id }
+        for copy in entry?.earlier ?? [] {
+            guard let item = try await library.item(copy.label.id),
+                let credential = try? codec.credential(from: item, expectedID: copy.label.id)
+            else { continue }
+            if passwords.insert(credential.password).inserted { found.append(credential) }
+        }
+        return found
     }
 
     /// Two reads of the Keychain for everything, where asking for each login by
     /// itself takes two for every one.
     func records() async throws -> [CredentialVaultRecord] {
         await move.finish()
-        let companions = Dictionary(
-            try await store.items(in: extrasService).map { ($0.account, $0) }
-        ) { first, _ in first }
-        let records = try await store.items(in: service).compactMap { item -> CredentialVaultRecord? in
-            guard let descriptor = try? codec.descriptor(from: item),
-                let credential = try? codec.credential(from: item, expectedID: descriptor.id)
+        let companions = library.companionService == nil ? [] : try await library.store.items(in: extrasService)
+        let items = try await library.store.items(in: library.service)
+        func credential(_ copy: CredentialLibrary.Entry.Copy) -> CredentialVaultRecord? {
+            guard
+                let item = items.first(where: {
+                    $0.account == copy.item.account && $0.isSynchronizable == copy.item.isSynchronizable
+                }), let credential = try? codec.credential(from: item, expectedID: copy.label.id)
             else { return nil }
-            let extras = companions[item.account].flatMap { codec.extras(from: $0, expectedID: descriptor.id) }
+            let beside = companions.filter { $0.account == item.account }
+            let extras = (beside.first { $0.isSynchronizable == item.isSynchronizable } ?? beside.first)
+                .flatMap { codec.extras(from: $0, expectedID: copy.label.id) }
             return CredentialVaultRecord(credential: credential, extras: extras ?? .empty)
         }
-        let shown = Set(try await shown(records.map(\.credential.descriptor)).map(\.id))
-        return records.filter { shown.contains($0.credential.descriptor.id) }
-            .sorted { Self.descriptorOrder($0.credential.descriptor, $1.credential.descriptor) }
+        return try await library.shown(under: locks).compactMap { entry -> CredentialVaultRecord? in
+            var record = credential(entry.current)
+            var passwords = Set([record?.credential.password])
+            record?.earlier = entry.earlier.compactMap { credential($0)?.credential }
+                .filter { passwords.insert($0.password).inserted }
+            return record
+        }
+        .sorted { Self.descriptorOrder($0.credential.descriptor, $1.credential.descriptor) }
     }
 
     // MARK: - Actions - Writing
 
     func save(_ credential: BrowserCredential) async throws {
-        let item = try codec.item(for: credential)
+        // One that would not read back is refused before anything is written.
+        _ = try codec.item(for: credential)
         await move.finish()
-        try await writing { try await store.upsert(item, in: service) }
+        try await writing {
+            var credential = credential
+            let id = credential.descriptor.id
+            let earlier = try await library.entries().first { $0.current.label.id == id }?.earlier ?? []
+            credential.descriptor.isSynchronizable = try await library.isInICloud(id, syncs: syncs())
+            let item = try codec.item(for: credential)
+            try await library.put(item, in: library.service)
+            // What it was before goes along to its new name and sites, or it would show as a login of its own.
+            let subject = library.shelf.label(item.account, item.metadata)?.subject
+            for copy in earlier where copy.label.subject != subject {
+                guard let item = try await library.item(copy.label.id),
+                    var before = try? codec.credential(from: item, expectedID: copy.label.id)
+                else { continue }
+                before.descriptor.username = credential.descriptor.username
+                before.descriptor.sites = credential.descriptor.origins.filter { $0 != before.descriptor.origin }
+                try await library.put(codec.item(for: before), in: library.service)
+            }
+        }
+    }
+
+    func noteUse(of id: UUID, at date: Date) async throws {
+        try await uses.note(CredentialUses.Use(at: date), of: id)
+        changed()
     }
 
     func delete(id: UUID) async throws {
-        let account = codec.account(for: id)
         await move.finish()
-        try await writing {
-            // What older builds on other devices still read goes first, so
-            // nothing brings the login back from there.
-            try await move.migration.forget(id)
-            try await store.delete(account: account, in: service)
-            try await store.delete(account: account, in: extrasService)
-        }
+        try await writing { try await library.delete(id, forgetting: move.migration, uses: uses) }
     }
 
     // MARK: - Actions - Extras
 
     func extras(id: UUID) async throws -> BrowserCredentialExtras? {
         await move.finish()
-        guard let item = try await store.item(account: codec.account(for: id), in: extrasService) else { return nil }
+        guard let login = try await library.item(id), let item = try await library.companion(of: login) else {
+            return nil
+        }
         guard let extras = codec.extras(from: item, expectedID: id) else {
             throw CredentialVaultError.malformedStoredCredential
         }
@@ -156,20 +203,16 @@ actor KeychainCredentialVault: CredentialVault {
         try await writing {
             // Extras belong to a saved login; the login is read again here so a
             // deletion that just finished never leaves an orphan behind.
-            guard let login = try await store.item(account: codec.account(for: descriptor.id), in: service),
-                (try? codec.descriptor(from: login)) != nil
-            else {
+            guard let login = try await library.item(descriptor.id), (try? codec.descriptor(from: login)) != nil else {
                 throw CredentialVaultError.missingCredential
             }
-            if let item {
-                try await store.upsert(
-                    CredentialKeychainItem(
-                        account: item.account, metadata: item.metadata, secret: item.secret,
-                        isSynchronizable: login.isSynchronizable),
-                    in: extrasService)
-            } else {
-                try await store.delete(account: codec.account(for: descriptor.id), in: extrasService)
+            guard let item else {
+                return try await library.store.delete(account: login.account, in: extrasService)
             }
+            try await library.put(
+                CredentialKeychainItem(
+                    account: item.account, metadata: item.metadata, secret: item.secret,
+                    isSynchronizable: login.isSynchronizable), in: extrasService)
         }
     }
 
@@ -184,6 +227,7 @@ actor KeychainCredentialVault: CredentialVault {
             isWriting = true
         }
         defer {
+            changed()
             if waitingWrites.isEmpty {
                 isWriting = false
             } else {
@@ -195,15 +239,29 @@ actor KeychainCredentialVault: CredentialVault {
 
     // MARK: - Actions - Items
 
+    private var extrasService: String { library.companionService ?? "" }
+
+    private func companions() async throws -> [CredentialKeychainDescriptorItem] {
+        try await library.store.descriptorItems(in: extrasService)
+    }
+
     /// The logins that read back and aren't behind a lock now.
     private func shownDescriptors() async throws -> [CredentialDescriptor] {
         await move.finish()
-        return try await shown(store.descriptorItems(in: service).compactMap { try? codec.descriptor(from: $0) })
+        return await shown(
+            try await library.shown(under: locks).compactMap { try? codec.descriptor(from: $0.current.item) })
     }
 
-    private func shown(_ descriptors: [CredentialDescriptor]) async throws -> [CredentialDescriptor] {
+    /// Those of `descriptors` that aren't behind a lock now, with when this
+    /// device last used each.
+    private func shown(_ descriptors: [CredentialDescriptor]) async -> [CredentialDescriptor] {
         let locks = await locks(Set(descriptors.map(\.spaceID)))
-        return descriptors.filter { locks[$0.spaceID] != .locked }
+        let uses = await uses.all()
+        return descriptors.filter { locks[$0.spaceID] != .locked }.map { descriptor in
+            var descriptor = descriptor
+            descriptor.lastUsedAt = [descriptor.lastUsedAt, uses[descriptor.id]?.at].compactMap(\.self).max()
+            return descriptor
+        }
     }
 
     /// The descriptors among `descriptors` whose passwords fill a page at

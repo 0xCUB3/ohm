@@ -302,8 +302,27 @@ targets:
     platform: macOS
     sources:
       - path: OhmCredentialProviderExtension
+      # What it reads the library with. The core, which an extension's memory
+      # budget cannot hold, stays out.
+      - path: OhmShared/Application/Credentials/Keychain/Library
+      - path: OhmShared/Application/Credentials/Keychain/Policies/CredentialKeychainNamespace.swift
+      - path: OhmShared/Application/Credentials/Keychain/CredentialKeychainStoring.swift
+      - path: OhmShared/Application/Credentials/Keychain/CredentialSpaceLock.swift
+      - path: OhmShared/Application/ProductIdentity.swift
+      - path: OhmShared/Domain/BrowserCredential/Keychain/Models
+      - path: OhmShared/Domain/BrowserIdentifiers/StoredIdentity.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/CredentialLibraryShelf+Passkeys.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainClient.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SystemSecurityCredentialKeychainClient.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainStore.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainStore+CredentialKeychainStoring.swift
+      - path: OhmShared/Infrastructure/Credentials/AutoFill/AutofillVault.swift
+      - path: OhmShared/Resources/Localizable.xcstrings
     dependencies:
+      - package: OhmCore
       - sdk: AuthenticationServices.framework
+      - sdk: LocalAuthentication.framework
+      - sdk: Security.framework
     settings:
       base:
         GENERATE_INFOPLIST_FILE: NO
@@ -470,8 +489,27 @@ targets:
     platform: iOS
     sources:
       - path: OhmCredentialProviderExtension
+      # What it reads the library with. The core, which an extension's memory
+      # budget cannot hold, stays out.
+      - path: OhmShared/Application/Credentials/Keychain/Library
+      - path: OhmShared/Application/Credentials/Keychain/Policies/CredentialKeychainNamespace.swift
+      - path: OhmShared/Application/Credentials/Keychain/CredentialKeychainStoring.swift
+      - path: OhmShared/Application/Credentials/Keychain/CredentialSpaceLock.swift
+      - path: OhmShared/Application/ProductIdentity.swift
+      - path: OhmShared/Domain/BrowserCredential/Keychain/Models
+      - path: OhmShared/Domain/BrowserIdentifiers/StoredIdentity.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/CredentialLibraryShelf+Passkeys.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainClient.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SystemSecurityCredentialKeychainClient.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainStore.swift
+      - path: OhmShared/Infrastructure/Credentials/Keychain/SecurityCredentialKeychainStore+CredentialKeychainStoring.swift
+      - path: OhmShared/Infrastructure/Credentials/AutoFill/AutofillVault.swift
+      - path: OhmShared/Resources/Localizable.xcstrings
     dependencies:
+      - package: OhmCore
       - sdk: AuthenticationServices.framework
+      - sdk: LocalAuthentication.framework
+      - sdk: Security.framework
     settings:
       base:
         GENERATE_INFOPLIST_FILE: NO
@@ -479,6 +517,9 @@ targets:
         IPHONEOS_DEPLOYMENT_TARGET: "26.1"
         OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser
         PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MOBILE_BUNDLE_IDENTIFIER).credential-provider
+        # As the app's, for a team without Ohm's identifiers.
+        OHM_MOBILE_CREDENTIAL_PROVIDER_ENTITLEMENTS: OhmCredentialProviderExtension/CredentialExchange.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(OHM_MOBILE_CREDENTIAL_PROVIDER_ENTITLEMENTS)"
         PRODUCT_MODULE_NAME: OhmCredentialProviderExtensionMobile
         PRODUCT_NAME: OhmCredentialProviderExtensionMobile
         TARGETED_DEVICE_FAMILY: "1,2"

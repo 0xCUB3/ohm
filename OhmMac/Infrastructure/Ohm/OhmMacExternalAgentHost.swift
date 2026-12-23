@@ -591,6 +591,15 @@ final class OhmMacExternalAgentHost {
             if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
             return reply
 
+        case "passwords":
+            guard let counts = await application.vault.counts() else {
+                return ["ok": false, "error": "The Keychain didn’t answer."]
+            }
+            return [
+                "ok": true, "syncs": PasswordSync.isOn, "summary": counts.summary,
+                "passwords": counts.passwords.reply, "codes": counts.codes.reply, "passkeys": counts.passkeys.reply,
+            ]
+
         case "sync":
             guard let enabled = params["enabled"] as? Bool else {
                 return ["ok": false, "error": "Missing boolean 'enabled'."]

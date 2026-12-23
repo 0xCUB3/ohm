@@ -1,22 +1,25 @@
 import SwiftUI
 import UIKit
 
-/// Offers what the page's Space keeps for a focused sign-in field, its logins
-/// or their verification codes, in a bar above the keyboard, and fills the one
-/// the person takes once they proved who they are. The system's own AutoFill
-/// stays in the keyboard, and the bar shows only where Ohm keeps something for
-/// the site, or offers a strong password for a new one. A password the page
-/// signed in with is offered to be saved.
+/// What Ohm adds to the system's AutoFill on a page. The system offers saved
+/// passwords, passkeys and codes above the keyboard, and Ohm's extension fills
+/// them, once the person turned that on, which they are asked at the first
+/// field Ohm could fill. A bar of Ohm's own offers only what the system knows
+/// nothing of: an account from elsewhere the person signs in to the site with,
+/// a strong password that Ohm makes to the site's rules and saves, and, until
+/// Apple lets Ohm's pages ask the system, a passkey the page waits for. A
+/// password the page signed in with is offered to be saved.
 ///
 /// The page reports its fields and nothing more, and every rule is checked
-/// again when a login fills.
+/// again when something fills.
 @MainActor
 final class MobilePageAutofill: PageAutofilling {
     // MARK: - Types
 
     /// What the bar holds for the focused field.
     enum Offer: Equatable {
-        /// The site's logins or codes, best first.
+        /// The passkeys the page waits for and the accounts from elsewhere that
+        /// sign in here, best first.
         case accounts([AutofillAccount])
         /// A password Ohm makes.
         case newPassword
@@ -28,10 +31,6 @@ final class MobilePageAutofill: PageAutofilling {
     /// How often the field is looked at while the bar shows, since a page
     /// doesn't say that the person went to a field that is no sign-in's.
     private static let watchInterval = Duration.milliseconds(500)
-    /// How long a page has to ask again after the person was asked who they
-    /// are, which can take its field's focus.
-    private static let returnTime = Duration.seconds(2)
-
     /// Whether the field that asked still holds the focus. The first look
     /// remembers it.
     private static let focusScript = """
@@ -45,12 +44,19 @@ final class MobilePageAutofill: PageAutofilling {
     // MARK: - Variables
 
     private(set) weak var page: MobileBrowserPage?
-    /// Asks who the person is before a password leaves the vault.
-    var authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
     /// Answers whether to save a password in the person's place, in tests.
     var answersInPlace: ((SavePasswordQuestion, @escaping @MainActor (SavePasswordQuestion.Answer) -> Void) -> Void)?
     private(set) var offer: Offer? { didSet { placeBar() } }
     var strongPassword: AutofillStrongPassword?
+    var passkeyAuthenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
+    /// A page often asks after its field took the focus, so the bar follows.
+    var passkeyRequest: PasskeyChoiceRequest? {
+        didSet {
+            guard passkeyRequest?.id != oldValue?.id, let request = page?.credentialState.fillRequest else { return }
+            requestID = nil
+            follow(request)
+        }
+    }
     private(set) lazy var signIn = PageSignIn(autofill: self)
     private var requestID: UUID?
     private var candidateID: UUID?
@@ -98,6 +104,7 @@ final class MobilePageAutofill: PageAutofilling {
 
     private func offer(_ request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
         guard let page, let frame = page.credentialState.fillTarget(for: request.id)?.frame else { return hide() }
+        await askForSystemAutofill(for: request, from: browser)
         let found = await found(for: request, from: browser)
         let holdsFocus = await holdsFocus(in: frame, marks: true)
         guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
@@ -117,13 +124,21 @@ final class MobilePageAutofill: PageAutofilling {
 
     private func found(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async -> Offer? {
         if takesNewPassword(request) { return .newPassword }
-        let accounts =
-            request.codeFields != nil
-            ? await codeAccounts(for: request, from: browser)
-            : AutofillAccount.ranked(
-                (await logins(for: request, from: browser) + providerSignIns(for: request, from: browser))
-                    .map { AutofillAccount($0) }, for: request)
+        guard request.codeFields == nil else { return nil }
+        let accounts = AutofillAccount.ranked(
+            await passkeys(for: request).map { AutofillAccount($0) }
+                + providerSignIns(for: request, from: browser).map { AutofillAccount($0) }, for: request)
         return accounts.isEmpty ? nil : .accounts(accounts)
+    }
+
+    /// Has the system ask, once ever, whether Ohm may fill, as the person comes
+    /// to a field it keeps something for. A yes gives the field its suggestions
+    /// at once.
+    private func askForSystemAutofill(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
+        guard !takesNewPassword(request), await !logins(for: request, from: browser).isEmpty,
+            await SystemAutofill.shared.askOnce()
+        else { return }
+        page?.webView.reloadInputViews()
     }
 
     /// Whether `request` asks for a password that is not made yet.
@@ -160,36 +175,21 @@ final class MobilePageAutofill: PageAutofilling {
 
     // MARK: - Actions - Filling
 
-    /// Fills `account` once the person proved who they are. A failed fill
-    /// leaves the page as it was.
+    /// Signs in with `account`: with its passkey, once the person verified
+    /// themselves, or with its provider, who asks who they are.
     func take(_ account: AutofillAccount) async {
-        guard !isFilling, let page, let request = page.credentialState.fillRequest,
-            let formID = page.credentialState.fillTarget(for: request.id)?.formID
-        else { return }
+        guard !isFilling, let request = page?.credentialState.fillRequest else { return }
         isFilling = true
         defer { isFilling = false }
-        // The provider asks who the person is, so Ohm doesn't.
-        if account.mark == .provider {
-            do {
-                try await signIn(with: account.id, for: request)
-                hide()
-            } catch {
-                postFailure()
-            }
-            return
-        }
-        let reason = String(localized: "fill your sign-in for \(request.origin.host)")
-        guard (try? await authenticator.authenticate(reason: reason)) == true else { return }
         do {
-            guard let live = await liveRequest(after: request, formID: formID) else {
-                throw BrowserCredentialFillError.staleOrMismatchedRequest
-            }
-            if account.mark == .code {
-                try await fillCode(of: account.id, for: live)
+            if account.mark == .passkey {
+                try await sign(with: account.id, for: request)
             } else {
-                try await fillLogin(account.id, for: live)
+                try await signIn(with: account.id, for: request)
             }
             hide()
+        } catch BrowserCredentialSensitiveAccessError.authenticationDenied {
+            // The person changed their mind.
         } catch {
             postFailure()
         }
@@ -213,24 +213,6 @@ final class MobilePageAutofill: PageAutofilling {
             BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
     }
 
-    /// The request of the same form on the same site, which the page may have
-    /// made anew as the person came back to it.
-    private func liveRequest(
-        after request: BrowserCredentialFillRequest, formID: String
-    ) async -> BrowserCredentialFillRequest? {
-        let deadline = ContinuousClock.now + Self.returnTime
-        repeat {
-            if let page, let live = page.credentialState.fillRequest, live.origin == request.origin,
-                live.topLevelOrigin == request.topLevelOrigin, live.passwordKind == request.passwordKind,
-                page.credentialState.fillTarget(for: live.id)?.formID == formID
-            {
-                return live
-            }
-            try? await Task.sleep(for: .milliseconds(100))
-        } while ContinuousClock.now < deadline
-        return nil
-    }
-
     /// No agent reads a page on iPhone or iPad.
     func keepFromAgents(_ secret: String) {}
 
@@ -251,10 +233,18 @@ final class MobilePageAutofill: PageAutofilling {
         view.backgroundColor = .clear
         view.translatesAutoresizingMaskIntoConstraints = false
         webView.addSubview(view)
+        // With a keyboard of its own attached, Ohm's toolbar stays where the
+        // system's keyboard would be.
+        let aboveKeyboard = view.bottomAnchor.constraint(
+            equalTo: webView.keyboardLayoutGuide.topAnchor, constant: -Self.margin)
+        aboveKeyboard.priority = .defaultHigh
         NSLayoutConstraint.activate([
             view.leadingAnchor.constraint(equalTo: webView.safeAreaLayoutGuide.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: webView.safeAreaLayoutGuide.trailingAnchor),
-            view.bottomAnchor.constraint(equalTo: webView.keyboardLayoutGuide.topAnchor, constant: -Self.margin),
+            view.bottomAnchor.constraint(
+                lessThanOrEqualTo: webView.bottomAnchor,
+                constant: -webView.obscuredContentInsets.bottom - Self.margin),
+            aboveKeyboard,
         ])
         bar = view
     }
@@ -265,7 +255,7 @@ final class MobilePageAutofill: PageAutofilling {
     }
 }
 
-/// The offered logins or codes side by side, best first; more than fit scroll. A new
+/// The offered accounts side by side, best first; more than fit scroll. A new
 /// password's field has a strong password in their place.
 private struct MobileAutofillBar: View {
     // MARK: - Variables

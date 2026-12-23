@@ -4,24 +4,10 @@ import XCTest
 
 @testable import OhmMobile
 
-/// What a page on iPhone and iPad is offered of a Space's logins, and when one fills. Each rule breaks
-/// without a sign: a page would only hold a password nobody chose to give it.
+/// What Ohm adds to the system's AutoFill on a page of iPhone and iPad. Each rule breaks without a sign: a page
+/// would only hold a password nobody chose to give it, or keep one from the person.
 @MainActor
 final class MobilePageAutofillTests: XCTestCase {
-    // MARK: - Types
-
-    private final class Owner: BrowserDeviceAuthenticating {
-        var approves = true
-        var meanwhile: @MainActor () -> Void = {}
-        private(set) var asked = 0
-
-        func authenticate(reason: String) async throws -> Bool {
-            asked += 1
-            meanwhile()
-            return approves
-        }
-    }
-
     // MARK: - Static Variables
 
     private static let document = """
@@ -33,14 +19,12 @@ final class MobilePageAutofillTests: XCTestCase {
 
     // MARK: - Variables
 
-    private let owner = Owner()
     private var access: BrowserSpaceAccessController!
     private var browser: BrowserStore!
     private var pages: MobileBrowserPageStore!
     private var page: MobileBrowserPage!
     private var window: UIWindow!
     private var space: SpaceState.Seed!
-    private var otherSpaceID: UUID!
 
     // MARK: - Initializers
 
@@ -48,7 +32,6 @@ final class MobilePageAutofillTests: XCTestCase {
         let tab = TabState.Seed(title: "Sign in", url: URL(string: "about:blank"), placement: .current)
         space = SpaceState.Seed(name: "Work", tabs: [tab], accessPolicy: .deviceOwnerAuthentication)
         let other = SpaceState.Seed(name: "Home", tabs: [.startPage()])
-        otherSpaceID = other.id
         browser = .hostingPages(SessionState.Seed(spaces: [space, other]))
         access = BrowserSpaceAccessController(core: browser.core)
         browser.unlockForTesting(space)
@@ -58,7 +41,6 @@ final class MobilePageAutofillTests: XCTestCase {
         pages.present(space: space.id)
         try await waitUntil("the page") { self.pages.activePage != nil }
         page = try XCTUnwrap(pages.activePage)
-        page.autofill.authenticator = owner
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         window = UIWindow(windowScene: scene)
         window.rootViewController = UIViewController()
@@ -77,71 +59,16 @@ final class MobilePageAutofillTests: XCTestCase {
 
     // MARK: - Actions - Offering
 
-    func testOnlyLoginsForTheSiteFillAndOnlyForTheirOwner() async throws {
-        let mine = try await save("mine")
-        try await save("parent", at: "https://ohm.test/")
-        let elsewhere = try await save("elsewhere", in: otherSpaceID)
-        try await focusField()
-        try await waitUntil("the logins") { !self.offered.isEmpty }
-        let offered = self.offered
-        XCTAssertEqual(Set(offered.map(\.id)), [mine.id, elsewhere.id], "Every Space uses the one library.")
-        let first = try XCTUnwrap(offered.first { $0.id == mine.id })
-
-        owner.approves = false
-        await page.autofill.take(first)
-        var values = try await fieldValues()
-        XCTAssertEqual(values, ["", ""])
-
-        owner.approves = true
-        await page.autofill.take(first)
-        values = try await fieldValues()
-        XCTAssertEqual(values, ["mine", "mine-secret"])
-        XCTAssertEqual(owner.asked, 2)
-        XCTAssertTrue(self.offered.isEmpty)
-    }
-
-    func testASpaceThatLocksWhileTheOwnerIsAskedFillsNothing() async throws {
+    /// Saved logins are the system's to offer, so nobody is offered one twice.
+    func testOnlyAnAccountFromElsewhereIsOfferedOverTheKeyboard() async throws {
         try await save("mine")
+        try await browser.rememberProviderSignIn(
+            ProviderSignIn(
+                site: try candidate("any").origin, otherSites: [], provider: "google", account: "ada@mail.test",
+                page: "/", control: "Continue with Google"), in: space.id)
         try await focusField()
-        try await waitUntil("the logins") { !self.offered.isEmpty }
-        owner.meanwhile = { self.access.lock(self.space.id) }
-
-        await page.autofill.take(try XCTUnwrap(offered.first))
-
-        let values = try await fieldValues()
-        XCTAssertEqual(values, ["", ""])
-    }
-
-    func testACodeFieldTakesOnlyTheCodeOfALoginThatMakesOne() async throws {
-        try await save("plain")
-        let mine = try await save("mine")
-        let link = "otpauth://totp/Ohm?secret=JBSWY3DPEHPK3PXP"
-        _ = try await browser.editCredential(
-            id: mine.id,
-            edit: BrowserCredentialEdit(
-                title: "", username: "mine", sites: [], password: nil,
-                extras: BrowserCredentialExtras(notes: "", codeLink: link)))
-        try await focusField("<!doctype html><form><input id=\"code\" autocomplete=\"one-time-code\"></form>", "#code")
-        try await waitUntil("the code") { !self.offered.isEmpty }
-        let offered = self.offered
-        XCTAssertEqual(offered.map(\.id), [mine.id])
-        XCTAssertEqual(offered.map(\.mark), [.code])
-
-        owner.approves = false
-        await page.autofill.take(try XCTUnwrap(offered.first))
-        var values = try await fieldValues()
-        XCTAssertEqual(values, [""])
-
-        owner.approves = true
-        let setup = try XCTUnwrap(try browser.core.query(ParseCodeSetup(text: link)).setup)
-        func code() throws -> String {
-            try browser.core.query(OneTimeCode(setup: setup, now: Date.now.timeIntervalSince1970)).code
-        }
-        let before = try code()
-        await page.autofill.take(try XCTUnwrap(offered.first))
-        let after = try code()
-        values = try await fieldValues()
-        XCTAssertTrue(values == [before] || values == [after])
+        try await waitUntil("the account") { !self.offered.isEmpty }
+        XCTAssertEqual(offered.map(\.mark), [.provider])
     }
 
     func testAnotherSitesFrameAndOtherFieldsAreOfferedNothing() throws {

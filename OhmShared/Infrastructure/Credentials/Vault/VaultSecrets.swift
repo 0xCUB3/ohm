@@ -11,6 +11,14 @@ struct VaultSecret: Sendable, CustomStringConvertible, CustomDebugStringConverti
     var sites: [CredentialOrigin]
     var notes: String
     var codeLink: String?
+    /// The passwords it had before, the latest first, as other devices still had them.
+    var earlier: [Earlier] = []
+
+    struct Earlier: Identifiable, Sendable {
+        let id: UUID
+        let password: String
+        let changedAt: Date
+    }
 
     var code: VaultTOTPConfiguration? { codeLink.flatMap(VaultTOTPConfiguration.init(otpauthURI:)) }
     var description: String { "VaultSecret(\(id), <redacted>)" }
@@ -74,9 +82,16 @@ final class VaultSecrets {
             throw CredentialVaultError.missingCredential
         }
         let extras = try await browser.credentialVault.extras(id: id) ?? .empty
+        var seen: Set<String> = [saved.password, ""]
+        let earlier = try await browser.credentialVault.earlier(than: id).filter { seen.insert($0.password).inserted }
         return VaultSecret(
             id: id, title: saved.descriptor.displayName ?? "", username: saved.descriptor.username,
-            password: saved.password, sites: saved.descriptor.origins, notes: extras.notes, codeLink: extras.codeLink)
+            password: saved.password, sites: saved.descriptor.origins, notes: extras.notes, codeLink: extras.codeLink,
+            earlier: earlier.map {
+                VaultSecret.Earlier(
+                    id: $0.descriptor.id, password: $0.password,
+                    changedAt: $0.descriptor.passwordChangedAt ?? $0.descriptor.updatedAt)
+            })
     }
 
     /// Asks for approval again before the next secret.

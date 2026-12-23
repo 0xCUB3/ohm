@@ -39,6 +39,10 @@ Private Spaces use non-persistent engine storage and do not join normal persiste
 
 Passwords, codes, passkeys and accounts from elsewhere belong to no Space: every Space uses one library, so deleting, replacing or syncing a Space never reaches one. Only the person's own Delete in Passwords removes a secret. A login keeps the Space it was saved in, whose lock goes on covering it: while that Space is locked it shows and fills nowhere.
 
+Passwords, codes and passkeys sync through iCloud Keychain and nothing else. `PasswordSync` is the one switch, on by default, and turning it off deletes nothing on any device. `CredentialLibrary` raises what is only on this device: it writes the iCloud copy, reads it back, and only then removes the local one, so a stop at any point leaves a copy. Two devices that hold the same sign-in converge on the one changed last, and Passwords keeps showing an older, different password as an earlier one. Using a sign-in writes nothing to iCloud: `CredentialUses` keeps when and how often on this device, so a device that is behind never writes an old password over a newer one. A passkey that never counted stays at zero, and one that did counts by the clock, so no website sees a count go back.
+
+`SavedSignInWatch` looks at the Keychain while Ohm is in front, because the system doesn't say when iCloud brings something, and gives the system's AutoFill the names of what is saved. Ohm's credential provider extension reads the same library and fills passwords, codes and passkeys in Ohm and in other apps. A locked Space's sign-ins leave AutoFill, and the extension checks the lock again. On iPhone and iPad the system's suggestions above the keyboard are the only ones for passwords and codes; Ohm's own bar offers what the system can't, which is a strong password, an account from elsewhere, and a passkey while Ohm lacks Apple's browser passkey entitlement.
+
 Space deletion is coordinated across browser state, website data, sync records, and window restoration. A stale synced record must not resurrect a deleted Space.
 
 ## Data and synchronization

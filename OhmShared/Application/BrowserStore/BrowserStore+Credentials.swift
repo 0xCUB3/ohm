@@ -228,17 +228,13 @@ extension BrowserStore {
         in spaceID: UUID,
         displayName: String? = nil,
         replacing existing: CredentialDescriptor? = nil,
-        isSynchronizable: Bool? = nil,
         now: Date = Date()
     ) async throws -> CredentialDescriptor {
-        let space = try requireSpace(spaceID)
+        _ = try requireSpace(spaceID)
         let origin = CredentialOrigin(url: url)
         if let refusal = try credentialAccess(.save, in: spaceID, origin: origin).refusal {
             throw CredentialVaultError(refusal)
         }
-        let resolvedSynchronization =
-            isSynchronizable
-            ?? space.settings.credentialPreferences.syncsOhmPasswordsWithICloud
         guard let origin else {
             throw CredentialVaultError.invalidOrigin
         }
@@ -252,7 +248,6 @@ extension BrowserStore {
             existing.displayName = displayName?.nilIfEmpty ?? existing.displayName
             existing.updatedAt = now
             existing.passwordChangedAt = now
-            existing.isSynchronizable = resolvedSynchronization
             descriptor = existing
         } else {
             descriptor = CredentialDescriptor(
@@ -260,8 +255,7 @@ extension BrowserStore {
                 origin: origin,
                 username: username,
                 displayName: displayName?.nilIfEmpty,
-                createdAt: now,
-                isSynchronizable: resolvedSynchronization
+                createdAt: now
             )
         }
         try await credentialVault.save(
@@ -275,18 +269,14 @@ extension BrowserStore {
         if let refusal = try credentialAccess(.save, in: spaceID).refusal { throw CredentialVaultError(refusal) }
     }
 
-    /// Saves a new login another app handed over, with its notes and code, under
-    /// the Space's iCloud choice.
+    /// Saves a new login another app handed over, with its notes and code.
     func importCredential(
         _ credential: BrowserCredential, extras: BrowserCredentialExtras, in spaceID: UUID
     ) async throws {
-        let space = try requireSpace(spaceID)
         try requireImportAccess(in: spaceID)
-        var imported = credential
-        imported.descriptor.isSynchronizable = space.settings.credentialPreferences.syncsOhmPasswordsWithICloud
-        try await credentialVault.save(imported)
+        try await credentialVault.save(credential)
         guard !extras.isEmpty else { return }
-        try await credentialVault.saveExtras(extras, for: imported.descriptor)
+        try await credentialVault.saveExtras(extras, for: credential.descriptor)
     }
 
     @discardableResult
@@ -298,7 +288,7 @@ extension BrowserStore {
         replacing existing: CredentialDescriptor? = nil,
         now: Date = Date()
     ) async throws -> CredentialDescriptor {
-        let space = try requireSpace(spaceID)
+        _ = try requireSpace(spaceID)
         if let refusal = try credentialAccess(.save, in: spaceID, origin: protectionSpace.origin).refusal {
             throw CredentialVaultError(refusal)
         }
@@ -313,8 +303,6 @@ extension BrowserStore {
             existing.username = username
             existing.updatedAt = now
             existing.lastUsedAt = now
-            existing.isSynchronizable =
-                space.settings.credentialPreferences.syncsOhmPasswordsWithICloud
             descriptor = existing
         } else {
             descriptor = CredentialDescriptor(
@@ -323,9 +311,7 @@ extension BrowserStore {
                 scope: protectionSpace.credentialScope,
                 username: username,
                 createdAt: now,
-                lastUsedAt: now,
-                isSynchronizable:
-                    space.settings.credentialPreferences.syncsOhmPasswordsWithICloud
+                lastUsedAt: now
             )
         }
         try await credentialVault.save(
@@ -337,7 +323,7 @@ extension BrowserStore {
     /// notes that the one the site has was used again. A provider that didn't
     /// say who signed in adds nothing to a site that has several accounts.
     func rememberProviderSignIn(_ signIn: ProviderSignIn, in spaceID: UUID, now: Date = .now) async throws {
-        let space = try requireSpace(spaceID)
+        _ = try requireSpace(spaceID)
         if let refusal = try credentialAccess(.offerSave, in: spaceID, origin: signIn.site).refusal {
             throw CredentialVaultError(refusal)
         }
@@ -351,8 +337,7 @@ extension BrowserStore {
         var login =
             known
             ?? CredentialDescriptor(
-                spaceID: spaceID, origin: signIn.site, username: "",
-                createdAt: now, isSynchronizable: space.settings.credentialPreferences.syncsOhmPasswordsWithICloud)
+                spaceID: spaceID, origin: signIn.site, username: "", createdAt: now)
         // A site that sent the person by itself says nothing of the button they pressed before.
         let way = signIn.page == nil ? login.scope.provider : nil
         login.scope = .provider(
@@ -367,9 +352,7 @@ extension BrowserStore {
 
     /// Notes that `credential` just signed in, so what was used last comes first.
     func noteUse(of credential: BrowserCredential, now: Date = .now) async throws {
-        var used = credential
-        used.descriptor.lastUsedAt = now
-        try await credentialVault.save(used)
+        try await credentialVault.noteUse(of: credential.descriptor.id, at: now)
     }
 
     /// Saves what the person changed about the login `id` in Settings: its

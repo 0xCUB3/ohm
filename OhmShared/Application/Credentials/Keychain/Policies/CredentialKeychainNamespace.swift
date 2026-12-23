@@ -19,6 +19,12 @@ enum CredentialKeychainNamespace {
     /// Passkeys: their private keys, with what they are for in the open.
     static func passkeysService(prefix: String = productionPrefix) -> String { "\(service(prefix: prefix))-passkeys" }
 
+    /// When this device used each login and passkey, which stays on it.
+    static func usesService(prefix: String = productionPrefix) -> String { "\(service(prefix: prefix))-used" }
+
+    /// Which Spaces are locked now, for the AutoFill extension.
+    static func locksService(prefix: String = productionPrefix) -> String { "\(service(prefix: prefix))-locked" }
+
     /// What became of the items of a Space that stay in iCloud for older
     /// builds, where they are not in the library under their own name.
     static func settledService(prefix: String = productionPrefix) -> String { "\(service(prefix: prefix))-settled" }
