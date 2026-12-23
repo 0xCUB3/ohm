@@ -1200,6 +1200,24 @@
       "category": "improved",
       "message": "Clicking a chat's notification goes back to the page you were on, with the chat beside it.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-settle-open-chat",
+      "category": "improved",
+      "message": "Settle the chat you have open from the list, a new one included. Ask moves on to the next chat, and Undo brings it back as it was.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-settle-motion",
+      "category": "fixed",
+      "message": "Settled chats leave the list in one smooth motion, with nothing jumping under the pointer.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-swipe-actions",
+      "category": "new",
+      "message": "Swipe left on a chat to settle, pin, copy, mark unread or delete it. Choose what a full swipe and the second button do in Settings > Ask.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

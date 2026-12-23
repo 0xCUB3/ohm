@@ -76,7 +76,8 @@ struct OrbitMobileAskView: View {
                 }
                 if let chat = model.shownChat {
                     Menu {
-                        OrbitMobileAskChatMenu(model: model, chat: chat, offersTakeOver: true)
+                        OrbitMobileAskChatMenu(
+                            model: model, chat: chat, offersTakeOver: true, opensNext: !showsChatsButton)
                     } label: {
                         Label("More", systemImage: "ellipsis")
                             .frame(width: 44, height: 44)
