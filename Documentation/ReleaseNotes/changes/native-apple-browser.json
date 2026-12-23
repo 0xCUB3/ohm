@@ -1754,6 +1754,24 @@
       "category": "improved",
       "message": "Tables, equations and your own messages in Ask are selected, copied and searched like the text around them.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-long-chats-steady",
+      "category": "fixed",
+      "message": "Long chats in Ask no longer jump or go blank.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-one-stepper-control",
+      "category": "improved",
+      "message": "Walkthroughs in Ask have one small control to step through them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-exec-works-in-its-folder",
+      "category": "fixed",
+      "message": "ohm exec --cwd works in that folder, with its AGENTS.md or CLAUDE.md.",
+      "platforms": ["mac"]
     }
   ]
 }

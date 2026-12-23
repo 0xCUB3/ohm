@@ -260,13 +260,11 @@ final class OrbitAskQuoting {
         goal != nil && goal?.turnID == source?.turnID && goal?.place == source?.place
     }
 
-    func isThere(_ quote: ChatQuote) -> Bool { !views(turnID: quote.turnID, place: quote.place).isEmpty }
-
     /// Brings the goal into view once its turn is laid out and what it is in has opened, and marks it for a moment.
     func arrive(at quote: ChatQuote, animated: Bool) async {
         defer { if goal == quote { goal = nil } }
         var last: CGRect?
-        for _ in 0..<40 {
+        for _ in 0..<100 {
             if let part = parts(of: quote)?.first, let line = part.view.lines(of: part.range, clipped: false).first {
                 let place = part.view.place.offsetBy(dx: 0, dy: line.minY)
                 if last.map({ abs($0.minY - place.minY) < 1 }) == true {

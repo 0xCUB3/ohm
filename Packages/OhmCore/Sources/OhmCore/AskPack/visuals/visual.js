@@ -818,7 +818,7 @@ class WorldMap {
   }
 }
 
-/** A trace keeps the same controls and focus while values move between slots. */
+/** A trace keeps its one control and focus while values move between slots. */
 function walkthrough(root) {
   const {frames, labels = [], start = 0} = JSON.parse(root.dataset.steps);
   if (!Array.isArray(frames) || !frames.length || frames.some(f => !Array.isArray(f?.cells))) throw new Error("Expected frames with cells");
@@ -837,27 +837,27 @@ function walkthrough(root) {
   const strip = node("div", "", "sequence"), row = node("div", "", "slots"), note = node("div", "", "change");
   note.setAttribute("aria-live", "polite");
   const controls = node("div", "", "stepper"), progress = node("small");
-  const back = node("button", "Back"), next = node("button", "Next"), reset = node("button", "Reset");
-  controls.append(back, next, reset, progress);
-  const buttons = frames.map((frame, i) => {
-    const label = String(frame.step ?? i + 1);
-    const button = node("button", label.replace(/^\d+\s+·\s+/, ""));
-    button.setAttribute("aria-label", label);
-    button.addEventListener("click", () => draw(i));
-    return button;
-  });
-  strip.append(...buttons);
-  root.replaceChildren(position, strip, row, note, controls);
+  const back = node("button", "‹"), next = node("button", "›");
+  back.setAttribute("aria-label", "Back");
+  controls.append(back, progress, next);
+  // Short steps, such as A B C A, all show, so it's clear where the current one is. Longer ones show one at a time.
+  const names = frames.map((frame, i) => String(frame.step ?? i + 1).replace(/^\d+\s+·\s+/, ""));
+  const steps = names.every(name => name.length < 4) ? names.map(name => node("span", name)) : null;
+  strip.append(...(steps ?? []));
+  const head = node("div", "", "walkthrough");
+  head.append(strip, controls);
+  root.replaceChildren(position, head, row, note);
   root.tabIndex = 0;
   root.addEventListener("click", () => root.focus({preventScroll:true}));
   const draw = (index) => {
     const previous = frames[+position.value];
     const i = Math.max(0, Math.min(frames.length - 1, Math.trunc(index) || 0)), frame = frames[i];
     position.value = i;
-    buttons.forEach((button, j) => {
-      button.className = j < i ? "done" : "";
-      button.setAttribute("aria-current", j === i ? "step" : "false");
+    if (steps) steps.forEach((step, j) => {
+      step.className = j < i ? "done" : "";
+      step.setAttribute("aria-current", j === i ? "step" : "false");
     });
+    else strip.textContent = names[i];
     const old = [...row.children], motion = old.length && !matchMedia("(prefers-reduced-motion: reduce)").matches;
     const before = motion ? old.map(cell => cell.offsetLeft) : [];
     const cells = frame.cells.map((value, j) => {
@@ -886,18 +886,18 @@ function walkthrough(root) {
       });
     }
     note.textContent = frame.note ?? "";
-    progress.textContent = `${i + 1} / ${frames.length}`;
-    back.disabled = reset.disabled = i === 0;
-    next.disabled = i === frames.length - 1;
+    const isLast = i === frames.length - 1;
+    progress.textContent = `${i + 1} of ${frames.length}`;
+    back.disabled = i === 0;
+    next.textContent = isLast ? "↺" : "›";
+    next.setAttribute("aria-label", isLast ? "Start Over" : "Next");
   };
   back.addEventListener("click", () => draw(+position.value - 1));
-  next.addEventListener("click", () => draw(+position.value + 1));
-  reset.addEventListener("click", () => draw(0));
+  next.addEventListener("click", () => draw((+position.value + 1) % frames.length));
   root.addEventListener("keydown", e => {
     if (e.metaKey || e.ctrlKey || e.altKey || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     e.preventDefault();
     draw(+position.value + (e.key === "ArrowRight" ? 1 : -1));
-    buttons[+position.value].focus({preventScroll:true});
   });
   return () => draw(+position.value);
 }

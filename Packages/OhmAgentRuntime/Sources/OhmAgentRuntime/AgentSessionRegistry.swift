@@ -894,6 +894,13 @@ public enum OhmCLIArgParser {
         }
         if opts.isPrivate {
             opts.permissionMode = .guardMode
+        } else if opts.workingDirectoryPath?.isEmpty == false {
+            // Whoever names a folder wants the agent to work in it. What it does on the web is asked as ever.
+            guard opts.trustDialMode != .look else {
+                throw AgentSessionRegistryError.invalidInput(
+                    "Guard mode uses no folder. Leave out --permission guard to work in --cwd.")
+            }
+            opts.permissionMode = .fullAccess
         }
         opts.prompt = promptParts.joined(separator: " ")
         return opts
