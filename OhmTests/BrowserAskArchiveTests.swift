@@ -1787,12 +1787,14 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.threads.first?.lifecycleState, .unreadDone)
     }
 
-    private func hostedChat(_ title: String, on mac: UUID, at time: TimeInterval) -> BrowserAskHostedChat {
+    private func hostedChat(
+        _ title: String, on mac: UUID, at time: TimeInterval, folder: String? = nil
+    ) -> BrowserAskHostedChat {
         let id = UUID()
         return BrowserAskHostedChat(
             thread: BrowserAskThread(
                 id: id, title: title, hostDeviceID: mac, remoteSessionID: id, remoteVersion: "1",
-                updatedAt: Date(timeIntervalSince1970: time)))
+                workspacePath: folder, updatedAt: Date(timeIntervalSince1970: time)))
     }
 
     func testApprovalExpiredRemovesPendingAndRecordsTimedOutReceipt() async throws {
@@ -1979,6 +1981,39 @@ final class BrowserAskArchiveTests: XCTestCase {
         folders[space] = "/tmp/elsewhere"
         XCTAssertEqual(store.thread(hosted.id)?.workspacePath, "/tmp/gone-trip")
         XCTAssertEqual(AskLastFolders(file: file)[space], "/tmp/elsewhere")
+    }
+
+    /// The folders to choose from are those of chats that may show, on every Mac there is, the one used last first and
+    /// each once. A chat at work stays on its Mac.
+    func testTheFoldersToChooseFromAreTheOnesChatsUsed() async throws {
+        let mini = UUID()
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: StubEventStreamBackend(), remote: backend)
+        let (open, locked) = (UUID(), UUID())
+        store.isSpaceLocked = { $0 == locked }
+        func use(_ path: String, in spaceID: UUID) throws -> UUID {
+            let folder = dir.appending(path: path)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let id = store.startThread(in: spaceID, workspacePath: folder.path, select: false).id
+            store.send("Hi", in: id)
+            return id
+        }
+        _ = try use("first", in: open)
+        _ = try use("secret", in: locked)
+        _ = try use("gone", in: open)
+        let last = try use("last", in: open)
+        try FileManager.default.removeItem(at: dir.appending(path: "gone"))
+        backend.hosted = [mini: [hostedChat("There", on: mini, at: 1, folder: "/Users/them/there")]]
+        await store.hearFolders(of: mini)
+        let folders = store.recentFolders(on: [nil, mini])
+        XCTAssertEqual(folders.map(\.name), ["last", "first", "there"])
+        XCTAssertEqual(folders.map(\.hostID), [nil, nil, mini])
+        XCTAssertEqual(folders.last?.place, "~")
+        XCTAssertEqual(store.recentFolders(on: [nil]).count, 2)
+
+        store.setFolder(AskFolder(hostID: mini, path: "/Users/them/there"), for: last)
+        XCTAssertNil(store.thread(last)?.hostDeviceID)
+        XCTAssertEqual(store.thread(last)?.workspaceName, "last")
     }
 
     func testDeleteThreadForgetsBackendAndClearsPerThreadState() {

@@ -134,6 +134,7 @@ private struct OrbitAskTabContent: View {
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
+    @State private var showsFolders = false
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @State private var liveHistoryWidth: Double?
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
@@ -325,6 +326,7 @@ private struct OrbitAskTabContent: View {
             presentsCommandListBelow: presentsCommandListBelow,
             focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused,
+            showsFolders: $showsFolders,
             onOpenSettings: onOpenSettings,
             onCloseDrawer: onCloseDrawer,
             composerID: { activeThreadID ?? spaceID },
@@ -582,25 +584,14 @@ private struct OrbitAskTabContent: View {
                 }
                 AskChatActionButton(action: .copy, chat: thread, perform: perform)
                 if let model { AskChatSpaceMenu(chat: thread, ask: ask, browser: model.browser) }
-                if let workspacePath = thread.workspacePath {
-                    Divider()
-                    if thread.hostDeviceID == nil {
-                        Button("Change Folder…", systemImage: "folder.badge.plus") {
-                            OrbitAskComposerView.chooseWorkspaceFolder(
-                                for: thread, ask: ask, composerID: { activeThreadID ?? spaceID },
-                                ensureThread: ensureActiveThread)
-                        }
-                        .disabled(thread.isRunning)
-                        Button("Reveal in Finder", systemImage: "arrow.up.forward.square") {
-                            NSWorkspace.shared.activateFileViewerSelecting([
-                                URL(fileURLWithPath: workspacePath, isDirectory: true)
-                            ])
-                        }
+                Divider()
+                Button("Folder…", systemImage: "folder") { showsFolders = true }
+                if thread.hostDeviceID == nil, let workspacePath = thread.workspacePath {
+                    Button("Reveal in Finder", systemImage: "arrow.up.forward.square") {
+                        NSWorkspace.shared.activateFileViewerSelecting([
+                            URL(fileURLWithPath: workspacePath, isDirectory: true)
+                        ])
                     }
-                    Button("Clear Folder", systemImage: "xmark.circle", role: .destructive) {
-                        ask.setWorkspace(nil, for: thread.id)
-                    }
-                    .disabled(thread.isRunning)
                 }
                 Divider()
                 Button("Delete Chat", systemImage: "trash", role: .destructive) { threadPendingDeletion = thread }

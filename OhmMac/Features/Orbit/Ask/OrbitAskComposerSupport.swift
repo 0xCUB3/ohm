@@ -369,7 +369,6 @@ struct OrbitAskHostMenu: View {
 
     let ask: AskSessionStore
     let selectedHostID: UUID?
-    var isDisabled: Bool = false
     let onSelect: (UUID?) -> Void
 
     private var selectedHost: BrowserAskHost? {
@@ -405,7 +404,6 @@ struct OrbitAskHostMenu: View {
         .menuStyle(.button)
         .buttonStyle(.borderless)
         .fixedSize()
-        .disabled(isDisabled)
         .help("Switch Mac")
     }
 }

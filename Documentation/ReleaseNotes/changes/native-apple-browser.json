@@ -1724,6 +1724,18 @@
       "category": "improved",
       "message": "Hold the address to copy it or paste and go, hold the Tabs button to close this tab or all of them, and tap beside the tabs to go back to your page.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "ask-folder-picker",
+      "category": "new",
+      "message": "Choose a chat's folder from the ones you used last, find any other by name or path, and pick the Mac it runs on in the same place. Click the folder above the message field, or type / in a new chat.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-folder-picker-ios",
+      "category": "new",
+      "message": "Choose the folder a chat works in, and which Mac it's on, from your iPhone or iPad.",
+      "platforms": ["ios"]
     }
   ]
 }
