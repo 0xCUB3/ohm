@@ -2,6 +2,10 @@
 actor InMemoryCredentialKeychainStore: CredentialKeychainStoring {
     private var services: [String: [String: CredentialKeychainItem]] = [:]
 
+    func services(withPrefix prefix: String) -> [String] {
+        services.filter { $0.key.hasPrefix(prefix) && !$0.value.isEmpty }.map(\.key)
+    }
+
     func descriptorItems(in service: String) -> [CredentialKeychainDescriptorItem] {
         services[service, default: [:]].values.map {
             CredentialKeychainDescriptorItem(
@@ -25,7 +29,8 @@ actor InMemoryCredentialKeychainStore: CredentialKeychainStoring {
         services[service]?[account] = nil
     }
 
-    func deleteAll(in service: String) {
-        services[service] = nil
+    func remove(_ item: CredentialKeychainItem, in service: String) {
+        guard services[service]?[item.account]?.isSynchronizable == item.isSynchronizable else { return }
+        services[service]?[item.account] = nil
     }
 }

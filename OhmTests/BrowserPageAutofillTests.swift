@@ -77,17 +77,18 @@ final class BrowserPageAutofillTests: XCTestCase {
 
     // MARK: - Actions - Offering
 
-    func testOnlyTheSpacesOwnLoginsForTheSiteAreOffered() async throws {
+    func testOnlyLoginsForTheSiteAreOfferedWhicheverSpaceSavedThem() async throws {
         let mine = try await save("mine")
         try await save("subdomain", at: "https://accounts.login.ohm.test/")
         try await save("parent", at: "https://ohm.test/")
         try await save("port", at: "https://login.ohm.test:8443/")
-        try await save("other-space", in: otherSpaceID)
+        let other = try await save("other-space", in: otherSpaceID)
         try await load(Self.site)
 
         try await offer("#email")
 
-        XCTAssertEqual(autofill.choices.filter(\.isAccount).map(\.id), [mine.id.uuidString])
+        XCTAssertEqual(
+            Set(autofill.choices.filter(\.isAccount).map(\.id)), [mine.id.uuidString, other.id.uuidString])
     }
 
     func testAnInsecurePageIsOfferedNothing() async throws {
@@ -154,7 +155,7 @@ final class BrowserPageAutofillTests: XCTestCase {
     func testALoginSavedForSeveralSitesFillsOnEach() async throws {
         let login = try await save("shared", at: "https://ohm.test/")
         _ = try await browser.editCredential(
-            id: login.id, in: page.spaceID,
+            id: login.id,
             edit: BrowserCredentialEdit(
                 title: "", username: "shared", sites: [try XCTUnwrap(CredentialOrigin(url: Self.site))]))
         try await load(Self.site)
@@ -219,7 +220,7 @@ final class BrowserPageAutofillTests: XCTestCase {
                 passwordKind: .new, isCrossOriginFrame: false, submittedAt: .now))
         let saved = try await browser.credentialSuggestions(for: Self.site, in: page.spaceID)
         XCTAssertEqual(saved.map(\.username), ["newcomer"])
-        let credential = try await browser.credential(id: made.login.id, in: page.spaceID)
+        let credential = try await browser.credentialVault.credential(id: made.login.id)
         XCTAssertEqual(credential?.password, made.password)
     }
 
@@ -364,8 +365,8 @@ final class BrowserPageAutofillTests: XCTestCase {
     func testAPageAnAgentClickedGetsNoPasskey() async throws {
         let passkey = try await savePasskey("keyholder")
         OhmAgentVaultController.active = approvingVault
-        let kept = try await vault.passkeyStore.passkeyRecord(id: passkey.id, in: page.spaceID)
-        try await approvingVault.passkeyStore.savePasskey(try XCTUnwrap(kept), in: page.spaceID)
+        let kept = try await vault.passkeyStore.passkeyRecord(id: passkey.id)
+        try await approvingVault.passkeyStore.savePasskey(try XCTUnwrap(kept))
         func signIn() async throws -> String? {
             try await page.webView.callAsyncJavaScript(
                 """
@@ -460,8 +461,7 @@ final class BrowserPageAutofillTests: XCTestCase {
             spaceID: spaceID ?? page.spaceID, credentialID: Data(id), rpId: site, userHandle: Data([9]),
             userName: username, userDisplayName: username)
         try await vault.passkeyStore.savePasskey(
-            VaultPasskeyRecord(metadata: metadata, privateKeyData: P256.Signing.PrivateKey().rawRepresentation),
-            in: metadata.spaceID)
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: P256.Signing.PrivateKey().rawRepresentation))
         return metadata
     }
 

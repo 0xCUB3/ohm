@@ -26,10 +26,9 @@ final class OrbitPasswordsWindowController: NSObject, NSWindowDelegate {
 
     // MARK: - Actions - Presentation
 
-    /// Shows or brings forward the one Passwords window, on `spaceID` when it names a Space.
-    func show(application: BrowserMacApplication, spaceID: UUID? = nil) {
+    /// Shows or brings forward the one Passwords window.
+    func show(application: BrowserMacApplication) {
         if let window, let model {
-            if let spaceID { model.show(spaceID) }
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
             Task { await model.unlock() }
@@ -37,7 +36,7 @@ final class OrbitPasswordsWindowController: NSObject, NSWindowDelegate {
         }
         let model = OrbitPasswordsModel(
             browser: application.browser.profileSettingsBrowser, spaceAccess: application.spaceAccess,
-            vault: application.vault, spaceID: spaceID)
+            vault: application.vault)
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Self.size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],

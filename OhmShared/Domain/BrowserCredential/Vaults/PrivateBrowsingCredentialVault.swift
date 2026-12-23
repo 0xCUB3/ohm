@@ -1,50 +1,33 @@
 import Foundation
 
 actor PrivateBrowsingCredentialVault: CredentialVault {
-    func descriptors(in spaceID: UUID) async throws -> [CredentialDescriptor] {
-        []
-    }
+    func descriptors() async throws -> [CredentialDescriptor] { [] }
+
+    func descriptors(matching origin: CredentialOrigin) async throws -> [CredentialDescriptor] { [] }
+
+    func providerSignIns(matching origin: CredentialOrigin) async throws -> [CredentialDescriptor] { [] }
 
     func descriptors(
-        matching origin: CredentialOrigin,
-        in spaceID: UUID
-    ) async throws -> [CredentialDescriptor] {
-        []
-    }
+        matching protectionSpace: BrowserHTTPAuthenticationProtectionSpace
+    ) async throws -> [CredentialDescriptor] { [] }
 
-    func providerSignIns(matching origin: CredentialOrigin, in spaceID: UUID) async throws -> [CredentialDescriptor] {
-        []
-    }
+    func inventory() async throws -> CredentialInventory { CredentialInventory(descriptors: []) }
 
-    func descriptors(
-        matching protectionSpace: BrowserHTTPAuthenticationProtectionSpace,
-        in spaceID: UUID
-    ) async throws -> [CredentialDescriptor] {
-        []
-    }
+    func homes() async throws -> [UUID: UUID] { [:] }
 
-    func credential(
-        id: UUID,
-        in spaceID: UUID
-    ) async throws -> BrowserCredential? {
-        nil
-    }
+    func credential(id: UUID) async throws -> BrowserCredential? { nil }
 
-    func save(_ credential: BrowserCredential, in spaceID: UUID) async throws {
+    func records() async throws -> [CredentialVaultRecord] { [] }
+
+    func save(_ credential: BrowserCredential) async throws {
         throw CredentialVaultError.unavailableInPrivateBrowsing
     }
 
-    func delete(id: UUID, in spaceID: UUID) async throws {}
+    func delete(id: UUID) async throws {}
 
-    func deleteAll(in spaceID: UUID) async throws {}
+    func extras(id: UUID) async throws -> BrowserCredentialExtras? { nil }
 
-    func extras(id: UUID, in spaceID: UUID) async throws -> BrowserCredentialExtras? {
-        nil
-    }
-
-    func saveExtras(_ extras: BrowserCredentialExtras, for descriptor: CredentialDescriptor, in spaceID: UUID)
-        async throws
-    {
+    func saveExtras(_ extras: BrowserCredentialExtras, for descriptor: CredentialDescriptor) async throws {
         throw CredentialVaultError.unavailableInPrivateBrowsing
     }
 }

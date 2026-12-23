@@ -697,8 +697,8 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         try await app.browser.credentialVault.saveExtras(
             BrowserCredentialExtras(
                 notes: "", codeLink: "otpauth://totp/Ohm:person?secret=JBSWY3DPEHPK3PXP&issuer=Ohm"),
-            for: own, in: space.id)
-        for login in [own, other] { app.vault.setCredentialPolicy(.always, for: login.id, in: space.id) }
+            for: own)
+        for login in [own, other] { app.vault.setOwnPolicy(.always, of: login.id) }
         let (tabID, page) = try await signInPage(in: space, of: app)
         let site = "https://login.ohm.test"
 
@@ -720,11 +720,11 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
                 _ = try await fill(tabID, other.id)
             }
         }
-        app.vault.setCredentialPolicy(.never, for: own.id, in: space.id)
+        app.vault.setOwnPolicy(.never, of: own.id)
         await assertThrows(OhmVaultError.deniedByPolicy(.never)) {
             _ = try await bridge.vaultFill(tabID: tabID, credentialID: own.id)
         }
-        app.vault.setCredentialPolicy(.always, for: own.id, in: space.id)
+        app.vault.setOwnPolicy(.always, of: own.id)
         let (scriptedTabID, _) = try await signInPage(in: space, of: app)
         _ = try await bridge.evaluateScript(tabID: scriptedTabID, expression: "1")
         let scripted = OhmVaultError.fillFailed(

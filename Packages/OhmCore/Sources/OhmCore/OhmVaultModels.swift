@@ -5,7 +5,7 @@ import Foundation
 // MARK: - Types
 
 /// Controls whether an AI agent (Ask thread or `ohm` CLI) may use a vault credential.
-public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable {
+public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable, Comparable {
     /// Agents can never fill or sign with this credential.
     case never
     /// Agents must obtain native confirmation (Touch ID / inline approval) before each use.
@@ -31,6 +31,11 @@ public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable 
         case .whileUnlocked: "Agents can use saved passwords while your device is unlocked."
         case .always: "Agents fill passwords, verification codes and passkeys without asking."
         }
+    }
+
+    /// Whether `left` lets agents do less than `right`.
+    public static func < (left: Self, right: Self) -> Bool {
+        (allCases.firstIndex(of: left) ?? 0) < (allCases.firstIndex(of: right) ?? 0)
     }
 
     public var isBlocked: Bool { self == .never }
@@ -177,7 +182,7 @@ public struct VaultPasskeyResult: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Non-secret metadata for an Ohm Vault P-256 passkey.
+/// Non-secret metadata for an Ohm Vault P-256 passkey. `spaceID` is the Space it was saved in, whose lock covers it.
 public struct VaultPasskeyMetadata: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let id: UUID
     public let spaceID: UUID
@@ -225,6 +230,15 @@ public struct VaultPasskeyMetadata: Codable, Equatable, Hashable, Sendable, Iden
         self.agentPolicy = agentPolicy
         self.hasHMACSecretExtension = hasHMACSecretExtension
         self.hasLargeBlobExtension = hasLargeBlobExtension
+    }
+
+    /// The passkey as saved in the Space `spaceID`, under the name `id`.
+    public func moved(to spaceID: UUID, as id: UUID) -> VaultPasskeyMetadata {
+        VaultPasskeyMetadata(
+            id: id, spaceID: spaceID, credentialID: credentialID, rpId: rpId, userHandle: userHandle,
+            userName: userName, userDisplayName: userDisplayName, signCount: signCount, createdAt: createdAt,
+            lastUsedAt: lastUsedAt, agentPolicy: agentPolicy, hasHMACSecretExtension: hasHMACSecretExtension,
+            hasLargeBlobExtension: hasLargeBlobExtension)
     }
 }
 

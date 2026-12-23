@@ -18,8 +18,8 @@ protocol VaultCredentialExporting {
     func send(_ batch: CXFExportBatch) async throws
 }
 
-/// Hands one Space's passwords, verification codes and passkeys to an app the person chooses in the
-/// system's sheet. Each export asks the device owner first, and a locked or private Space never exports.
+/// Hands the saved passwords, verification codes and passkeys to an app the person chooses in the system's
+/// sheet. Each export asks the device owner first. What a locked Space covers stays out of it.
 /// Only Settings starts one: no agent or automation command reaches it.
 @Observable
 @MainActor
@@ -44,51 +44,44 @@ final class VaultExport {
     @ObservationIgnored private let passkeyStore: any VaultPasskeyStoring
     @ObservationIgnored private let auditLog: VaultAuditLog
     @ObservationIgnored private let authenticator: any BrowserDeviceAuthenticating
-    /// Whether a Space is locked. Unknown Spaces count as locked.
-    @ObservationIgnored private let isLocked: @MainActor (UUID) -> Bool
     @ObservationIgnored private let now: @MainActor () -> Date
 
     // MARK: - Initializers
 
     init(
         passkeyStore: any VaultPasskeyStoring, auditLog: VaultAuditLog,
-        authenticator: any BrowserDeviceAuthenticating, isLocked: @escaping @MainActor (UUID) -> Bool,
-        now: @escaping @MainActor () -> Date = { Date() }
+        authenticator: any BrowserDeviceAuthenticating, now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.passkeyStore = passkeyStore
         self.auditLog = auditLog
         self.authenticator = authenticator
-        self.isLocked = isLocked
         self.now = now
     }
 
     // MARK: - Actions - Exporting
 
-    /// Exports everything the Space keeps, or only `ids`, once the device owner approves. Their
+    /// Exports everything saved, or only `ids`, once the device owner approves. Their
     /// passwords are read only after they also chose where to send them.
     func export(
-        from spaceID: UUID, only ids: Set<UUID>? = nil, browser: BrowserStore,
-        through exporter: any VaultCredentialExporting
+        only ids: Set<UUID>? = nil, browser: BrowserStore, through exporter: any VaultCredentialExporting
     ) async {
         if case .working = state { return }
         state = .working
         do {
-            var approved = try await approve(spaceID, browser: browser)
+            var approved = try await approve(browser)
             try await exporter.requestDestination()
             if now().timeIntervalSince(approved) > Self.approvalLifetime {
-                approved = try await approve(spaceID, browser: browser)
+                approved = try await approve(browser)
             }
-            let batch = try await batch(from: spaceID, only: ids, browser: browser)
+            let batch = try await batch(only: ids, browser: browser)
             guard !batch.isEmpty else { throw CredentialVaultError.missingCredential }
-            // Reading took a moment, in which the Space may have been locked.
-            _ = try requireAccess(to: spaceID, browser: browser)
             try await exporter.send(batch)
-            await record(.allowed, spaceID: spaceID, detail: batch.report.summary)
+            await record(.allowed, detail: batch.report.summary)
             state = .done(batch.report)
         } catch {
             let isCancelled = Self.isCancellation(error)
             await record(
-                isCancelled ? .denied : .failed, spaceID: spaceID, detail: isCancelled ? "Cancelled" : "Not exported")
+                isCancelled ? .denied : .failed, detail: isCancelled ? "Cancelled" : "Not exported")
             state = isCancelled ? .idle : .failed(Self.message(for: error))
         }
     }
@@ -99,48 +92,37 @@ final class VaultExport {
         state = .idle
     }
 
-    /// The Space, unless it is private, gone or locked.
-    private func requireAccess(to spaceID: UUID, browser: BrowserStore) throws -> SpaceModel {
-        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
-        guard let space = browser.spaceModel(spaceID) else { throw CredentialVaultError.missingSpace }
-        guard !isLocked(spaceID) else { throw OhmVaultError.lockedSpaceBlocked }
-        return space
-    }
-
     /// Asks the device owner, and answers when they approved.
-    private func approve(_ spaceID: UUID, browser: BrowserStore) async throws -> Date {
-        let name = try requireAccess(to: spaceID, browser: browser).settings.name
-        guard try await authenticator.authenticate(reason: String(localized: "export passwords from \(name)")) else {
+    private func approve(_ browser: BrowserStore) async throws -> Date {
+        guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        guard try await authenticator.authenticate(reason: String(localized: "export your passwords")) else {
             throw OhmVaultError.userDeclined
         }
-        _ = try requireAccess(to: spaceID, browser: browser)
         return now()
     }
 
-    private func batch(from spaceID: UUID, only ids: Set<UUID>?, browser: BrowserStore) async throws -> CXFExportBatch {
-        let space = try requireAccess(to: spaceID, browser: browser)
-        let logins = try await browser.credentialRecords(in: spaceID)
+    private func batch(only ids: Set<UUID>?, browser: BrowserStore) async throws -> CXFExportBatch {
+        let logins = try await browser.credentialVault.records()
             .filter { record in
                 // An account from elsewhere keeps no password, and no other app could sign in with it.
                 record.credential.descriptor.scope.provider == nil
                     && ids?.contains(record.credential.descriptor.id) ?? true
             }
         var passkeys: [VaultPasskeyRecord] = []
-        for metadata in try await passkeyStore.usablePasskeys(in: spaceID) where ids?.contains(metadata.id) ?? true {
-            guard let record = try await passkeyStore.passkeyRecord(id: metadata.id, in: spaceID) else { continue }
+        for metadata in try await passkeyStore.passkeys() where ids?.contains(metadata.id) ?? true {
+            guard let record = try await passkeyStore.passkeyRecord(id: metadata.id) else { continue }
             passkeys.append(record)
         }
-        let name = space.settings.name
         return await Task.detached(priority: .userInitiated) { [passkeys] in
             CXFExportBatch(
-                accountID: spaceID, accountName: name, logins: logins.map(CXFExportedLogin.init), passkeys: passkeys)
+                accountID: UUID(), accountName: "Ohm", logins: logins.map(CXFExportedLogin.init), passkeys: passkeys)
         }.value
     }
 
-    private func record(_ outcome: VaultAuditEntry.Outcome, spaceID: UUID, detail: String) async {
+    private func record(_ outcome: VaultAuditEntry.Outcome, detail: String) async {
         await auditLog.record(
             VaultAuditEntry(
-                spaceID: spaceID, origin: "credential-exchange", actor: "user", action: .exportCXF, outcome: outcome,
+                spaceID: nil, origin: "credential-exchange", actor: "user", action: .exportCXF, outcome: outcome,
                 detail: detail))
     }
 
@@ -157,8 +139,6 @@ final class VaultExport {
 
     private static func message(for error: any Error) -> String {
         switch error {
-        case OhmVaultError.lockedSpaceBlocked:
-            String(localized: "This Space is locked. Unlock it, then try again.")
         case OhmVaultError.privateSpaceBlocked:
             String(localized: "A private window has no passwords to export.")
         case CredentialVaultError.missingCredential:

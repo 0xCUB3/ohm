@@ -68,8 +68,8 @@ extension PageAutofilling {
         for request: BrowserCredentialFillRequest, from browser: BrowserStore
     ) async -> [AutofillAccount] {
         let logins = await logins(for: request, from: browser)
-        guard !logins.isEmpty, let page,
-            let extras = try? await browser.savedCredentialInventory(in: page.spaceID).extras
+        guard !logins.isEmpty,
+            let extras = try? await browser.credentialVault.inventory().extras
         else { return [] }
         let accounts = logins.filter { extras[$0.id]?.hasCode == true }.map { AutofillAccount($0, as: .code) }
         return AutofillAccount.ranked(accounts, for: request)
@@ -81,13 +81,11 @@ extension PageAutofilling {
     func fillLogin(_ id: UUID, for live: BrowserCredentialFillRequest) async throws {
         guard let page, let browser = store(offering: live),
             await logins(for: live, from: browser).contains(where: { $0.id == id }),
-            let credential = try await browser.credential(id: id, in: page.spaceID),
+            let credential = try await browser.credentialVault.credential(id: id),
             store(offering: live) === browser
         else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
         if live.fields.password != nil { keepFromAgents(credential.password) }
-        try await page.fillCredential(
-            credential, for: live.id,
-            vaults: try browser.credentialAccess(.fill, in: page.spaceID, origin: live.origin).vaults)
+        try await page.fillCredential(credential, for: live.id)
         try? await browser.noteUse(of: credential)
     }
 
@@ -95,7 +93,7 @@ extension PageAutofilling {
     func fillCode(of id: UUID, for live: BrowserCredentialFillRequest) async throws {
         guard let page, let fields = live.codeFields, let browser = store(offering: live),
             await logins(for: live, from: browser).contains(where: { $0.id == id }),
-            let link = try await browser.credentialExtras(id: id, in: page.spaceID)?.codeLink,
+            let link = try await browser.credentialVault.extras(id: id)?.codeLink,
             let setup = try browser.core.query(ParseCodeSetup(text: link)).setup,
             store(offering: live) === browser
         else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
@@ -144,7 +142,7 @@ extension PageAutofilling {
         let login = made.login
         guard !submitted.username.isEmpty, login.username != submitted.username else { return true }
         _ = try? await browser.editCredential(
-            id: login.id, in: page.spaceID,
+            id: login.id,
             edit: BrowserCredentialEdit(
                 title: login.displayName ?? "", username: submitted.username, sites: login.sites, password: nil,
                 extras: nil))

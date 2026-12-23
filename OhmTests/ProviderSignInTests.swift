@@ -68,7 +68,7 @@ final class ProviderSignInTests: XCTestCase {
             try await remember("ada@id.test", at: "https://never.ohm.test", used: 1)
             XCTFail("An excluded site keeps no sign-in")
         } catch {
-            let kept = try await vault.descriptors(in: spaceID)
+            let kept = try await vault.descriptors()
             XCTAssertTrue(kept.isEmpty)
         }
     }

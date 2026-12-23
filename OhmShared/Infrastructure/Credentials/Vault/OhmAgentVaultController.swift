@@ -48,6 +48,9 @@ final class OhmAgentVaultController {
 
     // MARK: - Static Variables
 
+    private static let policyKey = "ohm.vault.policy.default"
+    private static let loginPolicyPrefix = "ohm.vault.policy.login."
+    /// Where builds before the library kept a Space's choice, and one for each of its logins.
     private static let spacePolicyPrefix = "ohm.vault.policy.space."
     private static let secretTTL: TimeInterval = 600
     private static let armedPasskeyTTL: TimeInterval = 45
@@ -68,15 +71,16 @@ final class OhmAgentVaultController {
     @ObservationIgnored private var agentTabs: [UUID: AgentTab] = [:]
     /// Changes as the person chooses a policy, so a view sees what `defaults` keeps.
     private var policyChanges = 0
+    /// Whether the choices Spaces made in earlier builds are yet to go to their logins.
+    @ObservationIgnored private var awaitsSpacePolicies = false
 
     /// Brings in what another app exports. Until a lock checker is set, every Space counts as locked.
     @ObservationIgnored private(set) lazy var imports = VaultImport(
         passkeyStore: passkeyStore, auditLog: auditLog,
         isLocked: { [weak self] in self?.spaceLockChecker?($0) ?? true })
-    /// Sends a Space's passwords to another app. No agent bridge holds or names it.
+    /// Sends passwords to another app. No agent bridge holds or names it.
     @ObservationIgnored private(set) lazy var exports = VaultExport(
-        passkeyStore: passkeyStore, auditLog: auditLog, authenticator: deviceAuthenticator,
-        isLocked: { [weak self] in self?.spaceLockChecker?($0) ?? true })
+        passkeyStore: passkeyStore, auditLog: auditLog, authenticator: deviceAuthenticator)
 
     /// Whether the device is unlocked now.
     @ObservationIgnored var isDeviceUnlocked: @Sendable () -> Bool = { OhmAgentVaultController.isSessionUnlocked() }
@@ -90,13 +94,13 @@ final class OhmAgentVaultController {
 
     /// Shows and changes saved logins for the device owner. No agent bridge holds or names it.
     @ObservationIgnored private(set) lazy var secrets = VaultSecrets(
-        passkeyStore: passkeyStore, authenticator: deviceAuthenticator,
-        isLocked: { [weak self] in self?.spaceLockChecker?($0) ?? true })
+        passkeyStore: passkeyStore, authenticator: deviceAuthenticator)
 
     // MARK: - Initializers
 
     init(
         isolated: Bool = false,
+        locks: @escaping CredentialSpaceLocks = { _ in [:] },
         passkeyStore: (any VaultPasskeyStoring)? = nil,
         auditLog: VaultAuditLog? = nil,
         defaults: UserDefaults? = nil,
@@ -104,7 +108,7 @@ final class OhmAgentVaultController {
         approvalStore: (any CredentialKeychainStoring)? = nil
     ) {
         let resolvedPasskeyStore: any VaultPasskeyStoring =
-            passkeyStore ?? (isolated ? InMemoryVaultPasskeyStore() : KeychainPasskeyStore())
+            passkeyStore ?? (isolated ? InMemoryVaultPasskeyStore() : KeychainPasskeyStore(locks: locks))
         let resolvedAuditLog: VaultAuditLog
         if let auditLog {
             resolvedAuditLog = auditLog
@@ -122,24 +126,11 @@ final class OhmAgentVaultController {
             approvalStore ?? (isolated ? InMemoryCredentialKeychainStore() : SecurityCredentialKeychainStore())
         self.defaults = isolated ? defaults : (defaults ?? .standard)
         self.deviceAuthenticator = deviceAuthenticator ?? SystemBrowserDeviceAuthenticator()
-    }
-
-    /// Has each Space use the passkeys of the Spaces it shares sign-ins with, as it uses their passwords.
-    func sharePasskeys(among spaces: @escaping @MainActor (UUID) -> [UUID]) {
-        guard let store = passkeyStore as? KeychainPasskeyStore else { return }
-        Task { await store.share { id in await MainActor.run { spaces(id) } } }
+        awaitsSpacePolicies =
+            self.defaults?.dictionaryRepresentation().keys.contains { $0.hasPrefix(Self.spacePolicyPrefix) } ?? false
     }
 
     // MARK: - Actions - Policies
-
-    private static func spacePolicyKey(for spaceID: UUID) -> String {
-        spacePolicyPrefix + spaceID.uuidString.lowercased()
-    }
-
-    private static func scopedCredentialPolicyKey(spaceID: UUID, credentialID: UUID) -> String {
-        spacePolicyPrefix + spaceID.uuidString.lowercased()
-            + ".credential." + credentialID.uuidString.lowercased()
-    }
 
     nonisolated static func canonicalOriginString(from raw: String?) -> String? {
         guard let raw else { return nil }
@@ -154,15 +145,10 @@ final class OhmAgentVaultController {
         return origin.lowercased()
     }
 
-    func spaceDefaultPolicy(for spaceID: UUID) -> VaultAgentPolicy { spacePolicyChoice(for: spaceID) ?? .never }
-
-    /// What the person chose for the Space, or nil while they never did.
-    func spacePolicyChoice(for spaceID: UUID) -> VaultAgentPolicy? {
-        policy(at: Self.spacePolicyKey(for: spaceID))
-    }
-
-    func setSpaceDefaultPolicy(_ policy: VaultAgentPolicy?, for spaceID: UUID) {
-        setPolicy(policy, at: Self.spacePolicyKey(for: spaceID))
+    /// What the person chose for every login they chose nothing else for, or nil while they never did.
+    var defaultPolicy: VaultAgentPolicy? {
+        get { policy(at: Self.policyKey) }
+        set { setPolicy(newValue, at: Self.policyKey) }
     }
 
     private func policy(at key: String) -> VaultAgentPolicy? {
@@ -175,90 +161,68 @@ final class OhmAgentVaultController {
         policyChanges += 1
     }
 
-    /// What the person chose for a login or passkey, for it alone or through its Space, or nil while they
+    /// What the person chose for a login or passkey, for it alone or for all of them, or nil while they
     /// never did. `kept` is a policy a passkey carries itself.
-    func policyChoice(
-        for credentialID: UUID, in spaceID: UUID, kept: VaultAgentPolicy? = nil
-    ) -> VaultAgentPolicy? {
-        credentialPolicyOverride(for: credentialID, in: spaceID) ?? kept ?? spacePolicyChoice(for: spaceID)
+    func policyChoice(for id: UUID, kept: VaultAgentPolicy? = nil) -> VaultAgentPolicy? {
+        // Until every login has what its Space chose for it, agents get none.
+        awaitsSpacePolicies ? .never : ownPolicy(of: id) ?? kept ?? defaultPolicy
     }
 
     /// The policy an agent's use of a login or passkey follows now. Where the person chose none, Ask in Full
     /// Access may use it while the device is unlocked, once its owner approved that; anyone else may not.
-    func agentPolicy(
-        for credentialID: UUID, in spaceID: UUID, isAsk: Bool, kept: VaultAgentPolicy? = nil
-    ) async -> VaultAgentPolicy {
-        if let choice = policyChoice(for: credentialID, in: spaceID, kept: kept) { return choice }
+    func agentPolicy(for id: UUID, isAsk: Bool, kept: VaultAgentPolicy? = nil) async -> VaultAgentPolicy {
+        if let choice = policyChoice(for: id, kept: kept) { return choice }
         guard isAsk, await fullAccess.ensure() else { return .never }
         // The person may have chosen while the owner was asked.
-        return policyChoice(for: credentialID, in: spaceID, kept: kept) ?? .whileUnlocked
+        return policyChoice(for: id, kept: kept) ?? .whileUnlocked
     }
 
     /// Whether what let an agent use a login or passkey still does, asked again as its secret is about to
     /// be used. One the person set to Ask meanwhile needs an approval that `allowed`, the policy it was let
     /// through under, may not have asked for.
     func stillAllows(
-        _ credentialID: UUID, in spaceID: UUID, under allowed: VaultAgentPolicy, isAsk: Bool,
-        kept: VaultAgentPolicy? = nil
+        _ id: UUID, under allowed: VaultAgentPolicy, isAsk: Bool, kept: VaultAgentPolicy? = nil
     ) -> Bool {
-        if let choice = policyChoice(for: credentialID, in: spaceID, kept: kept) {
+        if let choice = policyChoice(for: id, kept: kept) {
             return choice != .never && (choice != .ask || allowed == .ask)
         }
         return isAsk && fullAccess.stands && isDeviceUnlocked()
     }
 
-    func credentialPolicyOverride(for credentialID: UUID, in spaceID: UUID) -> VaultAgentPolicy? {
-        policy(at: Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID))
+    func ownPolicy(of id: UUID) -> VaultAgentPolicy? {
+        policy(at: Self.loginPolicyPrefix + id.uuidString.lowercased())
     }
 
-    func setCredentialPolicy(_ policy: VaultAgentPolicy?, for credentialID: UUID, in spaceID: UUID) {
-        setPolicy(policy, at: Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: credentialID))
+    func setOwnPolicy(_ policy: VaultAgentPolicy?, of id: UUID) {
+        setPolicy(policy, at: Self.loginPolicyPrefix + id.uuidString.lowercased())
     }
 
-    func copySpaceVault(
-        from source: UUID,
-        to destination: UUID,
-        loginCredentialIDs: [UUID] = []
-    ) async throws {
-        guard source != destination else { return }
-        let sourcePasskeys = try await passkeyStore.passkeys(in: source)
-        try await passkeyStore.copyAll(from: source, to: destination)
-        let destinationPasskeyIDs = Set(try await passkeyStore.passkeys(in: destination).map(\.id))
-        let sourceKey = Self.spacePolicyKey(for: source)
-        let destinationKey = Self.spacePolicyKey(for: destination)
-        if let sourcePolicy = defaults?.string(forKey: sourceKey),
-            defaults?.string(forKey: destinationKey) == nil
-        {
-            defaults?.set(sourcePolicy, forKey: destinationKey)
-        }
-        let overrideIDs = Set(sourcePasskeys.map(\.id)).intersection(destinationPasskeyIDs).union(loginCredentialIDs)
-        for id in overrideIDs {
-            let destOverrideKey = Self.scopedCredentialPolicyKey(spaceID: destination, credentialID: id)
-            if defaults?.string(forKey: destOverrideKey) == nil,
-                let policy = credentialPolicyOverride(for: id, in: source)
-            {
-                defaults?.set(policy.rawValue, forKey: destOverrideKey)
+    /// Gives each login the choice its Space had made for it, once. Where Spaces chose differently for one
+    /// login the strictest stands, and what every Space chose alike is the choice for all.
+    func adoptSpacePolicies(of vault: any CredentialVault, spaces: [UUID]) async {
+        guard let defaults else { return }
+        let old = defaults.dictionaryRepresentation().keys.filter { $0.hasPrefix(Self.spacePolicyPrefix) }
+        guard awaitsSpacePolicies, let logins = try? await vault.homes(), let passkeys = try? await passkeyStore.homes()
+        else { return }
+        var bySpace: [UUID: VaultAgentPolicy] = [:]
+        var byLogin: [UUID: VaultAgentPolicy] = [:]
+        for key in old {
+            let parts = key.dropFirst(Self.spacePolicyPrefix.count).components(separatedBy: ".credential.")
+            guard let policy = policy(at: key), let id = parts.last.flatMap(UUID.init(uuidString:)) else { continue }
+            if parts.count == 1 {
+                bySpace[id] = policy
+            } else {
+                byLogin[id] = min(byLogin[id] ?? policy, policy)
             }
         }
-    }
-
-    func deleteSpaceVault(in spaceID: UUID) async throws {
-        let sourcePasskeys = try await passkeyStore.passkeys(in: spaceID)
-        for passkey in sourcePasskeys {
-            try await authenticator.deletePasskey(id: passkey.id, in: spaceID)
+        for (id, spaceID) in logins.merging(passkeys, uniquingKeysWith: { first, _ in first })
+        where ownPolicy(of: id) == nil {
+            if let choice = byLogin[id] ?? bySpace[spaceID] { setOwnPolicy(choice, of: id) }
         }
-        try await passkeyStore.deleteAll(in: spaceID)
-        defaults?.removeObject(forKey: Self.spacePolicyKey(for: spaceID))
-        for passkey in sourcePasskeys {
-            defaults?.removeObject(
-                forKey: Self.scopedCredentialPolicyKey(spaceID: spaceID, credentialID: passkey.id))
-        }
-        let scopedPrefix = Self.spacePolicyPrefix + spaceID.uuidString.lowercased() + ".credential."
-        if let keys = defaults?.dictionaryRepresentation().keys {
-            for key in keys where key.hasPrefix(scopedPrefix) {
-                defaults?.removeObject(forKey: key)
-            }
-        }
+        let shared = Set(spaces.map { bySpace[$0] })
+        if defaultPolicy == nil, shared.count == 1, let choice = shared.first ?? nil { defaultPolicy = choice }
+        for key in old { defaults.removeObject(forKey: key) }
+        awaitsSpacePolicies = false
     }
 
     // MARK: - Actions - Ephemeral Read-Back Redaction Tracking
@@ -425,7 +389,7 @@ final class OhmAgentVaultController {
         isAsk: Bool = false,
         askApproval: (@MainActor () async -> Bool)? = nil
     ) async throws -> VaultAgentPolicy {
-        let policy = await agentPolicy(for: credentialID, in: spaceID, isAsk: isAsk)
+        let policy = await agentPolicy(for: credentialID, isAsk: isAsk)
         func deny(_ detail: String) async {
             await recordDenial(
                 of: action, in: spaceID, at: origin, credentialID: credentialID, actor: actor, detail: detail)
@@ -468,16 +432,15 @@ final class OhmAgentVaultController {
 
     // MARK: - Actions - Inventory & Summaries
 
-    /// Lists secret-free metadata for all logins (with password/TOTP flags) and passkeys in `spaceID`.
+    /// Lists secret-free metadata for all logins (with password/TOTP flags) and passkeys.
     func listSummaries(
-        in spaceID: UUID,
         browser: BrowserStore,
         originFilter: String? = nil,
         isAsk: Bool = false
     ) async throws -> [VaultCredentialSummary] {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
-        let inventory = try await browser.savedCredentialInventory(in: spaceID)
-        let passkeys = try await passkeyStore.usablePasskeys(in: spaceID)
+        let inventory = try await browser.credentialVault.inventory()
+        let passkeys = try await passkeyStore.passkeys()
 
         // What an agent may do where the person chose nothing.
         let unchosen: VaultAgentPolicy = isAsk && isInFullAccess() ? .whileUnlocked : .never
@@ -497,7 +460,7 @@ final class OhmAgentVaultController {
             }
             let hasTOTP = inventory.extras[descriptor.id]?.hasCode ?? false
             let hasPassword: Bool
-            if hasTOTP, let credential = try? await browser.credential(id: descriptor.id, in: spaceID) {
+            if hasTOTP, let credential = try? await browser.credentialVault.credential(id: descriptor.id) {
                 hasPassword = !credential.password.isEmpty
             } else {
                 hasPassword = true
@@ -505,7 +468,7 @@ final class OhmAgentVaultController {
             summaries.append(
                 VaultCredentialSummary(
                     id: descriptor.id,
-                    spaceID: spaceID,
+                    spaceID: descriptor.spaceID,
                     origin: originStr,
                     rpId: nil,
                     username: descriptor.username,
@@ -513,7 +476,7 @@ final class OhmAgentVaultController {
                     hasPassword: hasPassword,
                     hasTOTP: hasTOTP,
                     hasPasskey: false,
-                    policy: policyChoice(for: descriptor.id, in: spaceID) ?? unchosen
+                    policy: policyChoice(for: descriptor.id) ?? unchosen
                 )
             )
         }
@@ -528,7 +491,7 @@ final class OhmAgentVaultController {
             summaries.append(
                 VaultCredentialSummary(
                     id: passkey.id,
-                    spaceID: spaceID,
+                    spaceID: passkey.spaceID,
                     origin: originStr,
                     rpId: passkey.rpId,
                     username: passkey.userName,
@@ -536,7 +499,7 @@ final class OhmAgentVaultController {
                     hasPassword: false,
                     hasTOTP: false,
                     hasPasskey: true,
-                    policy: policyChoice(for: passkey.id, in: spaceID, kept: passkey.agentPolicy) ?? unchosen,
+                    policy: policyChoice(for: passkey.id, kept: passkey.agentPolicy) ?? unchosen,
                     passkeyCredentialID: passkey.credentialIDBase64URL
                 )
             )
@@ -548,7 +511,7 @@ final class OhmAgentVaultController {
     /// The sign-ins an agent could use at `origin`, without their secrets: passwords, codes or passkeys. Ones
     /// the person set to Never aren't among them.
     func candidates(
-        for kind: VaultUse.Kind, at origin: URL, in spaceID: UUID, browser: BrowserStore
+        for kind: VaultUse.Kind, at origin: URL, browser: BrowserStore
     ) async throws -> [VaultAccountCandidate] {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         let uses = await auditLog.recent(limit: 500).filter { $0.outcome == .allowed && $0.action != .list }
@@ -556,15 +519,15 @@ final class OhmAgentVaultController {
             [known, uses.first { $0.credentialID == id }?.timestamp].compactMap { $0 }.max()
         }
         if case .passkey = kind {
-            return try await passkeyStore.usablePasskeys(in: spaceID).filter { passkey in
+            return try await passkeyStore.passkeys().filter { passkey in
                 (try? VaultOriginMatcher.validateRPID(passkey.rpId, forTabOrigin: origin.absoluteString)) != nil
-                    && policyChoice(for: passkey.id, in: spaceID, kept: passkey.agentPolicy) != .never
+                    && policyChoice(for: passkey.id, kept: passkey.agentPolicy) != .never
             }.map {
                 VaultAccountCandidate(
                     id: $0.id, account: $0.userName, lastUsedAt: lastUse(of: $0.id, $0.lastUsedAt))
             }
         }
-        let inventory = try await browser.savedCredentialInventory(in: spaceID)
+        let inventory = try await browser.credentialVault.inventory()
         return inventory.descriptors.filter { login in
             login.scope.provider == nil
                 && login.origins.contains {
@@ -572,7 +535,7 @@ final class OhmAgentVaultController {
                         VaultOriginMatcher.matchesForAgentFill(credentialURL: $0, pageURL: origin)
                     } ?? false
                 } && (kind != .code || inventory.extras[login.id]?.hasCode == true)
-                && policyChoice(for: login.id, in: spaceID) != .never
+                && policyChoice(for: login.id) != .never
         }.map {
             VaultAccountCandidate(id: $0.id, account: $0.username, lastUsedAt: lastUse(of: $0.id, $0.lastUsedAt))
         }
@@ -586,15 +549,22 @@ final class OhmAgentVaultController {
         }?.timestamp
     }
 
-    /// The logins and passkeys Settings lists for `spaceID`, by title. Reads no secrets.
-    func listItems(in spaceID: UUID, browser: BrowserStore) async throws -> [VaultListItem] {
+    /// The logins and passkeys Passwords lists, by title. Reads no secrets.
+    func listItems(browser: BrowserStore) async throws -> [VaultListItem] {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
-        let inventory = try await browser.savedCredentialInventory(in: spaceID)
-        let passkeys = try await passkeyStore.usablePasskeys(in: spaceID)
+        let inventory = try await browser.credentialVault.inventory()
+        let passkeys = try await passkeyStore.passkeys()
         return await Task.detached(priority: .userInitiated) {
             let logins = inventory.descriptors.map { VaultListItem($0, extras: inventory.extras[$0.id]) }
             return (logins + passkeys.map(VaultListItem.init)).sorted { $0.precedes($1) }
         }.value
+    }
+
+    /// The Spaces anything was saved in, those behind a lock now included.
+    func homes(browser: BrowserStore) async -> Set<UUID> {
+        let logins = (try? await browser.credentialVault.homes()) ?? [:]
+        let passkeys = (try? await passkeyStore.homes()) ?? [:]
+        return Set(logins.values).union(passkeys.values)
     }
 
     // MARK: - Actions - WebAuthn Page Bridge
@@ -660,7 +630,7 @@ final class OhmAgentVaultController {
                 return ["fallback": true]
             }
             // Only intercept when Ohm Vault actually holds a matching passkey; otherwise fall back to Apple Passkeys.
-            let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId.lowercased(), in: spaceID)) ?? []
+            let candidates = (try? await passkeyStore.passkeys(matchingRPID: rpId)) ?? []
             guard !candidates.isEmpty else { return ["fallback": true] }
             if spaceLockChecker?(spaceID) ?? false {
                 await recordDenial(
@@ -670,13 +640,13 @@ final class OhmAgentVaultController {
             }
             var overrides = Dictionary(
                 uniqueKeysWithValues: candidates.compactMap { passkey in
-                    credentialPolicyOverride(for: passkey.id, in: spaceID).map { (passkey.id, $0) }
+                    ownPolicy(of: passkey.id).map { (passkey.id, $0) }
                 })
             // What let the agent through is looked at again as the page asks: Full Access the person left
             // since, or a login they set to Never or Ask, signs nothing on the strength of it.
             if let armed, let passkey = candidates.first(where: { $0.id == armed.credentialID }),
                 !stillAllows(
-                    passkey.id, in: spaceID, under: armed.policy, isAsk: armed.isAsk, kept: passkey.agentPolicy)
+                    passkey.id, under: armed.policy, isAsk: armed.isAsk, kept: passkey.agentPolicy)
             {
                 overrides[passkey.id] = .never
             } else if let armed, armed.policy == .whileUnlocked {
@@ -687,7 +657,7 @@ final class OhmAgentVaultController {
                 spaceID: spaceID,
                 isPrivateSpace: false,
                 isSpaceLocked: false,
-                spaceDefaultPolicy: spaceDefaultPolicy(for: spaceID),
+                spaceDefaultPolicy: defaultPolicy ?? .never,
                 policyOverride: { isPersonsOwn && armed == nil ? .ask : policies[$0] },
                 actor: isPersonsOwn && armed == nil ? "person" : "webauthn-bridge",
                 isAgentInitiated: armed != nil,
@@ -761,7 +731,7 @@ final class OhmAgentVaultController {
             })
         do {
             try VaultOriginMatcher.validateRPID(site, forTabOrigin: origin)
-            let kept = try await passkeyStore.passkeys(matchingRPID: site.lowercased(), in: spaceID)
+            let kept = try await passkeyStore.passkeys(matchingRPID: site)
             if kept.contains(where: { excluded.contains($0.credentialID) }) {
                 return await context.requestConfirmation(site, userName) ? ["refused": "InvalidStateError"] : refused
             }

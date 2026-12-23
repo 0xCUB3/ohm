@@ -132,14 +132,14 @@ final class BrowserCredentialSession {
 
     /// Fills a saved login into the fields the core chose: its username, and
     /// its password where the form asks for one, so a username step takes
-    /// the username alone. `vaults` are the ones the page's Space shares.
+    /// the username alone.
     func fill(
-        _ credential: BrowserCredential, for requestID: UUID, vaults: [UUID] = [], evaluate: Evaluate
+        _ credential: BrowserCredential, for requestID: UUID, evaluate: Evaluate
     ) async throws {
         guard isEnabled else {
             throw BrowserCredentialFillError.staleOrMismatchedRequest
         }
-        let context = try state.fillContext(for: requestID, credential: credential, vaults: vaults)
+        let context = try state.fillContext(for: requestID, credential: credential)
         let fields = context.request.fields
         let entries = [
             fields.username.map { ["index": $0, "value": credential.descriptor.username] as [String: Any] },

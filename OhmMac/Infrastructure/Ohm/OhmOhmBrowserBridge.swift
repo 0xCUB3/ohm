@@ -407,7 +407,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             throw OhmVaultError.lockedSpaceBlocked
         }
         let items = try await application.vault.listSummaries(
-            in: space.id,
             browser: browser,
             originFilter: origin,
             isAsk: isAsk
@@ -528,7 +527,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         // The person may have left Full Access, or chosen Never, since this was allowed.
         guard
             application.vault.stillAllows(
-                credentialID, in: spaceID, under: policy, isAsk: isAsk, kept: kept)
+                credentialID, under: policy, isAsk: isAsk, kept: kept)
         else {
             throw OhmVaultError.deniedByPolicy(.never)
         }
@@ -537,7 +536,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func vaultCredential(tabID: UUID, account: String?, kind: VaultUse.Kind) async throws -> UUID {
         let target = try committedVaultTarget(tabID: tabID)
         let candidates = try await application.vault.candidates(
-            for: kind, at: target.url, in: target.space.id, browser: browser)
+            for: kind, at: target.url, browser: browser)
         return try VaultAccountCandidate.choice(from: candidates, named: account).id
     }
 
@@ -553,7 +552,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func credential(
         _ id: UUID, for target: VaultTarget, action: VaultAuditEntry.Action
     ) async throws -> BrowserCredential {
-        guard let credential = try await browser.credential(id: id, in: target.space.id) else {
+        guard let credential = try await browser.credentialVault.credential(id: id) else {
             throw OhmVaultError.credentialNotFound(id)
         }
         let originMatched = credential.descriptor.origins.contains { origin in
@@ -625,7 +624,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
         let target = try committedVaultTarget(tabID: tabID)
         let credential = try await credential(credentialID, for: target, action: .fillTOTP)
-        guard let extras = try await browser.credentialExtras(id: credentialID, in: target.space.id),
+        guard let extras = try await browser.credentialVault.extras(id: credentialID),
             let codeLink = extras.codeLink,
             let totpConfig = VaultTOTPConfiguration(otpauthURI: codeLink)
         else {
@@ -644,7 +643,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
         let target = try committedVaultTarget(tabID: tabID)
         let (space, expectedOrigin) = (target.space, target.origin)
-        guard let record = try await application.vault.passkeyStore.passkeyRecord(id: credentialID, in: space.id) else {
+        guard let record = try await application.vault.passkeyStore.passkeyRecord(id: credentialID) else {
             throw OhmVaultError.credentialNotFound(credentialID)
         }
         try VaultOriginMatcher.validateRPID(record.metadata.rpId, forTabOrigin: expectedOrigin)
@@ -655,7 +654,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             var isVerified: Bool { verified.load(ordering: .acquiring) }
         }
         let kept = record.metadata.agentPolicy
-        let policy = await application.vault.agentPolicy(for: credentialID, in: space.id, isAsk: isAsk, kept: kept)
+        let policy = await application.vault.agentPolicy(for: credentialID, isAsk: isAsk, kept: kept)
         let didVerifyUser = VerificationFlag()
         let context = VirtualAuthenticatorContext(
             spaceID: space.id,

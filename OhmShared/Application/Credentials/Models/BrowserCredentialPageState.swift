@@ -176,20 +176,17 @@ final class BrowserCredentialPageState<FillTarget> {
         self.prompt?.request = prompt.request.following(fieldRect)
     }
 
-    /// The live request and its form, for a login its page may take: one kept
-    /// in the page's Space, or in one of `vaults`, which the Space's group
-    /// shares, and saved for the site that asked, as its vault matches sites.
+    /// The live request and its form, for a login its page may take: one
+    /// saved for the site that asked, as the vault matches sites.
     func fillContext(
         for requestID: UUID,
-        credential: BrowserCredential,
-        vaults: [UUID] = []
+        credential: BrowserCredential
     ) throws -> (request: BrowserCredentialFillRequest, target: FillTarget) {
         let descriptor = credential.descriptor
         guard let request = fillRequest,
             request.id == requestID,
             fillAllowed(from: .saved, into: request.passwordKind),
             descriptor.scope == .webForm,
-            descriptor.spaceID == spaceID || vaults.contains(descriptor.spaceID),
             (try? core.fills(request.origin, from: descriptor.origins))?.contains(true) == true,
             let target = fillTarget(for: requestID)
         else {

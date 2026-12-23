@@ -56,5 +56,7 @@ actor WatchedKeychain: CredentialKeychainStoring {
 
     func delete(account: String, in service: String) async { await items.delete(account: account, in: service) }
 
-    func deleteAll(in service: String) async { await items.deleteAll(in: service) }
+    func services(withPrefix prefix: String) async -> [String] { await items.services(withPrefix: prefix) }
+
+    func remove(_ item: CredentialKeychainItem, in service: String) async { await items.remove(item, in: service) }
 }

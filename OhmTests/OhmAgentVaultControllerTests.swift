@@ -31,7 +31,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             let record = OhmAgentVaultControllerTests.passkey(
                 for: site, in: spaceID, signCount: signCount, policy: policy)
             metadata = record.metadata
-            try await store.savePasskey(record, in: spaceID)
+            try await store.savePasskey(record)
         }
 
         func ask(
@@ -54,7 +54,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         }
 
         func signCount() async throws -> UInt32? {
-            try await store.passkeyRecord(id: metadata.id, in: spaceID)?.metadata.signCount
+            try await store.passkeyRecord(id: metadata.id)?.metadata.signCount
         }
     }
 
@@ -154,7 +154,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
         // 2. Flip Space Default to `.always` (YOLO):
         //    - Unarmed web-page requests still require real confirmation even under `.always`.
-        controller.setSpaceDefaultPolicy(.always, for: fixture.spaceID)
+        controller.defaultPolicy = .always
         let unarmed = await fixture.ask()
         XCTAssertEqual(unarmed["credentialID"] as? String, id)
         XCTAssertEqual(fixture.owner.asked, 1)
@@ -163,7 +163,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         // 3. Pinning an explicit per-credential `.never` override blocks it even in YOLO Space.
         // 4. Clearing the override (`nil`) falls back to Space Default (`.always`) again.
         for policy in [nil, VaultAgentPolicy.never, nil] {
-            controller.setCredentialPolicy(policy, for: fixture.metadata.id, in: fixture.spaceID)
+            controller.setOwnPolicy(policy, of: fixture.metadata.id)
             fixture.arm(tabID, preAuthorized: false)
             let answer = await fixture.ask(in: tabID)
             XCTAssertEqual(answer["credentialID"] as? String, policy == .never ? nil : id)
@@ -183,7 +183,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
             spaceID: spaceID, credentialID: Data([2, 2]), rpId: "example.com", userHandle: Data("a".utf8),
             userName: "maple", userDisplayName: "Maple")
         try await controller.passkeyStore.savePasskey(
-            VaultPasskeyRecord(metadata: metadata, privateKeyData: key.derRepresentation), in: spaceID)
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: key.derRepresentation))
         func ask(_ verification: String, naming ids: [Data], isPersonsOwn: Bool = true) async -> [String: Any] {
             await controller.handleWebAuthnMessage(
                 [
@@ -252,7 +252,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         auth.approves = false
         let declined = await create()
         XCTAssertEqual(declined["refused"] as? String, "NotAllowedError")
-        let none = try await controller.passkeyStore.passkeys(in: spaceID)
+        let none = try await controller.passkeyStore.passkeys()
         XCTAssertTrue(none.isEmpty)
 
         auth.approves = true
@@ -260,7 +260,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         let id = try XCTUnwrap(made["credentialID"] as? String)
         let again = await create(["excludeCredentials": [id]])
         XCTAssertEqual(again["refused"] as? String, "InvalidStateError")
-        let kept = try await controller.passkeyStore.passkeys(in: spaceID)
+        let kept = try await controller.passkeyStore.passkeys()
         XCTAssertEqual(kept.map(\.credentialIDBase64URL), [id])
     }
 
@@ -281,28 +281,23 @@ final class OhmAgentVaultControllerTests: XCTestCase {
                 self.onRecordRead = onRecordRead
             }
 
-            func passkeys(in spaceID: UUID) async -> [VaultPasskeyMetadata] {
-                await base.passkeys(in: spaceID)
-            }
+            func passkeys() async throws -> [VaultPasskeyMetadata] { await base.passkeys() }
+            func homes() async throws -> [UUID: UUID] { await base.homes() }
 
-            func passkeys(matchingRPID rpId: String, in spaceID: UUID) async -> [VaultPasskeyMetadata] {
-                await base.passkeys(matchingRPID: rpId, in: spaceID)
-            }
-
-            func passkeyRecord(id: UUID, in spaceID: UUID) async -> VaultPasskeyRecord? {
+            func passkeyRecord(id: UUID) async -> VaultPasskeyRecord? {
                 if !didFlip {
                     didFlip = true
                     await onRecordRead()
                 }
-                return await base.passkeyRecord(id: id, in: spaceID)
+                return await base.passkeyRecord(id: id)
             }
 
-            func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async {
-                await base.savePasskey(record, in: spaceID)
+            func savePasskey(_ record: VaultPasskeyRecord) async {
+                await base.savePasskey(record)
             }
 
-            func deletePasskey(id: UUID, in spaceID: UUID) async {
-                await base.deletePasskey(id: id, in: spaceID)
+            func deletePasskey(id: UUID) async {
+                await base.deletePasskey(id: id)
             }
         }
 
@@ -468,46 +463,6 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         }
     }
 
-    func testSpaceVaultCopyAndDeleteTransfersPasskeysAndClearsSourcePolicy() async throws {
-        let store = InMemoryVaultPasskeyStore()
-        let controller = OhmAgentVaultController(isolated: true, passkeyStore: store, defaults: try preferences())
-        let sourceSpace = UUID()
-        let successorSpace = UUID()
-        let record = Self.passkey(for: "example.com", in: sourceSpace)
-        let duplicateSourceRecord = Self.passkey(for: "dup.example", in: sourceSpace, credentialID: [0xDD, 0xEE])
-        let existingSuccessorDuplicate = Self.passkey(
-            for: "dup.example", in: successorSpace, credentialID: [0xDD, 0xEE])
-        await store.savePasskey(record, in: sourceSpace)
-        await store.savePasskey(duplicateSourceRecord, in: sourceSpace)
-        await store.savePasskey(existingSuccessorDuplicate, in: successorSpace)
-        controller.setSpaceDefaultPolicy(.always, for: sourceSpace)
-        controller.setSpaceDefaultPolicy(.always, for: successorSpace)
-        controller.setCredentialPolicy(.never, for: record.metadata.id, in: sourceSpace)
-        controller.setCredentialPolicy(.never, for: duplicateSourceRecord.metadata.id, in: sourceSpace)
-
-        // Transferring to a successor preserves copied passkey ID + `.never` override, while cleaning up
-        // the source Space's scoped override for a duplicate skipped under a different successor ID.
-        try await controller.copySpaceVault(from: sourceSpace, to: successorSpace)
-        try await controller.deleteSpaceVault(in: sourceSpace)
-
-        let remainingSource = await store.passkeys(in: sourceSpace)
-        let copiedSuccessor = await store.passkeys(in: successorSpace)
-        XCTAssertTrue(remainingSource.isEmpty)
-        XCTAssertEqual(copiedSuccessor.count, 2)
-        XCTAssertTrue(copiedSuccessor.contains(where: { $0.id == record.metadata.id && $0.spaceID == successorSpace }))
-        XCTAssertTrue(copiedSuccessor.contains(where: { $0.id == existingSuccessorDuplicate.metadata.id }))
-        XCTAssertEqual(controller.spaceDefaultPolicy(for: sourceSpace), .never)
-        XCTAssertEqual(controller.spaceDefaultPolicy(for: successorSpace), .always)
-        XCTAssertNil(controller.credentialPolicyOverride(for: duplicateSourceRecord.metadata.id, in: sourceSpace))
-        XCTAssertNil(controller.credentialPolicyOverride(for: duplicateSourceRecord.metadata.id, in: successorSpace))
-        XCTAssertEqual(controller.credentialPolicyOverride(for: record.metadata.id, in: successorSpace), .never)
-
-        // Deleting a Space without a successor removes its Space-scoped per-passkey override from defaults.
-        try await controller.deleteSpaceVault(in: successorSpace)
-        XCTAssertNil(controller.credentialPolicyOverride(for: record.metadata.id, in: successorSpace))
-        XCTAssertEqual(controller.spaceDefaultPolicy(for: successorSpace), .never)
-    }
-
     func testPrivateSpaceWebAuthnDenialsDoNotRecordAuditEntries() async throws {
         let fixture = try await Fixture()
         for isMainFrame in [true, false] {
@@ -532,7 +487,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
     func testUnarmedWebAuthnRequiresConfirmationEvenUnderAlwaysAndRefusesWhenDeclined() async throws {
         let fixture = try await Fixture(policy: .always, defaults: try preferences())
         fixture.owner.approves = false
-        fixture.controller.setSpaceDefaultPolicy(.always, for: fixture.spaceID)
+        fixture.controller.defaultPolicy = .always
 
         let answer = await fixture.ask()
         XCTAssertEqual(answer["fallback"] as? Bool, true)
@@ -561,41 +516,35 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(count, 2)
     }
 
-    func testDeletingSpacePreservesOtherSpaceScopedPolicyOverrides() async throws {
+    /// Each login keeps what its Space chose for it in earlier builds, the strictest where Spaces differed,
+    /// and until it has it, agents get none of them.
+    func testLoginsTakeOnWhatTheirSpaceChoseForThem() async throws {
         let store = InMemoryVaultPasskeyStore()
         let defaults = try preferences()
-        let controller = OhmAgentVaultController(isolated: true, passkeyStore: store, defaults: defaults)
-        let spaceA = UUID()
-        let spaceB = UUID()
-        let sharedID = UUID()
-        for space in [spaceA, spaceB] {
-            await store.savePasskey(Self.passkey(for: "shared.example", in: space, id: sharedID), in: space)
+        let (spaceA, spaceB, shared) = (UUID(), UUID(), UUID())
+        let (inA, inB) = (Self.passkey(for: "a.example", in: spaceA), Self.passkey(for: "b.example", in: spaceB))
+        for record in [inA, inB, Self.passkey(for: "shared.example", in: spaceB, id: shared)] {
+            await store.savePasskey(record)
         }
+        func choose(_ policy: VaultAgentPolicy, in space: UUID, for login: UUID? = nil) {
+            let login = login.map { ".credential.\($0.uuidString.lowercased())" } ?? ""
+            defaults.set(policy.rawValue, forKey: "ohm.vault.policy.space.\(space.uuidString.lowercased())\(login)")
+        }
+        choose(.never, in: spaceA)
+        choose(.always, in: spaceA, for: shared)
+        choose(.ask, in: spaceB, for: shared)
+        let controller = OhmAgentVaultController(isolated: true, passkeyStore: store, defaults: defaults)
+        XCTAssertEqual(controller.policyChoice(for: inB.metadata.id), .never)
 
-        controller.setSpaceDefaultPolicy(.always, for: spaceA)
-        controller.setSpaceDefaultPolicy(.always, for: spaceB)
-        controller.setCredentialPolicy(.always, for: sharedID, in: spaceA)
-        controller.setCredentialPolicy(.never, for: sharedID, in: spaceB)
+        await controller.adoptSpacePolicies(of: KeychainCredentialVault.inMemory(), spaces: [spaceA, spaceB])
 
-        // Legacy global override keys must be ignored so clearing a Space-scoped
-        // override cleanly inherits the Space Default without reviving an old grant.
-        let legacyOnlyID = UUID()
-        let legacyKey = "ohm.vault.policy.credential.\(legacyOnlyID.uuidString.lowercased())"
-        defaults.set(VaultAgentPolicy.always.rawValue, forKey: legacyKey)
-        XCTAssertNil(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB))
-        controller.setCredentialPolicy(.ask, for: legacyOnlyID, in: spaceB)
-        XCTAssertEqual(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB), .ask)
-        controller.setCredentialPolicy(nil, for: legacyOnlyID, in: spaceB)
-        XCTAssertNil(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB))
-        controller.setSpaceDefaultPolicy(.never, for: spaceB)
-        XCTAssertEqual(controller.policyChoice(for: legacyOnlyID, in: spaceB), .never)
-        controller.setSpaceDefaultPolicy(.always, for: spaceB)
-
-        try await controller.deleteSpaceVault(in: spaceA)
-
-        XCTAssertNil(controller.credentialPolicyOverride(for: sharedID, in: spaceA))
-        XCTAssertEqual(controller.credentialPolicyOverride(for: sharedID, in: spaceB), .never)
-        XCTAssertNil(controller.credentialPolicyOverride(for: legacyOnlyID, in: spaceB))
+        XCTAssertEqual(controller.policyChoice(for: inA.metadata.id), .never)
+        XCTAssertEqual(controller.policyChoice(for: shared), .ask)
+        XCTAssertNil(controller.policyChoice(for: inB.metadata.id))
+        XCTAssertNil(controller.defaultPolicy, "One Space's choice isn't everyone's.")
+        controller.defaultPolicy = .whileUnlocked
+        XCTAssertEqual(controller.policyChoice(for: inB.metadata.id), .whileUnlocked)
+        XCTAssertEqual(controller.policyChoice(for: shared), .ask)
     }
 
     func testPreAuthorizedWithoutUserVerificationDoesNotClaimUVAndRejectsInvalidOrigin() async throws {
@@ -626,37 +575,30 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(fixture.owner.asked, 2)
     }
 
-    func testSpaceSuccessionCopiesLoginOverridesTOTPExtrasAndMatchesSecondaryOrigins() async throws {
+    func testSummariesMatchSecondarySitesAndTellACodeFromAPassword() async throws {
         let controller = OhmAgentVaultController(isolated: true, defaults: try preferences())
         let vault = KeychainCredentialVault.inMemory()
         let browser = BrowserStore(seed: SessionState.Seed.preview, credentialVault: vault)
-        try browser.addSpace()
-        let spaces = browser.spaceModels
-        XCTAssertGreaterThanOrEqual(spaces.count, 2)
-        let sourceSpace = spaces[0].id
-        let successorSpace = spaces[1].id
+        let spaceID = try XCTUnwrap(browser.selectedSpaceID)
 
         let primaryOrigin = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://primary.example"))))
         let secondaryOrigin = try XCTUnwrap(CredentialOrigin(url: try XCTUnwrap(URL(string: "https://alt.example"))))
         let descriptor = CredentialDescriptor(
-            spaceID: sourceSpace,
+            spaceID: spaceID,
             origin: primaryOrigin,
             username: "totp-only",
             displayName: "TOTP Only",
             sites: [secondaryOrigin]
         )
-        try await vault.save(BrowserCredential(descriptor: descriptor, password: ""), in: sourceSpace)
+        try await vault.save(BrowserCredential(descriptor: descriptor, password: ""))
         let otpauth = "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example"
         try await vault.saveExtras(
             BrowserCredentialExtras(notes: "Recovery note", codeLink: otpauth),
-            for: descriptor,
-            in: sourceSpace
+            for: descriptor
         )
-        controller.setCredentialPolicy(.never, for: descriptor.id, in: sourceSpace)
 
         // Summaries must match secondary origins and report `hasPassword: false` for TOTP-only logins.
         let secondarySummaries = try await controller.listSummaries(
-            in: sourceSpace,
             browser: browser,
             originFilter: "https://alt.example/signin"
         )
@@ -664,24 +606,6 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(secondarySummaries[0].id, descriptor.id)
         XCTAssertFalse(secondarySummaries[0].hasPassword)
         XCTAssertTrue(secondarySummaries[0].hasTOTP)
-
-        // Space succession copies credential, companion TOTP extras, and login policy override.
-        try await vault.copyAll(from: sourceSpace, to: successorSpace)
-        let sourceIDs = try await vault.descriptors(in: sourceSpace).map(\.id)
-        let destIDs = Set(try await vault.descriptors(in: successorSpace).map(\.id))
-        try await controller.copySpaceVault(
-            from: sourceSpace,
-            to: successorSpace,
-            loginCredentialIDs: sourceIDs.filter { destIDs.contains($0) }
-        )
-        try await vault.deleteAll(in: sourceSpace)
-        try await controller.deleteSpaceVault(in: sourceSpace)
-
-        let copiedExtras = try await vault.extras(id: descriptor.id, in: successorSpace)
-        XCTAssertEqual(copiedExtras?.codeLink, otpauth)
-        XCTAssertEqual(copiedExtras?.notes, "Recovery note")
-        XCTAssertEqual(controller.credentialPolicyOverride(for: descriptor.id, in: successorSpace), .never)
-        XCTAssertNil(controller.credentialPolicyOverride(for: descriptor.id, in: sourceSpace))
     }
 
     func testOhmAskTrustFollowsThePermissionMode() {

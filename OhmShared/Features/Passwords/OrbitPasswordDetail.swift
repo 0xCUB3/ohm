@@ -43,13 +43,10 @@ struct OrbitPasswordsSelection: View {
         VStack(spacing: 14) {
             Text("\(items.count) Items Selected").font(.title2).foregroundStyle(.secondary)
             HStack {
-                if let space = model.space {
-                    OrbitVaultExportButton(
-                        title: "Export Selected…", space: space, ids: Set(items.map(\.id)), browser: model.browser,
-                        vault: model.vault
-                    )
-                    .disabled(model.vault.imports.spaceID != nil)
-                }
+                OrbitVaultExportButton(
+                    title: "Export Selected…", ids: Set(items.map(\.id)), browser: model.browser, vault: model.vault
+                )
+                .disabled(model.vault.imports.isPending)
                 Button("Delete…") { model.deleting = items }
             }
         }
@@ -99,7 +96,7 @@ private struct OrbitPasswordDetail: View {
                 }
                 ForEach(item.sites, id: \.self) { website($0) }
                 Picker("Agent Access", selection: policy) {
-                    if let choice = model.spacePolicy {
+                    if let choice = model.vault.defaultPolicy {
                         Text("Default (\(choice.title))").tag(VaultAgentPolicy?.none)
                     } else {
                         Text("Default").tag(VaultAgentPolicy?.none)
