@@ -90,9 +90,7 @@ struct OrbitAskHandoffRow: View {
     @MainActor
     static func pendingTransition(for thread: BrowserAskThread, ask: AskSessionStore) -> Self? {
         guard !thread.turns.isEmpty, !thread.isRunning, let lastTurn = thread.turns.last else { return nil }
-        let defaults = ask.defaultSelection(for: thread.hostDeviceID)
-        let providerID = thread.providerID ?? defaults.providerID
-        let modelID = thread.modelID ?? defaults.modelID
+        let (providerID, modelID, _) = ask.selection(of: thread)
         let provider = ask.provider(providerID, for: thread.hostDeviceID)
         let selected = BrowserAskTurn(
             id: lastTurn.id, prompt: "", providerID: providerID, modelID: modelID,

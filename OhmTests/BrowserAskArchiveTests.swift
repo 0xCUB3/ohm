@@ -1383,6 +1383,20 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertNil(legacyDecoded.reasoningOffset)
     }
 
+    func testAChatWhoseAgentIsGoneGoesOnWithTheOneThatIsThere() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let id = store.startThread(in: nil).id
+        store.setModel(providerID: "claude", modelID: "opus", effortID: nil, for: id)
+        await store.refreshProviders()
+        store.send("Go on", in: id)
+        await backend.waitForRun()
+        XCTAssertEqual(backend.requests.last?.providerID, "codex")
+        XCTAssertNil(backend.requests.last?.modelID, "One agent's model means nothing to another.")
+        XCTAssertEqual(store.thread(id)?.providerID, "claude", "It goes back once Claude Code is there again.")
+    }
+
     func testSendStampsProviderIDAndInitialModelTitle() async throws {
         let store = makeStore(
             local: StubEventStreamBackend(providersList: [

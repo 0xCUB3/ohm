@@ -2036,6 +2036,12 @@
       "category": "improved",
       "message": "Footnotes in Ask's replies show as small raised numbers.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-chat-goes-on-with-another-agent",
+      "category": "fixed",
+      "message": "A chat whose agent is no longer on your Mac goes on with the one shown beside the message field, and returns to its own once that is back.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

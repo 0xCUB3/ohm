@@ -110,15 +110,14 @@ struct OrbitMobilePromptOptions: View {
     /// The provider and model the next prompt runs on.
     private var selection: (provider: BrowserAskProvider, model: BrowserAskModel?, effortID: String?)? {
         guard let ask else { return nil }
-        let chat = model.shownChat
-        let defaults = ask.defaultSelection(for: model.askFolder)
+        let (id, modelID, effortID) =
+            model.shownChat.map(ask.selection) ?? ask.defaultSelection(for: model.askFolder)
         guard
-            let provider = ask.provider(chat?.providerID ?? defaults.providerID, for: model.askMac?.id)
+            let provider = ask.provider(id, for: model.askMac?.id)
                 ?? providers.first(where: \.isReady) ?? providers.first
         else { return nil }
-        let id = chat?.modelID ?? defaults.modelID
-        let chosen = provider.models.first { $0.id == id } ?? provider.defaultModel
-        return (provider, chosen, chat?.effortID ?? defaults.effortID ?? chosen?.defaultEffortID)
+        let chosen = provider.models.first { $0.id == modelID } ?? provider.defaultModel
+        return (provider, chosen, effortID ?? chosen?.defaultEffortID)
     }
 
     // MARK: - Body
