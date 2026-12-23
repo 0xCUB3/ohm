@@ -2084,6 +2084,12 @@
       "category": "fixed",
       "message": "A tab’s close button no longer touches its icon.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-a-sent-message-at-once",
+      "category": "fixed",
+      "message": "A message you send in Ask shows at once, also in a long chat.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

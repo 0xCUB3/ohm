@@ -404,7 +404,11 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: finder?.isShown)
-            .onChange(of: scrollToBottomTrigger) { goToLatest(proxy, animated: !reduceMotion) }
+            .onChange(of: scrollToBottomTrigger) {
+                // The person's own message is there at once, as in a chat just opened. Only what is told glides in.
+                keeper.open()
+                goToLatest(proxy, animated: false)
+            }
             .overlay(alignment: .bottomTrailing) {
                 if !isFollowing {
                     jumpToBottomButton { goToLatest(proxy, animated: !reduceMotion) }
