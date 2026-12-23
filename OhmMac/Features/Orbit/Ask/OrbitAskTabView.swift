@@ -140,6 +140,7 @@ private struct OrbitAskTabContent: View {
     @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
     @State private var approvalPicture: NSImage?
     @State private var finder = OrbitAskFinder()
+    @State private var quoting = OrbitAskQuoting()
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var threadPendingDeletion: BrowserAskThread?
@@ -198,6 +199,12 @@ private struct OrbitAskTabContent: View {
         }
         .environment(\.orbitAskVisualTabs, visualTabs)
         .onAppear {
+            quoting.write = requestComposerFocus
+            quoting.lose = {
+                model?.chrome.showNotice(
+                    BrowserNotice(
+                        message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
+            }
             header.content = OrbitAskHeader.Content(
                 history: { BrowserToolbarHost(rootView: part { historyButton }) },
                 threads: { NSHostingController(rootView: part { threadPopover }) },
@@ -205,6 +212,7 @@ private struct OrbitAskTabContent: View {
                 actions: { NSHostingMenu(rootView: part { threadActions }) })
         }
         .onChange(of: [spaceID, thread?.id], initial: true) { ask.settleOnCurrent(in: spaceID) }
+        .onChange(of: thread?.id, initial: true) { _, id in quoting.open(id, in: ask) }
         .onChange(of: isDrawerPresented) { _, presented in
             guard !presented else { return }
             header.showsThreadList = false
@@ -297,6 +305,7 @@ private struct OrbitAskTabContent: View {
         let targetThread = thread
         return OrbitAskComposerView(
             ask: ask,
+            quoting: quoting,
             model: model,
             thread: targetThread,
             host: ask.host(of: targetThread),
@@ -652,7 +661,8 @@ private struct OrbitAskTabContent: View {
                 isRunning: thread.isRunning,
                 bottomInset: isDrawer ? 12 : 16,
                 scrollToBottomTrigger: scrollToBottomTrigger,
-                finder: finder
+                finder: finder,
+                quoting: quoting
             ) {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
@@ -676,10 +686,6 @@ private struct OrbitAskTabContent: View {
                                 bodyFontSize: bodySize,
                                 onEditAndResend: { prompt in
                                     ask.setDraft(prompt, for: thread.id)
-                                    requestComposerFocus()
-                                },
-                                onQuote: { words in
-                                    ask.quote(words, in: thread.id)
                                     requestComposerFocus()
                                 },
                                 onRevealPath: { path in
@@ -725,6 +731,18 @@ private struct OrbitAskTabContent: View {
                 .padding(.horizontal, OrbitTokens.inset)
                 .padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
                 .frame(maxWidth: .infinity, alignment: .center)
+                .background { OrbitAskSpace(quoting: quoting).accessibilityHidden(true) }
+                .overlay {
+                    OrbitAskQuoteOverlay(
+                        quoting: quoting, ask: ask, thread: thread,
+                        branch: isDrawer || thread.hostDeviceID != nil
+                            ? nil
+                            : { quote in
+                                ask.branch(thread.id, after: quote.turnID, quoting: quote)
+                                requestComposerFocus()
+                            })
+                }
+                .environment(\.orbitAskQuoting, quoting)
             }
             .modifier(
                 OrbitAskFinding(finder: finder, turns: thread.turns, isEnabled: !isDrawer || isComposerFocused))

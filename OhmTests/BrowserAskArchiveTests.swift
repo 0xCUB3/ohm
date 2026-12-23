@@ -45,6 +45,49 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(restored.attachedPage, page)
     }
 
+    func testAQuoteQueuesAndRedirectsWithItsMessageAndLeadsIntoACopiedChatsOwnTurn() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.isSpaceLocked = { _ in false }
+        let chat = store.startThread(in: UUID())
+        store.send("Which pill?", in: chat.id)
+        await backend.waitForRun()
+        backend.emit(.completed("Take the red pill."))
+        backend.finishStream()
+        while store.thread(chat.id)?.isRunning == true { await Task.yield() }
+        let turnID = try XCTUnwrap(store.thread(chat.id)?.turns.first?.id)
+        let units = ChatQuote.folded("Take the red pill.")
+        var quote = try XCTUnwrap(
+            ChatQuote("red pill", at: 9..<17, of: units, turnID: turnID, place: .reply, prompt: "Which pill?"))
+        quote.comment = "Why this one?"
+        store.setQuotes([quote], for: chat.id)
+        var page = BrowserAskPageContext(link: nil, title: "")
+        page.quotes = store.quotes(for: chat.id)
+
+        // The quote and its comment may be all there is to say.
+        store.send("Go on", in: chat.id)
+        XCTAssertTrue(store.submit(prompt: "", in: chat.id, page: page))
+        XCTAssertTrue(store.quotes(for: chat.id).isEmpty)
+        let queued = try XCTUnwrap(store.queuedFollowUps(in: chat.id).first)
+        XCTAssertEqual(queued.page?.quotes, [quote])
+        XCTAssertTrue(store.sendQueuedFollowUp(queued.id, in: chat.id))
+        let sent = try XCTUnwrap(store.thread(chat.id)?.turns.last)
+        XCTAssertEqual(sent.quotes, [quote])
+        let asked = try XCTUnwrap(backend.requests.last)
+        XCTAssertTrue(asked.prompt.contains("> red pill\nThe person's comment: Why this one?"))
+        // What a site may have said isn't the person's own word for anything.
+        XCTAssertTrue(asked.personRequest.contains("Why this one?"))
+        XCTAssertFalse(asked.personRequest.contains("red pill"))
+
+        store.stop(chat.id)
+        store.branch(chat.id, after: sent.id)
+        let copy = try XCTUnwrap(store.threads.first { $0.id != chat.id })
+        XCTAssertEqual(copy.turns.last?.quotes.first?.turnID, copy.turns.first?.id)
+        let kept = try JSONDecoder().decode(BrowserAskThread.self, from: JSONEncoder().encode(copy))
+        XCTAssertEqual(kept.turns.last?.quotes, copy.turns.last?.quotes)
+    }
+
     func testABranchGoesOnFromOneReplyAndLeavesItsChatAlone() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)

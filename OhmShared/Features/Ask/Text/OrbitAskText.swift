@@ -8,9 +8,12 @@ struct OrbitAskText {
     enum Shape: Equatable {
         /// As tall as its text, which wraps.
         case flow
+        /// The same, and no wider than its text.
+        case hug
         /// Scrolls past `tallest`, and sideways unless its lines wrap.
         case box(wraps: Bool, tallest: CGFloat)
 
+        var isBox: Bool { if case .box = self { true } else { false } }
         var wraps: Bool { if case .box(false, _) = self { false } else { true } }
         var tallest: CGFloat { if case .box(_, let tallest) = self { tallest } else { .infinity } }
     }
@@ -20,6 +23,11 @@ struct OrbitAskText {
         var above = false
         var below = false
     }
+
+    // MARK: - Static Variables
+
+    /// How narrow a text that hugs its words gets, in a column that has no room.
+    private static let narrowest: CGFloat = 36
 
     // MARK: - Variables
 
@@ -38,15 +46,18 @@ struct OrbitAskText {
 
     @MainActor
     func size(of view: OrbitAskTextView, in proposal: ProposedViewSize) -> CGSize? {
-        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
         view.tallest = height ?? shape.tallest
-        return CGSize(width: width, height: view.height(in: width))
+        if shape == .hug { return view.size(in: max(proposal.width ?? .infinity, Self.narrowest)) }
+        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
+        return view.size(in: width)
     }
 
     @MainActor
     func update(_ view: OrbitAskTextView, in environment: EnvironmentValues) {
         view.openURL = { environment.openURL($0) }
-        view.quote = environment.orbitAskQuote.take
+        view.source = environment.orbitAskSource
+        view.quoting = environment.orbitAskQuoting
+        view.actions = environment.orbitAskTextActions
         view.onCut = { [cut] in if cut?.wrappedValue != $0 { cut?.wrappedValue = $0 } }
         view.followsEnd = followsEnd
         view.show(parts)
@@ -60,11 +71,13 @@ struct OrbitAskFound: Equatable {
     var current: Int?
 }
 
-/// Takes words the person selected into the message field.
-struct OrbitAskQuote {
-    var take: ((String) -> Void)?
+/// Something a text's menu offers besides what it does with every text.
+struct OrbitAskTextAction {
+    let title: String
+    let symbol: String
+    let perform: @MainActor () -> Void
 }
 
 extension EnvironmentValues {
-    @Entry var orbitAskQuote = OrbitAskQuote()
+    @Entry var orbitAskTextActions: [OrbitAskTextAction] = []
 }

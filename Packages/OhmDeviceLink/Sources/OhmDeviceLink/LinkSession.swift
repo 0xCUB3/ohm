@@ -818,6 +818,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
     /// The Space the chat belongs to, which the host refuses while it is locked or unknown there. Nil from a device
     /// that doesn't say.
     public let spaceID: UUID?
+    /// What the prompt quotes from the chat, whose words the prompt carries too. Nil from a device that doesn't say.
+    public let quotes: [ChatQuote]?
 
     public init(
         sessionID: UUID? = nil,
@@ -832,7 +834,8 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         modelID: String? = nil,
         effortID: String? = nil,
         takenOutPages: [String]? = nil,
-        spaceID: UUID? = nil
+        spaceID: UUID? = nil,
+        quotes: [ChatQuote]? = nil
     ) {
         self.sessionID = sessionID
         self.prompt = prompt
@@ -847,6 +850,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         self.effortID = effortID
         self.takenOutPages = takenOutPages
         self.spaceID = spaceID
+        self.quotes = quotes
     }
 
     public init(from decoder: Decoder) throws {
@@ -864,6 +868,7 @@ public struct RemoteChatSendRequest: Codable, Sendable, Equatable {
         effortID = try c.decodeIfPresent(String.self, forKey: .effortID)
         takenOutPages = try c.decodeIfPresent([String].self, forKey: .takenOutPages)
         spaceID = try c.decodeIfPresent(UUID.self, forKey: .spaceID)
+        quotes = try c.decodeIfPresent([ChatQuote].self, forKey: .quotes)
     }
 }
 

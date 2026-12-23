@@ -33,6 +33,8 @@ struct OrbitAskComposerView: View {
         var site = ""
         let icon: Icon
         var truncation = Text.TruncationMode.middle
+        /// The words in the chat it quotes, which it leads to and the person may comment on.
+        var quote: ChatQuote?
         let remove: (() -> Void)?
 
         var isPage: Bool { if case .tab = icon { true } else { false } }
@@ -41,6 +43,7 @@ struct OrbitAskComposerView: View {
     // MARK: - Variables
 
     let ask: AskSessionStore
+    let quoting: OrbitAskQuoting
     let model: BrowserRootModel?
     let thread: BrowserAskThread?
     let host: BrowserAskHost?
@@ -72,7 +75,9 @@ struct OrbitAskComposerView: View {
     @State private var composerCardHeight: CGFloat = 0
 
     private var attachments: [BrowserAskAttachment] { ask.attachments(for: composerID()) }
+    private var quotes: [ChatQuote] { ask.quotes(for: composerID()) }
     private var draftText: String { ask.draft(for: composerID()) }
+    private var hasNothingToSend: Bool { trimmedPrompt.isEmpty && attachments.isEmpty && quotes.isEmpty }
     private var trimmedPrompt: String { draftText.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var draftBinding: Binding<String> {
         Binding(
@@ -297,7 +302,7 @@ struct OrbitAskComposerView: View {
                     isVisible: isVisible,
                     minHeight: Self.minimumComposerTextHeight,
                     onSubmit: { steer in
-                        if thread?.isRunning == true, trimmedPrompt.isEmpty, attachments.isEmpty { return }
+                        if thread?.isRunning == true, hasNothingToSend { return }
                         var row = showsSuggestions || isCommandQuery ? highlightedRow(in: suggestionRows) : nil
                         // One written out already is sent.
                         if case .write(trimmedPrompt) = row?.action { row = nil }
@@ -377,6 +382,7 @@ struct OrbitAskComposerView: View {
         .padding(.top, 8)
         .padding(.bottom, 10)
         .frame(minWidth: 0, maxWidth: .infinity)
+        .onChange(of: quoting.sends) { submitAsk() }
         .onChange(of: draftText) { _, _ in
             // Escape holds for the rest of the word it was pressed in.
             suggestionsDismissed = suggestionsDismissed && mention != nil
@@ -619,6 +625,12 @@ struct OrbitAskComposerView: View {
         for tab in attachedTabs {
             chips.append(ContextChip(page: tab, title: tab.displayTitle) { toggleTab(tab.id) })
         }
+        for quote in quotes {
+            chips.append(
+                ContextChip(
+                    id: quote.id.uuidString, title: quote.label, icon: .symbol("text.quote"), truncation: .tail,
+                    quote: quote, remove: { ask.setQuotes(quotes.filter { $0.id != quote.id }, for: id) }))
+        }
         for file in attachments {
             chips.append(
                 ContextChip(id: file.id.uuidString, title: file.filename, icon: .symbol(file.symbolName)) {
@@ -662,6 +674,24 @@ struct OrbitAskComposerView: View {
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .contentShape(Rectangle())
+            .onTapGesture { if let quote = chip.quote { quoting.go(to: quote) } }
+            if let quote = chip.quote {
+                Button {
+                    quoting.edit(quote)
+                } label: {
+                    Image(systemName: "pencil")
+                }
+                .buttonStyle(.plain)
+                .help(quote.comment == nil ? "Add Comment" : "Edit Comment")
+                .accessibilityLabel(quote.comment == nil ? "Add Comment" : "Edit Comment")
+                .ohmPopover(
+                    isPresented: Binding(
+                        get: { quoting.comment.map { $0.quoteID == quote.id && $0.place == nil } == true },
+                        set: { _ in }),
+                    arrowEdge: .top
+                ) { OrbitAskQuoteCommentView(quoting: quoting, quote: quote) }
+            }
             if let remove = chip.remove {
                 Button(action: remove) {
                     Image(systemName: "xmark.circle.fill")
@@ -675,7 +705,7 @@ struct OrbitAskComposerView: View {
         .padding(.horizontal, 8)
         .frame(height: 22)
         .background(isSelected ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.fill.tertiary), in: Capsule())
-        .help(chip.isPage ? "Ask can see this page" : "")
+        .help(chip.isPage ? "Ask can see this page" : chip.quote?.text ?? "")
         .id(chip.id)
     }
 
@@ -1086,12 +1116,12 @@ struct OrbitAskComposerView: View {
     }
 
     private var canSubmitAsk: Bool {
-        !isCommandQuery && (!trimmedPrompt.isEmpty || !attachments.isEmpty) && pendingImportCount == 0
+        !isCommandQuery && !hasNothingToSend && pendingImportCount == 0
             && ask.sendBlocker(in: thread) == nil
     }
 
     private func submitOrStop(activeRow: OrbitAskSuggestion?, steer: Bool) {
-        if thread?.isRunning == true, trimmedPrompt.isEmpty, attachments.isEmpty {
+        if thread?.isRunning == true, hasNothingToSend {
             if let thread, let turn = thread.runningTurn { ask.stop(thread.id, turn: turn.id) }
             return
         }
@@ -1123,10 +1153,12 @@ struct OrbitAskComposerView: View {
         let pendingID = composerID()
         let typedPrompt = trimmedPrompt
         let files = attachments
+        let quotes = quotes
         let pageTab = pageTab
         let tabs = attachedTabs.compactMap { model?.askAttachedTab($0.id) }
         let active = ensureActiveThread()
-        let prompt = typedPrompt.isEmpty ? String(localized: "What’s in the attached files?") : typedPrompt
+        let prompt =
+            typedPrompt.isEmpty && quotes.isEmpty ? String(localized: "What’s in the attached files?") : typedPrompt
         // The chat's own tab already goes with every prompt on this Mac. Any other page is named here, and in the
         // panel becomes the chat's own.
         let isOwnTab = !active.turns.isEmpty && pageTab?.id == active.boundTabID && active.hostDeviceID == nil
@@ -1136,12 +1168,17 @@ struct OrbitAskComposerView: View {
             page = page ?? BrowserAskPageContext(link: nil, title: "")
             page?.sources = tabs
         }
+        if !quotes.isEmpty {
+            page = page ?? BrowserAskPageContext(link: nil, title: "")
+            page?.quotes = quotes
+        }
         let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
         if ask.submit(
             prompt: prompt, steer: steer, in: active.id, page: page, attachments: files, boundTabID: boundTabID)
         {
             ask.setDraft("", for: active.id)
             ask.setAttachments([], for: pendingID)
+            ask.setQuotes([], for: pendingID)
         }
     }
 }

@@ -31,6 +31,25 @@ final class OrbitAskLineMark: NSObject {
     }
 }
 
+/// Keeps the place of something that isn't text, so a selection runs over it and takes its source along.
+enum OrbitAskStandIn {
+    @MainActor
+    static func text(_ source: String, size: CGSize) -> NSAttributedString {
+        let attachment = NSTextAttachment(data: nil, ofType: nil)
+        #if os(macOS)
+            attachment.image = NSImage(size: size)
+        #else
+            attachment.image = UIImage()
+        #endif
+        attachment.bounds = CGRect(origin: .zero, size: CGSize(width: size.width, height: max(1, size.height - 4)))
+        let text = NSMutableAttributedString(attachment: attachment)
+        text.addAttributes(
+            [.orbitSource: source, .font: OrbitPlatformFont.systemFont(ofSize: 1)],
+            range: NSRange(location: 0, length: text.length))
+        return text
+    }
+}
+
 /// Lays out Ask's text, on the Mac and on iPhone and iPad, and draws what lies behind it. Only the lines on screen are
 /// drawn, so a long output costs what its visible part does.
 final class OrbitAskTextLayout: NSLayoutManager {
@@ -41,6 +60,14 @@ final class OrbitAskTextLayout: NSLayoutManager {
     /// The places Find in Chat marks, and the one it is at.
     var found: [NSRange] = []
     var current: NSRange?
+    /// The part of a selection that began in another text.
+    var selected: NSRange? {
+        didSet { if selected != oldValue { changed() } }
+    }
+    /// The words a quote is of, and how strongly they are marked.
+    var quoted: (range: NSRange, strength: CGFloat)? {
+        didSet { changed() }
+    }
 
     // MARK: - Actions
 
@@ -77,6 +104,22 @@ final class OrbitAskTextLayout: NSLayoutManager {
             let color = OrbitPlatformColor.systemYellow.withAlphaComponent(place == current ? 0.85 : 0.35)
             fill(place, with: color, at: origin, in: storage)
         }
+        if let selected, NSMaxRange(selected) <= storage.length {
+            OrbitPlatformColor.orbitSelection.setFill()
+            enumerateEnclosingRects(
+                forGlyphRange: glyphRange(forCharacterRange: selected, actualCharacterRange: nil),
+                withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainers[0]
+            ) { rect, _ in Self.fill(rect.offsetBy(dx: origin.x, dy: origin.y)) }
+        }
+        if let quoted, NSMaxRange(quoted.range) <= storage.length {
+            let color = OrbitPlatformColor.orbitAccent.withAlphaComponent(0.3 * quoted.strength)
+            fill(quoted.range, with: color, at: origin, in: storage)
+        }
+    }
+
+    private func changed() {
+        guard let storage = textStorage else { return }
+        invalidateDisplay(forCharacterRange: NSRange(location: 0, length: storage.length))
     }
 
     override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
@@ -154,11 +197,13 @@ extension OrbitPlatformColor {
         static var orbitSecondary: NSColor { .secondaryLabelColor }
         static var orbitTertiary: NSColor { .tertiaryLabelColor }
         static var orbitAccent: NSColor { .controlAccentColor }
+        static var orbitSelection: NSColor { .selectedTextBackgroundColor }
     #else
         static var orbitPrimary: UIColor { .label }
         static var orbitSecondary: UIColor { .secondaryLabel }
         static var orbitTertiary: UIColor { .tertiaryLabel }
         static var orbitAccent: UIColor { .tintColor }
+        static var orbitSelection: UIColor { .tintColor.withAlphaComponent(0.2) }
     #endif
 
     /// One color for the light and one for the dark, each `0xrrggbb`.

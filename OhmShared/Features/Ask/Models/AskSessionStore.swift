@@ -29,6 +29,7 @@ struct AskComposer {
     var page: BrowserAskPageContext?
     /// The open tabs it carries beside its page.
     var tabs: [UUID] = []
+    var quotes: [ChatQuote] = []
     var files: [BrowserAskAttachment] = []
     /// What the person took out before there was a chat to keep it.
     var omitsPage = false
@@ -650,7 +651,7 @@ final class AskSessionStore {
 
     /// Starts a chat with what thread `id` holds up to its turn `turnID`, and
     /// shows it. The first one stays as it is, and its agent hears nothing.
-    func branch(_ id: UUID, after turnID: UUID) {
+    func branch(_ id: UUID, after turnID: UUID, quoting quote: ChatQuote? = nil) {
         guard let thread = thread(id), thread.hostDeviceID == nil,
             let end = thread.turns.firstIndex(where: { $0.id == turnID }), !thread.turns[end].state.isRunning
         else { return }
@@ -658,6 +659,20 @@ final class AskSessionStore {
             id: UUID(), title: thread.title, workspacePath: thread.workspacePath, providerID: thread.providerID,
             modelID: thread.modelID, effortID: thread.effortID, turns: thread.turns[...end].map { $0.copied() },
             spaceID: thread.spaceID)
+        // What a prompt quotes is in the copy too.
+        let copies = Dictionary(uniqueKeysWithValues: zip(thread.turns, branch.turns).map { ($0.id, $1.id) })
+        func copied(_ quote: ChatQuote) -> ChatQuote {
+            var quote = quote
+            quote.turnID = copies[quote.turnID] ?? quote.turnID
+            return quote
+        }
+        branch.turns = branch.turns.map {
+            var turn = $0
+            let quotes = turn.quotes.map(copied)
+            if !quotes.isEmpty { turn.attachedPage?.quotes = quotes }
+            return turn
+        }
+        if let quote { setQuotes([copied(quote)], for: branch.id) }
         branch.omitsPage = thread.omitsPage
         branch.takenOut = thread.takenOut
         threads.insert(branch, at: 0)
@@ -820,6 +835,11 @@ final class AskSessionStore {
         composers[id, default: .init()].tabs = tabs
         changeTakenOut(of: id) { $0.tabIDs.subtract(tabs) }
     }
+
+    func quotes(for id: UUID?) -> [ChatQuote] { composers[id]?.quotes ?? [] }
+
+    /// Sets what thread `id`'s next prompt quotes from the chat.
+    func setQuotes(_ quotes: [ChatQuote], for id: UUID?) { composers[id, default: .init()].quotes = quotes }
 
     /// Whether the person took the page out of thread `id`, which then says nothing about it, its title and
     /// address included.
@@ -1230,7 +1250,7 @@ final class AskSessionStore {
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, let thread = thread(id) else { return }
+        guard Self.saysSomething(prompt, page), let thread = thread(id) else { return }
         if clearsPendingAttachments {
             composers[id] = .init(draft: draft(for: id))
         }
@@ -1277,11 +1297,16 @@ final class AskSessionStore {
                 boundTabID: Self.sharedTab(of: thread),
                 spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
                 command: offer(for: id).commands.contains { $0.isRun(by: prompt) } ? prompt : nil,
-                personWords: (priorTurns.map(\.displayPrompt) + [turn.displayPrompt]).joined(separator: "\n"),
+                personWords: (priorTurns + [turn]).map(\.personWords).joined(separator: "\n"),
                 // Going on with a task is still about what the person asked before.
-                personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [turn.displayPrompt])
+                personRequest: ((continues ? priorTurns.suffix(1) : []) + [turn]).map(\.personWords)
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages))
+    }
+
+    /// Whether there is anything to send: words, or a quote, which may say all there is to say.
+    private static func saysSomething(_ prompt: String, _ page: BrowserAskPageContext?) -> Bool {
+        !prompt.isEmpty || page?.quotes?.isEmpty == false
     }
 
     /// Runs `request`, waiting out short outages of this Mac's agents. A paired Mac waits out its own.
@@ -1381,7 +1406,9 @@ final class AskSessionStore {
     /// What an earlier prompt goes with when it is sent again: not the page, once the person took it out.
     private func resentPage(of turn: BrowserAskTurn, in thread: BrowserAskThread) -> BrowserAskPageContext? {
         guard thread.omitsPage, let page = turn.attachedPage, page.selection == nil else { return turn.attachedPage }
-        return page.tabs.isEmpty ? nil : BrowserAskPageContext(link: nil, title: "", sources: page.tabs)
+        var rest = BrowserAskPageContext(link: nil, title: "", sources: page.tabs)
+        rest.quotes = page.quotes
+        return page.tabs.isEmpty && turn.quotes.isEmpty ? nil : rest
     }
 
     /// Goes on with turn `turnID` of thread `id`, which was running when Ohm quit, once the thread can take a prompt.
@@ -1421,7 +1448,7 @@ final class AskSessionStore {
         boundTabID: UUID? = nil
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
+        guard Self.saysSomething(trimmed, page),
             let existing = thread(threadID),
             canSubmit(in: existing, page: page, boundTabID: boundTabID)
         else { return false }
@@ -1458,7 +1485,7 @@ final class AskSessionStore {
         attachments: [BrowserAskAttachment] = []
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let thread = thread(threadID) else { return false }
+        guard Self.saysSomething(trimmed, page), let thread = thread(threadID) else { return false }
         if let waiting = thread.runningTurn?.pendingApprovals, !waiting.isEmpty {
             // Writing something else instead of answering says no, and what to do instead.
             for approval in waiting { answer(approval.id, allowed: false) }
@@ -1480,8 +1507,9 @@ final class AskSessionStore {
     @discardableResult
     func editQueuedFollowUp(_ itemID: UUID, in threadID: UUID, prompt: String) -> Bool {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let thread = thread(threadID),
+        guard let thread = thread(threadID),
             let index = thread.queue.firstIndex(where: { $0.id == itemID }),
+            Self.saysSomething(text, thread.queue[index].page),
             canSubmit(in: thread, page: thread.queue[index].page)
         else { return false }
         changeQueue(of: threadID) { $0[index].prompt = text }

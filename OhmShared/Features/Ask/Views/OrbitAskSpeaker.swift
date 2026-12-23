@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import OhmCore
 
 /// Reads one reply aloud at a time, in the person's own system voice.
 @MainActor
@@ -28,6 +29,15 @@ final class OrbitAskSpeaker: NSObject, AVSpeechSynthesizerDelegate {
         turnID = isReading ? nil : id
         guard !isReading else { return }
         voice.speak(AVSpeechUtterance(string: Self.words(of: reply)))
+    }
+
+    /// Reads turn `id`'s `reply` from where `quote` starts, or only the quote where it isn't prose.
+    func read(_ id: UUID, _ reply: String, from quote: ChatQuote) {
+        voice.stopSpeaking(at: .immediate)
+        turnID = id
+        let words = Self.words(of: reply)
+        let start = quote.text.split(whereSeparator: \.isNewline).first.flatMap { words.range(of: $0) }
+        voice.speak(AVSpeechUtterance(string: start.map { String(words[$0.lowerBound...]) } ?? quote.text))
     }
 
     /// What there is to say in `reply`: its prose, without code, tables or equations.

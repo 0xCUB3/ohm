@@ -61,12 +61,14 @@ struct OrbitAskProse {
         case text([NSAttributedString])
         case block(BrowserAskMathParser.Block)
 
-        /// The text Find in Chat looks through, or nil for what has none it can mark.
-        var findable: String? {
+        /// The texts Find in Chat looks through, in the order they are marked.
+        @MainActor var findable: [String] {
             switch self {
-            case .text(let parts): parts.map(\.string).joined()
-            case .block(.code(_, let code)): code
-            case .block: nil
+            case .text(let parts): [parts.map(\.string).joined()]
+            case .block(.code(_, let code)): [code]
+            case .block(.table(let headers, _, let rows)):
+                (headers + rows.flatMap(\.self)).map { String(BrowserAskRichParagraph.inlineMarkdown($0).characters) }
+            case .block: []
             }
         }
     }
@@ -135,6 +137,24 @@ struct OrbitAskProse {
             }
         }
         return sections
+    }
+
+    /// `words` as they were typed, without Markdown.
+    func plain(_ words: String) -> NSAttributedString {
+        let text = NSMutableAttributedString(attributedString: string(words, font(metrics.size)))
+        text.addAttribute(
+            .paragraphStyle, value: paragraph(isFirst: true), range: NSRange(location: 0, length: text.length))
+        return text
+    }
+
+    /// One cell of a table.
+    func cell(_ words: String, isHeader: Bool, alignment: NSTextAlignment) -> NSAttributedString {
+        let text = NSMutableAttributedString(
+            attributedString: inline(words, size: metrics.size, weight: isHeader ? .semibold : .regular))
+        let style = paragraph(isFirst: true)
+        style.alignment = alignment
+        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        return text
     }
 
     private func text(of block: BrowserAskMathParser.Block, isFirst: Bool) -> NSAttributedString {

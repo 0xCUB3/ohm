@@ -19,6 +19,14 @@ enum BrowserAskMathParser {
             }
         }
 
+        var nsAlignment: NSTextAlignment {
+            switch self {
+            case .leading: .natural
+            case .center: .center
+            case .trailing: .right
+            }
+        }
+
         var textAlignment: TextAlignment {
             switch self {
             case .leading: .leading
@@ -623,6 +631,7 @@ struct BrowserAskDisplayMathBlock: View {
                                 }
                             } else {
                                 equation(line.expr, font: font, isBoxed: prepared.isBoxed).frame(maxWidth: .infinity)
+                                    .allowsHitTesting(false)
                             }
 
                             if let tag = prepared.tag, index == lines.count - 1 {

@@ -4,6 +4,7 @@ import UIKit
 typealias OrbitAskPlatformTextView = UITextView
 typealias OrbitPlatformColor = UIColor
 typealias OrbitPlatformFont = UIFont
+typealias OrbitPlatformView = UIView
 
 extension OrbitAskText: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
@@ -30,7 +31,7 @@ extension OrbitAskTextView {
     func configure() {
         isEditable = false
         isSelectable = true
-        isScrollEnabled = shape != .flow && shape.wraps
+        isScrollEnabled = shape.isBox && shape.wraps
         backgroundColor = .clear
         textContainerInset = .zero
         alwaysBounceVertical = false
@@ -54,6 +55,35 @@ extension OrbitAskTextView {
         var item: [String: Any] = ["public.utf8-plain-text": plainText(in: range)]
         item["public.rtf"] = rich
         UIPasteboard.general.setItems([item])
+    }
+
+    private static func item(_ action: OrbitAskTextAction) -> UIAction {
+        UIAction(title: action.title, image: UIImage(systemName: action.symbol)) { _ in action.perform() }
+    }
+
+    /// Where it is in the window.
+    var place: CGRect { convert(CGRect(origin: contentOffset, size: bounds.size), to: nil) }
+    var shownRect: CGRect { bounds }
+    var ownSelection: NSRange? { selectedRange }
+
+    func deselect() { selectedTextRange = nil }
+
+    /// Scrolls the chat until `rect` is near its top, with what came before it still in view.
+    func bring(_ rect: CGRect, animated: Bool) {
+        if isScrollEnabled { scrollRectToVisible(rect, animated: false) }
+        var parent = superview
+        while let view = parent {
+            if let chat = view as? UIScrollView, chat.isScrollEnabled, chat.contentSize.height > chat.bounds.height {
+                let insets = chat.adjustedContentInset
+                let shown = chat.bounds.height - insets.top - insets.bottom
+                let top = convert(rect, to: chat).minY - insets.top - min(120, shown / 3)
+                let last = chat.contentSize.height - chat.bounds.height + insets.bottom
+                chat.setContentOffset(
+                    CGPoint(x: chat.contentOffset.x, y: max(-insets.top, min(top, last))), animated: animated)
+                return
+            }
+            parent = view.superview
+        }
     }
 
     func redraw() { setNeedsDisplay() }
@@ -91,13 +121,13 @@ extension OrbitAskTextView: UITextViewDelegate {
     func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement])
         -> UIMenu?
     {
-        guard let quote, range.length > 0 else { return nil }
-        let take = UIAction(title: String(localized: "Quote in Message"), image: UIImage(systemName: "text.quote")) {
-            [weak self] _ in
-            guard let self else { return }
-            quote(self.plainText(in: range))
+        guard range.length > 0 else { return nil }
+        let quote = OrbitAskTextAction(title: String(localized: "Quote"), symbol: "text.quote") { [weak self] in
+            self.map { $0.quoting?.quote(from: $0) }
         }
-        return UIMenu(children: suggestedActions + [take])
+        let own = (quoting?.canQuote(in: self) == true ? [quote] : []) + actions
+        return UIMenu(
+            children: own.prefix(1).map(Self.item) + suggestedActions + own.dropFirst().map(Self.item))
     }
 }
 
@@ -129,4 +159,9 @@ final class OrbitAskTextScroller: UIScrollView {
         text.frame.size = size
         contentSize = size
     }
+}
+
+extension OrbitAskSpace: UIViewRepresentable {
+    func makeUIView(context: Context) -> OrbitAskSpaceView { make() }
+    func updateUIView(_ view: OrbitAskSpaceView, context: Context) {}
 }

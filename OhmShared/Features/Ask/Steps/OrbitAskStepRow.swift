@@ -190,6 +190,8 @@ struct OrbitAskThoughtView: View {
     let toggle: (() -> Void) -> Void
 
     @ScaledMetric(relativeTo: .subheadline) private var size = OrbitAskStepMetrics.thoughtSize
+    @Environment(\.orbitAskQuoting) private var quoting
+    @Environment(\.orbitAskSource) private var source
     @State private var isOpen = false
 
     // MARK: - Body
@@ -210,6 +212,16 @@ struct OrbitAskThoughtView: View {
                     .transition(.opacity)
             }
         }
+        .onChange(of: quoting?.leads(to: source) == true, initial: true) {
+            if $1, let goal = quoting?.goal, Self.has(goal, in: text) { isOpen = true }
+        }
+    }
+
+    // MARK: - Actions
+
+    /// Whether the thought `text` says what `quote` does, whatever Markdown is around the words.
+    static func has(_ quote: ChatQuote, in text: String) -> Bool {
+        text.filter(\.isLetter).contains(quote.text.filter(\.isLetter))
     }
 }
 
@@ -218,9 +230,11 @@ struct OrbitAskStepView: View {
     // MARK: - Variables
 
     let step: BrowserAskStep
+    let turn: BrowserAskTurn
     let actions: OrbitAskStepActions
     let toggle: (() -> Void) -> Void
 
+    @Environment(\.orbitAskQuoting) private var quoting
     @State private var isOpen = false
     /// What a step from before Ohm was last opened did, once its file was read.
     @State private var read: AgentStepWork?
@@ -277,7 +291,11 @@ struct OrbitAskStepView: View {
                 OrbitAskStepDetail(step: step, work: work, picture: picture, actions: actions)
                     .padding(.bottom, 6)
                     .transition(.opacity)
+                    .environment(\.orbitAskSource, OrbitAskSource(.step(step.id), of: turn))
             }
+        }
+        .onChange(of: quoting?.goal, initial: true) { _, goal in
+            if let goal, goal.turnID == turn.id, goal.place == .step(step.id), !isOpen { press?() }
         }
     }
 

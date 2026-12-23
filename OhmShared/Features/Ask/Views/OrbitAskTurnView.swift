@@ -17,8 +17,6 @@ struct OrbitAskTurnView: View {
     var isCompact = false
     var bodyFontSize: CGFloat = 14
     let onEditAndResend: (String) -> Void
-    /// Puts words the person selected in the message field, as a quote to write about.
-    var onQuote: ((String) -> Void)?
     var onRevealPath: ((String) -> Void)?
     var onRevealMemoryPath: ((String) -> Void)?
     var onForgetMemory: ((String) -> Void)?
@@ -28,11 +26,13 @@ struct OrbitAskTurnView: View {
     var onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)?
 
     @Environment(\.orbitAskHoldPlace) private var holdPlace
+    @Environment(\.orbitAskQuoting) private var quoting
     @State private var isHoveringUser = false
     @State private var isHoveringReply = false
     @State private var isUserActionCopied = false
     @State private var isPromptOpen = false
     @State private var promptHeight: CGFloat = 0
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isActionCopied = false
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
@@ -96,6 +96,7 @@ struct OrbitAskTurnView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     OrbitAskMarkdownView(text: turn.reply, fontSize: bodyFontSize, page: turn.citedPage)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        .environment(\.orbitAskSource, OrbitAskSource(.reply, of: turn))
                         .environment(
                             \.orbitAskFound,
                             found.current == nil
@@ -142,7 +143,6 @@ struct OrbitAskTurnView: View {
             }
         )
         .environment(\.orbitAskVisualHost, visualHost)
-        .environment(\.orbitAskQuote, OrbitAskQuote(take: onQuote))
     }
 
     private var stepActions: OrbitAskStepActions {
@@ -202,15 +202,16 @@ struct OrbitAskTurnView: View {
             OrbitAskUserBubbleWidthLayout {
                 let isLong = promptHeight >= Self.foldedPromptHeight * 2
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(markedPrompt)
-                        .font(.system(size: bodyFontSize))
-                        .foregroundStyle(.primary)
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { promptHeight = $0 }
-                        .frame(height: isLong && !isPromptOpen ? Self.foldedPromptHeight : nil, alignment: .top)
-                        .clipped()
+                    ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
+                    if !turn.displayPrompt.isEmpty {
+                        OrbitAskText(parts: [prose.plain(turn.displayPrompt)], shape: .hug, found: found)
+                            .padding(.bottom, -prose.metrics.lineSpacing)
+                            .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
+                            .environment(\.orbitAskTextActions, [resend])
+                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { promptHeight = $0 }
+                            .frame(height: isLong && !isPromptOpen ? Self.foldedPromptHeight : nil, alignment: .top)
+                            .clipped()
+                    }
                     if isLong {
                         Button(isPromptOpen ? "Show Less" : "Show More") {
                             holdPlace()
@@ -224,12 +225,11 @@ struct OrbitAskTurnView: View {
                 .padding(12)
                 .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .contextMenu {
-                    Button("Copy", systemImage: "doc.on.doc") {
-                        OrbitAskMarkdownView.copyString(turn.displayPrompt)
-                    }
-                    Button("Edit & Resend", systemImage: "arrow.uturn.backward") {
-                        onEditAndResend(turn.displayPrompt)
-                    }
+                    Button("Copy", systemImage: "doc.on.doc") { OrbitAskMarkdownView.copyString(turn.promptMarkdown) }
+                    Button(resend.title, systemImage: resend.symbol, action: resend.perform)
+                }
+                .onChange(of: quoting?.leads(to: OrbitAskSource(.prompt, of: turn)) == true, initial: true) {
+                    if $1 { isPromptOpen = true }
                 }
             }
 
@@ -242,14 +242,15 @@ struct OrbitAskTurnView: View {
         #endif
     }
 
-    private var markedPrompt: AttributedString {
-        var prompt = AttributedString(turn.displayPrompt)
-        guard !found.words.isEmpty else { return prompt }
-        for (index, place) in OrbitAskTextView.places(of: found.words, in: turn.displayPrompt).enumerated() {
-            guard let range = Range(place, in: prompt) else { continue }
-            prompt[range].backgroundColor = .yellow.opacity(index == found.current ? 0.85 : 0.35)
+    private var prose: OrbitAskProse {
+        OrbitAskProse(metrics: OrbitAskTextMetrics(size: bodyFontSize), colorScheme: colorScheme)
+    }
+
+    private var resend: OrbitAskTextAction {
+        OrbitAskTextAction(title: String(localized: "Edit & Resend"), symbol: "arrow.uturn.backward") {
+            ask.setQuotes(turn.quotes, for: thread.id)
+            onEditAndResend(turn.displayPrompt)
         }
-        return prompt
     }
 
     private var userActionRow: some View {
@@ -259,7 +260,7 @@ struct OrbitAskTurnView: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
-            OrbitCopyButton(text: turn.displayPrompt) { isUserActionCopied = $0 }
+            OrbitCopyButton(text: turn.promptMarkdown) { isUserActionCopied = $0 }
         }
         .opacity(showsUserActions ? 1 : 0.001)
         .animation(.easeOut(duration: 0.14), value: showsUserActions)

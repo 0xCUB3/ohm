@@ -110,7 +110,7 @@ private struct OrbitAskBlocksView: View {
     // MARK: - Actions - Subviews
 
     private func places(before index: Int, in sections: [OrbitAskProse.Section]) -> Int {
-        sections[..<index].compactMap(\.findable).reduce(0) {
+        sections[..<index].flatMap(\.findable).reduce(0) {
             $0 + OrbitAskTextView.places(of: found.words, in: $1).count
         }
     }
@@ -118,7 +118,12 @@ private struct OrbitAskBlocksView: View {
     @ViewBuilder
     private func view(of block: BrowserAskMathParser.Block) -> some View {
         switch block {
-        case .displayMath(let latex): BrowserAskDisplayMathBlock(latex: latex, fontSize: metrics.mathSize + 1)
+        case .displayMath(let latex):
+            // The text behind it is selected in its place, and is its LaTeX.
+            BrowserAskDisplayMathBlock(latex: latex, fontSize: metrics.mathSize + 1)
+                .background {
+                    GeometryReader { OrbitAskText(parts: [OrbitAskStandIn.text("$$\(latex)$$", size: $0.size)]) }
+                }
         case .code(let language, let code): OrbitAskCodeBlockView(fence: language, code: code, size: metrics.codeSize)
         case .table(let headers, let alignments, let rows):
             OrbitAskTableView(headers: headers, alignments: alignments, rows: rows, metrics: metrics)
@@ -141,6 +146,8 @@ private struct OrbitAskDetailsView: View {
     let isMuted: Bool
 
     @Environment(\.orbitAskHoldPlace) private var holdPlace
+    @Environment(\.orbitAskQuoting) private var quoting
+    @Environment(\.orbitAskSource) private var source
     @State private var isOpen = false
 
     // MARK: - Body
@@ -164,5 +171,6 @@ private struct OrbitAskDetailsView: View {
                 OrbitAskMarkdownView(text: content, fontSize: metrics.size, isMuted: isMuted).transition(.opacity)
             }
         }
+        .onChange(of: quoting?.leads(to: source) == true, initial: true) { if $1 { isOpen = true } }
     }
 }

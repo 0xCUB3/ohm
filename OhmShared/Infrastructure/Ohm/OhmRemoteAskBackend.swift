@@ -190,7 +190,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
             turnID: turnID.uuidString,
             providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
-            takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID)
+            takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID, quotes: request.page?.quotes)
         let sendStartEpoch = liveApprovalEpoch
         var detail: RemoteChatSessionDetail
         do {

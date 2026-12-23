@@ -70,6 +70,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     var bottomInset: CGFloat = 12
     var scrollToBottomTrigger: Int = 0
     var finder: OrbitAskFinder?
+    var quoting: OrbitAskQuoting?
     @ViewBuilder let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -126,6 +127,12 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 self.place = .above
                 // Its turn has to be there before the text brings the place itself into view.
                 if place.turnID != left?.turnID { proxy.scrollTo(place.turnID, anchor: .top) }
+            }
+            .task(id: quoting?.goal) {
+                guard let quoting, let goal = quoting.goal else { return }
+                place = .above
+                if !quoting.isThere(goal) { proxy.scrollTo(goal.turnID, anchor: .top) }
+                await quoting.arrive(at: goal, animated: !reduceMotion)
             }
             .overlay(alignment: .topTrailing) {
                 if let finder, finder.isShown {

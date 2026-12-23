@@ -534,13 +534,20 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return nil
         }
         let requestedTurnID = request.turnID.flatMap(UUID.init(uuidString:))
-        let page = page(request.activeTabURL, title: request.activeTabTitle)
+        var page = page(request.activeTabURL, title: request.activeTabTitle)
+        if let quotes = request.quotes, !quotes.isEmpty {
+            page = page ?? BrowserAskPageContext(link: nil, title: "")
+            page?.quotes = quotes
+        }
         let out = Set(request.takenOutPages ?? [])
         // Every Space's, a locked one's too: it may open while the agent works.
         let open = out.isEmpty && page == nil ? [] : Self.openPages(in: application.browser.core)
         guard
             let thread = ask()?.hostTurn(
-                sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
+                // The quotes say themselves what the device wrote out below the prompt.
+                sessionID: request.sessionID,
+                prompt: page?.quotes == nil ? request.prompt : BrowserAskTurn.shown(of: request.prompt),
+                steer: request.steer,
                 workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
                 page: page, turnID: requestedTurnID,
                 providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,

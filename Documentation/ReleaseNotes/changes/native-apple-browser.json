@@ -1662,7 +1662,7 @@
     {
       "id": "ask-read-aloud",
       "category": "new",
-      "message": "Ask can read an answer aloud, and quote words you select in your next message.",
+      "message": "Ask can read an answer aloud, from the start or from words you select.",
       "platforms": ["mac", "ios"]
     },
     {
@@ -1741,6 +1741,18 @@
       "id": "ask-move-to-space",
       "category": "new",
       "message": "Move a chat to another Space from its menu. A deleted Space's chats go to your default Space.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-quotes",
+      "category": "new",
+      "message": "Select words anywhere in a chat to quote them in your next message, with a comment. A quote you sent leads back to its words.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-tables-select",
+      "category": "improved",
+      "message": "Tables, equations and your own messages in Ask are selected, copied and searched like the text around them.",
       "platforms": ["mac", "ios"]
     }
   ]

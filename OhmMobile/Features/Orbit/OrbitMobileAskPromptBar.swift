@@ -55,9 +55,7 @@ struct OrbitMobilePromptButton: View {
     let model: MobileBrowserRootModel
 
     private var isRunning: Bool { model.shownChat?.runningTurn != nil }
-    private var hasDraft: Bool {
-        !model.presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    private var hasDraft: Bool { model.hasPrompt }
 
     // MARK: - Body
 

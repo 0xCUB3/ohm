@@ -78,7 +78,8 @@ struct OrbitMobileAskConversation: View {
             isRunning: chat.isRunning,
             bottomInset: 12,
             scrollToBottomTrigger: chat.turns.count,
-            finder: model.askFinder
+            finder: model.askFinder,
+            quoting: model.askQuoting
         ) {
             LazyVStack(alignment: .leading, spacing: 20) {
                 ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
@@ -100,7 +101,6 @@ struct OrbitMobileAskConversation: View {
                             isCompact: horizontalSizeClass != .regular,
                             bodyFontSize: bodySize,
                             onEditAndResend: { model.send(.typedPrompt($0)) },
-                            onQuote: { ask.quote($0, in: chat.id) },
                             onOpenSettings: { model.openSettings(section: .devices) },
                             onOpenLink: { model.openLink($0, from: $1) }
                         )
@@ -113,7 +113,17 @@ struct OrbitMobileAskConversation: View {
             .frame(maxWidth: Self.readingWidth, alignment: .leading)
             .padding(.horizontal, margin)
             .frame(maxWidth: .infinity)
+            .environment(\.orbitAskQuoting, model.askQuoting)
         }
+        .onChange(of: chat.id, initial: true) {
+            model.askQuoting.open(chat.id, in: ask)
+            model.askQuoting.lose = {
+                model.pages.notices.show(
+                    BrowserNotice(
+                        message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
+            }
+        }
+        .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
         .scrollDismissesKeyboard(.interactively)
         .modifier(OrbitAskFinding(finder: model.askFinder, turns: chat.turns))
     }

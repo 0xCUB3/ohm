@@ -466,6 +466,7 @@ private struct QueuedFollowUpRow: View {
                 }
 
                 ForEach(item.page?.names ?? [], id: \.self) { contextLabel($0, symbol: "doc.text") }
+                ForEach(item.page?.quotes ?? []) { contextLabel($0.label, symbol: "text.quote") }
                 ForEach(item.attachments) { contextLabel($0.filename, symbol: $0.symbolName) }
 
                 if edit != nil {
@@ -485,10 +486,12 @@ private struct QueuedFollowUpRow: View {
                         Spacer(minLength: 0)
                         Button("Cancel") { edit = nil }
                         Button("Save", action: save)
-                            .disabled((edit ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(
+                                item.page?.quotes == nil
+                                    && (edit ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                     .controlSize(.small)
-                } else {
+                } else if !item.prompt.isEmpty {
                     Text(verbatim: item.prompt)
                         .font(.orbitAsk(14, iOS: .subheadline))
                         .foregroundStyle(.secondary)

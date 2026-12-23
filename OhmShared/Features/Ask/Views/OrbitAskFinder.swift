@@ -62,7 +62,7 @@ final class OrbitAskFinder {
         let prose = OrbitAskProse(metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light)
         return pieces.flatMap { piece -> [String] in
             guard case .blocks(let blocks) = piece else { return [] }
-            return prose.sections(of: blocks).compactMap(\.findable)
+            return prose.sections(of: blocks).flatMap(\.findable)
         }
     }
 }

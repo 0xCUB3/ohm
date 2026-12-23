@@ -5,12 +5,17 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
     // MARK: - Variables
 
     var openURL: ((URL) -> Void)?
-    var quote: ((String) -> Void)?
+    /// The part of a turn it shows, which a selection runs over and a quote names.
+    var source: OrbitAskSource?
+    weak var quoting: OrbitAskQuoting? {
+        didSet { quoting?.add(self) }
+    }
+    var actions: [OrbitAskTextAction] = []
     var onCut: ((OrbitAskText.Cut) -> Void)?
     var followsEnd = false
     /// How tall the text may get before it scrolls.
     var tallest = CGFloat.infinity {
-        didSet { if tallest != oldValue { heights.removeAll() } }
+        didSet { if tallest != oldValue { sizes.removeAll() } }
     }
 
     let shape: OrbitAskText.Shape
@@ -18,13 +23,17 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
     let layout = OrbitAskTextLayout()
     let container: NSTextContainer
     private var parts: [NSAttributedString] = []
-    private var heights: [CGFloat: CGFloat] = [:]
+    private var sizes: [CGFloat: CGSize] = [:]
     private var found = OrbitAskFound()
     /// Whether the text is laid out for a width it isn't shown in, which the system's view answers by resizing itself.
     private var isMeasuring = false
     /// Whether the end is where the person left the text. A box that follows opens there.
     var isAtEnd = true
     var wasScrolled = false
+    #if os(macOS)
+        /// Where the press that selects began, in the window, while it goes on.
+        var press: CGPoint?
+    #endif
 
     // MARK: - Initializers
 
@@ -32,7 +41,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         self.shape = shape
         container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.lineFragmentPadding = 0
-        layout.allowsNonContiguousLayout = shape != .flow
+        layout.allowsNonContiguousLayout = shape.isBox
         layout.addTextContainer(container)
         storage.addLayoutManager(layout)
         super.init(frame: .zero, textContainer: container)
@@ -55,17 +64,20 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         storage.replaceCharacters(in: NSRange(location: start, length: storage.length - start), with: changed)
         storage.endEditing()
         parts = newer
-        heights.removeAll()
+        sizes.removeAll()
+        // What is marked stays while its words do.
+        if let selected = layout.selected, NSMaxRange(selected) > start { layout.selected = nil }
+        if let quoted = layout.quoted, NSMaxRange(quoted.range) > start { layout.quoted = nil }
         found = OrbitAskFound()
         (layout.found, layout.current) = ([], nil)
         textChanged()
     }
 
-    /// How tall the text is `width` wide, or as much of it as a box shows.
-    func height(in width: CGFloat) -> CGFloat {
-        if let known = heights[width] { return known }
+    /// The size of the text in `width`, or of as much of it as a box shows.
+    func size(in width: CGFloat) -> CGSize {
+        if let known = sizes[width] { return known }
         isMeasuring = true
-        container.size = CGSize(width: shape.wraps ? width : 100_000, height: .greatestFiniteMagnitude)
+        container.size = CGSize(width: shape.wraps ? min(width, 100_000) : 100_000, height: .greatestFiniteMagnitude)
         var height: CGFloat
         if tallest.isFinite {
             layout.ensureLayout(forBoundingRect: CGRect(x: 0, y: 0, width: width, height: tallest + 1), in: container)
@@ -75,11 +87,13 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
             layout.ensureLayout(for: container)
             height = layout.usedRect(for: container).maxY
         }
-        height = height.rounded(.up)
-        heights[width] = height
+        let size = CGSize(
+            width: shape == .hug ? layout.usedRect(for: container).width.rounded(.up) : width,
+            height: height.rounded(.up))
+        sizes[width] = size
         isMeasuring = false
         fitContainer()
-        return height
+        return size
     }
 
     /// How wide the longest line is, for text whose lines don't wrap.
@@ -101,6 +115,29 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         let box = layout.boundingRect(forGlyphRange: glyphs, in: container).insetBy(dx: -20, dy: -80)
         // After the chat has brought its turn in.
         Task { @MainActor [weak self] in self?.reveal(box) }
+    }
+
+    /// Where the letters in `range` lie, line by line, and with `clipped` only those on show.
+    func lines(of range: NSRange, clipped: Bool = true) -> [CGRect] {
+        guard range.length > 0, NSMaxRange(range) <= storage.length else { return [] }
+        layout.ensureLayout(forCharacterRange: range)
+        var lines: [CGRect] = []
+        layout.enumerateEnclosingRects(
+            forGlyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil),
+            withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container
+        ) { rect, _ in
+            let line = clipped ? rect.intersection(self.shownRect) : rect
+            if line.width > 0, line.height > 0 { lines.append(line) }
+        }
+        return lines
+    }
+
+    /// The letter nearest `point`, counted so that the end is one past the last.
+    func letter(at point: CGPoint) -> Int {
+        var part: CGFloat = 0
+        let letter = layout.characterIndex(
+            for: point, in: container, fractionOfDistanceBetweenInsertionPoints: &part)
+        return min(letter + (part > 0.5 ? 1 : 0), storage.length)
     }
 
     static func places(of words: String, in text: String) -> [NSRange] {

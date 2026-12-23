@@ -15,6 +15,7 @@ struct OrbitAskTableView: View {
     let metrics: OrbitAskTextMetrics
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.orbitAskFound) private var found
     @State private var width: CGFloat = 0
     @State private var isHovered = false
 
@@ -34,47 +35,69 @@ struct OrbitAskTableView: View {
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
             .contextMenu { copies }
+            .environment(
+                \.orbitAskTextActions,
+                [
+                    OrbitAskTextAction(title: String(localized: "Copy Table"), symbol: "tablecells", perform: copyTable)
+                ])
     }
 
     // MARK: - Actions - Subviews
 
-    private func grid(width: CGFloat) -> some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+    private func grid(width: CGFloat, isPicture: Bool = false) -> some View {
+        let prose = OrbitAskProse(metrics: metrics, colorScheme: colorScheme)
+        return Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 ForEach(Array(headers.enumerated()), id: \.offset) { column, header in
-                    cell(header, in: column, font: metrics.font.weight(.semibold))
+                    cell(header, at: (0, column), prose, isPicture)
                 }
             }
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                 Rectangle()
                     .fill(.separator)
                     .frame(height: 0.5)
                     .gridCellUnsizedAxes(.horizontal)
                 GridRow {
                     ForEach(Array(row.enumerated()), id: \.offset) { column, text in
-                        cell(text, in: column, font: metrics.font)
+                        cell(text, at: (index + 1, column), prose, isPicture)
                     }
                 }
             }
         }
-        .lineSpacing(metrics.lineSpacing)
-        .textSelection(.enabled)
         .frame(width: max(width, CGFloat(headers.count) * Self.minimumColumnWidth), alignment: .leading)
     }
 
-    private func cell(_ text: String, in column: Int, font: Font) -> some View {
+    private func cell(
+        _ text: String, at place: (row: Int, column: Int), _ prose: OrbitAskProse, _ isPicture: Bool
+    ) -> some View {
+        let column = place.column
         let alignment = column < alignments.count ? alignments[column] : .leading
-        return BrowserAskRichParagraph(text: text, font: font, mathFontSize: metrics.mathSize)
-            .multilineTextAlignment(alignment.textAlignment)
-            .padding(.vertical, 7)
-            .padding(.leading, column == 0 ? 0 : 12)
-            .padding(.trailing, column == headers.count - 1 ? 0 : 12)
-            // The last column takes what the others leave.
-            .frame(
-                maxWidth: column == headers.count - 1 ? .infinity : nil,
-                alignment: Alignment(horizontal: alignment.horizontalAlignment, vertical: .top)
-            )
-            .gridColumnAlignment(alignment.horizontalAlignment)
+        return Group {
+            if isPicture {
+                // A picture is drawn without the system's text views.
+                BrowserAskRichParagraph(
+                    text: text, font: metrics.font.weight(place.row == 0 ? .semibold : .regular),
+                    mathFontSize: metrics.mathSize
+                )
+                .lineSpacing(metrics.lineSpacing)
+                .multilineTextAlignment(alignment.textAlignment)
+            } else {
+                OrbitAskText(
+                    parts: [prose.cell(text, isHeader: place.row == 0, alignment: alignment.nsAlignment)], shape: .hug,
+                    found: found.current == nil ? found : found.after(places(before: place))
+                )
+                .padding(.bottom, -metrics.lineSpacing)
+            }
+        }
+        .padding(.vertical, 7)
+        .padding(.leading, column == 0 ? 0 : 12)
+        .padding(.trailing, column == headers.count - 1 ? 0 : 12)
+        // The last column takes what the others leave.
+        .frame(
+            maxWidth: column == headers.count - 1 ? .infinity : nil,
+            alignment: Alignment(horizontal: alignment.horizontalAlignment, vertical: .top)
+        )
+        .gridColumnAlignment(alignment.horizontalAlignment)
     }
 
     #if os(macOS)
@@ -95,9 +118,7 @@ struct OrbitAskTableView: View {
 
     private var copies: some View {
         Group {
-            Button("Copy Table", systemImage: "tablecells") {
-                OrbitAskMarkdownView.copyRich(html: html, text: separated(by: "\t") { $0 })
-            }
+            Button("Copy Table", systemImage: "tablecells", action: copyTable)
             Button("Copy as Markdown", systemImage: "text.alignleft") { OrbitAskMarkdownView.copyString(markdown) }
             Button("Copy as CSV", systemImage: "list.bullet.rectangle") { OrbitAskMarkdownView.copyString(csv) }
             Button("Copy as Image", systemImage: "photo") { copyImage() }
@@ -105,7 +126,16 @@ struct OrbitAskTableView: View {
         .labelStyle(.titleAndIcon)
     }
 
+    /// How many places Find in Chat has in the cells before `place`.
+    private func places(before place: (row: Int, column: Int)) -> Int {
+        ([headers] + rows).flatMap(\.self).prefix(place.row * headers.count + place.column).reduce(0) {
+            $0 + OrbitAskTextView.places(of: found.words, in: Self.words($1)).count
+        }
+    }
+
     // MARK: - Actions - Copying
+
+    private func copyTable() { OrbitAskMarkdownView.copyRich(html: html, text: separated(by: "\t") { $0 }) }
 
     private var csv: String {
         separated(by: ",") { cell in
@@ -150,7 +180,7 @@ struct OrbitAskTableView: View {
     private func copyImage() {
         let look = OrbitAskVisualTheme(
             colorScheme: colorScheme, environment: EnvironmentValues(), fontSize: metrics.size)
-        let picture = grid(width: max(width, 320)).padding(20).background(look.ground)
+        let picture = grid(width: max(width, 320), isPicture: true).padding(20).background(look.ground)
         let renderer = ImageRenderer(content: picture.environment(\.colorScheme, colorScheme))
         renderer.scale = 2
         if let png = renderer.cgImage?.ohmPNG { OrbitAskMarkdownView.copyImage(png) }

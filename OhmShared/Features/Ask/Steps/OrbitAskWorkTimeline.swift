@@ -1,3 +1,4 @@
+import OhmCore
 import SwiftUI
 
 /// What a turn did, on the Mac and on iPhone and iPad. A finished one is a line that opens to its messages and, between
@@ -39,6 +40,7 @@ struct OrbitAskWorkTimelineView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.orbitAskHoldPlace) private var holdPlace
+    @Environment(\.orbitAskQuoting) private var quoting
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var horizontalSizeClass
         private var isNarrow: Bool { horizontalSizeClass == .compact }
@@ -56,11 +58,15 @@ struct OrbitAskWorkTimelineView: View {
     // MARK: - Body
 
     var body: some View {
-        if turn.state.isRunning {
-            liveTimeline
-        } else if turn.hasWorkLog {
-            finishedTimeline
+        Group {
+            if turn.state.isRunning {
+                liveTimeline
+            } else if turn.hasWorkLog {
+                finishedTimeline
+            }
         }
+        .environment(\.orbitAskSource, OrbitAskSource(.work, of: turn))
+        .onChange(of: quoting?.goal, initial: true) { if let goal = $1, goal.turnID == turn.id { open(to: goal) } }
     }
 
     // MARK: - Actions - Labels
@@ -246,7 +252,7 @@ struct OrbitAskWorkTimelineView: View {
                     .transition(.opacity)
             } else if isLatest {
                 if case .thought(_, let text)? = entries.last { rows(of: [.thought(id: "latest", text: text)]) }
-                ForEach(active) { OrbitAskStepView(step: $0, actions: actions, toggle: toggle) }
+                ForEach(active) { OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle) }
             }
         }
     }
@@ -255,12 +261,27 @@ struct OrbitAskWorkTimelineView: View {
         ForEach(entries) { entry in
             switch entry {
             case .thought(_, let text): OrbitAskThoughtView(text: text, toggle: toggle)
-            case .step(let step): OrbitAskStepView(step: step, actions: actions, toggle: toggle)
+            case .step(let step): OrbitAskStepView(step: step, turn: turn, actions: actions, toggle: toggle)
             }
         }
     }
 
     // MARK: - Actions
+
+    /// Opens what `quote` is in. Its step or thought opens itself.
+    private func open(to quote: ChatQuote) {
+        for section in Self.sections(of: turn) {
+            guard case .work(let entries) = section else { continue }
+            let isIn = entries.contains { entry in
+                switch entry {
+                case .step(let step): quote.place == .step(step.id)
+                case .thought(_, let text): quote.place == .work && OrbitAskThoughtView.has(quote, in: text)
+                }
+            }
+            if isIn { opened.insert(section.id) }
+        }
+        if quote.place != .prompt, quote.place != .reply { isExpanded = true }
+    }
 
     /// Opens or closes something in place: what the person pressed stays under the pointer.
     private func toggle(_ change: () -> Void) {
