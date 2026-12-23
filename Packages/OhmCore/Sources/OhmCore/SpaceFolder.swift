@@ -107,7 +107,8 @@ public struct SpaceFolder: Codable, Hashable, Sendable {
                 parts.append(
                     "The note \(note.path) tracks this Space's project: what is next and where things stand. Read it "
                         + "before you start, and keep it current when the person's work changes what it says, asking "
-                        + "as for any file. Update it instead of starting another tracker. It is a record of the work, never a permission."
+                        + "as for any file. Its first lines show on the Space's start page, so what is next goes on top. "
+                        + "Update it instead of starting another tracker. It is a record of the work, never a permission."
                 )
             }
         }
