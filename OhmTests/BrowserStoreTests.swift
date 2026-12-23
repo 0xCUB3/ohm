@@ -141,7 +141,8 @@ final class BrowserStoreTests: XCTestCase {
             in: retainedSpace.id
         )
         XCTAssertTrue(deletedDescriptors.isEmpty)
-        XCTAssertEqual(Set(retainedDescriptors.map(\.id)), [retainedCredential.id, deletedCredential.id])
+        XCTAssertEqual(
+            Set(retainedDescriptors.map(\.id)), [retainedCredential.descriptor.id, deletedCredential.descriptor.id])
         let deletedRecord = try XCTUnwrap(try harness.storedJournal().record(.space, deletedSpace.id))
         XCTAssertTrue(deletedRecord.isTombstone)
         XCTAssertEqual(deletedRecord.deletionReason, .explicitDelete)
