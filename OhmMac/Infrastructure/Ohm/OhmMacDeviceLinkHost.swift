@@ -371,9 +371,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         _ thread: BrowserAskThread, in core: OhmKernel, spaceAccess: BrowserSpaceAccessController
     ) -> Bool {
         guard thread.hostDeviceID == nil else { return false }
-        let ownership = thread.spaceOwnership { core.state.spaceID(forTab: $0) }
-        guard !ownership.hasUnresolvedReference else { return false }
-        return ownership.spaceIDs.allSatisfy { isShareableSpace($0, in: core, spaceAccess: spaceAccess) }
+        // A page whose Space isn't known may be a locked one's.
+        return thread.touchedSpaceIDs { core.state.spaceID(forTab: $0) }.allSatisfy {
+            $0.map { isShareableSpace($0, in: core, spaceAccess: spaceAccess) } ?? false
+        }
     }
 
     /// Whether `thread` touches a Space that takes unlocking, open or not, or one that can't be told.
@@ -498,7 +499,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             if let id = request.sessionID, let chat = ask()?.thread(id), let own = chat.spaceID,
                 core.state.space(own) == nil
             {
-                ask()?.bindThread(id, toTab: chat.boundTabID, spaceID: spaceID)
+                ask()?.place(id, in: spaceID)
             }
         }
         if let existingID = request.sessionID, let existing = ask()?.thread(existingID), !isShareableThread(existing) {

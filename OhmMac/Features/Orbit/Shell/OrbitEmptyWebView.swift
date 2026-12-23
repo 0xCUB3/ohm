@@ -21,7 +21,6 @@ struct OrbitEmptyWebView: View {
                         } else if let space = model.browser.shownSpace {
                             BrowserStartPage(
                                 space: space, access: model.spaceAccess,
-                                spaceForTab: { model.browser.core.state.spaceID(forTab: $0) },
                                 reopen: { id in
                                     let assignment = BrowserSpaceRuntimeAssignment(space: space)
                                     if model.browser.restoreArchivedTab(id, matching: assignment) {

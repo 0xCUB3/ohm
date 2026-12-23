@@ -15,7 +15,7 @@ final class BrowserPresentationTests: XCTestCase {
 
     func testEachSpaceKeepsItsOwnDraftAndChat() {
         var window = asking(in: work, typing: "budget")
-        run(&window, .openThread(.init(id: chat, spaceIDs: [work])))
+        run(&window, .openThread(.init(id: chat, spaceID: work)))
         run(&window, .typedPrompt("follow up"))
 
         run(&window, .moved(to: place(home)))
@@ -23,8 +23,7 @@ final class BrowserPresentationTests: XCTestCase {
         XCTAssertNil(window.threadID)
         XCTAssertEqual(window.draft, "")
 
-        run(&window, .openThread(.init(id: chat, spaceIDs: [work])))
-        run(&window, .openThread(.init(id: chat, spaceIDs: [work, home])))
+        run(&window, .openThread(.init(id: chat, spaceID: work)))
         XCTAssertNil(window.threadID, "Another Space's chat must never open here.")
 
         run(&window, .moved(to: place(work)))
@@ -40,7 +39,7 @@ final class BrowserPresentationTests: XCTestCase {
 
         let events: [BrowserPresentation.Event] = [
             .ask(attachingPage: true), .search(address: "", inNewTab: false), .showOverview, .present(.history),
-            .present(.threads), .typedPrompt("replaced"), .openThread(.init(id: chat, spaceIDs: [work])),
+            .present(.threads), .typedPrompt("replaced"), .openThread(.init(id: chat, spaceID: work)),
             .send(id: UUID(), isReady: true, steers: false), .findChanged(isPresented: true), .close,
         ]
         for event in events {
@@ -186,7 +185,7 @@ final class BrowserPresentationTests: XCTestCase {
             .send(id: UUID(fixed: 1000 + sent.count), isReady: true, steers: false),
             // A new chat is named by the store with an ID no Space has seen.
             .accepted(prompt, threadID: UUID(fixed: 12)), .refused(prompt), .started(threadID: UUID(fixed: 12)),
-            .openThread(.init(id: thread, spaceIDs: owner(of: thread).map { [$0] } ?? [])), .newThread,
+            .openThread(.init(id: thread, spaceID: owner(of: thread) ?? UUID(fixed: 98))), .newThread,
             .chooseMac(UUID(fixed: 30)), .attachPage(isOn), .focusChanged(isOn), .findChanged(isPresented: isOn),
             .showOverview, .present(isOn ? .threads : .history), .dismissed(isOn ? .threads : .history), .close,
         ]

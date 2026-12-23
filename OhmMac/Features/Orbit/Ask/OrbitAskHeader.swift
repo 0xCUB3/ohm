@@ -28,15 +28,12 @@ final class OrbitAskHeader {
         @ViewBuilder let content: () -> Content
 
         var body: some View {
-            let _ = header.threadID
             content()
         }
     }
 
     // MARK: - Variables
 
-    /// The conversation shown, or nil for a new one.
-    var threadID: UUID?
     var showsThreadList = false
     var recentlySettled: Settled?
     @ObservationIgnored var content: Content?
@@ -45,7 +42,6 @@ final class OrbitAskHeader {
 
     /// Forgets the conversation, whose view is gone.
     func reset() {
-        threadID = nil
         showsThreadList = false
         recentlySettled = nil
         content = nil

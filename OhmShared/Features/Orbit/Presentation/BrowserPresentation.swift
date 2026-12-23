@@ -52,10 +52,10 @@ struct BrowserPresentation: Equatable, Sendable {
         var canAsk = true
     }
 
-    /// A chat, and every Space it touches.
+    /// A chat, and the Space it lives in.
     struct Chat: Equatable, Sendable {
         let id: UUID
-        let spaceIDs: Set<UUID>
+        let spaceID: UUID
     }
 
     /// One prompt on its way to the agent.
@@ -412,7 +412,7 @@ struct BrowserPresentation: Equatable, Sendable {
 
     /// Shows `chat`, unless it belongs to a Space other than this one.
     private mutating func openThread(_ chat: Chat) {
-        guard let spaceID = place.spaceID, chat.spaceIDs.isSubset(of: [spaceID]) else { return }
+        guard chat.spaceID == place.spaceID else { return }
         chooseTopic(.thread(chat.id))
     }
 

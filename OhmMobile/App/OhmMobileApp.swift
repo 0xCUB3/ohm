@@ -95,6 +95,12 @@ private final class BrowserMobileApplication {
             intelligence.ask.spaceIDForTab = { [weak core] tabID in
                 core?.state.spaceID(forTab: tabID)
             }
+            intelligence.ask.homeSpaceID = { [weak core] spaceID in
+                core.flatMap { core in
+                    spaceID.flatMap { core.state.space($0) }?.id
+                        ?? core.state.workspaces.values.first { $0.kind == .persistent }?.defaultSpaceID
+                }
+            }
             if let core { intelligence.deviceLink.attachSync(core: core) }
             return intelligence
         }
@@ -106,6 +112,7 @@ private final class BrowserMobileApplication {
         _ = try? core.send(legacyDevice.preferences)
         BrowserDefaultPageZoomStore.configure(core: core)
         let browser = try BrowserStore.production(core: core, launchEnvironment: launchEnvironment)
+        browser.family.spaceWent = { [weak ohm] in ohm?.activate().ask.spaceWent($0, to: $1) }
         BrowserSearchCatalog.restore(into: core)
         BrowserAppPreferenceStore.shared.bind(
             to: browser, legacy: LegacyAppPreferences.read(for: launchEnvironment))

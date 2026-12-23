@@ -108,6 +108,7 @@ extension AskSessionStore {
         guard let thread = thread(id) else { return }
         guard change.isDeleted != true else { return deleteThread(id) }
         if let title = change.title { renameThread(id, to: title) }
+        if let spaceID = change.spaceID { move(id, to: spaceID) }
         if let isPinned = change.isPinned, isPinned != thread.isPinned { togglePin(id) }
         if let isSettled = change.isSettled {
             if isSettled { settleThread(id) } else { unsettleThread(id) }
@@ -253,7 +254,7 @@ extension BrowserAskThread {
         workspacePath = chat.workspacePath
         takesUnlocking = chat.takesUnlocking
         boundTabID = chat.boundTabID ?? boundTabID
-        spaceID = chat.spaceID ?? spaceID
+        spaceID = change?.spaceID ?? chat.spaceID ?? spaceID
         providerID = chat.providerID ?? providerID
         modelID = chat.modelID ?? modelID
         effortID = chat.effortID ?? effortID
