@@ -99,6 +99,8 @@ struct OrbitMobilePromptOptions: View {
 
     let model: MobileBrowserRootModel
 
+    @State private var showsModels = false
+
     private var ask: AskSessionStore? { model.askStore }
     private var isRunning: Bool { model.shownChat?.isRunning == true }
 
@@ -224,32 +226,8 @@ struct OrbitMobilePromptOptions: View {
     private func modelMenu(
         _ selection: (provider: BrowserAskProvider, model: BrowserAskModel?, effortID: String?)
     ) -> some View {
-        Menu {
-            ForEach(providers) { provider in
-                Section(provider.title) {
-                    if !provider.isReady || provider.models.isEmpty {
-                        Label(provider.status ?? provider.readiness.title, systemImage: "exclamationmark.circle")
-                    } else if provider.models.count > 8 {
-                        modelChoices(provider.models.filter(\.isDefault), from: provider, chosen: selection)
-                        let groups = Dictionary(grouping: provider.models.filter { !$0.isDefault }) {
-                            $0.id.contains("/") ? String($0.id.prefix { $0 != "/" }) : provider.title
-                        }
-                        ForEach(groups.keys.sorted(), id: \.self) { group in
-                            Menu(group, systemImage: "folder") {
-                                modelChoices(groups[group] ?? [], from: provider, chosen: selection)
-                            }
-                        }
-                    } else {
-                        modelChoices(provider.models, from: provider, chosen: selection)
-                    }
-                }
-            }
-            if let macID = model.askMac?.id {
-                Divider()
-                Button("Refresh Agents", systemImage: "arrow.clockwise") {
-                    Task { await ask?.refreshRemoteProviders(for: macID, forceRefresh: true) }
-                }
-            }
+        Button {
+            showsModels = true
         } label: {
             Label {
                 Text(verbatim: selection.model?.title ?? selection.provider.title)
@@ -259,30 +237,18 @@ struct OrbitMobilePromptOptions: View {
             }
         }
         .disabled(isRunning || model.askMac?.isReachable != true)
-        .accessibilityLabel(Text("Model: \(selection.model?.title ?? selection.provider.title)"))
-    }
-
-    private func modelChoices(
-        _ models: [BrowserAskModel], from provider: BrowserAskProvider,
-        chosen: (provider: BrowserAskProvider, model: BrowserAskModel?, effortID: String?)
-    ) -> some View {
-        ForEach(models) { choice in
-            Button {
+        .popover(isPresented: $showsModels) {
+            OrbitAskModelPicker(
+                providers: providers, selectedProviderID: selection.provider.id, selectedModelID: selection.model?.id
+            ) { provider, choice in
                 let kept = model.shownChat?.effortID.flatMap { id in choice.efforts.first { $0.id == id } }
                 model.chooseModel(
                     providerID: provider.id, modelID: choice.id, effortID: kept?.id ?? choice.defaultEffortID)
-            } label: {
-                if provider.id == chosen.provider.id, choice.id == chosen.model?.id {
-                    Label(choice.title, systemImage: "checkmark")
-                } else {
-                    Label {
-                        Text(verbatim: choice.title)
-                    } icon: {
-                        OrbitProviderIcon.menuImage(providerID: provider.id, fallbackSymbol: provider.symbol)
-                    }
-                }
             }
+            .presentationCompactAdaptation(.popover)
+            .task { if let macID = model.askMac?.id { await ask?.refreshRemoteProviders(for: macID) } }
         }
+        .accessibilityLabel(Text("Model: \(selection.model?.title ?? selection.provider.title)"))
     }
 
     private func effortMenu(

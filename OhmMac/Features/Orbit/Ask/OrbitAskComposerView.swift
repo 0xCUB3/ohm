@@ -59,6 +59,7 @@ struct OrbitAskComposerView: View {
     @State private var isDropTargeted = false
     @State private var selectedRowID: String?
     @State private var suggestionsDismissed = false
+    @State private var showsModels = false
     @State private var caret = 0
     /// The earlier prompt the field shows, counted from the newest.
     @State private var recalledPrompt: Int?
@@ -844,13 +845,6 @@ struct OrbitAskComposerView: View {
             (provider?.isReady == true && (model?.efforts.count ?? 0) > 1)
             ? (model?.efforts.first(where: { $0.id == effortID }) ?? model?.efforts.first)
             : nil
-        let accessibilitySummary =
-            if let activeEffort {
-                String(localized: "Model: \(label), effort: \(activeEffort.title)")
-            } else {
-                String(localized: "Model: \(label)")
-            }
-
         if let remoteHostID = targetHostID, providers.isEmpty {
             if ask.refreshingRemoteHosts.contains(remoteHostID) {
                 HStack(spacing: 5) {
@@ -866,46 +860,59 @@ struct OrbitAskComposerView: View {
                 .buttonStyle(.borderless)
             }
         } else {
-            OrbitAskModelMenu(
-                providers: providers,
-                selectedProvider: provider,
-                selectedModel: model,
-                selectedEffort: activeEffort,
-                isRefreshing: targetHostID.map(ask.refreshingRemoteHosts.contains) ?? ask.isRefreshingProviders,
-                onSelect: { provider, model, effort in
-                    guard canChangeModel else { return }
-                    ask.setModel(
-                        providerID: provider.id, modelID: model.id, effortID: effort, for: ensureActiveThread().id)
-                },
-                onRefresh: {
-                    Task {
-                        if let targetHostID {
-                            await ask.refreshRemoteProviders(for: targetHostID, forceRefresh: true)
-                        } else {
-                            await ask.refreshProviders()
-                        }
-                    }
-                },
-                onOpenSettings: onOpenSettings.map { open in
-                    { providerID in
-                        if let providerID { OrbitSettingsWindowController.shared.focusProvider(providerID) }
-                        open(.ask)
-                    }
-                },
-                canSignIn: targetHostID == nil
-            ) {
-                Label {
-                    Text(verbatim: [label, activeEffort?.title].compactMap { $0 }.joined(separator: " · "))
-                } icon: {
-                    OrbitProviderIcon.menuImage(providerID: providerID, fallbackSymbol: selection.symbol)
+            Button {
+                showsModels.toggle()
+            } label: {
+                HStack(spacing: 4) {
+                    OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol)
+                    Text(verbatim: label)
+                    Image(systemName: "chevron.down").imageScale(.small).foregroundStyle(.secondary)
                 }
-                .labelStyle(.titleAndIcon)
+            }
+            .buttonStyle(.borderless)
+            .popover(isPresented: $showsModels, arrowEdge: .top) {
+                OrbitAskModelPicker(
+                    providers: providers, selectedProviderID: provider?.id, selectedModelID: model?.id,
+                    onSelect: { provider, model in
+                        let keepsEffort = model.efforts.contains { $0.id == effortID }
+                        choose(model, of: provider, effortID: keepsEffort ? effortID : model.defaultEffortID)
+                    },
+                    // Only this Mac's providers can sign in from here.
+                    onOpenSettings: targetHostID == nil
+                        ? onOpenSettings.map { open in
+                            { providerID in
+                                if let providerID { OrbitSettingsWindowController.shared.focusProvider(providerID) }
+                                open(.ask)
+                            }
+                        } : nil)
             }
             // A reply keeps the model it started with, so the choice is for the next message.
-            .help(thread?.isRunning == true ? "Change model for your next message" : "Change model or effort")
-            .accessibilityLabel(accessibilitySummary)
+            .help(thread?.isRunning == true ? "Change model for your next message" : "Change model")
+            .accessibilityLabel(Text("Model: \(label)"))
             .accessibilityIdentifier("orbit-ask-model-picker")
+            if let provider, let model, let activeEffort {
+                Menu(activeEffort.title) {
+                    Picker(
+                        "Effort",
+                        selection: Binding(
+                            get: { activeEffort.id }, set: { choose(model, of: provider, effortID: $0) })
+                    ) {
+                        ForEach(model.efforts) { Text(verbatim: $0.title).tag($0.id) }
+                    }
+                    .pickerStyle(.inline)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .help("Change effort")
+                .accessibilityLabel(Text("Effort: \(activeEffort.title)"))
+            }
         }
+    }
+
+    private func choose(_ model: BrowserAskModel, of provider: BrowserAskProvider, effortID: String?) {
+        guard canChangeModel else { return }
+        ask.setModel(providerID: provider.id, modelID: model.id, effortID: effortID, for: ensureActiveThread().id)
     }
 
     private var canChangeModel: Bool {
@@ -1031,137 +1038,5 @@ extension OrbitAskComposerView.ContextChip {
     @MainActor fileprivate init(page tab: TabStateModel, title: String, remove: @escaping () -> Void) {
         let site = OrbitPaletteNavigationItem.stripWWW(tab.address?.host() ?? "")
         self.init(id: tab.id.uuidString, title: title, site: site == title ? "" : site, icon: .tab(tab), remove: remove)
-    }
-}
-
-// MARK: - Model & Effort Menu
-
-/// A native menu with a section per provider, as Safari's own pickers are menus. Typing selects a
-/// model, and a provider with a long list groups it by vendor.
-private struct OrbitAskModelMenu<Title: View>: View {
-    // MARK: - Types
-
-    private struct Choice: Hashable {
-        let providerID: String
-        let modelID: String
-    }
-
-    // MARK: - Static Variables
-
-    private static var longListCount: Int { 8 }
-
-    // MARK: - Variables
-
-    let providers: [BrowserAskProvider]
-    let selectedProvider: BrowserAskProvider?
-    let selectedModel: BrowserAskModel?
-    let selectedEffort: BrowserAskEffort?
-    let isRefreshing: Bool
-    let onSelect: (BrowserAskProvider, BrowserAskModel, String?) -> Void
-    let onRefresh: () -> Void
-    let onOpenSettings: ((String?) -> Void)?
-    /// Only this Mac's providers can sign in from here.
-    let canSignIn: Bool
-    @ViewBuilder let title: () -> Title
-
-    private var choice: Binding<Choice?> {
-        Binding(
-            get: {
-                guard let selectedProvider, let selectedModel else { return nil }
-                return Choice(providerID: selectedProvider.id, modelID: selectedModel.id)
-            },
-            set: { next in
-                guard let provider = providers.first(where: { $0.id == next?.providerID }),
-                    let model = provider.models.first(where: { $0.id == next?.modelID })
-                else { return }
-                let keepsEffort = model.efforts.contains { $0.id == selectedEffort?.id }
-                onSelect(provider, model, keepsEffort ? selectedEffort?.id : model.defaultEffortID)
-            }
-        )
-    }
-
-    // MARK: - Body
-
-    var body: some View {
-        Menu {
-            Group {
-                ForEach(providers) { provider in
-                    if provider.isReady {
-                        models(of: provider)
-                    } else {
-                        Section(provider.title) {
-                            Button(
-                                canSignIn ? "Sign In…" : provider.readiness.title, systemImage: "person.crop.circle"
-                            ) {
-                                onOpenSettings?(provider.id)
-                            }
-                            .disabled(!canSignIn || onOpenSettings == nil)
-                        }
-                    }
-                }
-                if let selectedProvider, let selectedModel, let selectedEffort {
-                    Divider()
-                    Picker(
-                        "Effort", systemImage: "gauge.with.dots.needle.50percent",
-                        selection: Binding(
-                            get: { selectedEffort.id }, set: { onSelect(selectedProvider, selectedModel, $0) })
-                    ) {
-                        ForEach(selectedModel.efforts) { Text(verbatim: $0.title).tag($0.id) }
-                    }
-                    .pickerStyle(.menu)
-                }
-                Divider()
-                Button("Refresh Agents", systemImage: "arrow.clockwise", action: onRefresh).disabled(isRefreshing)
-                if let onOpenSettings {
-                    Button("Ask Settings…", systemImage: "gearshape") { onOpenSettings(nil) }
-                }
-            }
-            .labelStyle(.titleAndIcon)
-        } label: {
-            title()
-        }
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .fixedSize()
-    }
-
-    @ViewBuilder
-    private func models(of provider: BrowserAskProvider) -> some View {
-        if provider.models.count > Self.longListCount {
-            // Only IDs such as `anthropic/opus` name a vendor.
-            let isListed = { (model: BrowserAskModel) in model.isDefault || !model.id.contains("/") }
-            let vendors = Dictionary(grouping: provider.models.filter { !isListed($0) }) { model in
-                String(model.id.prefix { $0 != "/" })
-            }
-            picker(provider, models: provider.models.filter(isListed))
-            ForEach(vendors.keys.sorted(), id: \.self) { vendor in
-                Menu(vendor, systemImage: "folder") {
-                    picker(
-                        provider,
-                        models: (vendors[vendor] ?? []).sorted {
-                            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
-                        }
-                    )
-                    .labelStyle(.titleAndIcon)
-                }
-            }
-        } else {
-            picker(provider, models: provider.models)
-        }
-    }
-
-    /// An inline picker heads its own section with its title and marks the choice.
-    private func picker(_ provider: BrowserAskProvider, models: [BrowserAskModel]) -> some View {
-        Picker(provider.title, selection: choice) {
-            ForEach(models) { model in
-                Label {
-                    Text(verbatim: model.title)
-                } icon: {
-                    OrbitProviderIcon.menuImage(providerID: provider.id, fallbackSymbol: provider.symbol)
-                }
-                .tag(Choice?.some(Choice(providerID: provider.id, modelID: model.id)))
-            }
-        }
-        .pickerStyle(.inline)
     }
 }

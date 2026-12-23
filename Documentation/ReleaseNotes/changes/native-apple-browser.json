@@ -1176,6 +1176,12 @@
       "category": "fixed",
       "message": "A chat whose Space or page is gone sends again, and a chat that can't send says why.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-model-picker",
+      "category": "improved",
+      "message": "Choose a model from a picker with your favorites, every provider down the side and a search across them all. Effort has its own menu beside it.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
