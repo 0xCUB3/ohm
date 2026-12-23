@@ -29,6 +29,8 @@ final class BrowserNoteTests: XCTestCase {
             ```html
             - [ ] <i>not a task</i>
             ```
+
+            ![Map](map.png)
             """
         let note = BrowserNoteHTML(text, of: folder.appending(path: "Plan.md"))
         XCTAssertEqual(note.title, "Trip <b>now</b>")
@@ -36,6 +38,8 @@ final class BrowserNoteTests: XCTestCase {
             XCTAssertFalse(note.html.contains(running), "\(running) in \(note.html)")
         }
         XCTAssertEqual(note.html.components(separatedBy: "type=\"checkbox\"").count, 3)
+        let map = folder.appending(path: "map.png").absoluteString
+        XCTAssertTrue(note.html.contains("<img src=\"\(map)\" alt=\"Map\">"), note.html)
         let sites = folder.appending(path: "Sites.md").absoluteString
         XCTAssertEqual(note.html.components(separatedBy: "href=\"\(sites)\"").count, 3, note.html)
         XCTAssertTrue(note.html.contains("<a href=\"https://example.com/a?b=1&amp;c=2\">"), note.html)
