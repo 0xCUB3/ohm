@@ -2192,6 +2192,18 @@
       "category": "improved",
       "message": "ohm exec tells you when the agent doesn't have the folder you're in, or can't open its files.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "mac-sidebar-opens-smoothly",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "The sidebar and Ask open and close smoothly beside any page, however heavy. The page stays still as they slide over it."
+    },
+    {
+      "id": "mac-sidebar-shortcut-slides",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "The sidebar slides when you show or hide it from the keyboard or the menu bar, as it does from its button."
     }
   ]
 }
