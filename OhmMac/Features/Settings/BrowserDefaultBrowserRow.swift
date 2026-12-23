@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Offers to make Ohm the default browser, and shows nothing once it is.
+/// Offers to make Ohm the default browser in a line of its own, as Safari does, and shows nothing once it is.
 struct BrowserDefaultBrowserRow: View {
     // MARK: - Variables
 
@@ -10,8 +10,9 @@ struct BrowserDefaultBrowserRow: View {
     var body: some View {
         Group {
             if !isDefault {
-                OrbitSettingsRow("Default web browser") {
-                    Button("Make Ohm Default…") {
+                HStack {
+                    Text("Ohm is not your default web browser.")
+                    Button("Set Default…") {
                         Task {
                             // macOS asks the person itself. Declining changes nothing.
                             try? await BrowserPlatformDefaultBrowserSystem.requestDefault()
@@ -20,6 +21,7 @@ struct BrowserDefaultBrowserRow: View {
                     }
                     .accessibilityIdentifier(DefaultBrowserRequest.direct.accessibilityIdentifier)
                 }
+                .padding(.top, OrbitSettingsMetrics.margin)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

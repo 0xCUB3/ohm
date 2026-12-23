@@ -54,6 +54,7 @@ struct OrbitVaultSettingsPane: View {
                         OrbitSettingsRow("Passwords") {
                             Button("Open Passwords…") { OrbitSettingsPlatform.openPasswords(space.id) }
                         }
+                        .orbitSettingsGroup()
                         if !excludedSites(of: space).isEmpty {
                             Button("Show Excluded Websites…") { showsExcluded = true }.buttonStyle(.link)
                         }

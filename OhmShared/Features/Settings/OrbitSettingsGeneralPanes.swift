@@ -46,20 +46,38 @@ struct OrbitGeneralSettingsPane: View {
 
     var body: some View {
         #if os(macOS)
-            OrbitSettingsForm {
+            VStack(spacing: 0) {
                 BrowserDefaultBrowserRow()
+                OrbitSettingsForm {
+                    OrbitSettingsPopUp(SettingsItem.startupBehavior.title, selection: $preferences.startupBehavior) {
+                        ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
+                    }
+                    Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
 
-                OrbitSettingsPopUp(SettingsItem.startupBehavior.title, selection: $preferences.startupBehavior) {
-                    ForEach([StartupBehavior.lastActiveTab, .showStartPage], id: \.self) { Text($0.title).tag($0) }
-                }
-                Toggle(isOn: $preferences.confirmsQuit) { Text(SettingsItem.confirmsQuit.title) }
+                    OrbitSettingsPictures(
+                        title: "Appearance", choices: BrowserAppearanceMode.all, selection: $appearance.mode
+                    ) {
+                        String(localized: $0.title)
+                    } picture: { mode in
+                        window(in: mode.colorScheme ?? .light)
+                            .overlay {
+                                // The system's is light by day and dark by night.
+                                if mode.colorScheme == nil {
+                                    window(in: .dark).mask(alignment: .trailing) { Rectangle().frame(width: 35) }
+                                }
+                            }
+                    }
+                    .orbitSettingsGroup()
 
-                OrbitSettingsPopUp("Appearance", selection: $appearance.mode) {
-                    ForEach(BrowserAppearanceMode.all, id: \.self) { Text($0.title).tag($0) }
-                }
-                .orbitSettingsGroup()
-                OrbitSettingsPopUp("Command bar opens with", selection: $appearance.defaultCommandBarMode) {
-                    ForEach(OrbitCommandBarMode.allCases) { Text($0.title).tag($0) }
+                    OrbitSettingsPictures(
+                        title: "Command bar opens with", choices: OrbitCommandBarMode.allCases,
+                        selection: $appearance.defaultCommandBarMode
+                    ) {
+                        $0.title
+                    } picture: {
+                        commandBar($0)
+                    }
+                    .orbitSettingsGroup()
                 }
             }
         #else
@@ -100,7 +118,49 @@ struct OrbitGeneralSettingsPane: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(macOS)
+        // MARK: - Actions - Drawing
+
+        private func window(in scheme: ColorScheme) -> some View {
+            VStack(alignment: .leading, spacing: 5) {
+                OrbitSettingsPictureLights()
+                    .padding(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary)
+                Group {
+                    OrbitSettingsPictureBar(isAccent: true, width: 24)
+                    OrbitSettingsPictureBar(width: 58)
+                    OrbitSettingsPictureBar(width: 44)
+                }
+                .padding(.leading, 6)
+            }
+            .frame(width: 70, height: 48, alignment: .top)
+            .background(Color(nsColor: .textBackgroundColor))
+            .environment(\.colorScheme, scheme)
+        }
+
+        /// An address and what it finds, or a question and its answer.
+        private func commandBar(_ mode: OrbitCommandBarMode) -> some View {
+            VStack(alignment: .leading, spacing: 5) {
+                if mode == .search {
+                    HStack(spacing: 3) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 7, weight: .bold))
+                        OrbitSettingsPictureBar(isAccent: true, width: 26)
+                    }
+                    OrbitSettingsPictureBar()
+                    OrbitSettingsPictureBar()
+                    OrbitSettingsPictureBar(width: 40)
+                } else {
+                    OrbitSettingsPictureBar(isAccent: true, width: 30, height: 9)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    OrbitSettingsPictureBar(width: 46)
+                    OrbitSettingsPictureBar(width: 34)
+                    OrbitSettingsPictureBar(width: 40)
+                }
+            }
+            .padding(7)
+        }
+    #else
         // MARK: - Actions - Rows
 
         private var focusesNewTabs: Binding<Bool> {

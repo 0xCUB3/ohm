@@ -12,23 +12,10 @@ struct OrbitShortcutsSettingsPane: View {
         ) -> Bool {
             let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !needle.isEmpty else { return true }
-            if String(localized: command.title).localizedCaseInsensitiveContains(needle) {
-                return true
-            }
-            if let searchTerms = command.searchTerms,
-                String(localized: searchTerms).localizedCaseInsensitiveContains(needle)
-            {
-                return true
-            }
-            if String(localized: command.section.title).localizedCaseInsensitiveContains(needle) {
-                return true
-            }
-            if let displayString = currentShortcut?.displayString,
-                displayString.localizedCaseInsensitiveContains(needle)
-            {
-                return true
-            }
-            return false
+            return [
+                String(localized: command.title), command.searchTerms.map { String(localized: $0) },
+                String(localized: command.section.title), currentShortcut?.displayString,
+            ].compactMap(\.self).contains { $0.localizedCaseInsensitiveContains(needle) }
         }
     }
 
@@ -190,8 +177,8 @@ struct OrbitShortcutsSettingsPane: View {
                     }
                 }
                 .labelsHidden()
-                .controlSize(.small)
-                .orbitSettingsPopUpWidth(140)
+                .buttonStyle(.borderless)
+                .fixedSize()
                 .help("When a website uses the same shortcut")
             }
 
