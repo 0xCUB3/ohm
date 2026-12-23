@@ -1151,7 +1151,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             for _ in 0..<20 where desk.hasFiles { try await Task.sleep(for: .milliseconds(50)) }
             if !desk.hasFiles {
                 for _ in 0..<20 {
-                    guard try await pageScripts.evaluate(ProbeScript.caughtFileFieldState) == "empty" else {
+                    guard try await pageScripts.evaluate(ProbeScript.hasCaughtFileField) == "yes" else {
                         return pressed
                     }
                     try await Task.sleep(for: .milliseconds(50))
