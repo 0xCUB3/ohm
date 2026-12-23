@@ -1211,6 +1211,12 @@
       "id": "ad-block-restyling-filters",
       "category": "fixed",
       "message": "Filters that restyle a page now work, so pages such as CNN keep no blank space where an ad was."
+    },
+    {
+      "id": "ad-block-toggle-reloads-chromium",
+      "category": "fixed",
+      "message": "Turning the Ad Blocker off or on takes effect at once on the Chromium page in front of you.",
+      "platforms": ["mac"]
     }
   ]
 }
