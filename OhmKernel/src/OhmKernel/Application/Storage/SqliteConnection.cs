@@ -145,7 +145,10 @@ internal sealed partial class SqliteConnection : IDisposable {
         SearchCatalog = ReadSearchCatalog(),
         ReopeningPages = ReadReopeningPages(),
         LaunchedRelease = ReadLaunchedRelease(),
-        ContentBlockingLevel = ReadContentBlockingLevel(),
+        BlocksContent = ReadBlocksContent(),
+        FilterSchedule = ReadFilterSchedule(),
+        HeldFilterLists = ReadHeldFilterLists(),
+        FilterListScopes = ReadFilterListScopes(),
         FilterListChoices = ReadFilterListChoices(),
         BlockingSites = ReadBlockingSites(),
         CustomFilterLists = ReadCustomFilterLists(),
@@ -216,23 +219,65 @@ internal sealed partial class SqliteConnection : IDisposable {
         return actions;
     }
 
-    /// The lists the person turned on or off. A list this build does not know
-    /// is left out.
-    /// The level ad blocking blocks at, or null for none kept or a level this
-    /// build does not know.
-    private ContentBlockingLevel? ReadContentBlockingLevel() {
-        ContentBlockingLevel? level = null;
-        Rows("SELECT level FROM device_content_blocking", statement =>
-            level = ContentBlockingLevel.Named(Sqlite.ColumnText(statement, 0)));
-        return level;
+    /// Whether Ohm blocks, or null when the store does not say. It keeps the
+    /// name of the level earlier builds blocked at, so they read it too.
+    private bool? ReadBlocksContent() => ReadLevel() is { } level ? level != OffLevel : null;
+
+    private string? ReadLevel() {
+        string? level = null;
+        Rows("SELECT level FROM device_content_blocking", statement => level = Sqlite.ColumnText(statement, 0));
+        return level is OffLevel or OnLevel or StrictLevel ? level : null;
     }
 
+    private const string OffLevel = "off", OnLevel = "balanced", StrictLevel = "strict";
+    /// What earlier builds called AdGuard's annoyance lists as one.
+    private const string AdGuardAnnoyances = "adguard-annoyances";
+    private static readonly FilterList[] AdGuardAnnoyanceLists =
+        [FilterList.AdGuardPopups, FilterList.AdGuardWidgets, FilterList.AdGuardOtherAnnoyances];
+
+    /// The lists that differ from what they start as. A list this build does
+    /// not know is left out; the Strict level of earlier builds, and a list
+    /// that others replaced, read as the lists they turned on.
     private Dictionary<FilterList, bool> ReadFilterListChoices() {
         var choices = new Dictionary<FilterList, bool>();
+        void TurnOn(params IEnumerable<FilterList> lists) {
+            foreach (var list in lists) choices.TryAdd(list, true);
+        }
+        bool? annoyances = null;
         Rows("SELECT name, is_on FROM device_filter_list", statement => {
-            if (FilterList.Named(Sqlite.ColumnText(statement, 0)) is { } list) choices[list] = Sqlite.sqlite3_column_int(statement, 1) != 0;
+            string name = Sqlite.ColumnText(statement, 0);
+            bool isOn = Sqlite.sqlite3_column_int(statement, 1) != 0;
+            if (FilterList.Named(name) is { } list) choices[list] = isOn;
+            else if (name == AdGuardAnnoyances) annoyances = isOn;
         });
+        bool strict = ReadLevel() == StrictLevel;
+        if (strict) TurnOn(FilterList.AdGuardBase, FilterList.EasyListCookie);
+        if (annoyances ?? strict) TurnOn(AdGuardAnnoyanceLists);
         return choices;
+    }
+
+    private FilterUpdateSchedule ReadFilterSchedule() {
+        FilterUpdateSchedule? schedule = null;
+        Rows("SELECT schedule FROM device_filter_schedule", statement =>
+            schedule = FilterUpdateSchedule.Named(Sqlite.ColumnText(statement, 0)));
+        return schedule ?? FilterUpdateSchedule.Automatic;
+    }
+
+    private HashSet<Guid> ReadHeldFilterLists() {
+        var held = new HashSet<Guid>();
+        Rows("SELECT id FROM device_filter_list_held", statement => {
+            if (Identity(statement, 0) is { } id) held.Add(id);
+        });
+        return held;
+    }
+
+    private Dictionary<Guid, FilterListScope> ReadFilterListScopes() {
+        var scopes = new Dictionary<Guid, FilterListScope>();
+        Rows("SELECT id, reach, sites FROM device_filter_list_scope", statement => {
+            if (Identity(statement, 0) is { } id && FilterListReach.Named(Sqlite.ColumnText(statement, 1)) is { } reach)
+                scopes[id] = new(reach, Sqlite.ColumnText(statement, 2).Split(',', StringSplitOptions.RemoveEmptyEntries));
+        });
+        return scopes;
     }
 
     /// The sites where Spaces block nothing, in the order they were added. A
@@ -252,9 +297,13 @@ internal sealed partial class SqliteConnection : IDisposable {
     /// not read is left out.
     private List<CustomFilterList> ReadCustomFilterLists() {
         var lists = new List<CustomFilterList>();
-        Rows("SELECT id, url, is_on FROM device_custom_filter_list ORDER BY position", statement => {
+        const string query = "SELECT list.id, url, is_on, name, summary, category FROM device_custom_filter_list AS list "
+            + "LEFT JOIN device_custom_filter_list_info AS info ON info.id = list.id ORDER BY position";
+        Rows(query, statement => {
+            string? Text(int column) => Sqlite.ColumnText(statement, column) is { Length: > 0 } text ? text : null;
             if (Identity(statement, 0) is { } id)
-                lists.Add(new(id, Sqlite.ColumnText(statement, 1) is { Length: > 0 } url ? url : null, Sqlite.sqlite3_column_int(statement, 2) != 0));
+                lists.Add(new(id, Text(1), Sqlite.sqlite3_column_int(statement, 2) != 0, Text(3), Text(4),
+                    FilterListGroup.Named(Text(5)) ?? FilterListGroup.Custom));
         });
         return lists;
     }
@@ -780,18 +829,33 @@ internal sealed partial class SqliteConnection : IDisposable {
         Insert("INSERT INTO device_setup_draft(id, document) VALUES(0,?)", statement => Bind(statement, 1, draft.Document));
     }
 
-    internal void WriteContentBlockingLevel(ContentBlockingLevel? level) {
+    internal void WriteContentBlocking(bool? blocks, IReadOnlyDictionary<FilterList, bool> choices) {
         Execute("DELETE FROM device_content_blocking");
-        if (level is null) return;
-        Insert("INSERT INTO device_content_blocking(id, level) VALUES(0,?)", statement => Bind(statement, 1, level.Name));
-    }
-
-    internal void WriteFilterListChoices(IReadOnlyDictionary<FilterList, bool> choices) {
+        if (blocks is { } on)
+            Insert("INSERT INTO device_content_blocking(id, level) VALUES(0,?)", statement => Bind(statement, 1, on ? OnLevel : OffLevel));
         Execute("DELETE FROM device_filter_list");
         foreach (var (list, isOn) in choices)
             Insert("INSERT INTO device_filter_list(name, is_on) VALUES(?,?)", statement => {
                 Bind(statement, 1, list.Name);
                 Checked(Sqlite.sqlite3_bind_int64(statement, 2, isOn ? 1 : 0));
+            });
+    }
+
+    internal void WriteFilterUpdates(FilterUpdateSchedule schedule, IReadOnlySet<Guid> held) {
+        Execute("DELETE FROM device_filter_schedule");
+        Insert("INSERT INTO device_filter_schedule(id, schedule) VALUES(0,?)", statement => Bind(statement, 1, schedule.Name));
+        Execute("DELETE FROM device_filter_list_held");
+        foreach (var id in held)
+            Insert("INSERT INTO device_filter_list_held(id) VALUES(?)", statement => Bind(statement, 1, Spelling(id)));
+    }
+
+    internal void WriteFilterListScopes(IReadOnlyDictionary<Guid, FilterListScope> scopes) {
+        Execute("DELETE FROM device_filter_list_scope");
+        foreach (var (id, scope) in scopes)
+            Insert("INSERT INTO device_filter_list_scope(id, reach, sites) VALUES(?,?,?)", statement => {
+                Bind(statement, 1, Spelling(id));
+                Bind(statement, 2, scope.Reach.Name);
+                Bind(statement, 3, string.Join(',', scope.Sites));
             });
     }
 
@@ -815,6 +879,14 @@ internal sealed partial class SqliteConnection : IDisposable {
                 Bind(statement, 2, list.Url ?? "");
                 Checked(Sqlite.sqlite3_bind_int64(statement, 3, list.IsOn ? 1 : 0));
                 Checked(Sqlite.sqlite3_bind_int64(statement, 4, index));
+            });
+        Execute("DELETE FROM device_custom_filter_list_info");
+        foreach (var list in lists)
+            Insert("INSERT INTO device_custom_filter_list_info(id, name, summary, category) VALUES(?,?,?,?)", statement => {
+                Bind(statement, 1, Spelling(list.Id));
+                Bind(statement, 2, list.Name ?? "");
+                Bind(statement, 3, list.Summary ?? "");
+                Bind(statement, 4, list.Group.Name);
             });
     }
 

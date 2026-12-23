@@ -29,10 +29,104 @@ public sealed record ContentRuleListSet(IReadOnlyList<string> Identifiers) {
     #endregion
 }
 
-/// A filter list as the settings show it: whether it is on, and when its copy
-/// was last brought up to date. `IsFailing` says the last attempt to update it
-/// failed; the copy the device has stays in use.
-public sealed record FilterListState(FilterList List, bool IsOn, DateTimeOffset? UpdatedAt, bool IsFailing);
+/// How a filter list the device subscribes to stands.
+///
+/// It travels as its index in `All`, so `All` is append-only.
+public sealed class FilterListHealth {
+    #region Static Variables
+
+    /// Not downloaded yet.
+    public static readonly FilterListHealth Waiting = new(name: "waiting", note: "Not downloaded yet", isFailure: false);
+    /// Downloaded, and in use.
+    public static readonly FilterListHealth Current = new(name: "current", note: null, isFailure: false);
+    /// The last update failed; the copy the device has, if any, stays in use.
+    public static readonly FilterListHealth Failing = new(name: "failing", note: "Couldn’t update", isFailure: true);
+    /// The last update brought more than Ohm takes; so too.
+    public static readonly FilterListHealth TooLarge = new(name: "too-large", note: "Too large to use", isFailure: true);
+
+    public static IReadOnlyList<FilterListHealth> All { get; } = [Waiting, Current, Failing, TooLarge];
+
+    #endregion
+
+    #region Variables
+
+    public string Name { get; }
+
+    /// What the settings say under the list, or null for nothing.
+    [Localized]
+    public string? Note { get; }
+
+    public bool IsFailure { get; }
+
+    #endregion
+
+    #region Constructors
+
+    private FilterListHealth(string name, string? note, bool isFailure) {
+        Name = name;
+        Note = note;
+        IsFailure = isFailure;
+    }
+
+    #endregion
+}
+
+/// How often Ohm looks for new versions of the filter lists.
+///
+/// The device store spells it as its `Name`, so a name never changes. It
+/// travels as its index in `All`, so `All` is append-only.
+public sealed class FilterUpdateSchedule {
+    #region Static Variables
+
+    /// As often as each list asks, between twice a day and once a week.
+    public static readonly FilterUpdateSchedule Automatic = new(name: "automatic", title: "Automatically", interval: null);
+    public static readonly FilterUpdateSchedule Daily = new(name: "daily", title: "Every Day", TimeSpan.FromDays(1));
+    public static readonly FilterUpdateSchedule Weekly = new(name: "weekly", title: "Every Week", TimeSpan.FromDays(7));
+    /// Only when the person asks; a list the device lacks still arrives.
+    public static readonly FilterUpdateSchedule Manual = new(name: "manual", title: "Manually", TimeSpan.MaxValue);
+
+    public static IReadOnlyList<FilterUpdateSchedule> All { get; } = [Automatic, Daily, Weekly, Manual];
+
+    #endregion
+
+    #region Variables
+
+    public string Name { get; }
+
+    [Localized]
+    public string Title { get; }
+
+    /// How long a copy stays current, or null for as long as its list says.
+    internal TimeSpan? Interval { get; }
+
+    #endregion
+
+    #region Constructors
+
+    private FilterUpdateSchedule(string name, string title, TimeSpan? interval) {
+        Name = name;
+        Title = title;
+        Interval = interval;
+    }
+
+    #endregion
+
+    #region Actions - Lookup
+
+    public static FilterUpdateSchedule? Named(string? name) => All.FirstOrDefault(schedule => schedule.Name == name);
+
+    #endregion
+}
+
+/// What a switch for a kind shows: `IsOn` when any of its lists is on, and
+/// `IsCustomized` when those are not the ones the switch itself turns on.
+public sealed record FilterKindState(ContentBlockKind Kind, bool IsOn, bool IsCustomized);
+
+/// A filter list as the settings show it: whether it is on, how it stands, when
+/// its copy was last brought up to date, whether it updates by itself, and the
+/// websites it applies on.
+public sealed record FilterListState(FilterList List, Guid Id, bool IsOn, FilterListHealth Health, DateTimeOffset? UpdatedAt,
+    bool UpdatesItself, FilterListScope Scope);
 
 /// A download the platform makes for the core, named by `Id`: a filter list,
 /// one the person added, or the resources the filter's scriptlets and
@@ -41,25 +135,30 @@ public sealed record FilterListState(FilterList List, bool IsOn, DateTimeOffset?
 public sealed record FilterDownload(Guid Id, string Url, string? EntityTag, string? LastModified);
 
 /// A filter list the person added, by its address or, without one, as text
-/// the device keeps, which every Space that blocks applies while it is on.
-public sealed record CustomFilterList(Guid Id, string? Url, bool IsOn);
+/// the device keeps, which applies while it is on. `Name` and `Summary` are
+/// what the person calls it, or null for what it calls itself.
+public sealed record CustomFilterList(Guid Id, string? Url, bool IsOn, string? Name, string? Summary, FilterListGroup Group);
 
-/// A list the person added, as the settings show it: what the list calls
-/// itself, or its address's host before a download names it, and when its
-/// copy was last brought up to date. `IsFailing` says the last attempt to
-/// update it failed, and `IsTooLarge` that it brought a list larger, or with
-/// more rules, than the core takes.
-public sealed record CustomFilterListState(CustomFilterList List, string Title, DateTimeOffset? UpdatedAt, bool IsFailing,
-    bool IsTooLarge);
+/// A list the person added, as the settings show it: what they or the list
+/// call it, or its address's host before a download names it, and the rest as
+/// for a catalog list.
+public sealed record CustomFilterListState(CustomFilterList List, string Title, FilterListHealth Health, DateTimeOffset? UpdatedAt,
+    bool UpdatesItself, FilterListScope Scope);
 
-/// Ad blocking as the settings show it: the level Ohm blocks at on every
-/// page, and whether the catalog's lists differ from what that level turns on
-/// (`IsCustomized`); every catalog list, in `FilterList.All` order; the ones
-/// the person added, in the order added; and the person's own filters, in the
-/// lists' syntax.
-public sealed record FilterLists(ContentBlockingLevel Level, bool IsCustomized, IReadOnlyList<FilterListState> Lists,
-    IReadOnlyList<CustomFilterListState> CustomLists, string CustomFilters) {
+/// Ad blocking as the settings show it: whether Ohm blocks at all, whether any
+/// catalog list differs from what it starts as (`IsCustomized`), the switch
+/// for each kind, in `ContentBlockKind.Switches` order, every catalog list, in
+/// `FilterList.All` order, the lists the person added, in the order added,
+/// their own filters, in the lists' syntax, and how often the lists update.
+public sealed record FilterLists(bool IsOn, bool IsCustomized, IReadOnlyList<FilterKindState> Kinds,
+    IReadOnlyList<FilterListState> Lists, IReadOnlyList<CustomFilterListState> CustomLists, string CustomFilters,
+    FilterUpdateSchedule Schedule) {
     #region Variables
+
+    public IReadOnlyList<FilterKindState> Kinds {
+        get;
+        init => field = [.. value];
+    } = [.. Kinds];
 
     public IReadOnlyList<FilterListState> Lists {
         get;
@@ -75,11 +174,62 @@ public sealed record FilterLists(ContentBlockingLevel Level, bool IsCustomized, 
 
     #region Actions - Equality
 
-    public bool Equals(FilterLists? other) => other is not null && Level == other.Level && IsCustomized == other.IsCustomized
-        && Lists.SequenceEqual(other.Lists) && CustomLists.SequenceEqual(other.CustomLists) && CustomFilters == other.CustomFilters;
+    public bool Equals(FilterLists? other) => other is not null && IsOn == other.IsOn && IsCustomized == other.IsCustomized
+        && Kinds.SequenceEqual(other.Kinds) && Lists.SequenceEqual(other.Lists) && CustomLists.SequenceEqual(other.CustomLists)
+        && CustomFilters == other.CustomFilters && Schedule == other.Schedule;
 
-    public override int GetHashCode() => HashCode.Combine(Level.Name, IsCustomized, Lists.Count, CustomLists.Count,
-        CustomFilters.Length);
+    public override int GetHashCode() => HashCode.Combine(IsOn, IsCustomized, Lists.Count, CustomLists.Count, CustomFilters.Length);
+
+    #endregion
+}
+
+/// What the settings tell of one filter list beyond its state: where its copy
+/// comes from, what its header says of itself, how many rules it holds and how
+/// large it is. Null for what the list or the device does not say.
+public sealed record FilterListDetails(string? Address, string? Homepage, string? Version, string? License, int? Rules,
+    int? Bytes);
+
+/// A line of the person's filters Ohm can't use, counted from one, and why.
+public sealed record FilterProblem(int Line, FilterProblemKind Kind);
+
+/// Why a rule can't be used.
+///
+/// It travels as its index in `All`, so `All` is append-only.
+public sealed class FilterProblemKind {
+    #region Static Variables
+
+    public static readonly FilterProblemKind Unreadable = new(name: "unreadable", text: "This isn’t a filter rule.");
+    public static readonly FilterProblemKind Selector = new(name: "selector", text: "The selector isn’t valid.");
+    public static readonly FilterProblemKind Option = new(name: "option", text: "Ohm doesn’t know this option.");
+    public static readonly FilterProblemKind Scriptlet = new(name: "scriptlet", text: "The scriptlet isn’t valid.");
+    public static readonly FilterProblemKind Unsupported = new(name: "unsupported", text: "Ohm can’t apply this kind of rule.");
+
+    public static IReadOnlyList<FilterProblemKind> All { get; } = [Unreadable, Selector, Option, Scriptlet, Unsupported];
+
+    #endregion
+
+    #region Variables
+
+    /// How the content filter spells it.
+    public string Name { get; }
+
+    [Localized]
+    public string Text { get; }
+
+    #endregion
+
+    #region Constructors
+
+    private FilterProblemKind(string name, string text) {
+        Name = name;
+        Text = text;
+    }
+
+    #endregion
+
+    #region Actions - Lookup
+
+    public static FilterProblemKind Named(string? name) => All.FirstOrDefault(kind => kind.Name == name) ?? Unreadable;
 
     #endregion
 }
@@ -184,7 +334,7 @@ public sealed record PrivacyReport(int Requests, int ContactedPercent, IReadOnly
 /// shows a new document.
 public sealed record PageBlockingChanged(Guid PageId, PageBlocking Blocking) : Change;
 
-/// Ad blocking changed: its level, a list turned on or off, added, removed or
+/// Ad blocking changed: whether it is on, a list turned on or off, added, removed or
 /// updated, or the person's own filters.
 public sealed record FilterListsChanged(FilterLists Lists) : Change;
 
@@ -230,6 +380,17 @@ public sealed record FilterListTextTooLarge : Rejection {
     /// What the person is told.
     [Localized]
     public string Message => "This list is too large to use.";
+
+    #endregion
+}
+
+/// A file the person opened as an ad blocker backup is none.
+public sealed record FilterBackupInvalid : Rejection {
+    #region Variables
+
+    /// What the person is told.
+    [Localized]
+    public string Message => "This isn’t an Ad Blocker backup.";
 
     #endregion
 }

@@ -14,7 +14,8 @@ import Network
 /// asks for nothing while the device is offline, so no download fails for that,
 /// and asks as soon as it is back. It
 /// sends no cookies or stored credentials, follows redirects to https addresses
-/// alone, and stops a download that grows past what the core keeps.
+/// alone, puts a list's included parts in their places, and stops a download that
+/// grows past what the core keeps.
 @MainActor
 final class BrowserFilterListUpdater {
     // MARK: - Types
@@ -44,6 +45,10 @@ final class BrowserFilterListUpdater {
     /// lists convert once every download reports, so one silent server holds
     /// the others back this long.
     private static let requestTimeout: TimeInterval = 15
+    /// What starts a line that stands for another file of the list.
+    nonisolated private static let include = "!#include "
+    /// How deep a list's parts may include parts of their own.
+    nonisolated private static let maximumDepth = 5
     /// The most a list may hold, as the core keeps it.
     nonisolated private static let maximumBytes = CapacityLimits.current.filterListBytes
 
@@ -62,7 +67,7 @@ final class BrowserFilterListUpdater {
     /// Whether the device lacks a list it subscribes to.
     private var lacksList: Bool {
         let lists = core.state.filterLists
-        return lists.level.blocksContent && lists.lists.contains { $0.isOn && $0.updatedAt == nil }
+        return lists.isOn && lists.lists.contains { $0.isOn && $0.updatedAt == nil }
     }
 
     // MARK: - Initializers
@@ -171,12 +176,43 @@ final class BrowserFilterListUpdater {
             guard let text = String(data: try Data(contentsOf: file), encoding: .utf8) else {
                 return FilterDownloadFailed(id: fetch.id)
             }
-            return FilterDownloadFetched(
-                id: fetch.id, text: text,
-                entityTag: response.value(forHTTPHeaderField: "ETag"),
-                lastModified: response.value(forHTTPHeaderField: "Last-Modified"))
+            guard text.contains(include) else {
+                return FilterDownloadFetched(
+                    id: fetch.id, text: text,
+                    entityTag: response.value(forHTTPHeaderField: "ETag"),
+                    lastModified: response.value(forHTTPHeaderField: "Last-Modified"))
+            }
+            // What the server says of the list alone says nothing of its parts.
+            let whole = await inlined(text, from: url, within: [url], in: session)
+            guard whole.utf8.count <= maximumBytes else { return FilterDownloadTooLarge(id: fetch.id) }
+            return FilterDownloadFetched(id: fetch.id, text: whole, entityTag: nil, lastModified: nil)
         } catch {
             return FilterDownloadFailed(id: fetch.id)
         }
+    }
+
+    /// The list `text` from `url` with each part an `!#include` line names in
+    /// that line's place, from the list's own server alone. A part that does
+    /// not arrive, or that includes itself through `parents`, is left out.
+    nonisolated private static func inlined(
+        _ text: String, from url: URL, within parents: Set<URL>, in session: URLSession
+    ) async -> String {
+        var lines: [String] = []
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            guard line.hasPrefix(include) else {
+                lines.append(String(line))
+                continue
+            }
+            let name = line.dropFirst(include.count).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard parents.count <= maximumDepth, let part = URL(string: name, relativeTo: url)?.absoluteURL,
+                part.scheme == url.scheme, part.host() == url.host(), part.port == url.port, !parents.contains(part),
+                let (data, response) = try? await session.data(from: part, delegate: SecureRedirects()),
+                (response as? HTTPURLResponse)?.statusCode == 200, data.count <= maximumBytes
+            else { continue }
+            lines.append(
+                await inlined(
+                    String(decoding: data, as: UTF8.self), from: part, within: parents.union([part]), in: session))
+        }
+        return lines.joined(separator: "\n")
     }
 }

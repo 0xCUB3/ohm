@@ -181,7 +181,7 @@ internal sealed partial class FilterLibrary {
         lock (engineLoadGate) {
             var chosen = preferences();
             string key;
-            List<(string Name, string Digest)> inputs;
+            List<Input> inputs;
             bool load;
             long writes;
             lock (gate) {
@@ -257,8 +257,8 @@ internal sealed partial class FilterLibrary {
     /// folder. When it no longer holds those bytes, the filter is kept under
     /// a key that does not name them, so it compiles again once they arrive,
     /// and the copy is discarded unless one was written since `writes`.
-    private (string Key, IReadOnlyList<(string Name, string Digest)> Inputs, string? Resources) WithResources(string key,
-        IReadOnlyList<(string Name, string Digest)> inputs, long writes) {
+    private (string Key, IReadOnlyList<Input> Inputs, string? Resources) WithResources(string key,
+        IReadOnlyList<Input> inputs, long writes) {
         if (!inputs.Any(input => input.Name == ResourcesName)) return (key, inputs, null);
         if (VerifiedText(ResourcesName, resourcesDigest, writes) is { } resources) return (key, inputs, resources);
         inputs = [.. inputs.Where(input => input.Name != ResourcesName)];
@@ -275,7 +275,7 @@ internal sealed partial class FilterLibrary {
     /// it, putting it in force and pruning the other saved filters happen
     /// under `engineLoadGate`, so no rebuild changes the lists wanted
     /// meanwhile: only the wanted lists' filter is ever saved.
-    private void BuildEngine(string key, IReadOnlyList<(string Name, string Digest)> inputs, string customFilters,
+    private void BuildEngine(string key, IReadOnlyList<Input> inputs, string customFilters,
         long writes) {
         ContentFilter? built = null;
         byte[]? compiled = null;
@@ -291,7 +291,7 @@ internal sealed partial class FilterLibrary {
                     var chosen = new List<string> { BaselineRules };
                     var added = new List<string>();
                     foreach (var (name, text) in texts)
-                        (FilterList.Named(name) is not null ? chosen : added).Add(new FilterListText(text).Resolved(engineConditions));
+                        (FilterList.Named(name) is not null ? chosen : added).Add(text.Resolved(engineConditions));
                     built = ContentFilter.Compile(chosen, added, resources);
                     built.HoldsLists = HoldsLists(inputs);
                     if (folder is not null) compiled = built.Save();
@@ -356,11 +356,11 @@ internal sealed partial class FilterLibrary {
 
     /// Updates `wantedEngine` from `chosen` and answers the key and inputs it
     /// names. The caller holds `engineLoadGate` and `gate`.
-    private (string Key, List<(string Name, string Digest)> Inputs) RefreshWantedEngine(FilterPreferences chosen) {
+    private (string Key, List<Input> Inputs) RefreshWantedEngine(FilterPreferences chosen) {
         var inputs = Inputs(chosen);
         string withoutResources = EngineKey(inputs);
         if (copies.GetValueOrDefault(ResourcesName)?.Digest is { } resources && resources == resourcesDigest)
-            inputs.Add((ResourcesName, resources));
+            inputs.Add(new(ResourcesName, resources));
         string key = EngineKey(inputs);
         wantedEngine = (key, withoutResources);
         return (key, inputs);
@@ -374,17 +374,17 @@ internal sealed partial class FilterLibrary {
 
     /// The key of the engine filter `inputs` compile to: it changes with any
     /// list's text, with the engine and with the conditions.
-    private string EngineKey(IReadOnlyList<(string Name, string Digest)> inputs) {
+    private string EngineKey(IReadOnlyList<Input> inputs) {
         var description = new StringBuilder("engine:").Append(EngineRevision).Append(':').Append(BaselineDigest).Append('\n');
         description.AppendJoin(',', engineConditions.Order(StringComparer.Ordinal)).Append('\n');
-        foreach (var (name, digest) in inputs) description.Append(name).Append(':').Append(digest).Append('\n');
+        foreach (var input in inputs) description.Append(input).Append('\n');
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(description.ToString())));
     }
 
     /// The engine filter an earlier compile saved for `key`, with `resources`,
     /// or null. A filter this library cannot read, such as one a previous
     /// version saved, is compiled again.
-    private ContentFilter? SavedEngine(string key, IReadOnlyList<(string Name, string Digest)> inputs, string? resources) {
+    private ContentFilter? SavedEngine(string key, IReadOnlyList<Input> inputs, string? resources) {
         if (folder is null) return null;
         string path = Path.Combine(folder, "engine", key[..16] + ".dat");
         var saved = File.Exists(path) ? ContentFilter.Load(File.ReadAllBytes(path), resources) : null;
@@ -393,7 +393,7 @@ internal sealed partial class FilterLibrary {
     }
 
     /// Whether `inputs` name a list the device downloaded.
-    private static bool HoldsLists(IReadOnlyList<(string Name, string Digest)> inputs) =>
+    private static bool HoldsLists(IReadOnlyList<Input> inputs) =>
         inputs.Any(input => input.Name is not (ResourcesName or CustomFiltersName));
 
     /// Saves the engine filter `compiled` for `key`, beside those saved

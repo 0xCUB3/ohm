@@ -1,6 +1,8 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
+using OhmKernel.Contracts;
+
 namespace OhmKernel.Application;
 
 /// A filter list's text as its maintainers publish it, which reads its own
@@ -21,13 +23,17 @@ internal sealed partial class FilterListText {
 
     public string Text { get; }
 
+    /// The websites the list applies on.
+    private readonly FilterListScope scope;
+
     #endregion
 
     #region Constructors
 
-    public FilterListText(string text) {
+    public FilterListText(string text, FilterListScope? scope = null) {
         ArgumentNullException.ThrowIfNull(text);
         Text = text;
+        this.scope = scope ?? FilterListScope.Everywhere;
     }
 
     #endregion
@@ -68,24 +74,31 @@ internal sealed partial class FilterListText {
         int count = 0;
         foreach (var line in Lines()) {
             var rule = line.Trim();
-            if (rule.Length > 0 && rule[0] != '!' && rule[0] != '[') count++;
+            if (rule.Length > 0 && rule[0] is not ('!' or '[') && !(rule[0] == '#' && rule is not ['#', '#' or '@' or '?' or '$', ..])) count++;
         }
         return count;
     }
 
     /// What the list calls itself, from its `! Title:` header, or null.
-    public string? Title() {
+    public string? Title() => Header("Title");
+
+    /// What the list's header says of where it lives, its version and its
+    /// license, or null for what it does not.
+    public string? Homepage() => Header("Homepage");
+    public string? Version() => Header("Version") ?? Header("Last modified");
+    public string? License() => Header("Licen[cs]e");
+
+    /// The value of the header line `name`, a pattern, names.
+    private string? Header(string name) {
+        var header = new Regex($@"^[!#]\s*{name}\s*:\s*(?<value>.+)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         foreach (var line in Lines()) {
             if (line.Length == 0 || line[0] == '[') continue;
-            if (line[0] != '!') break;
-            var match = TitleHeader().Match(line.ToString());
-            if (match.Success) return match.Groups["title"].Value.Trim() is { Length: > 0 and <= 200 } title ? title : null;
+            if (line[0] is not ('!' or '#')) break;
+            if (header.Match(line) is { Success: true } match)
+                return match.Groups["value"].Value.Trim() is { Length: > 0 and <= 200 } value ? value : null;
         }
         return null;
     }
-
-    [GeneratedRegex(@"^!\s*Title:\s*(?<title>.+)$", RegexOptions.IgnoreCase)]
-    private static partial Regex TitleHeader();
 
     #endregion
 
@@ -117,11 +130,22 @@ internal sealed partial class FilterListText {
             } else if (trimmed.StartsWith("!#endif", StringComparison.Ordinal)) {
                 if (blocks.TryPop(out var block)) applies = block.Enclosed;
             } else if (applies && !trimmed.StartsWith("!#include", StringComparison.Ordinal)) {
-                resolved.Append(line).Append('\n');
+                if (scope.Scoped(HostsRule(trimmed) ?? line) is { } rule) resolved.Append(rule).Append('\n');
             }
         }
         return resolved.ToString();
     }
+
+    /// The rule a line of a hosts file, `0.0.0.0 ads.example`, stands for, or
+    /// null for any other line.
+    private static string? HostsRule(string line) {
+        if (line is not ['0' or '1', ..] || HostsLine().Match(line) is not { Success: true } match) return null;
+        string host = match.Groups["host"].Value;
+        return host.Contains('.') && !System.Net.IPAddress.TryParse(host, out _) && host != "localhost.localdomain" ? $"||{host}^" : "";
+    }
+
+    [GeneratedRegex(@"^(?:0\.0\.0\.0|127\.0\.0\.1)\s+(?<host>[A-Za-z0-9._-]+)\s*(?:#.*)?$")]
+    private static partial Regex HostsLine();
 
     /// A `!#if` condition: tokens joined by `&&` and `||`, each negated by `!`
     /// and grouped by parentheses, as uBlock Origin writes them.

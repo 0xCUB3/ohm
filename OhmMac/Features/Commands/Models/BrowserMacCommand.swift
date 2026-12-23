@@ -90,7 +90,7 @@ struct BrowserMacCommand {
         .blockElement, actsOnPage: true,
         isAvailable: {
             $0.supportsEngineCapability(.contentBlocking) && $0.commandPageShowsSite
-                && $0.browser.core.state.filterLists.level.blocksContent
+                && $0.browser.core.state.filterLists.isOn
         },
         run: { $0.blockElement() })
     static let showBlockedElements = BrowserMacCommand(

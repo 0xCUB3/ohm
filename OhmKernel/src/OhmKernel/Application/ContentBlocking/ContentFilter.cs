@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using OhmKernel.Contracts;
+
 using static OhmKernel.Application.ContentFilterLibrary;
 
 namespace OhmKernel.Application;
@@ -388,6 +390,18 @@ internal sealed class ContentFilter : IDisposable {
         var strings = new List<string>();
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray) strings.Add(reader.GetString() ?? "");
         return strings;
+    }
+
+    /// What keeps lines of `text` from being used, one problem a line at most.
+    public static unsafe IReadOnlyList<FilterProblem> ProblemsIn(string text) {
+        RequireCompatibleLibrary();
+        var json = LendText(text, lent => {
+            Allocation buffer = default;
+            Require(ohm_content_filter_problems(lent, &buffer), "check filters");
+            return Take(ref buffer);
+        });
+        return [.. JsonNode.Parse(json)!.AsArray().Select(problem =>
+            new FilterProblem(problem!["line"]!.GetValue<int>(), FilterProblemKind.Named(problem["kind"]!.GetValue<string>())))];
     }
 
     /// Requires the reader to have read the whole answer: anything after its

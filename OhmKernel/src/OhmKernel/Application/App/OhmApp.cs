@@ -248,6 +248,35 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     internal IReadOnlyList<Change> ChangeFilterSubscriptions(Func<bool> mutate) =>
         ChangeFilters(() => filters.ApplySubscriptionChange(mutate));
 
+    /// Changes how the lists update, and makes each due as it then says.
+    internal IReadOnlyList<Change> ChangeFilterSchedule(Func<bool> change) => ChangeFilters(() => {
+        if (!change()) return false;
+        filters.Reschedule();
+        return true;
+    });
+
+    /// Replaces the text of the list the person added without an address as `id`.
+    internal IReadOnlyList<Change> SetFilterListText(Guid id, string text) => ChangeFilterSubscriptions(() => {
+        FilterLibrary.RequireUsable(text);
+        if (!device.FilterChoices.CustomLists.Any(list => list.Id == id && list.Url is null)) return false;
+        filters.Keep(id, "", text);
+        return true;
+    });
+
+    /// Puts what `backup` holds in place of what the person chose.
+    internal IReadOnlyList<Change> ImportFilterBackup(Guid spaceId, FilterBackup backup) {
+        foreach (var (list, text) in backup.CustomLists)
+            if (list.Url is null) FilterLibrary.RequireUsable(text ?? "");
+        var changes = ChangeFilterSubscriptions(() => {
+            device.Restore(backup, filters.StartsOn);
+            foreach (var (list, text) in backup.CustomLists)
+                if (list.Url is null) filters.Keep(list.Id, list.Name ?? "", text!);
+            return true;
+        });
+        filters.Reschedule();
+        return [.. changes, .. Turn(feed => device.ReplaceBlockingSites(spaceId, backup.Sites, feed))];
+    }
+
     /// Adds the list `added` carries, keeping its text before the list is on.
     internal IReadOnlyList<Change> AddFilterListText(AddFilterListText added) => ChangeFilterSubscriptions(() => {
         FilterLibrary.RequireUsable(added.Text);

@@ -116,7 +116,7 @@ final class BrowserCosmeticFilterSession {
     private var followsFilter = false
 
     /// Whether Ohm blocks at all, so a rule the picker writes would apply.
-    var blocksContent: Bool { core.state.filterLists.level.blocksContent }
+    var blocksContent: Bool { core.state.filterLists.isOn }
 
     // MARK: - Initializers
 

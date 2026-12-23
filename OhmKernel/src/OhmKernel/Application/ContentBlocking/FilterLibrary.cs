@@ -46,6 +46,14 @@ internal sealed partial class FilterLibrary {
 
         #endregion
 
+        #region Variables
+
+        /// How the settings say it stands.
+        public FilterListHealth Health => TooLarge ? FilterListHealth.TooLarge : Failures > 0 ? FilterListHealth.Failing
+            : Digest is null ? FilterListHealth.Waiting : FilterListHealth.Current;
+
+        #endregion
+
         #region Actions - Coding
 
         /// The copy as the library's state file keeps it.
@@ -90,6 +98,13 @@ internal sealed partial class FilterLibrary {
         public string? Address(Copy? copy) => Mirror is not null && copy?.Failures % 2 == 1 ? Mirror : Url;
     }
 
+    /// One text a compile reads: a list's copy, the resources or the person's
+    /// own filters, named with its digest, and the websites it applies on.
+    private sealed record Input(string Name, string Digest, FilterListScope? Scope = null) {
+        /// How a compile's key names it.
+        public override string ToString() => $"{Name}:{Digest}{Scope?.Mark}";
+    }
+
     #endregion
 
     #region Static Variables
@@ -108,7 +123,7 @@ internal sealed partial class FilterLibrary {
     /// filter's crate changes what lists compile to, so devices compile theirs
     /// again. The keys also hold the baseline rules' digest, so changing those
     /// does too.
-    private const string EngineRevision = "adblock-0.13.5+css-validation;own-hiding-only;trusted-chosen";
+    private const string EngineRevision = "adblock-0.13.5+css-validation;own-hiding-only;trusted-chosen;hosts";
     /// Names the WebKit converter: the engine's, and how the content rules are
     /// split into compiled lists, which no saved engine filter depends on.
     private const string RulesRevision = EngineRevision + ";140k-shards";
@@ -216,6 +231,7 @@ internal sealed partial class FilterLibrary {
     private readonly IReadOnlySet<string> conditions;
     private readonly IReadOnlySet<string> engineConditions;
     private readonly IReadOnlyList<string> languages;
+    private readonly bool isMobile;
     /// Where the scriptlet and redirect resources come from, and the digest
     /// they must have.
     private readonly Download resourcesDownload;
@@ -302,6 +318,7 @@ internal sealed partial class FilterLibrary {
         conditions = new HashSet<string>([.. WebKitConditions, .. platform.FilterConditions]);
         engineConditions = new HashSet<string>([.. platform.EngineConditions, .. platform.FilterConditions]);
         this.languages = languages ?? [];
+        isMobile = platform == DevicePlatform.Mobile;
         this.preferences = preferences;
         resourcesDownload = new(ResourcesName, ResourcesId, resourcesUrl ?? PublishedResourcesUrl);
         this.resourcesDigest = resourcesDigest ?? ResourcesSHA256;
@@ -314,10 +331,18 @@ internal sealed partial class FilterLibrary {
 
     #region Actions - Lists
 
+    /// Whether `list` is on until the person chooses.
+    public bool StartsOn(FilterList list) => list.IsOnByDefault(languages, isMobile);
+
     /// Whether the device subscribes to `list`: as the person turned it, or as
-    /// the level they chose turns it.
+    /// it starts.
     private bool IsOn(FilterList list, FilterPreferences chosen) =>
-        chosen.Choices.TryGetValue(list, out bool isOn) ? isOn : list.IsOnByDefault(chosen.Level, languages);
+        chosen.Choices.TryGetValue(list, out bool isOn) ? isOn : StartsOn(list);
+
+    /// What the switch for `kind` turns each of its lists to: the recommended
+    /// ones on and the others off, or all of them off.
+    public IEnumerable<(FilterList List, bool IsOn)> Switched(ContentBlockKind kind, bool isOn) =>
+        kind.Lists.Select(list => (list, isOn && list.IsRecommendedOn(isMobile)));
 
     /// How a catalog list is named on the wire: the same on every device.
     internal static Guid IdOf(FilterList list) =>
@@ -345,23 +370,59 @@ internal sealed partial class FilterLibrary {
         return chosen.CleansCopiedLinks ? downloads.Append(linkTrackingDownload) : downloads;
     }
 
-    /// Ad blocking as the settings show it: the level, whether the person
-    /// turned any catalog list against it, every list, and their own filters.
+    /// The websites the list `id` applies on.
+    private static FilterListScope ScopeOf(Guid id, FilterPreferences chosen) =>
+        chosen.Scopes.GetValueOrDefault(id) ?? FilterListScope.Everywhere;
+
+    /// Ad blocking as the settings show it. Everything but the person's own
+    /// choices is derived here from the lists that are on and their copies.
     public FilterLists States() {
         var chosen = preferences();
-        bool customized = chosen.Level.BlocksContent
-            && FilterList.All.Any(list => IsOn(list, chosen) != list.IsOnByDefault(chosen.Level, languages));
         lock (gate) {
-            var catalog = FilterList.All.Select(list => copies.TryGetValue(list.Name, out var copy)
-                ? new FilterListState(list, IsOn(list, chosen), copy.UpdatedAt, copy.Failures > 0)
-                : new FilterListState(list, IsOn(list, chosen), null, false));
+            var catalog = FilterList.All.Select(list => {
+                var copy = copies.GetValueOrDefault(list.Name);
+                return new FilterListState(list, IdOf(list), IsOn(list, chosen), copy?.Health ?? FilterListHealth.Waiting,
+                    copy?.UpdatedAt, !chosen.HeldLists.Contains(IdOf(list)), ScopeOf(IdOf(list), chosen));
+            }).ToList();
             var custom = chosen.CustomLists.Select(list => {
-                copies.TryGetValue(NameOf(list), out var copy);
+                var copy = copies.GetValueOrDefault(NameOf(list));
                 // The text of one added without an address is nowhere else, so losing it is a failure.
-                return new CustomFilterListState(list, copy?.Title ?? (list.Url is { } url ? HostOf(url) : "Filter list"), copy?.UpdatedAt,
-                    copy is null ? list.Url is null : copy.Failures > 0, copy?.TooLarge == true);
+                var missing = list.Url is null ? FilterListHealth.Failing : FilterListHealth.Waiting;
+                return new CustomFilterListState(list, list.Name ?? copy?.Title ?? (list.Url is { } url ? HostOf(url) : "Filter list"),
+                    copy?.Health ?? missing, copy?.UpdatedAt, !chosen.HeldLists.Contains(list.Id), ScopeOf(list.Id, chosen));
             });
-            return new(chosen.Level, customized, [.. catalog], [.. custom], chosen.CustomFilters);
+            var on = catalog.Where(state => state.IsOn).Select(state => state.List).ToHashSet();
+            var kinds = ContentBlockKind.Switches.Select(kind => new FilterKindState(kind, kind.Lists.Any(on.Contains),
+                kind.Lists.Any(on.Contains) && Switched(kind, isOn: true).Any(choice => on.Contains(choice.List) != choice.IsOn)));
+            bool isCustomized = catalog.Any(state => state.IsOn != StartsOn(state.List) || !state.UpdatesItself || state.Scope != FilterListScope.Everywhere);
+            return new(chosen.BlocksContent, isCustomized, [.. kinds], catalog,
+                [.. custom], chosen.CustomFilters, chosen.Schedule);
+        }
+    }
+
+    /// The copy of the list `id` names, a catalog one or one the person added,
+    /// with where it comes from: what its header says, and its size.
+    public FilterListDetails Details(Guid id) {
+        var text = Text(id);
+        var header = new FilterListText(text ?? "");
+        string? address = FilterList.All.FirstOrDefault(list => IdOf(list) == id)?.Source
+            ?? preferences().CustomLists.FirstOrDefault(list => list.Id == id)?.Url;
+        return new(address, header.Homepage(), header.Version(), header.License(),
+            text is null ? null : header.RuleCount(), text is null ? null : Encoding.UTF8.GetByteCount(text));
+    }
+
+    /// The rules of the list `id` names as the device holds them, or null for
+    /// a list it holds no copy of.
+    public string? Text(Guid id) {
+        string name = FilterList.All.FirstOrDefault(list => IdOf(list) == id)?.Name ?? NameOf(id);
+        lock (gate) {
+            if (!copies.TryGetValue(name, out var copy) || copy.Digest is null) return null;
+            if (folder is null) return heldTexts.GetValueOrDefault(name);
+        }
+        try {
+            return File.ReadAllText(Path.Combine(folder, "lists", name + ".txt"));
+        } catch (Exception error) when (error is IOException or UnauthorizedAccessException) {
+            return null;
         }
     }
 
@@ -465,8 +526,8 @@ internal sealed partial class FilterLibrary {
             }
             // What the mirror says of its copy means nothing to the source.
             bool mirrored = source.Address(previous) != source.Url;
-            copies[source.Name] = new(digest, mirrored ? null : entityTag, mirrored ? null : lastModified, now, Next(now, refresh), refresh, 0, listText.Title(),
-                Native: fromNative);
+            copies[source.Name] = new(digest, mirrored ? null : entityTag, mirrored ? null : lastModified, now, Next(source, now, refresh),
+                refresh, 0, listText.Title(), Native: fromNative);
             leases.Remove(source.Name);
             SaveState();
         }
@@ -488,7 +549,7 @@ internal sealed partial class FilterLibrary {
     }
 
     /// Keeps `text` as the copy of the list the person added as `id`, titled
-    /// `name` unless it names itself.
+    /// `name`, or as it was before without one, unless it names itself.
     public void Keep(Guid id, string name, string text) {
         var bytes = Encoding.UTF8.GetBytes(text);
         string key = NameOf(id);
@@ -497,7 +558,7 @@ internal sealed partial class FilterLibrary {
             WriteText(key, bytes, text);
             RecordCopyWrite(key);
             copies[key] = new(Convert.ToHexStringLower(SHA256.HashData(bytes)), null, null, now, DateTimeOffset.MaxValue, UsualRefresh, 0,
-                new FilterListText(text).Title() ?? name);
+                new FilterListText(text).Title() ?? (name.Length > 0 ? name : copies.GetValueOrDefault(key)?.Title));
             SaveState();
         }
     }
@@ -510,7 +571,7 @@ internal sealed partial class FilterLibrary {
         lock (gate) {
             if (!copies.TryGetValue(source.Name, out var copy) || copy.Digest is null
                 || (nativeAddress is not null && IsCatalog(source) && !copy.Native)) return false;
-            copies[source.Name] = copy with { UpdatedAt = now, DueAt = Next(now, copy.Refresh), Failures = 0 };
+            copies[source.Name] = copy with { UpdatedAt = now, DueAt = Next(source, now, copy.Refresh), Failures = 0 };
             leases.Remove(source.Name);
             SaveState();
         }
@@ -622,10 +683,27 @@ internal sealed partial class FilterLibrary {
         return refresh < ShortestRefresh ? ShortestRefresh : refresh > LongestRefresh ? LongestRefresh : refresh;
     }
 
-    /// When a copy brought up to date `now` is due, spread over
-    /// `RefreshSpread` of its refresh.
-    private static DateTimeOffset Next(DateTimeOffset now, TimeSpan refresh) =>
-        now + refresh + TimeSpan.FromTicks((long)(refresh.Ticks * RefreshSpread * Random.Shared.NextDouble()));
+    /// When the copy of `source` brought up to date `now` is due: after what
+    /// the person's schedule says, or its list's own `refresh`, spread over
+    /// `RefreshSpread` of it, and never for a list that stays as it is. What
+    /// keeps Ohm itself working follows no schedule.
+    private DateTimeOffset Next(Download source, DateTimeOffset now, TimeSpan refresh) {
+        var chosen = preferences();
+        bool isList = source != resourcesDownload && source != linkTrackingDownload;
+        var interval = isList ? chosen.Schedule.Interval ?? refresh : refresh;
+        if (interval == TimeSpan.MaxValue || (isList && chosen.HeldLists.Contains(source.Id))) return DateTimeOffset.MaxValue;
+        return now + interval + TimeSpan.FromTicks((long)(interval.Ticks * RefreshSpread * Random.Shared.NextDouble()));
+    }
+
+    /// Makes every current copy due as the person's schedule now says.
+    public void Reschedule() {
+        lock (gate) {
+            foreach (var source in Downloads(preferences()))
+                if (copies.GetValueOrDefault(source.Name) is { Digest: not null, Failures: 0, UpdatedAt: { } updated } copy)
+                    copies[source.Name] = copy with { DueAt = Next(source, updated, copy.Refresh) };
+            SaveState();
+        }
+    }
 
     #endregion
 

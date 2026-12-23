@@ -4,11 +4,18 @@ namespace OhmKernel.Contracts;
 public sealed class FilterListGroup {
     #region Static Variables
 
-    public static readonly FilterListGroup Ads = new(name: "ads", title: "Ads and Trackers");
-    public static readonly FilterListGroup Regional = new(name: "regional", title: "Regional");
+    public static readonly FilterListGroup Ads = new(name: "ads", title: "Ads");
+    public static readonly FilterListGroup Privacy = new(name: "privacy", title: "Privacy");
+    public static readonly FilterListGroup Security = new(name: "security", title: "Security");
     public static readonly FilterListGroup Annoyances = new(name: "annoyances", title: "Annoyances");
+    public static readonly FilterListGroup Regional = new(name: "regional", title: "Regional");
+    public static readonly FilterListGroup Multipurpose = new(name: "multipurpose", title: "Multipurpose");
+    public static readonly FilterListGroup Experimental = new(name: "experimental", title: "Experimental");
+    /// Where a list the person added goes until they put it elsewhere.
+    public static readonly FilterListGroup Custom = new(name: "custom", title: "Custom");
 
-    public static IReadOnlyList<FilterListGroup> All { get; } = [Ads, Regional, Annoyances];
+    public static IReadOnlyList<FilterListGroup> All { get; } =
+        [Ads, Privacy, Security, Annoyances, Regional, Multipurpose, Experimental, Custom];
 
     #endregion
 

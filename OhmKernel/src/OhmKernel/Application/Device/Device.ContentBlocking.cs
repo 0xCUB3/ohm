@@ -2,11 +2,10 @@ using OhmKernel.Contracts;
 
 namespace OhmKernel.Application;
 
-/// Ad blocking on this device, which holds for every page in every Space: the
-/// level it blocks at, which filter lists it subscribes to beyond those the
-/// level turns on, and the sites where it blocks nothing. The device store
-/// keeps the level, the person's list choices and the sites turned off from a
-/// persistent Space; a site turned off from any other Space, such as a private
+/// Ad blocking on this device, which holds for every page in every Space:
+/// whether it blocks, which filter lists it subscribes to against what they
+/// start as, and the sites where it blocks nothing. The device store keeps the
+/// person's choices and the sites turned off from a persistent Space; a site turned off from any other Space, such as a private
 /// one, lasts as long as the process.
 internal sealed partial class Device {
     #region Static Variables
@@ -24,35 +23,28 @@ internal sealed partial class Device {
 
     private readonly ContentBlockingLedger contentBlocking = new();
 
-    /// The lists the person turned on or off.
-    internal IReadOnlyDictionary<FilterList, bool> FilterListChoices {
-        get {
-            lock (gate) return contentBlocking.FilterListChoices;
-        }
-    }
-
     /// What the person chose for filtering.
     internal FilterPreferences FilterChoices {
         get {
-            var level = ContentBlockingLevel;
-            lock (gate) return contentBlocking.Preferences(level, links.CleansCopiedLinks);
+            bool blocks = BlocksContent;
+            lock (gate) return contentBlocking.Preferences(blocks, links.CleansCopiedLinks);
         }
     }
 
-    /// The level Ohm blocks at. Until the person chooses one, a device whose
-    /// persistent Spaces all had blocking off, from when each Space chose for
-    /// itself, blocks nothing, and any other blocks at Balanced; that first
-    /// answer is kept once the persistent session is attached. Called without
-    /// the device lock, since it reads the session.
-    internal ContentBlockingLevel ContentBlockingLevel {
+    /// Whether Ohm blocks ads and trackers. Until the person chooses, a device
+    /// whose persistent Spaces all had blocking off, from when each Space chose
+    /// for itself, does not, and any other does; that first answer is kept
+    /// once the persistent session is attached. Called without the device
+    /// lock, since it reads the session.
+    internal bool BlocksContent {
         get {
             lock (gate)
-                if (contentBlocking.Level is { } chosen) return chosen;
-            if (Persistent() is not (_, var authority)) return ContentBlockingLevel.Balanced;
-            var level = FirstLevel(authority);
+                if (contentBlocking.BlocksContent is { } chosen) return chosen;
+            if (Persistent() is not (_, var authority)) return true;
+            bool blocks = FirstBlocks(authority);
             lock (gate) {
-                if (contentBlocking.AdoptLevelIfUnset(level)) storage?.EnqueueDevice(Records());
-                return contentBlocking.Level!;
+                if (contentBlocking.AdoptIfUnset(blocks)) storage?.EnqueueDevice(Records());
+                return contentBlocking.BlocksContent!.Value;
             }
         }
     }
@@ -68,30 +60,51 @@ internal sealed partial class Device {
 
     #region Actions - Filter lists
 
-    /// Whether the persistent session, now attached, gives a device that
-    /// never chose a level another level than the Balanced the core answered
-    /// before it could.
-    internal bool OpeningChangesContentBlockingLevel() {
+    /// Whether the persistent session, now attached, has a device that never
+    /// chose block nothing, where the core answered that it blocks before.
+    internal bool OpeningChangesContentBlocking() {
         lock (gate)
-            if (contentBlocking.Level is not null) return false;
-        return Persistent() is (_, var authority) && FirstLevel(authority) != ContentBlockingLevel.Balanced;
+            if (contentBlocking.BlocksContent is not null) return false;
+        return Persistent() is (_, var authority) && !FirstBlocks(authority);
     }
 
-    /// Blocks at `level` from now on. A level that blocks sets every catalog
-    /// list to what it turns on, forgetting the lists the person turned on or
-    /// off, from Off as from another level; Off blocks nothing and leaves the
-    /// lists as they are. Answers whether that changed anything.
-    internal bool SetContentBlockingLevel(ContentBlockingLevel level) {
-        ArgumentNullException.ThrowIfNull(level);
-        var current = ContentBlockingLevel;
-        return UpdateContentBlocking(ledger => ledger.SetLevel(level, current));
+    /// Turns blocking on or off, and leaves the lists as they are. Answers
+    /// whether that changed anything.
+    internal bool SetBlocksContent(bool blocks) {
+        bool current = BlocksContent;
+        return UpdateContentBlocking(ledger => ledger.SetBlocksContent(blocks, current));
     }
 
-    /// Turns `list` on or off for good. Answers whether that changed anything.
-    internal bool ChooseFilterList(FilterList list, bool isOn) {
-        ArgumentNullException.ThrowIfNull(list);
-        return UpdateContentBlocking(ledger => ledger.ChooseFilterList(list, isOn));
-    }
+    /// Turns each of `lists` on or off, which `startsOn` says how it starts.
+    /// Answers whether that changed anything.
+    internal bool ChooseFilterLists(IEnumerable<(FilterList List, bool IsOn)> lists, Func<FilterList, bool> startsOn) =>
+        UpdateContentBlocking(ledger => lists.Aggregate(false, (changed, choice) =>
+            ledger.ChooseFilterList(choice.List, choice.IsOn, startsOn(choice.List)) | changed));
+
+    /// Every catalog list as it starts. Answers whether that changed anything.
+    internal bool ResetFilterLists() => UpdateContentBlocking(ledger => ledger.ResetFilterLists());
+
+    /// Updates the lists as often as `schedule` says. Answers whether that
+    /// changed anything.
+    internal bool SetFilterSchedule(FilterUpdateSchedule schedule) => UpdateContentBlocking(ledger => ledger.SetSchedule(schedule));
+
+    /// Lets the list `id` update by itself, or keeps it as it is. Answers
+    /// whether that changed anything.
+    internal bool SetFilterListUpdates(Guid id, bool updates) => UpdateContentBlocking(ledger => ledger.SetUpdates(id, updates));
+
+    /// Applies the list `id` on the websites `scope` says alone. Answers whether
+    /// that changed anything.
+    internal bool SetFilterListScope(Guid id, FilterListScope scope) => UpdateContentBlocking(ledger => ledger.SetScope(id, scope));
+
+    /// Calls the list the person added as `id` what they do, and lists it in
+    /// `group`. Answers whether that changed anything.
+    internal bool DescribeCustomFilterList(Guid id, string? name, string? summary, FilterListGroup group) =>
+        UpdateContentBlocking(ledger => ledger.DescribeCustomFilterList(id, name, summary, group));
+
+    /// Puts the choices `backup` holds in place of the person's. Refused, and
+    /// nothing changed, when it holds more than the device keeps.
+    internal void Restore(FilterBackup backup, Func<FilterList, bool> startsOn) =>
+        UpdateContentBlocking(ledger => ledger.Restore(backup, startsOn));
 
     /// Whether `url` can be added as a custom filter list now, or the message
     /// Settings shows under the field when it cannot.
@@ -156,6 +169,20 @@ internal sealed partial class Device {
 
     #region Actions - Sites
 
+    /// The sites turned off from a persistent Space.
+    internal IReadOnlyList<SiteContentBlocking> KeptBlockingSites {
+        get {
+            lock (gate) return contentBlocking.PersistentBlockingSites;
+        }
+    }
+
+    /// Turns blocking off on `sites` alone, as from `spaceId`.
+    internal void ReplaceBlockingSites(Guid spaceId, IReadOnlyList<SiteOrigin> sites, ChangeFeed changes) {
+        foreach (var site in KeptBlockingSites)
+            if (!sites.Contains(site.Origin)) SetBlocking(site.SpaceId, site.Origin, blocks: true, changes);
+        foreach (var site in sites) SetBlocking(spaceId, site, blocks: false, changes);
+    }
+
     /// Blocks, or stops blocking, ads and trackers on `origin` everywhere, from
     /// a page of `spaceId`: turning it off from a Space of the persistent
     /// session keeps the site in the device store, even one another Space
@@ -189,21 +216,18 @@ internal sealed partial class Device {
     }
 
     /// Whether a page showing `origin` blocks ads and trackers, in any Space:
-    /// the device blocks at a level that blocks, and blocking is not off for
-    /// the site. Called without the device lock, since it reads the session.
+    /// the device blocks, and blocking is not off for the site. Called without the device lock, since it reads the session.
     internal bool Blocks(SiteOrigin? origin) {
-        if (!ContentBlockingLevel.BlocksContent) return false;
+        if (!BlocksContent) return false;
         if (origin is null) return true;
         lock (gate) return !contentBlocking.IsExempt(origin);
     }
 
-    /// The level a device that never chose one starts at: Off when every
-    /// Space of the persistent session had blocking off, and Balanced otherwise.
-    private static ContentBlockingLevel FirstLevel(NativeSessionAuthority persistent) {
+    /// Whether a device that never chose starts blocking: unless every Space
+    /// of the persistent session had blocking off.
+    private static bool FirstBlocks(NativeSessionAuthority persistent) {
         var spaces = persistent.Current.Spaces;
-        return spaces.Count > 0 && spaces.All(space => !space.Settings.BrowsingPreferences.ContentBlocking.BlocksContent)
-            ? ContentBlockingLevel.Off
-            : ContentBlockingLevel.Balanced;
+        return spaces.Count == 0 || spaces.Any(space => space.Settings.BrowsingPreferences.ContentBlocking.BlocksContent);
     }
 
     /// Takes the device store's choices and sites at launch.
