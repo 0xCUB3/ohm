@@ -290,6 +290,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// draws comes first, since a declared theme color often names something the page doesn't show.
     var toolbarAccent: BrowserTabIconAccent? {
         if let engineCover { return engineCover.toolbarAccent }
+        // An error covers what the page drew.
+        guard !showsFailure else { return nil }
         return hasSampledTop ? Self.accent(sampledTopColor) : siteThemeIconAccent
     }
 
