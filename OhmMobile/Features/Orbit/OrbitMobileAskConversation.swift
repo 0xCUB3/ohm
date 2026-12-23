@@ -15,6 +15,7 @@ struct OrbitMobileAskConversation: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var surfaceID = UUID()
+    @State private var places = OrbitAskTurnPlaces()
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
 
@@ -80,34 +81,32 @@ struct OrbitMobileAskConversation: View {
             scrollToBottomTrigger: chat.turns.count,
             finder: model.askFinder,
             quoting: model.askQuoting,
-            turnIDs: chat.turns.map(\.id)
-        ) { first in
-            VStack(alignment: .leading, spacing: 20) {
-                ForEach(Array(chat.turns.enumerated().dropFirst(first)), id: \.element.id) { index, turn in
-                    VStack(alignment: .leading, spacing: 14) {
-                        if index > 0,
-                            let handoff = OrbitAskHandoffRow.transition(
-                                from: chat.turns[index - 1], to: turn,
-                                fallbackProviderID: chat.providerID
-                                    ?? ask.defaultSelection(for: chat.hostDeviceID).providerID,
-                                ask: ask)
-                        {
-                            handoff
-                        }
-                        OrbitAskTurnView(
-                            turn: turn,
-                            thread: chat,
-                            ask: ask,
-                            found: model.askFinder.found(in: turn),
-                            isCompact: horizontalSizeClass != .regular,
-                            bodyFontSize: bodySize,
-                            onEditAndResend: { model.send(.typedPrompt($0)) },
-                            onOpenSettings: { model.openSettings(section: .devices) },
-                            onOpenLink: { model.openLink($0, from: $1) }
-                        )
+            places: places
+        ) {
+            OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
+                VStack(alignment: .leading, spacing: 14) {
+                    if index > 0,
+                        let handoff = OrbitAskHandoffRow.transition(
+                            from: chat.turns[index - 1], to: turn,
+                            fallbackProviderID: chat.providerID
+                                ?? ask.defaultSelection(for: chat.hostDeviceID).providerID,
+                            ask: ask)
+                    {
+                        handoff
                     }
-                    .id(turn.id)
+                    OrbitAskTurnView(
+                        turn: turn,
+                        thread: chat,
+                        ask: ask,
+                        found: model.askFinder.found(in: turn),
+                        isCompact: horizontalSizeClass != .regular,
+                        bodyFontSize: bodySize,
+                        onEditAndResend: { model.send(.typedPrompt($0)) },
+                        onOpenSettings: { model.openSettings(section: .devices) },
+                        onOpenLink: { model.openLink($0, from: $1) }
+                    )
                 }
+            } footer: {
                 OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
             }
             .padding(.vertical, 16)

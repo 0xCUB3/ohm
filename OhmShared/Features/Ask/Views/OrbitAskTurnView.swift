@@ -30,13 +30,14 @@ struct OrbitAskTurnView: View {
     @State private var isHoveringUser = false
     @State private var isHoveringReply = false
     @State private var isUserActionCopied = false
-    @State private var isPromptOpen = false
+    @Environment(\.orbitAskPlaces) private var places
     @State private var promptHeight: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
     @State private var isActionCopied = false
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
 
+    private var isPromptOpen: Bool { places?.isOpen("prompt", of: turn.id) == true }
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
     private var isLast: Bool { turn.id == thread.turns.last?.id }
@@ -214,7 +215,7 @@ struct OrbitAskTurnView: View {
                     if isLong {
                         Button(isPromptOpen ? "Show Less" : "Show More") {
                             holdPlace()
-                            withAnimation(.smooth(duration: 0.22)) { isPromptOpen.toggle() }
+                            withAnimation(.smooth(duration: 0.22)) { places?.toggle("prompt", of: turn.id) }
                         }
                         .buttonStyle(.plain)
                         .font(.system(size: 12, weight: .medium))
@@ -228,7 +229,7 @@ struct OrbitAskTurnView: View {
                     Button(resend.title, systemImage: resend.symbol, action: resend.perform)
                 }
                 .onChange(of: quoting?.leads(to: OrbitAskSource(.prompt, of: turn)) == true, initial: true) {
-                    if $1 { isPromptOpen = true }
+                    if $1 { places?.setOpen("prompt", of: turn.id) }
                 }
             }
 

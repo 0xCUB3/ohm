@@ -1892,6 +1892,12 @@
       "category": "new",
       "message": "Manage the Ad Blocker from the command line with `ohm adblock`. Add filter lists by address or file, turn lists on or off, write your own filters, and pause a site.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-long-chats-open-at-once",
+      "category": "fixed",
+      "message": "Long chats in Ask open at once and scroll smoothly, however long they are.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

@@ -47,8 +47,9 @@ struct OrbitAskWorkTimelineView: View {
     #else
         private let isNarrow = false
     #endif
-    @State private var isExpanded = false
-    @State private var opened: Set<String> = []
+    @Environment(\.orbitAskPlaces) private var places
+
+    private var isExpanded: Bool { places?.isOpen("work", of: turn.id) == true }
 
     private var showsThinkingIndicator: Bool {
         turn.state.isRunning && !turn.isReconnecting && turn.pendingApprovals.isEmpty
@@ -183,7 +184,7 @@ struct OrbitAskWorkTimelineView: View {
     private var finishedTimeline: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
-                toggle { isExpanded.toggle() }
+                toggle { places?.toggle("work", of: turn.id) }
             } label: {
                 HStack(spacing: 6) {
                     Text(verbatim: Self.headerLabel(for: turn))
@@ -233,7 +234,7 @@ struct OrbitAskWorkTimelineView: View {
     /// Several things told as one, such as "Ran 2 commands". The latest group of a turn that works shows below its line
     /// what the agent thinks and does right now.
     private func group(_ id: String, _ entries: [Entry], isLatest: Bool) -> some View {
-        let isOpen = opened.contains(id)
+        let isOpen = places?.isOpen(id, of: turn.id) == true
         let steps = entries.compactMap(\.step)
         let active = steps.filter(\.isActive)
         let told = isLatest ? steps.filter { !$0.isActive } : steps
@@ -244,7 +245,7 @@ struct OrbitAskWorkTimelineView: View {
                     symbol: summary?.symbol ?? "brain", label: summary?.text ?? String(localized: "Thought"),
                     lines: summary?.lines, time: steps.first?.startedAt, isOpen: isOpen
                 ) {
-                    toggle { if opened.remove(id) == nil { opened.insert(id) } }
+                    toggle { places?.toggle(id, of: turn.id) }
                 }
             }
             if isOpen {
@@ -262,7 +263,7 @@ struct OrbitAskWorkTimelineView: View {
     private func rows(of entries: [Entry]) -> some View {
         ForEach(entries) { entry in
             switch entry {
-            case .thought(_, let text): OrbitAskThoughtView(text: text, toggle: toggle)
+            case .thought(let id, let text): OrbitAskThoughtView(id: id, text: text, toggle: toggle)
             case .step(let step): OrbitAskStepView(step: step, turn: turn, actions: actions, toggle: toggle)
             }
         }
@@ -280,9 +281,9 @@ struct OrbitAskWorkTimelineView: View {
                 case .thought(_, let text): quote.place == .work && OrbitAskThoughtView.has(quote, in: text)
                 }
             }
-            if isIn { opened.insert(section.id) }
+            if isIn { places?.setOpen(section.id, of: turn.id) }
         }
-        if quote.place != .prompt, quote.place != .reply { isExpanded = true }
+        if quote.place != .prompt, quote.place != .reply { places?.setOpen("work", of: turn.id) }
     }
 
     /// Opens or closes something in place: what the person pressed stays under the pointer.
