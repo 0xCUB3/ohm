@@ -1922,6 +1922,12 @@
       "category": "fixed",
       "message": "A linked Mac is called offline only when Ohm can't reach it again, not each time its connection starts over.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "youtube-phone-site-starts-at-once",
+      "category": "fixed",
+      "message": "Videos on YouTube's phone site start at once with ads blocked, as they do on its full site.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
