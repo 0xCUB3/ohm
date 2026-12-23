@@ -130,7 +130,8 @@ span.ohm-moment { color: var(--accent); }
   .timeline article::before { content: ""; position: absolute; inset: .7em auto -1.7em 0; border-left: 1px solid var(--border); }
   .timeline article:last-child::before { display: none; }
   .timeline article::after { content: ""; position: absolute; left: -.21em; top: .49em; width: .48em; height: .48em; border-radius: 50%; background: var(--accent); }
-  .walkthrough { display: flex; gap: .8em; align-items: center; }
+  /* The visual's own buttons come up at the other end. */
+  .walkthrough { display: flex; gap: .8em; align-items: center; padding-inline-end: 4.6em; }
   .sequence { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; gap: .7em; font-weight: 600; }
   .sequence span { color: var(--muted); font-weight: 400; }
   .sequence .done { color: var(--fg); }

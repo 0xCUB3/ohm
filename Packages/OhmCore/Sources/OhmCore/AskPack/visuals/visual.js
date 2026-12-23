@@ -845,7 +845,7 @@ function walkthrough(root) {
   const steps = names.every(name => name.length < 4) ? names.map(name => node("span", name)) : null;
   strip.append(...(steps ?? []));
   const head = node("div", "", "walkthrough");
-  head.append(strip, controls);
+  head.append(controls, strip);
   root.replaceChildren(position, head, row, note);
   root.tabIndex = 0;
   root.addEventListener("click", () => root.focus({preventScroll:true}));
