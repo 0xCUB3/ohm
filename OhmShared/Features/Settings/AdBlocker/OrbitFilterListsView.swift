@@ -10,6 +10,7 @@ struct OrbitFilterListsView: View {
 
     @State private var search = ""
     @State private var addsList = false
+    @State private var editsFilters = false
     #if os(macOS)
         @State private var selection: UUID?
         /// A list just added, which the list scrolls to.
@@ -65,6 +66,7 @@ struct OrbitFilterListsView: View {
                 }
                 HStack {
                     Button("Add List…") { addsList = true }
+                    Button("My Filters…") { editsFilters = true }
                     Spacer()
                     Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
                 }
@@ -72,6 +74,7 @@ struct OrbitFilterListsView: View {
             .padding(OrbitSettingsMetrics.margin)
             .frame(width: 740, height: 540)
             .onAppear { selection = selection ?? groups.first?.lists.first?.id }
+            .sheet(isPresented: $editsFilters) { myFilters }
             .sheet(isPresented: $addsList) {
                 OrbitFilterListAdder(core: core) { added in
                     search = ""
@@ -101,6 +104,9 @@ struct OrbitFilterListsView: View {
         var body: some View {
             let groups = groups
             List {
+                if search.isEmpty {
+                    Section { Button("My Filters") { editsFilters = true } }
+                }
                 ForEach(groups, id: \.group) { group in
                     Section {
                         ForEach(group.lists) { row($0) }
@@ -121,6 +127,7 @@ struct OrbitFilterListsView: View {
             .sheet(isPresented: $addsList) {
                 OrbitFilterListAdder(core: core) { added = $0 }
             }
+            .sheet(isPresented: $editsFilters) { myFilters }
             .navigationDestination(item: $added) { OrbitFilterListRow(core: core, id: $0) }
         }
 
@@ -146,6 +153,14 @@ struct OrbitFilterListsView: View {
             }
         }
     #endif
+
+    private var myFilters: some View {
+        OrbitFilterRulesEditor(
+            core: core, title: String(localized: "My Filters"), text: core.state.filterLists.customFilters
+        ) { (text) throws(Rejection) in
+            _ = try core.send(SetCustomFilters(text: text))
+        }
+    }
 }
 
 #if os(iOS)
