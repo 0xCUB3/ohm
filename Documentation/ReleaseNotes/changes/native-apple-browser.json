@@ -1922,6 +1922,12 @@
       "category": "fixed",
       "message": "A linked Mac is called offline only when Ohm can't reach it again, not each time its connection starts over.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "address-suggestions-stay-put",
+      "category": "fixed",
+      "message": "Suggestions in the address field stay in place as you type instead of blinking out with every letter, and web addresses no longer show up as searches.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
