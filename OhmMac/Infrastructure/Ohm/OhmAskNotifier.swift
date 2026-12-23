@@ -77,7 +77,7 @@ final class OhmAskNotifier {
     /// Whether chat `id` touches a private window's Space, which nothing outside this Mac hears of.
     private func isPrivate(_ id: UUID) -> Bool {
         let state = application.browser.core.state
-        let spaceIDs = ask?.thread(id)?.referencedSpaceIDs { state.spaceID(forTab: $0) } ?? []
+        let spaceIDs = ask?.thread(id)?.touchedSpaceIDs { state.spaceID(forTab: $0) } ?? []
         return state.workspaces.values.contains { workspace in
             workspace.kind.isPrivate && workspace.spaces.models.contains { spaceIDs.contains($0.id) }
         }

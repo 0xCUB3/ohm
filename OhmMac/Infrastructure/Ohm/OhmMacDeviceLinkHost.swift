@@ -379,9 +379,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
 
     /// Whether `thread` touches a Space that takes unlocking, open or not, or one that can't be told.
     static func takesUnlocking(_ thread: BrowserAskThread, in core: OhmKernel) -> Bool {
-        let ownership = thread.spaceOwnership { core.state.spaceID(forTab: $0) }
-        return ownership.hasUnresolvedReference
-            || ownership.spaceIDs.contains { core.state.space($0)?.settings.requiresAuthentication ?? true }
+        thread.touchedSpaceIDs { core.state.spaceID(forTab: $0) }.contains {
+            $0.flatMap(core.state.space)?.settings.requiresAuthentication ?? true
+        }
     }
 
     private func isShareableThread(_ thread: BrowserAskThread) -> Bool {

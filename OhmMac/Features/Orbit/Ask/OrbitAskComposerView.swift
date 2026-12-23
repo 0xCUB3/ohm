@@ -936,7 +936,7 @@ struct OrbitAskComposerView: View {
             ask.setDraft(written.text, for: composerID())
         case .chooseFolder:
             Self.chooseWorkspaceFolder(
-                for: thread, ask: ask, currentThreadID: currentThreadID, ensureThread: ensureActiveThread)
+                for: thread, ask: ask, composerID: composerID, ensureThread: ensureActiveThread)
         }
     }
 
