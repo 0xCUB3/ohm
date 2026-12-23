@@ -2556,7 +2556,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         func finishTurn(_ prompt: String, in id: UUID) async {
             store.send(prompt, in: id)
             await backend.waitForRun()
-            backend.emit(.completed("In spring."))
+            backend.emit(.completed("```ohm-visual title=\"Drawing\"\n<svg></svg>\n```\n\nIn spring."))
             backend.finishStream()
             while store.thread(id)?.isRunning == true { await Task.yield() }
             // The stream closes just after the turn does, which is when a title is asked for.
@@ -2570,6 +2570,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         while store.thread(named.id)?.title != "Repotting a Fig" { await Task.yield() }
         await finishTurn("And a fern?", in: named.id)
         XCTAssertEqual(backend.titleRequests.map(\.prompt), ["How do I repot a fig?"])
+        XCTAssertEqual(backend.titleRequests.map(\.reply), ["In spring."], "A drawing's code names nothing.")
         XCTAssertEqual(archive.read()?.first?.title, "Repotting a Fig")
 
         let typed = store.startThread(in: nil)

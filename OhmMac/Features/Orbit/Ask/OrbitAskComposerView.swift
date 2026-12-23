@@ -1160,6 +1160,7 @@ struct OrbitAskComposerView: View {
     }
 
     private func submitAsk(steer: Bool = false) {
+        quoting.save()
         guard canSubmitAsk else { return }
         let pendingID = composerID()
         let typedPrompt = trimmedPrompt

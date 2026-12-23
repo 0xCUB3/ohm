@@ -2006,7 +2006,7 @@ final class AskSessionStore {
             isVisible(thread)
         else { return }
         let request = ChatTitleRequest(
-            sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.reply,
+            sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.plainReply,
             providerID: turn.providerID)
         let backend = backend(for: thread.hostDeviceID)
         titleTasks[id] = Task { [weak self] in
