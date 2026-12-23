@@ -20,6 +20,8 @@ final class OrbitAskTurnPlaces {
         /// What the turn's text alone says about its height.
         @ObservationIgnored fileprivate let estimate: CGFloat
         @ObservationIgnored fileprivate(set) var top: CGFloat = 0
+        /// Whether what changes its height next is above the window.
+        @ObservationIgnored fileprivate var growsAbove = false
 
         fileprivate init(estimate: CGFloat) { (self.estimate, height) = (estimate, estimate) }
     }
@@ -120,6 +122,9 @@ final class OrbitAskTurnPlaces {
 
     // MARK: - Actions - Layout
 
+    /// Something in turn `id` that starts above the window is about to get another height by itself.
+    func growsAbove(_ id: UUID?) { if let id { slots[id]?.growsAbove = true } }
+
     /// Where each of the turns goes, `width` wide, given how tall each that is there is by now. What is on show stays
     /// where it is: a turn above it that turns out taller takes the room from those above it nobody has seen.
     fileprivate func arrange(_ measured: [(id: UUID, height: CGFloat?)], width: CGFloat, spacing: CGFloat) -> [CGFloat]
@@ -130,7 +135,8 @@ final class OrbitAskTurnPlaces {
             let slot = slot(of: turn.id)
             defer { top += slot.height + spacing }
             guard let height = turn.height, height != slot.height || slot.isGuess else { continue }
-            let isAbove = top + slot.height <= offset || (slot.isGuess && top < offset)
+            let isAbove = top + slot.height <= offset || ((slot.isGuess || slot.growsAbove) && top < offset)
+            slot.growsAbove = false
             if isAbove, self.width > 0 {
                 owed += height - slot.height
                 highest = highest ?? index

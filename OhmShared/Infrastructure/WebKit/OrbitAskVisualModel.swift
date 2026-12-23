@@ -55,12 +55,15 @@ final class OrbitAskVisualModel {
 
     /// Whether a visual that lands taller or shorter than its placeholder grows into place.
     @ObservationIgnored var glides = true
+    /// It takes its first height while its top is above the window, so what is below should stay.
+    @ObservationIgnored var onGrowAbove: () -> Void = {}
     @ObservationIgnored var onState: ((String, OrbitAskVisualState) -> Void)?
     @ObservationIgnored var onRequest: (@MainActor (OrbitAskVisualRequest) -> Void)?
     @ObservationIgnored private var drawing: OrbitAskVisualDrawing?
     @ObservationIgnored private var record: Record?
     @ObservationIgnored private var width: CGFloat = 0
     @ObservationIgnored private var isNear = false
+    @ObservationIgnored private var isCut = false
     @ObservationIgnored private var restarts = 0
     @ObservationIgnored private var work: Task<Void, Never>?
     @ObservationIgnored private var rest: Task<Void, Never>?
@@ -105,8 +108,9 @@ final class OrbitAskVisualModel {
         }
     }
 
-    /// Follows whether the visual is on the screen or about to be, `width` wide.
-    func moved(isNear: Bool, width: CGFloat) {
+    /// Follows whether the visual is on the screen or about to be, `width` wide, and whether it starts above it.
+    func moved(isNear: Bool, isCut: Bool = false, width: CGFloat) {
+        self.isCut = isCut
         if width != self.width {
             self.width = width
             if !isLive, let known = knownHeight { height = known }
@@ -189,8 +193,12 @@ final class OrbitAskVisualModel {
         guard abs(size.width - width) < 2 else { return }
         record?.heights[Int(width.rounded())] = size.height
         glide?.cancel()
-        if let placeholder, glides, abs(placeholder - size.height) > 2 {
-            glide(from: placeholder, to: size.height)
+        if let placeholder {
+            if glides, abs(placeholder - size.height) > 2 {
+                glide(from: placeholder, to: size.height)
+            } else {
+                settle(at: size.height)
+            }
         } else if height != size.height {
             height = size.height
         }
@@ -208,13 +216,16 @@ final class OrbitAskVisualModel {
                 try? await Task.sleep(for: .milliseconds(8))
                 guard let self, !Task.isCancelled else { return }
                 let share = min(1, (clock.now - began) / Self.glideTime)
-                self.height = (start + (end - start) * (1 - pow(1 - share, 3))).rounded()
-                if share == 1 {
-                    self.height = end
-                    return
-                }
+                self.settle(at: share == 1 ? end : (start + (end - start) * (1 - pow(1 - share, 3))).rounded())
+                if share == 1 { return }
             }
         }
+    }
+
+    private func settle(at next: CGFloat) {
+        guard next != height else { return }
+        if isCut { onGrowAbove() }
+        height = next
     }
 
     /// The height it had at this width, or else at the closest one.

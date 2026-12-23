@@ -13,6 +13,7 @@ struct OrbitAskVisualView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
     @Environment(\.orbitAskVisualHost) private var host
+    @Environment(\.orbitAskPlaces) private var places
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var textScale: CGFloat = 1
     @State private var model = OrbitAskVisualModel()
@@ -82,11 +83,13 @@ struct OrbitAskVisualView: View {
         .onGeometryChange(for: Placement.self) { proxy in
             let bounds = CGRect(origin: .zero, size: proxy.size)
             // Close enough to the screen that it is ready by the time it gets there.
-            let reach = proxy.bounds(of: .scrollView)?.insetBy(dx: 0, dy: -240)
-            return Placement(isNear: reach?.intersects(bounds) ?? true, width: proxy.size.width)
+            let window = proxy.bounds(of: .scrollView)
+            return Placement(
+                isNear: window?.insetBy(dx: 0, dy: -240).intersects(bounds) ?? true, isCut: (window?.minY ?? 0) > 0,
+                width: proxy.size.width)
         } action: { placement in
             width = placement.width
-            model.moved(isNear: placement.isNear, width: placement.width)
+            model.moved(isNear: placement.isNear, isCut: placement.isCut, width: placement.width)
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: block.isComplete)
         .sheet(item: $sheet) { page in
@@ -126,6 +129,7 @@ struct OrbitAskVisualView: View {
         .clipped()
         .onChange(of: DrawingKey(block: shown, theme: theme, turnID: host.turnID), initial: true) {
             model.glides = !reduceMotion
+            model.onGrowAbove = { [weak places] in places?.growsAbove(host.turnID) }
             model.onState = shown == block ? host.remember : nil
             model.onRequest = { perform($0) }
             model.set(
@@ -197,6 +201,8 @@ struct OrbitAskVisualView: View {
 
 private struct Placement: Equatable {
     let isNear: Bool
+    /// Whether it starts above the window.
+    let isCut: Bool
     let width: CGFloat
 }
 
