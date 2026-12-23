@@ -166,6 +166,11 @@ public struct OhmSocketClient: Sendable {
                 throw OhmSocketClientError.toolFailed((error["message"] as? String) ?? "Ohm refused the connection.")
             }
         }
+        if method == "tools/call" {
+            // It may wait on the person, who answers when they get to it. If Ohm quits, the socket closes.
+            timeout = timeval()
+            _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        }
         let response = try send(fd: fd, ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
         if let error = response["error"] as? [String: Any] {
             if error["code"] as? Int == -32001 { throw OhmSocketClientError.needsSessionKey }

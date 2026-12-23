@@ -1320,6 +1320,12 @@
       "category": "improved",
       "message": "Chats from your iPhone or iPad work in their own Space on your Mac.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "ohm-command-waits-for-answers",
+      "category": "fixed",
+      "message": "When the ohm command asks you something in Ohm, the question now stays until you answer it.",
+      "platforms": ["mac"]
     }
   ]
 }
