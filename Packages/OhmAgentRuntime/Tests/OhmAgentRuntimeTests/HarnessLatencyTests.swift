@@ -92,8 +92,7 @@ private struct ScriptedACPAgent {
             executablePath: "/usr/bin/python3",
             arguments: [directory.appendingPathComponent("agent.py").path, mode, log.path],
             displayName: "ScriptedACP",
-            idleTimeoutSeconds: idleTimeout
-        )
+            idleTimeoutSeconds: idleTimeout, guardSetup: ACPGuard())
     }
 
     var loggedMethods: [String] {

@@ -1140,6 +1140,12 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "ask-file-editing-off-holds",
+      "category": "fixed",
+      "message": "With file editing off, in Read only and in Private Spaces, no agent can change files or run commands without Ohm. OpenCode gets only Ohm's own tools there, and agents Ohm can't hold, such as Cursor, Grok, Kiro and fx, say that they don't run.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ask-offers-every-listed-model",
       "category": "fixed",
       "message": "Ask and its settings offer every model your provider lists, new ones included, and drop the ones it no longer has.",

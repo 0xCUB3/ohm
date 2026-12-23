@@ -44,7 +44,7 @@ struct MockACPAgent {
     func makeHarness() -> ACPHarness {
         ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
     }
 
     func remove() {
@@ -206,8 +206,7 @@ struct ACPAuthAndEnvironmentTests {
             idleTimeoutSeconds: 10.0,
             authMethodID: "oauth-business",
             extraEnvironment: ["OHM_TEST_EXTRA": "yes"],
-            strippedEnvironmentKeys: ["OHM_TEST_STRIP"]
-        )
+            strippedEnvironmentKeys: ["OHM_TEST_STRIP"], guardSetup: ACPGuard())
         var events: [HarnessEvent] = []
         for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
             events.append(event)
@@ -231,8 +230,7 @@ struct ACPAuthAndEnvironmentTests {
             executablePath: "/usr/bin/python3",
             arguments: [mock.script.path, "retry", mock.log.path],
             displayName: "CustomACP",
-            idleTimeoutSeconds: 10.0
-        )
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         var events: [HarnessEvent] = []
         for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
             events.append(event)
@@ -252,8 +250,7 @@ struct ACPAuthAndEnvironmentTests {
             arguments: [mock.script.path, "no-browser", mock.log.path],
             displayName: "Antigravity",
             idleTimeoutSeconds: 10.0,
-            authMethodID: "oauth-personal"
-        )
+            authMethodID: "oauth-personal", guardSetup: ACPGuard())
         var failure: String?
         for await event in await harness.start(request: HarnessRequest(prompt: "hi")) {
             if case .failed(let message) = event { failure = message }
@@ -1290,8 +1287,7 @@ struct HarnessApprovalRoutingTests {
                 executablePath: "/usr/bin/python3",
                 arguments: [script.path],
                 displayName: "MockACP",
-                idleTimeoutSeconds: 10.0
-            )
+                idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
             let request = HarnessRequest(
                 prompt: "run echo",
                 policyContext: policy,
@@ -1621,7 +1617,7 @@ struct HarnessPrewarmAndSteerTests {
 
         let acp = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         _ = await acp.start(request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
         #expect(await waitForFile(acpReady))
         #expect(await acp.interrupt())
@@ -1757,7 +1753,7 @@ struct HarnessPrewarmAndSteerTests {
         let sessionID = UUID()
         let acp = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         for await _ in await acp.start(
             request: HarnessRequest(sessionID: sessionID, prompt: "t1", persistSession: true))
         {}
@@ -1834,7 +1830,7 @@ struct HarnessPrewarmAndSteerTests {
 
         let harness = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         let req = HarnessRequest(sessionID: UUID(), prompt: "late turn", persistSession: true)
 
         let prewarmTask = Task { await harness.prewarm(request: req) }
@@ -1894,7 +1890,7 @@ struct HarnessPrewarmAndSteerTests {
             displayName: "MockACP",
             idleTimeoutSeconds: 10.0,
             warmIdleTimeoutSeconds: 10.0,
-            spareWarmIdleTimeoutSeconds: 1.0)
+            spareWarmIdleTimeoutSeconds: 1.0, guardSetup: ACPGuard())
         let req = HarnessRequest(sessionID: UUID(), prompt: "wait longer than spare timer", persistSession: true)
         await harness.prewarm(request: req)
         #expect(await harness.hasWarmSession)
@@ -1945,7 +1941,7 @@ struct HarnessPrewarmAndSteerTests {
 
         let acp = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
-            idleTimeoutSeconds: 10.0)
+            idleTimeoutSeconds: 10.0, guardSetup: ACPGuard())
         for await _ in await acp.start(
             request: HarnessRequest(
                 prompt: "short",

@@ -108,7 +108,8 @@ public actor ACPHarness: WarmSessionHarness {
     private let authMethodID: String?
     private let extraEnvironment: [String: String]
     private let strippedEnvironmentKeys: Set<String>
-    private let accessOption: HarnessProviderDescriptor.AccessOption?
+    /// Nil for an agent Ohm can't hold in Guard, which then only runs in Full Access.
+    private let guardSetup: ACPGuard?
     var warm: WarmSessionState<WarmSession>
     public private(set) var lastSessionID: String?
 
@@ -118,7 +119,7 @@ public actor ACPHarness: WarmSessionHarness {
 
     // MARK: - Initializers
 
-    public init(
+    init(
         executablePath: String,
         arguments: [String] = [],
         displayName: String = "ACP",
@@ -130,7 +131,7 @@ public actor ACPHarness: WarmSessionHarness {
         authMethodID: String? = nil,
         extraEnvironment: [String: String] = [:],
         strippedEnvironmentKeys: Set<String> = [],
-        accessOption: HarnessProviderDescriptor.AccessOption? = nil
+        guardSetup: ACPGuard?
     ) {
         self.executablePath = executablePath
         self.arguments = arguments
@@ -141,14 +142,14 @@ public actor ACPHarness: WarmSessionHarness {
         self.authMethodID = authMethodID
         self.extraEnvironment = extraEnvironment
         self.strippedEnvironmentKeys = strippedEnvironmentKeys
-        self.accessOption = accessOption
+        self.guardSetup = guardSetup
         warm = WarmSessionState(idleTimeout: warmIdleTimeoutSeconds, spareIdleTimeout: spareWarmIdleTimeoutSeconds)
     }
 
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard request.persistSession, warm.streamTask == nil else { return }
+        guard request.persistSession, warm.streamTask == nil, canRun(request) else { return }
         let key = WarmKey(request: request)
         let resumeID = resumeID(for: request)
         await prewarm(key: key) { harness in
@@ -172,7 +173,22 @@ public actor ACPHarness: WarmSessionHarness {
         }
     }
 
+    private nonisolated var refusal: String {
+        "Ohm can't stop \(displayName) from changing files or running commands, so it only runs with “Edit files and run commands in project folder” on and a folder chosen, outside Read only and Private Spaces."
+    }
+
+    private nonisolated func canRun(_ request: HarnessRequest) -> Bool {
+        guardSetup != nil || request.effectivePermissionMode == .fullAccess
+    }
+
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
+        guard canRun(request) else {
+            let refusal = refusal
+            return AsyncStream { continuation in
+                continuation.yield(.failed(message: refusal))
+                continuation.finish()
+            }
+        }
         let key = WarmKey(request: request)
         guard let generation = await beginTurn(key: key) else { return AsyncStream { $0.finish() } }
         let agentName = displayName
@@ -231,7 +247,7 @@ public actor ACPHarness: WarmSessionHarness {
                         continuation.yield(.modelResolved(resolvedModelID))
                     }
 
-                    let promptText =
+                    var promptText =
                         if session.hasInstructions {
                             request.userMessageForPersistentTurn
                         } else {
@@ -239,6 +255,12 @@ public actor ACPHarness: WarmSessionHarness {
                                 for: session.didFallbackFromResume
                                     ? request.withPrompt(request.fallbackPrompt) : request)
                         }
+                    // A slash command can name another agent or run a shell of its own, so Guard has none.
+                    if request.effectivePermissionMode == .guardMode,
+                        promptText.drop(while: \.isWhitespace).hasPrefix("/")
+                    {
+                        promptText = "## User Request\n\(promptText)"
+                    }
                     var updates = SessionUpdates()
                     let result = try await self.call(
                         "session/prompt",
@@ -311,10 +333,14 @@ public actor ACPHarness: WarmSessionHarness {
     private nonisolated func spawnAgent(
         for request: HarnessRequest
     ) -> Result<SubprocessLifecycle.PersistentChild, SubprocessLifecycle.SpawnError> {
-        SubprocessLifecycle.spawnPersistentChild(
-            arguments: [executablePath] + arguments,
+        let isGuard = request.effectivePermissionMode == .guardMode
+        return SubprocessLifecycle.spawnPersistentChild(
+            // The person can give an agent arguments of their own, but not this one in Guard.
+            arguments: [executablePath]
+                + arguments.filter { !isGuard || !$0.contains("dangerously-skip-permissions") },
             environment: Self.childEnvironment(
-                nonce: request.mcpNonce, extraEnvironment: extraEnvironment,
+                nonce: request.mcpNonce,
+                extraEnvironment: extraEnvironment.merging(isGuard ? guardSetup?.environment ?? [:] : [:]) { $1 },
                 strippedEnvironmentKeys: strippedEnvironmentKeys),
             workingDirectory: request.spawnDirectory
         )
@@ -413,25 +439,24 @@ public actor ACPHarness: WarmSessionHarness {
         }
     }
 
-    /// Has an agent that can act on its own ask first in Guard. One that won't doesn't run there.
-    private nonisolated func applyAccess(
+    /// Puts the session in the mode that holds the agent in Guard, before every turn since a mode can change. An agent
+    /// that won't take it doesn't run there.
+    private nonisolated func applyGuard(
         to session: inout WarmSession, in turn: TurnContext
     ) async throws(CallError) {
-        guard let accessOption, let option = session.options.first(where: { $0.id == accessOption.id }) else { return }
-        let isGuard = turn.request.effectivePermissionMode == .guardMode
-        let value = isGuard ? accessOption.guarded : accessOption.full
-        guard option.current != value else { return }
+        guard turn.request.effectivePermissionMode == .guardMode, let mode = guardSetup?.mode else { return }
         do throws(CallError) {
-            try await set(accessOption.id, to: value, on: &session, in: turn)
+            _ = try await call(
+                "session/set_mode", ["sessionId": session.sessionID, "modeId": mode], on: &session.connection, in: turn)
         } catch {
-            if isGuard { throw CallError(message: "\(displayName) won't ask before it acts, so Ohm didn't start it.") }
+            throw error.code == nil ? error : CallError(message: refusal)
         }
     }
 
     private nonisolated func applyModelAndEffort(
         to session: inout WarmSession, in turn: TurnContext
     ) async throws(CallError) {
-        try await applyAccess(to: &session, in: turn)
+        try await applyGuard(to: &session, in: turn)
         let request = turn.request
         let target = request.model == "default" ? session.initialModelID : request.model
         if let model = target?.trimmingCharacters(in: .whitespacesAndNewlines),

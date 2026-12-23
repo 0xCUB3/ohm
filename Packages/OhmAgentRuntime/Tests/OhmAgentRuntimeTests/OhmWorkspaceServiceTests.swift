@@ -728,7 +728,8 @@ struct OhmWorkspaceServiceTests {
                 print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}), flush=True)
         """.write(to: script, atomically: true, encoding: .utf8)
         let harness = ACPHarness(
-            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "CwdACP", idleTimeoutSeconds: 10)
+            executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "CwdACP", idleTimeoutSeconds: 10,
+            guardSetup: ACPGuard())
         var final: String?
         for await event in await harness.start(request: HarnessRequest(prompt: "where", permissionMode: .fullAccess)) {
             if case .completed(let text) = event { final = text }

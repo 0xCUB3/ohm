@@ -177,13 +177,29 @@ struct PiHarnessTests {
             #expect(pi.log.first?["access"] as? String == (isFull ? "full-access" : "guard"))
             #expect(!pi.arguments.contains("--approve"))
             #expect(pi.arguments.contains("--no-approve") == !isFull)
-            #expect(pi.arguments.contains("--no-session"))
+            #expect(pi.arguments.contains("--no-session") && !pi.arguments.contains("--no-extensions"))
             if let flag = tools.first {
                 let index = try #require(pi.arguments.firstIndex(of: flag))
                 #expect(Array(pi.arguments[index...].prefix(tools.count)) == tools)
             } else {
                 #expect(!pi.arguments.contains("--tools") && !pi.arguments.contains("--no-tools"))
             }
+        }
+    }
+
+    @Test("In a Private Space Pi runs without its extensions, and says so when the model came from one")
+    func privateSpace() async throws {
+        for (model, sent) in [("lab/small", ["go"]), ("extension/model", [])] {
+            let pi = try FakePi()
+            defer { pi.remove() }
+            let request = HarnessRequest(
+                prompt: "go", model: model, policyContext: AgentPolicyContext(isPrivateSpace: true), mcpSocketPath: "/x"
+            )
+            let last = await events(pi.harness(), request).last
+            #expect(pi.prompts == sent)
+            #expect(pi.arguments.contains("--no-extensions") && pi.arguments.contains("builtin:mcp"))
+            #expect(pi.arguments.contains("--no-session"))
+            if sent.isEmpty, case .failed(let message) = last { #expect(message.contains("comes from a Pi extension")) }
         }
     }
 

@@ -117,7 +117,8 @@ struct SubprocessNDJSONTests {
         defer { fixture.remove() }
         let events = await run(
             ACPHarness(
-                executablePath: "/usr/bin/python3", arguments: [fixture.script.path, "acp"], idleTimeoutSeconds: 10))
+                executablePath: "/usr/bin/python3", arguments: [fixture.script.path, "acp"], idleTimeoutSeconds: 10,
+                guardSetup: ACPGuard()))
         #expect(events == [.textDelta(NDJSONFixture.big), .completed(finalText: NDJSONFixture.big)])
     }
 }
