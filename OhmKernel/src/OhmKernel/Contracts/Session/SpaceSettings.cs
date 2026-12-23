@@ -12,6 +12,9 @@ namespace OhmKernel.Contracts;
 /// <see cref="ProtectionModifiedAt"/> is when someone last changed how the Space blocks
 /// content or how long it keeps what it browses, or null when nobody has since Ohm
 /// kept that time.
+/// <see cref="Instructions"/> is what the person has every agent chat in the Space told,
+/// empty while they wrote none, and <see cref="InstructionsModifiedAt"/> when they last
+/// wrote or cleared it, on any device, or null when nobody has.
 /// <see cref="Branding"/> is null for a Space stored before branding existed, which
 /// wears the look its accent and symbol give it; <see cref="Look"/> is what it wears.
 [Observed]
@@ -29,7 +32,16 @@ public sealed record SpaceSettings(
     DateTimeOffset? AccessPolicyModifiedAt = null,
     bool SeparatesPinnedTabs = false,
     DateTimeOffset? SeparatesPinnedTabsModifiedAt = null,
-    DateTimeOffset? ProtectionModifiedAt = null) {
+    DateTimeOffset? ProtectionModifiedAt = null,
+    string Instructions = "",
+    DateTimeOffset? InstructionsModifiedAt = null) {
+    #region Static Variables
+
+    /// The most characters, counted in UTF-16, a Space's instructions take.
+    internal const int MaximumInstructions = 4_000;
+
+    #endregion
+
     #region Variables
 
     /// The branding the Space wears: its own, with a banner strength stored

@@ -190,6 +190,7 @@ internal abstract class SyncPayloadType {
             LatestFields(result, first, second, StoredSessionCodec.Key.SeparatesPinnedTabsModifiedAt, StoredSessionCodec.Key.SeparatesPinnedTabs);
             LatestNestedFields(result, first, second, StoredSessionCodec.Key.ProtectionModifiedAt, StoredSessionCodec.Key.BrowsingPreferences,
                 StoredSessionCodec.Key.ContentBlockingPolicy, StoredSessionCodec.Key.DataRetention);
+            LatestFields(result, first, second, StoredSessionCodec.Key.InstructionsModifiedAt, StoredSessionCodec.Key.Instructions);
             const string groups = StoredSessionCodec.Key.SplitGroups;
             result[groups] = MergeGroups(first[groups] as JsonArray, second[groups] as JsonArray, winner);
         }
