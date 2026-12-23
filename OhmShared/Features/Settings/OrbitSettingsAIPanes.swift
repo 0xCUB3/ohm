@@ -629,7 +629,7 @@ struct OrbitAIMemorySettingsPane: View {
                     Text("No saved memory notes")
                         .foregroundStyle(.secondary)
                 } else {
-                    ForEach(memoryNotes.prefix(30)) { note in
+                    ForEach(memoryNotes) { note in
                         HStack(alignment: .top, spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(note.title)

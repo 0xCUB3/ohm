@@ -1428,6 +1428,12 @@
       "category": "improved",
       "message": "The start page shows every pinned site, as many in a row as fit.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-settings-show-everything",
+      "category": "fixed",
+      "message": "Settings on iPhone and iPad lists every memory note and every site with stored data.",
+      "platforms": ["ios"]
     }
   ]
 }
