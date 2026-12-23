@@ -1440,6 +1440,24 @@
       "category": "improved",
       "message": "Settings speaks plainly about memory, passwords and using Ask on your Mac.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-address-placeholder",
+      "category": "fixed",
+      "message": "The search field’s placeholder on iPhone sits at its leading edge, as in Safari.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "site-skills-removed",
+      "category": "internal",
+      "message": "Removes the site skills agents had to look up, which didn't make them faster or more accurate.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "linking-starts-sync",
+      "category": "fixed",
+      "message": "Linking an iPhone or another Mac is all it takes to sync with it.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

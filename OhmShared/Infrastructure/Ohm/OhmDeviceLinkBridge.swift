@@ -237,7 +237,7 @@ final class OhmDeviceLinkBridge {
     }
 
     /// Pairs with the Mac an invite link, QR payload or address names.
-    func link(using input: String, grantSync: Bool = false) async throws -> BrowserLinkedDevice {
+    func link(using input: String, grantSync: Bool = true) async throws -> BrowserLinkedDevice {
         switch UniversalLinkInputParser.parse(input) {
         case .invite(let invite)?:
             guard !invite.isExpired() else { throw DeviceLinkError.pairingExpired }
@@ -419,7 +419,8 @@ final class OhmDeviceLinkBridge {
     ) async throws -> BrowserLinkedDevice {
         guard let mac = candidates[id] else { throw Failure.unknownDevice }
         let device = LinkedDevice(
-            name: mac.name, kind: mac.kind, publicKeyFingerprint: "", grantedScope: .approve, routes: [mac.route])
+            name: mac.name, kind: mac.kind, publicKeyFingerprint: "", grantedScope: .approve, syncGranted: true,
+            routes: [mac.route])
         let established: DeviceLinkRouteDialer.EstablishedLink
         do {
             established = try await establish(device, preSharedSecret: nil, asksToLink: true)

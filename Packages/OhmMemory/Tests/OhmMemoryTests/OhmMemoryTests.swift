@@ -190,36 +190,6 @@ struct MemoryVaultTests {
         #expect(try await index.search(query: "\"unterminated", isPrivateSpace: false).isEmpty)
     }
 
-    @Test("SkillsCatalog exposes all 30 pure-Markdown site skills and matches hosts accurately")
-    func skillsCatalog() {
-        let list = SkillsCatalog.list()
-        let names = Set(list.map(\.name))
-        let expected: Set<String> = [
-            "youtube", "github", "gmail", "slack", "notion", "linear",
-            "google-docs", "google-sheets", "google-search", "linkedin", "calendar", "hacker-news", "ohm",
-            "x", "reddit", "amazon", "wikipedia", "stackoverflow",
-            "arxiv", "apple-developer", "mdn", "ietf", "substack",
-            "stripe-docs", "hugging-face", "npm", "pypi", "crates",
-            "wolfram-alpha", "cambridge-dictionary",
-        ]
-        #expect(list.count == 30)
-        #expect(names == expected)
-        for name in names {
-            let skill = SkillsCatalog.show(name: name)
-            #expect(skill != nil)
-            #expect(skill?.markdown.contains("# Skill:") == true)
-        }
-        #expect(SkillsCatalog.show(name: "nonexistent") == nil)
-        // GitHub's React PR UI dropped `.tabnav-tabs`; a selector snapshot on it matched nothing live.
-        let github = SkillsCatalog.show(name: "github")?.markdown ?? ""
-        #expect(!github.contains(".tabnav-tabs") && github.contains("/pull/<n>/commits"))
-
-        for skill in names.compactMap({ SkillsCatalog.show(name: $0) }) {
-            #expect(!skill.markdown.contains("<script") && !skill.markdown.contains("```"))
-            #expect(skill.markdown.count < 900, "\(skill.name) skill should stay token-lean")
-        }
-    }
-
     @Test("Path canonicalization, NUL/symlink rejection, and secret scrubber")
     func securityAndTransactionHardening() async throws {
         let dir = try makeTempDir()

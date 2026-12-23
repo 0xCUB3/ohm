@@ -321,7 +321,7 @@ struct RuntimeEdgeCaseTests {
             socketURL: dir.appendingPathComponent("mcp.sock"), sessionNonce: nonce,
             dispatcherFactory: { identity in
                 named.withLock { $0.append(identity.chatID) }
-                return AgentToolDispatcher()
+                return AgentToolDispatcher(bridge: MockBrowserBridge())
             },
             onChatPages: { chatID, pages in told.withLock { $0[chatID] = pages } })
         try await server.start()
@@ -336,8 +336,8 @@ struct RuntimeEdgeCaseTests {
         #expect(socket == path)
         #expect(told.withLock { $0 } == [chatID: ["ab12"]])
         let bridge = StdioHarness(options: .init(client: client))
-        _ = try await bridge.request(1, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
-        _ = try await Task.detached { try client.callTool("skills_list") }.value
+        _ = try await bridge.request(1, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
+        _ = try await Task.detached { try client.callTool("browser_tabs") }.value
         #expect(named.withLock { $0 } == [chatID, chatID])
         await server.stop()
 
@@ -353,13 +353,13 @@ struct RuntimeEdgeCaseTests {
         let dir = URL(fileURLWithPath: "/tmp/ohm-hup-\(UUID().uuidString.prefix(8))", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let socket = dir.appendingPathComponent("mcp.sock")
-        let server = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher())
+        let server = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()))
         try await server.start()
         let nonce = await server.sessionNonce
         let bridge = StdioHarness(options: .init(socketPath: socket.path, nonce: nonce))
         func call(_ id: Int) async throws -> [String: Any] {
             let reply = try await bridge.request(
-                id, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+                id, "tools/call", ["name": "browser_tabs", "arguments": [String: Any]()])
             #expect(reply["id"] as? Int == id)
             return try #require(reply["result"] as? [String: Any])
         }
@@ -372,7 +372,8 @@ struct RuntimeEdgeCaseTests {
         // Either the reconnect finds no socket or the reply notices the hang-up first; both say what happened.
         #expect(text == OhmSocketClientError.notRunning.description || text.hasPrefix("Ohm closed the connection"))
 
-        let restarted = OhmUnixMCPServer(socketURL: socket, dispatcher: AgentToolDispatcher(), sessionNonce: nonce)
+        let restarted = OhmUnixMCPServer(
+            socketURL: socket, dispatcher: AgentToolDispatcher(bridge: MockBrowserBridge()), sessionNonce: nonce)
         try await restarted.start()
         defer { Task { await restarted.stop() } }
         #expect(try await call(3)["isError"] as? Bool == false)

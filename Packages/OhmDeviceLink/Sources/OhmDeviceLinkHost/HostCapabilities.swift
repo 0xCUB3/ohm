@@ -438,7 +438,7 @@ public actor DeviceLinkHostServer {
 
     public func startPairingCeremony(
         routes: [LinkRoute],
-        grantsPeerSync: Bool = false,
+        grantsPeerSync: Bool = true,
         grantedScope: DeviceLinkScope = .approve
     ) -> DeviceInvitePayload {
         let ceremony = ActivePairingCeremony(
@@ -710,7 +710,7 @@ public actor DeviceLinkHostServer {
                 listenerTask != nil
             {
                 // Consume the single-use invite before suspending on persistence so concurrent handshakes cannot reuse it.
-                let grantsSync = activePairing?.grantsPeerSync ?? false
+                let grantsSync = activePairing?.grantsPeerSync ?? true
                 let defaultScope = activePairing?.grantedScope ?? .approve
                 activePairing = nil
                 activePairingID = nil
@@ -859,7 +859,7 @@ public actor DeviceLinkHostServer {
         guard let asked = asking, asked.id == id else { return }
         let device = LinkedDevice(
             id: peer.deviceID, name: peer.displayName, kind: peer.kind, publicKeyFingerprint: peer.fingerprint,
-            publicKeyData: peer.publicKeyData, grantedScope: asked.scope, syncGranted: known?.syncGranted ?? false,
+            publicKeyData: peer.publicKeyData, grantedScope: asked.scope, syncGranted: true,
             routes: [])
         asking?.linked = device
         await onPeerPaired(device)

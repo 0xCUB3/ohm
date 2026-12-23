@@ -522,7 +522,6 @@ struct UnifiedGrammarTests {
             ("mcp__ohm__browser_tabs", "browser_tabs", .browser),
             ("ohm/browser_read", "browser_read", .browser),
             ("mcp__ohm__vault_search", "vault_search", .memory),
-            ("mcp__ohm__skills_list", "skills_list", .read),
             ("mcp__ohm__workspace_create", "workspace_create", .edit),
         ]
 

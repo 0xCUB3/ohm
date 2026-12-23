@@ -220,11 +220,6 @@ struct MemoryV2AccessTests {
             try await router.assembleContext(for: spaceA(origin: "https://admin.example.com:8443")).receipts.map(
                 \.blockID) == ["port-note"])
         #expect(try await router.assembleContext(for: spaceA(origin: "https://admin.example.com")).receipts.isEmpty)
-        // twitter.com reaches the x.com note through SkillsCatalog's explicit alias; a subdomain alone does not.
-        #expect(
-            try await router.assembleContext(for: spaceA(host: "twitter.com")).receipts.map(\.matchReason) == [
-                .hostAlias
-            ])
         #expect(try await router.assembleContext(for: spaceA(host: "evil-x.com")).receipts.isEmpty)
 
         let tiny = try await router.assembleContext(for: spaceA(host: "x.com"), tokenBudget: 10)
