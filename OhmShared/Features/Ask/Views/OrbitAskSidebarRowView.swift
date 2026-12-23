@@ -136,7 +136,7 @@ struct OrbitAskSidebarRowContent: View {
                 }
                 Text(verbatim: snapshot.title)
                     .font(.body)
-                    .foregroundStyle(snapshot.isSettled ? .secondary : .primary)
+                    .foregroundStyle(snapshot.isSettled ? Color.secondary : .primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 6)

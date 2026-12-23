@@ -39,7 +39,7 @@ final class BrowserPresentationTests: XCTestCase {
 
         let events: [BrowserPresentation.Event] = [
             .ask(attachingPage: true), .search(address: "", inNewTab: false), .showOverview, .present(.history),
-            .present(.threads), .typedPrompt("replaced"), .openThread(.init(id: chat, spaceID: work)),
+            .present(.downloads), .typedPrompt("replaced"), .openThread(.init(id: chat, spaceID: work)),
             .send(id: UUID(), isReady: true, steers: false), .findChanged(isPresented: true), .close,
         ]
         for event in events {
@@ -117,9 +117,9 @@ final class BrowserPresentationTests: XCTestCase {
 
     func testALateDismissalLeavesTheSheetThatReplacedItUp() {
         var window = asking(in: work, typing: "")
-        run(&window, .present(.threads))
+        run(&window, .present(.downloads))
         run(&window, .present(.history))
-        run(&window, .dismissed(.threads))
+        run(&window, .dismissed(.downloads))
         XCTAssertEqual(window.sheet, .history)
         run(&window, .dismissed(.history))
         XCTAssertEqual(window.surface, .browsing(isCollapsed: false))
@@ -187,7 +187,7 @@ final class BrowserPresentationTests: XCTestCase {
             .accepted(prompt, threadID: UUID(fixed: 12)), .refused(prompt), .started(threadID: UUID(fixed: 12)),
             .openThread(.init(id: thread, spaceID: owner(of: thread) ?? UUID(fixed: 98))), .newThread,
             .chooseMac(UUID(fixed: 30)), .attachPage(isOn), .focusChanged(isOn), .findChanged(isPresented: isOn),
-            .showOverview, .present(isOn ? .threads : .history), .dismissed(isOn ? .threads : .history), .close,
+            .showOverview, .present(isOn ? .downloads : .history), .dismissed(isOn ? .downloads : .history), .close,
         ]
         return events.randomElement(using: &random)!
     }

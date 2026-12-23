@@ -19,6 +19,8 @@ struct OrbitIPhoneShellView: View {
     /// keyboard comes and goes.
     @State private var safeArea = EdgeInsets()
     @State private var windowControlsHeight: CGFloat = 0
+    /// Whether the tabs are made and out of sight, which takes too long to do under a finger.
+    @State private var hasTabsReady = false
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -82,13 +84,13 @@ struct OrbitIPhoneShellView: View {
             Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
 
             ZStack {
-                if showsTabs {
+                if showsTabs || hasTabsReady {
                     OrbitMobileTabOverview(
                         model: model, hasDownloads: hasActiveDownloads, frames: cardFrames,
                         togglePrivateBrowsing: onTogglePrivateBrowsing
                     )
-                    .modifier(OrbitMobileHeldOverview(isHeld: !isShowingOverview))
-                    .transition(OrbitMobileOverviewReveal(reduceMotion: reduceMotion))
+                    .equatable()
+                    .modifier(OrbitMobileOverviewReveal(isShown: showsTabs, isHeld: !isShowingOverview))
                 }
             }
             .animation(OrbitMobileTokens.pageMotion, value: showsTabs)
@@ -126,10 +128,9 @@ struct OrbitIPhoneShellView: View {
                     }
                     .transition(.opacity)
                 }
-                if showsTabs {
+                if showsTabs || hasTabsReady {
                     OrbitMobileOverviewBar(model: model)
-                        .modifier(OrbitMobileHeldOverview(isHeld: !isShowingOverview))
-                        .transition(.opacity)
+                        .modifier(OrbitMobileOverviewReveal(isShown: showsTabs, isHeld: !isShowingOverview))
                 }
             }
             .animation(OrbitMobileTokens.pageMotion, value: showsTabs)
@@ -164,6 +165,10 @@ struct OrbitIPhoneShellView: View {
                 }
         }
         .onChange(of: drag.showsTabs) { _, showsTabs in cardFrames.isShownAway = showsTabs }
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            hasTabsReady = true
+        }
         .onChange(of: activePage?.tabID, initial: true) { _, _ in
             scrollObserver.observe(activePage?.webView)
         }
@@ -171,19 +176,6 @@ struct OrbitIPhoneShellView: View {
             scrollObserver.isCollapsed = { [model] in model.presentation.bars == .collapsed }
             scrollObserver.settle = { [model] in model.send(.scrolled(isCollapsed: $0)) }
         }
-    }
-}
-
-/// The tab overview behind a page the finger still has: out of focus, and out
-/// of reach until the finger lets go.
-private struct OrbitMobileHeldOverview: ViewModifier {
-    let isHeld: Bool
-
-    func body(content: Content) -> some View {
-        content
-            .blur(radius: isHeld ? OrbitMobileTokens.revealBlur : 0)
-            .allowsHitTesting(!isHeld)
-            .accessibilityHidden(isHeld)
     }
 }
 

@@ -181,6 +181,8 @@ final class OrbitPaletteSearchEngine {
     private var lastQueryText: String = ""
     private var rankedOrigin: PaletteOrigin?
 
+    /// The last suggestions a provider gave, and the words they were for.
+    @ObservationIgnored private var answered: (text: String, suggestions: [String]) = ("", [])
     @ObservationIgnored private var sequence = 0
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -191,6 +193,7 @@ final class OrbitPaletteSearchEngine {
         task?.cancel()
         task = nil
         rankedOrigin = nil
+        answered = ("", [])
         if !rankedRows.isEmpty { rankedRows = [] }
         if inlineCompletion != nil { inlineCompletion = nil }
         if !lastQueryText.isEmpty { lastQueryText = "" }
@@ -231,18 +234,20 @@ final class OrbitPaletteSearchEngine {
     /// display only. Resolve every action through rows(for:) with live text.
     func displayRows(for text: String, origin: PaletteOrigin) -> [PaletteRankedRow] {
         guard rankedOrigin == origin else { return [] }
-        guard !text.isEmpty, !lastQueryText.isEmpty,
-            text.hasPrefix(lastQueryText) || lastQueryText.hasPrefix(text)
-        else { return rows(for: text) }
-        return rankedRows
+        return Self.isEdit(text, of: lastQueryText) ? rankedRows : rows(for: text)
     }
 
-    func mappedNavigationItems(for text: String, favicons: FaviconAssets, includeFolders: Bool, limit: Int)
-        -> [OrbitPaletteNavigationItem]
-    {
+    /// Whether `text` only adds to or takes from the end of `earlier`.
+    private static func isEdit(_ text: String, of earlier: String) -> Bool {
+        !text.isEmpty && !earlier.isEmpty && (text.hasPrefix(earlier) || earlier.hasPrefix(text))
+    }
+
+    func mappedNavigationItems(
+        for text: String, origin: PaletteOrigin, favicons: FaviconAssets, includeFolders: Bool, limit: Int
+    ) -> [OrbitPaletteNavigationItem] {
         var items: [OrbitPaletteNavigationItem] = []
         var seen = Set<String>()
-        for ranked in rows(for: text) {
+        for ranked in displayRows(for: text, origin: origin) {
             guard
                 let mapped = OrbitPaletteNavigationItem.map(ranked, favicons: favicons, includeFolders: includeFolders),
                 seen.insert(mapped.id).inserted
@@ -264,68 +269,64 @@ final class OrbitPaletteSearchEngine {
         let revision = sequence
         task?.cancel()
 
-        let match = PaletteMatches(
-            origin: origin,
-            text: text,
-            narrowing: .paletteUnfiltered(PaletteUnfiltered()),
-            allowsCompletion: allowsCompletion,
-            pasteboard: nil,
-            remote: nil,
-            pageFacts: nil
-        )
+        let earlier = Self.isEdit(text, of: answered.text) && origin == rankedOrigin ? answered.suggestions : []
 
-        task = Task { [weak self] in
-            let initial = await Task.detached(priority: .userInitiated) {
-                try? core.query(match)
-            }.value
-            guard !Task.isCancelled, let self, revision == self.sequence else { return }
-            self.rankedOrigin = origin
-            guard let frame = initial else {
-                self.rankedRows = []
-                self.inlineCompletion = nil
-                self.lastQueryText = text
-                return
-            }
-            self.rankedRows = frame.groups.flatMap(\.rows)
-            self.inlineCompletion = frame.continuation?.completion
-            self.lastQueryText = text
-
-            guard allowsRemoteSuggestions,
-                let suggestionAddress = frame.suggestionAddress,
-                let url = URL(string: suggestionAddress)
-            else { return }
-
-            try? await Task.sleep(for: .milliseconds(100))
-            guard !Task.isCancelled, revision == self.sequence else { return }
-
-            guard let data = try? await BrowserSearchSuggestionClient.shared.response(from: url),
-                !data.isEmpty,
-                data.count <= BrowserSearchSuggestionClient.maximumResponseByteCount
-            else { return }
-
-            let parsed = await Task.detached(priority: .userInitiated) {
-                try? core.query(ParseOpenSearchSuggestions(body: data))
-            }.value
-            guard !Task.isCancelled, revision == self.sequence,
-                let suggestions = parsed?.suggestions, !suggestions.isEmpty
-            else { return }
-
-            let mergedMatch = PaletteMatches(
+        @Sendable func rank(with remote: PaletteRemoteReply? = nil) async -> PaletteFrame? {
+            let match = PaletteMatches(
                 origin: origin,
                 text: text,
                 narrowing: .paletteUnfiltered(PaletteUnfiltered()),
                 allowsCompletion: allowsCompletion,
                 pasteboard: nil,
-                remote: PaletteRemoteReply(address: suggestionAddress, suggestions: suggestions),
+                remote: remote,
                 pageFacts: nil
             )
-            let merged = await Task.detached(priority: .userInitiated) {
-                try? core.query(mergedMatch)
-            }.value
-            guard !Task.isCancelled, revision == self.sequence, let merged else { return }
-            self.rankedRows = merged.groups.flatMap(\.rows)
-            self.inlineCompletion = merged.continuation?.completion
-            self.lastQueryText = text
+            return await Task.detached(priority: .userInitiated) { try? core.query(match) }.value
         }
+
+        task = Task { [weak self] in
+            let initial = await rank()
+            let address = allowsRemoteSuggestions ? initial?.suggestionAddress : nil
+            // What was suggested before the last letter stays until there is an answer for this one, so the list
+            // doesn't shrink and grow with every key.
+            var frame = initial
+            if let address, !earlier.isEmpty {
+                frame = await rank(with: PaletteRemoteReply(address: address, suggestions: earlier)) ?? initial
+            }
+            guard !Task.isCancelled, let self, revision == self.sequence else { return }
+            self.show(frame, for: text, origin: origin)
+            guard let address, let url = URL(string: address) else {
+                self.answered = ("", [])
+                return
+            }
+
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled else { return }
+            let suggestions = await Self.suggestions(from: url, core: core)
+            frame = initial
+            if !suggestions.isEmpty {
+                frame = await rank(with: PaletteRemoteReply(address: address, suggestions: suggestions)) ?? initial
+            }
+            guard !Task.isCancelled, revision == self.sequence else { return }
+            self.answered = (text, suggestions)
+            self.show(frame, for: text, origin: origin)
+        }
+    }
+
+    private func show(_ frame: PaletteFrame?, for text: String, origin: PaletteOrigin) {
+        rankedOrigin = origin
+        rankedRows = frame?.groups.flatMap(\.rows) ?? []
+        inlineCompletion = frame?.continuation?.completion
+        lastQueryText = text
+    }
+
+    /// What the provider at `url` suggests, or nothing when it doesn't answer.
+    private nonisolated static func suggestions(from url: URL, core: OhmKernel) async -> [String] {
+        guard let data = try? await BrowserSearchSuggestionClient.shared.response(from: url), !data.isEmpty,
+            data.count <= BrowserSearchSuggestionClient.maximumResponseByteCount
+        else { return [] }
+        return await Task.detached(priority: .userInitiated) {
+            try? core.query(ParseOpenSearchSuggestions(body: data)).suggestions
+        }.value ?? []
     }
 }

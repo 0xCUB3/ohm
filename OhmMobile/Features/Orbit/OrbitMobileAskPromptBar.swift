@@ -97,11 +97,15 @@ struct OrbitMobilePromptOptions: View {
 
     let model: MobileBrowserRootModel
 
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showsModels = false
     @State private var editedFolder: AskFolder?
 
     private var ask: AskSessionStore? { model.askStore }
     private var isRunning: Bool { model.shownChat?.isRunning == true }
+
+    /// The Mac whose models show, while the app is in front.
+    private var shownMacID: UUID? { scenePhase == .active ? model.askMac?.id : nil }
 
     private var providers: [BrowserAskProvider] {
         model.askMac.flatMap { ask?.providers(for: $0.id) } ?? []
@@ -152,6 +156,9 @@ struct OrbitMobilePromptOptions: View {
             .menuStyle(.button)
         }
         .scrollClipDisabled()
+        .task(id: shownMacID) {
+            if let shownMacID { await ask?.keepRemoteProvidersFresh(for: shownMacID) }
+        }
     }
 
     // MARK: - Actions - Subviews

@@ -25,7 +25,7 @@ public sealed partial class BrowserContractsTests {
 
         Assert.Equal(asks, answer.SuggestionAddress is not null);
         Assert.Null(device.Query(Asking(device, window, "   ")).SuggestionAddress);
-        var reply = new PaletteRemoteReply(answer.SuggestionAddress ?? "https://suggest.example/", ["ohm browser download", "Ohm Browser"]);
+        var reply = new PaletteRemoteReply(answer.SuggestionAddress ?? "https://suggest.example/", ["https://ohm.example/", "ohm browser download", "Ohm Browser"]);
         var merged = device.Query(Asking(device, window, "ohm browser") with { Remote = reply });
         var suggestions = merged.Groups.Where(group => group.Section == PaletteSection.SearchSuggestions)
             .SelectMany(group => group.Rows).Select(row => row.Row.Title);

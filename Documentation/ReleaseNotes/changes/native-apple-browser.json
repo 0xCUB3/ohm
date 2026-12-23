@@ -2120,6 +2120,24 @@
       "category": "improved",
       "message": "The address field is ready to type in when Ohm opens on the Start Page.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "address-suggestions-stay-put",
+      "category": "fixed",
+      "message": "Suggestions in the address field stay in place as you type instead of blinking out with every letter, and web addresses no longer show up as searches.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "iphone-ask-opens-on-your-chats",
+      "category": "improved",
+      "message": "Ask opens on your chats on iPhone and iPad. Tap one to open it, swipe back for the list, or just type to start a new one.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-tabs-keep-up-with-your-finger",
+      "category": "fixed",
+      "message": "Swiping up to your tabs on iPhone keeps up with your finger however many are open, and each tab's close button is there as soon as the tab is.",
+      "platforms": ["ios"]
     }
   ]
 }

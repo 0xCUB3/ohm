@@ -68,6 +68,7 @@ struct OrbitMobilePageZoom: ViewModifier, Animatable {
         let path = Path(progress: reduceMotion ? 0 : progress, card: card)
         content
             .environment(\.pageLanded, card == nil || reduceMotion ? 0 : progress)
+            .environment(\.pageCardWidth, card?.width)
             .clipShape(Window(path: path))
             .modifier(Placement(path: path).ignoredByLayout())
             // It already follows the page's spring, so it takes none of its own.
@@ -133,21 +134,27 @@ extension EnvironmentValues {
     /// How far the page is into its card, for what the finger did to it to
     /// wear off by the time it is there.
     @Entry var pageLanded: CGFloat = 0
+    @Entry var pageCardWidth: CGFloat?
 }
 
 /// The tab overview coming up behind the page as it shrinks, and going back as
-/// the page grows. It only changes how the overview is drawn: its scroll view
-/// would lay out again, and jump, for anything more.
-struct OrbitMobileOverviewReveal: Transition {
-    static let properties = TransitionProperties(hasMotion: true)
+/// the page grows: out of focus and out of reach until the finger lets go. It
+/// only changes how the overview is drawn: its scroll view would lay out
+/// again, and jump, for anything more.
+struct OrbitMobileOverviewReveal: ViewModifier {
+    let isShown: Bool
+    /// Whether the finger still has the page over it.
+    let isHeld: Bool
 
-    let reduceMotion: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    func body(content: Content, phase: TransitionPhase) -> some View {
+    func body(content: Content) -> some View {
         content
-            .modifier(Depth(scale: phase.isIdentity || reduceMotion ? 1 : 0.94).ignoredByLayout())
-            .blur(radius: phase.isIdentity || reduceMotion ? 0 : OrbitMobileTokens.revealBlur)
-            .opacity(phase.isIdentity ? 1 : 0)
+            .modifier(Depth(scale: isShown || reduceMotion ? 1 : 0.94).ignoredByLayout())
+            .blur(radius: isHeld && !reduceMotion ? OrbitMobileTokens.revealBlur : 0)
+            .opacity(isShown ? 1 : 0)
+            .allowsHitTesting(!isHeld)
+            .accessibilityHidden(isHeld)
     }
 
     // MARK: - Types

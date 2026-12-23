@@ -90,6 +90,7 @@ struct OrbitMobileAddressView: View {
     @State private var library = Library.startPage
     @State private var selectedIndex: Int?
     @State private var switchCount = 0
+    @State private var isSearchingChats = false
     @State private var width: CGFloat = 0
     @State private var compactBarHeight = OrbitMobileTokens.iphoneCapsuleHeight + 16
     /// What the field was for while it closes, when the presentation has
@@ -98,6 +99,8 @@ struct OrbitMobileAddressView: View {
 
     private var presentation: BrowserPresentation { model.presentation }
     private var isAsking: Bool { presentation.isComposing ? presentation.isAsking : wasAsking }
+    /// Whether the keyboard is for finding a chat, which leaves no room for a prompt.
+    private var isFindingChat: Bool { isAsking && isSearchingChats && model.openedChatID == nil }
     /// Whether the field takes its place in the bar or its own.
     private var isExpanded: Bool { isOpen || reduceMotion }
 
@@ -146,33 +149,39 @@ struct OrbitMobileAddressView: View {
     private var compactBody: some View {
         ZStack(alignment: .bottom) {
             compactStack
-            compactBar.onGeometryChange(for: CGFloat.self) {
-                $0.size.height
-            } action: {
-                compactBarHeight = $0
+            if !isFindingChat {
+                compactBar.onGeometryChange(for: CGFloat.self) {
+                    $0.size.height
+                } action: {
+                    compactBarHeight = $0
+                }
             }
         }
     }
 
     private var compactStack: some View {
-        NavigationStack {
-            compactContent
-                .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: compactBarHeight) }
-                .toolbar(isAsking || showsLibrary ? .visible : .hidden, for: .navigationBar)
-                // Behind the content, which ends at the keyboard while it leaves.
-                .containerBackground(
-                    Color(
-                        uiColor: suggestions.sections.isEmpty && !isAsking
-                            ? .systemGroupedBackground : .systemBackground), for: .navigation
-                )
-                .navigationBarTitleDisplayMode(.inline)
-                .navigationTitle(isAsking ? model.shownChat?.title ?? "" : "")
-                .toolbar {
-                    if showsLibrary { ToolbarItem(placement: .principal) { libraryPicker } }
-                    if isAsking, !model.pairedMacs.isEmpty {
-                        OrbitMobileAskToolbar(model: model, expand: model.openAskTab)
-                    }
+        ZStack {
+            // The page would show through as one gives way to the other.
+            Color(uiColor: .systemBackground)
+            if isAsking {
+                OrbitMobileAskStack(
+                    model: model, isSearching: $isSearchingChats, bottomInset: isFindingChat ? 0 : compactBarHeight,
+                    expand: model.openAskTab)
+            } else {
+                NavigationStack {
+                    compactContent
+                        .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: compactBarHeight) }
+                        .toolbar(showsLibrary ? .visible : .hidden, for: .navigationBar)
+                        // Behind the content, which ends at the keyboard while it leaves.
+                        .containerBackground(
+                            Color(
+                                uiColor: suggestions.sections.isEmpty ? .systemGroupedBackground : .systemBackground),
+                            for: .navigation
+                        )
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar { if showsLibrary { ToolbarItem(placement: .principal) { libraryPicker } } }
                 }
+            }
         }
         // It takes back the keyboard's room at once. Sharing the field's way
         // down, everything in it would move as it fades.
@@ -186,9 +195,7 @@ struct OrbitMobileAddressView: View {
     @ViewBuilder
     private var compactContent: some View {
         let sections = suggestions.sections
-        if isAsking {
-            OrbitMobileAskConversation(model: model)
-        } else if sections.isEmpty {
+        if sections.isEmpty {
             libraryContent
                 .scrollDismissesKeyboard(.interactively)
                 .background(Color(uiColor: .systemGroupedBackground))
@@ -200,7 +207,7 @@ struct OrbitMobileAddressView: View {
 
     /// A private window has no history or archive to look through.
     private var showsLibrary: Bool {
-        !isAsking && !suggestions.isSearching && !model.browser.isPrivateBrowsing
+        !suggestions.isSearching && !model.browser.isPrivateBrowsing
     }
 
     @ViewBuilder
@@ -322,7 +329,7 @@ struct OrbitMobileAddressView: View {
         }
     }
 
-    /// The chat under the field, once there is one to show.
+    /// The chats, or the open one, under the field.
     private func regularConversation(height: CGFloat) -> some View {
         VStack(spacing: 8) {
             OrbitMobileAskTabs(model: model).padding(.horizontal, 16)
@@ -330,14 +337,10 @@ struct OrbitMobileAddressView: View {
                 HStack(spacing: 8) {
                     OrbitMobilePromptOptions(model: model)
                     Menu {
-                        Button("Chats", systemImage: "list.bullet") { model.send(.present(.threads)) }
-                        Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
-                            .disabled(model.shownChat == nil)
-                        Divider()
                         Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right") { model.openAskTab() }
                         Button("Open in Split", systemImage: "rectangle.split.2x1", action: promoteToSplit)
                     } label: {
-                        Label("More", systemImage: "ellipsis")
+                        Label("Open", systemImage: "arrow.up.left.and.arrow.down.right")
                             .labelStyle(.iconOnly)
                             .frame(width: 34, height: 34)
                             .contentShape(.circle)
@@ -349,12 +352,8 @@ struct OrbitMobileAddressView: View {
                 OrbitMobileAskOfflineNotice(model: model).padding(.horizontal, 16)
                 queuedPrompts.padding(.horizontal, 16)
             }
-            if model.pairedMacs.isEmpty {
-                OrbitMobileAskConversation(model: model).frame(height: 240)
-            } else {
-                OrbitMobileAskConversation(model: model)
-                    .frame(height: model.shownChat?.turns.isEmpty == false ? height : 8)
-            }
+            OrbitMobileAskPane(model: model)
+                .frame(height: model.canChat ? height : 240)
         }
     }
 
