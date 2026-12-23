@@ -100,7 +100,11 @@ public enum OhmContextLayer {
         } else {
             page = nil
         }
-        let parts = [space, page, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
+        // A page the person is working in changes between messages at the same address.
+        let fresh = page.map {
+            "\($0) It may have changed since an earlier message, so read it again before you say what it holds."
+        }
+        let parts = [space, fresh, memory.isEmpty ? nil : memory.renderedPrompt].compactMap { $0 }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 

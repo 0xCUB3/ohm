@@ -160,6 +160,28 @@ public enum ProbeScript {
                   };
         """
 
+    /// `inOrder` and `partlyKnown`, for the lists that keep only the rows near what is on screen: such a list holds them
+    /// in the order they were last drawn and places each with CSS, so a person reads them by where they lie.
+    static let placedRowsJSHelper = """
+                  const inOrder = (el) => {
+                    const kids = el.children, last = kids[kids.length - 1];
+                    if (kids.length < 3 || kids[0].tagName !== last.tagName) return kids;
+                    if (![kids[0], last].every((k) => styleOf(k).position === 'absolute') && !/reverse$/.test(styleOf(el).flexDirection)) return kids;
+                    return Array.from(kids, (k) => [k, k.getBoundingClientRect()])
+                      .sort(([, a], [, b]) => Math.round(a.top) - Math.round(b.top) || a.left - b.left).map(([k]) => k);
+                  };
+                  // What of a list, table or terminal the page holds, when it isn't all.
+                  const partlyKnown = (el) => {
+                    if (el.matches('.xterm')) return 'the lines of this terminal on screen';
+                    const total = Number(el.getAttribute('aria-rowcount')) || 0, have = total ? el.querySelectorAll('tr, [role="row"]').length : 0;
+                    if (total && (total < 0 || total > have)) return have + ' of ' + (total < 0 ? 'an unknown number of' : total) + ' rows';
+                    const view = el.ownerDocument.defaultView || window, box = el.getBoundingClientRect();
+                    if (el.children.length < 3 || box.height < view.innerHeight * 2) return '';
+                    const rows = inOrder(el), blank = box.height - (rows[rows.length - 1].getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top);
+                    return blank > view.innerHeight ? 'the rows of this list near what is on screen' : '';
+                  };
+        """
+
     private static let resolveProbeEntryJSHelper = """
                   const resolveProbeEntry = (map, rawRef) => {
                     if (!(map instanceof Map) || typeof rawRef !== 'string' || !rawRef) return null;
@@ -288,6 +310,7 @@ public enum ProbeScript {
     ///
     /// The walker itself is compiled once per page and world and cached under a name derived from its source,
     /// so repeat snapshots (every agent step) run already-compiled code instead of re-parsing and interpreting it.
+    /// `editors` is the JSON `PageEditors.readScript` answered.
     public static func snapshotScript(
         generation: Int,
         interactiveOnly: Bool = false,
@@ -295,7 +318,8 @@ public enum ProbeScript {
         selector: String? = nil,
         previousTree: String? = nil,
         rootRef: String? = nil,
-        frameBase: Int = 0
+        frameBase: Int = 0,
+        editors: String = "[]"
     ) -> String {
         let selectorJSON = encodeJSONString(selector)
         let prevTreeJSON = encodeJSONString(previousTree)
@@ -312,7 +336,7 @@ public enum ProbeScript {
               const PREV_TREE = \(prevTreeJSON);
               const ROOT_REF = \(rootRefJSON);
               const snapshotWalker = globalThis.\(snapshotWalkerName) ??= \(snapshotWalkerSource);
-              return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, \(frameBase));
+              return snapshotWalker(GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, \(frameBase), \(editors));
             })()
             """
     }
@@ -322,7 +346,7 @@ public enum ProbeScript {
 
     /// The snapshot walker. Every piece of per-run state is declared inside it, so a cached walker starts fresh.
     private static let snapshotWalkerSource = """
-        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, FRAME_BASE) => {
+        (GEN, INTERACTIVE_ONLY, SHOW_HIDDEN, SELECTOR, PREV_TREE, ROOT_REF, FRAME_BASE, ASKED) => {
           const REDACTED = "[REDACTED]";
           const MAX_REFS = 20000;
           const MAX_CONTENT_LINES = 20000;
@@ -343,6 +367,9 @@ public enum ProbeScript {
         \(roleAndFingerprintJSHelper)
 
         \(renderedVisibilityJSHelper)
+        \(placedRowsJSHelper)
+        \(PageEditors.listJSHelper)
+        \(PageEditors.heldJSHelper)
 
           const topOriginStr = originForDocument(document, 'null');
           const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'meta', 'link', 'br', 'hr']);
@@ -562,12 +589,13 @@ public enum ProbeScript {
           const extractElementSafeText = (node, win) => {
             const tag = node.tagName ? node.tagName.toLowerCase() : '';
             if (SKIP_TAGS.has(tag)) return '';
-            if (tag === 'input' || tag === 'textarea' || tag === 'select') return '';
+            if (tag === 'input' || tag === 'textarea' || tag === 'select' || isEditorRoot(node)) return '';
             if (isSensitiveElement(node)) return REDACTED;
             if (!isVisibleEl(node, win)) return '';
             if (!SHOW_HIDDEN && isTransparent(node, styleOf(node, win || window))) return '';
             let out = '';
-            for (const child of node.childNodes) {
+            const placed = inOrder(node);
+            for (const child of placed === node.children ? node.childNodes : placed) {
               const part = extractSafeText(child, win);
               if (part) out += (out ? ' ' : '') + part;
             }
@@ -791,6 +819,7 @@ public enum ProbeScript {
           if (SELECTOR) {
             try {
               startRoot = scopeEl?.matches?.(SELECTOR) ? scopeEl : (scopeEl || document).querySelector(SELECTOR);
+              startRoot = editorOf(startRoot) || startRoot;
             } catch (_) {
               return { error: 'Invalid CSS selector: ' + SELECTOR };
             }
@@ -836,9 +865,14 @@ public enum ProbeScript {
           const controlRows = new Set();
           let contentLineCount = 0;
           let busyLines = 0;
+          let partLines = 0;
           let truncated = false;
           const hinted = new Set();
           const hintOnce = (key, text) => { if (!hinted.has(key)) { hinted.add(key); treeLines.push('# ' + key + ': ' + text); } };
+
+          // The element the agent asked for by selector gets a ref whatever it is, to act on.
+          const chosen = SELECTOR && ROOT_REF === null ? startRoot : null;
+          const cut = (text) => text.length > 120 ? text.slice(0, 120) + '… (' + (text.length - 120) + ' more characters)' : text;
 
           const CAMEL_BOUNDARY = /([a-z])([A-Z])/g;
           const NON_LETTERS = /[^a-z]+/;
@@ -916,7 +950,13 @@ public enum ProbeScript {
 
               if (isVisibleEl(el, win)) {
                 const scrollableBox = isScrollableContainer(el, win);
-                const interactive = isInteractiveEl(el, win);
+                const isEditor = isEditorRoot(el);
+                const interactive = isEditor || el === chosen || isInteractiveEl(el, win);
+                const part = isEditor ? '' : partlyKnown(el);
+                if (part && partLines++ < 5) treeLines.push('# only ' + part + ' are known; scroll it for others');
+                if (tag === 'canvas' && styleOf(el, win).pointerEvents !== 'none' && rectOf(el).width * rectOf(el).height > win.innerWidth * win.innerHeight / 4) {
+                  hintOnce('canvas', 'the page draws part of itself, which this outline has no text of; browser_screenshot shows it');
+                }
                 const explicitRole = clean(el.getAttribute('role')).toLowerCase();
                 const isHeading = HEADING_TAG.test(tag) || explicitRole === 'heading';
                 let emitAsRef = interactive;
@@ -958,7 +998,7 @@ public enum ProbeScript {
                     // A row reads as one `|`-joined line and is never deduped: repeated cell values are real data.
                     dataItems.add(el);
                     const isRow = tag === 'tr' || explicitRole === 'row';
-                    const cells = isRow ? Array.from(el.children) : [];
+                    const cells = isRow ? Array.from(inOrder(el)) : [];
                     const txt = sensitiveNonInteractive ? REDACTED : (cells.length > 1
                       ? cells.map((c) => extractSafeText(c, win)).join(' | ')
                       : extractSafeText(el, win)).slice(0, 400);
@@ -1006,12 +1046,13 @@ public enum ProbeScript {
                   const proxied = tag === 'label' && el.control && ['radio', 'checkbox'].includes((el.control.type || '').toLowerCase()) ? el.control : null;
                   const stateEl = proxied || el;
                   const choiceType = proxied ? proxied.type.toLowerCase() : typeLower;
-                  const role = plainScroller ? 'scrollbox' : roleOf(stateEl);
+                  const role = isEditor ? 'editor' : plainScroller ? 'scrollbox' : roleOf(stateEl);
                   const rawHref = tag === 'a' ? (hrefOf(el) || null) : null;
                   const sensitive = isSensitiveElement(el) || isSensitiveHref(rawHref);
                   const href = (rawHref && sensitive) ? REDACTED : (rawHref ? clean(rawHref) : null);
                   const name = sensitive
                     ? (clean(el.getAttribute('aria-label')) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('name')) || (tag === 'a' ? 'Sensitive link' : 'Password'))
+                    : isEditor ? (clean(el.getAttribute('aria-label')) || clean(el.id) || 'Code editor')
                     : (plainScroller
                       ? (clean(el.getAttribute('aria-label')) || clean(el.id) || extractSafeText(el, win).slice(0, 40))
                       : labelFor(el, doc, win));
@@ -1019,7 +1060,11 @@ public enum ProbeScript {
                   const absRect = { x: r.x + offsetX, y: r.y + offsetY, width: r.width, height: r.height };
                   // APG sliders and spinbuttons are divs that hold their value in aria-valuenow and take keys.
                   const ariaRange = tag !== 'input' && ['slider', 'spinbutton'].includes(role) && el.hasAttribute('aria-valuenow');
-                  const editable = !isDisabled(el) && !el.readOnly && (
+                  // Text of more than one line is written out under its control, each line numbered, so nothing in it can
+                  // pass for a line of the outline.
+                  const held = !sensitive && (isEditor || (tag === 'textarea' && /\\n/.test(el.value))) ? heldBy(el) : null;
+                  const editable = !isDisabled(el) && !el.readOnly && !held?.locked && (
+                    isEditor ||
                     ariaRange ||
                     tag === 'textarea' ||
                     el.isContentEditable ||
@@ -1033,6 +1078,8 @@ public enum ProbeScript {
                   if (sensitive) {
                     // An empty one holds nothing to hide, and says nobody has filled it.
                     if (typeof el.value !== 'string' || el.value) val = REDACTED;
+                  } else if (held) {
+                    // Written out below.
                   } else if (tag === 'select' && el.multiple) {
                     const picked = Array.from(el.selectedOptions, (o) => clean(o.textContent)).join(', ');
                     if (picked) val = picked.slice(0, 120);
@@ -1040,10 +1087,10 @@ public enum ProbeScript {
                     // The implicit "on" (or a value equal to the label) says nothing the checked flag does not.
                   } else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
                     const rawVal = el.value ?? '';
-                    if (rawVal.length > 0) val = String(rawVal).slice(0, 120);
+                    if (rawVal.length > 0) val = cut(String(rawVal));
                   } else if (el.isContentEditable) {
                     const rawVal = extractSafeText(el, win);
-                    if (rawVal.length > 0) val = rawVal.slice(0, 120);
+                    if (rawVal.length > 0) val = cut(rawVal);
                   } else if (ariaRange) {
                     const now = clean(el.getAttribute('aria-valuenow')), text = clean(el.getAttribute('aria-valuetext'));
                     val = (text && text !== now ? now + ' (' + text + ')' : now).slice(0, 120);
@@ -1135,7 +1182,9 @@ public enum ProbeScript {
                     hintOnce('tree', 'press ArrowRight on a collapsed treeitem to expand it, ArrowLeft to collapse (clicking one may only select or navigate)');
                   }
                   if (ariaRange && editable) hintOnce(role, 'type a number into it to set its value');
-                  treeLines.push(line);
+                  treeLines.push(line + (held?.about || '') + (held?.locked && !states.includes('readonly') ? ' readonly' : ''));
+                  if (held) for (const [number, text] of held.rows) treeLines.push(String(number).padStart(4) + '| ' + text);
+                  if (held?.note) treeLines.push('# ' + held.note);
                 } else if (el.getAttribute('aria-busy') === 'true' && !transparent && busyLines++ < 3) {
                   const label = clean(el.getAttribute('aria-label')) || textOfIds(el, 'aria-labelledby');
                   const busyId = sanitizeId(el.id);
@@ -1144,13 +1193,18 @@ public enum ProbeScript {
                 }
               }
 
+              // The rest of an editor is how it draws its text, but for what it opens over it.
+              if (isEditorRoot(el)) {
+                for (const n of el.querySelectorAll('.find-widget, .suggest-widget, .zone-widget, .cm-panel, .CodeMirror-dialog, .ace_search')) visit(n, transparent);
+                return;
+              }
               if (el.shadowRoot) {
                 for (const sc of el.shadowRoot.children) {
                   if (truncated) break;
                   visit(sc, transparent);
                 }
               }
-              for (const child of el.children) {
+              for (const child of inOrder(el)) {
                 if (truncated) break;
                 visit(child, transparent);
               }
@@ -1347,6 +1401,7 @@ public enum ProbeScript {
                 return { succeeded: false, error: 'Ref not found or expired: ' + REF };
               }
             \(roleAndFingerprintJSHelper)
+            \(PageEditors.listJSHelper)
 
               const chainValid = !Array.isArray(entry.frameChain) || entry.frameChain.every((f) => f && f.isConnected);
               if (chainValid && entry.el && !entry.el.isConnected) {
@@ -1767,8 +1822,35 @@ public enum ProbeScript {
                 return null;
               };
 
+              // An editor takes the keyboard in a field of its own.
+              const isEditor = isEditorRoot(el);
+              const field = isEditor ? el.querySelector('.cm-content, .native-edit-context, textarea, [contenteditable="true"]') || el : el;
+              if (isEditor && ['type', 'press', 'focus'].includes(ACTION.kind)) focusWithEvents(field, elWin);
+              if (isEditor && ACTION.kind === 'type' && PREPARE_ONLY) {
+                return { succeeded: true, rect: rectObj, navigatedURL: location.href, editor: editorsIn(document).indexOf(el) };
+              }
+              if (isEditor && ACTION.kind === 'type') {
+                // Its model is out of reach, so the text goes in the way a person pastes it.
+                if (ACTION.clearFirst) pressKeys(field, 'Meta+a', elWin);
+                const data = new elWin.DataTransfer();
+                data.setData('text/plain', ACTION.text);
+                field.dispatchEvent(new elWin.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+                const ASKED = [];
+                \(PageEditors.heldJSHelper)
+                // An editor may draw a tab as spaces.
+                const bare = (line) => line.replace(/\\s/g, ''), wanted = ACTION.text.split(/\\r\\n?|\\n/).map(bare);
+                let took = false;
+                for (let i = 0; i < 10 && !took; i++) {
+                  await new Promise((done) => setTimeout(done, 100));
+                  const rows = heldBy(el).rows.map(([n, row]) => [n, bare(row)]);
+                  took = rows.length > 0 && (ACTION.clearFirst ? rows.every(([n, row]) => n === '?' ? wanted.includes(row) : wanted[n - 1] === row) : rows.some(([, row]) => row.includes(wanted[0])));
+                }
+                return took ? { succeeded: true, rect: rectObj, navigatedURL: location.href, error: 'Only the lines on screen could be checked.' }
+                  : { succeeded: false, rect: rectObj, error: 'This editor did not take the text as it is. Read it again, then click in it and press keys instead.' };
+              }
+
               if (PREPARE_ONLY && ACTION.kind === 'press') {
-                pressKeys(el, ACTION.keys, elWin);
+                pressKeys(field, ACTION.keys, elWin);
                 return { succeeded: true, rect: rectObj, navigatedURL: location.href };
               }
 
@@ -1786,7 +1868,7 @@ public enum ProbeScript {
                     }
                   }
                 } else if (ACTION.kind === 'focus') {
-                  focusWithEvents(el, elWin);
+                  focusWithEvents(field, elWin);
                 } else if (ACTION.kind === 'select') {
                   if (tag === 'select') {
                     applySelectValue(el, ACTION.value, elWin);
@@ -1869,13 +1951,13 @@ public enum ProbeScript {
                   applyScrollAction(el, ACTION.deltaX || 0, ACTION.deltaY || 0, elWin);
                   break;
                 case 'focus':
-                  focusWithEvents(el, elWin);
+                  focusWithEvents(field, elWin);
                   break;
                 case 'hover':
                   applyHoverAction(el, elWin);
                   break;
                 case 'press':
-                  pressKeys(el, ACTION.keys, elWin);
+                  pressKeys(field, ACTION.keys, elWin);
                   break;
                 default:
                   return { succeeded: false, error: 'Unsupported action kind', rect: rectObj };
@@ -1895,6 +1977,7 @@ public enum ProbeScript {
           const X = \(point?.x ?? 0), Y = \(point?.y ?? 0), FOCUSED = \(point == nil);
         \(resolveProbeEntryJSHelper)
         \(roleAndFingerprintJSHelper)
+        \(PageEditors.listJSHelper)
           const map = globalThis.__ohmProbeMap instanceof Map ? globalThis.__ohmProbeMap : (globalThis.__ohmProbeMap = new Map());
           const gen = globalThis.__ohmLatestGen ??= 0;
           const chain = [];
@@ -1911,6 +1994,7 @@ public enum ProbeScript {
             doc = inside; x = X - o.x; y = Y - o.y;
           }
           if (!el) return null;
+          el = editorOf(el) || el;
           const known = new Map();
           let last = 0;
           for (const [raw, entry] of map) {
@@ -2043,7 +2127,9 @@ public enum ProbeScript {
         let error = dict["error"] as? String
         let rect = decodeRect(dict["rect"])
         let navigatedURL = dict["navigatedURL"] as? String
-        return PageActionResult(succeeded: succeeded, error: error, rect: rect, navigatedURL: navigatedURL)
+        return PageActionResult(
+            succeeded: succeeded, error: error, rect: rect, navigatedURL: navigatedURL,
+            editor: intValue(dict["editor"]))
     }
 
     public static func decodeRef(_ raw: Any?) -> PageRef? {
@@ -2097,7 +2183,9 @@ public enum ProbeScript {
     /// and `includesHidden` adds what the page already holds but keeps folded, rather than unfolding it. `fromTop`
     /// ignores the `#fragment`.
     public static func readableContentScript(
-        maxChars: Int = 14_000, maxLinks: Int = 45, offset: Int = 0, includesHidden: Bool = false, fromTop: Bool = false
+        maxChars: Int = 14_000, maxLinks: Int = 45, offset: Int = 0, includesHidden: Bool = false,
+        fromTop: Bool = false,
+        editors: String = "[]"
     ) -> String {
         let charBudget = max(1_000, maxChars)
         let linkBudget = max(5, maxLinks)
@@ -2105,6 +2193,7 @@ public enum ProbeScript {
             (() => {
               const MAX_CHARS = __OHM_MAX_CHARS__;
               const MAX_LINKS = __OHM_MAX_LINKS__;
+              const ASKED = __OHM_EDITORS__;
               const OFFSET = __OHM_OFFSET__, WITH_HIDDEN = __OHM_WITH_HIDDEN__, FROM_TOP = __OHM_FROM_TOP__;
               const clean = (s) => (s ?? '').replace(/\s+/g, ' ').trim();
               const SKIP_CONTAINER = 'script, style, noscript, template, [aria-hidden="true"], [hidden]';
@@ -2117,6 +2206,12 @@ public enum ProbeScript {
               const tagOf = (el) => (el.localName || el.tagName || '').toUpperCase();
             __OHM_VISIBILITY_HELPER__
             __OHM_MEDIA_HELPER__
+            __OHM_ORDER_HELPER__
+            __OHM_EDITORS_HELPER__
+              const isSensitiveElement = (() => {
+            __OHM_SENSITIVE_HELPER__
+                return isSensitiveElement;
+              })();
               const isVisible = (el) => Boolean(el) && (WITH_HIDDEN ? !el.closest('script, style, noscript, template') : !el.closest(SKIP_CONTAINER) && isRenderedVisible(el));
               const containsSensitiveInput = (el) => Boolean(
                 el.matches('input, textarea, select, [data-ohm-sensitive], [data-ohm-vault-filled]') ||
@@ -2305,12 +2400,15 @@ public enum ProbeScript {
               };
               const frameBody = (el) => { try { return tagOf(el) === 'IFRAME' && isVisible(el) && el.contentDocument?.body; } catch (_) { return null; } };
               function* elementsIn(root) {
-                const doc = root.ownerDocument || document;
-                const walker = doc.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-                for (let el = walker.nextNode(); el; el = walker.nextNode()) {
+                const next = [];
+                const add = (parent) => { const kids = parent.host ? parent.children : inOrder(parent); for (let i = kids.length - 1; i >= 0; i--) next.push(kids[i]); };
+                add(root);
+                while (next.length) {
+                  const el = next.pop();
                   yield el;
+                  add(el);
                   const inner = el.shadowRoot || frameBody(el);
-                  if (inner) yield* elementsIn(inner);
+                  if (inner) add(inner);
                 }
               }
               const fromStart = (el) => !start || el === start || Boolean(start.compareDocumentPosition(hostOf(el)) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -2325,7 +2423,7 @@ public enum ProbeScript {
                 const step = Math.min(maxLen, MAX_CHARS - 10) - 1;
                 if (nextOffset !== null) return;
                 const redacted = redactText(raw);
-                const whole = keepLines ? redacted.trim() : clean(redacted);
+                const whole = keepLines ? (fenced ? redacted : redacted.trim()) : clean(redacted);
                 if (!whole || seenText.has(whole)) return;
                 seenText.add(whole);
                 // A long passage reads as several blocks rather than losing its end.
@@ -2333,7 +2431,7 @@ public enum ProbeScript {
                   let to = Math.min(whole.length, from + step);
                   if (to < whole.length) { const space = whole.lastIndexOf(keepLines ? '\n' : ' ', to); if (space > from + step / 2) to = space; }
                   const isRest = from > 0;
-                  const txt = whole.slice(from, to).trim();
+                  const txt = fenced ? whole.slice(from, to).replace(isRest ? /^\n/ : '', '') : whole.slice(from, to).trim();
                   from = to;
                   if (!txt) continue;
                   const block = fenced ? '```\n' + txt + '\n```' : txt;
@@ -2351,11 +2449,25 @@ public enum ProbeScript {
                 }
               };
 
+              // A code editor or a text area reads as one block, in its own lines.
+              const pushed = new Set();
+              const pushEditor = (el) => {
+                if (pushed.has(el) || !isVisible(el) || isSensitiveElement(el) || (el.tagName === 'TEXTAREA' && !el.value.trim())) return;
+                const { rows, about, note } = heldBy(el), text = rows.map(([, row]) => row).join('\n');
+                pushText((el.tagName === 'TEXTAREA' ? 'Text field' : 'Code editor') + about + (note ? '. ' + note : '') + ':', 400);
+                pushed.add(el);
+                seenText.delete(text);
+                pushText(text, MAX_CHARS, true, true);
+              };
               const collectFrom = (root, skipBoilerplate) => {
                 if (!root) return;
                 for (const el of elementsIn(root)) {
                   if (nextOffset !== null) break;
-                  const tag = tagOf(el).toLowerCase();
+                  const tag = tagOf(el).toLowerCase(), editor = editorOf(el);
+                  if (editor || tag === 'textarea') {
+                    if ((!editor || editor === el) && fromStart(el) && (!mainRoot || mainRoot.contains(hostOf(el)))) pushEditor(el);
+                    continue;
+                  }
                   if (tag === 'img' || tag === 'svg') {
                     if (handledMedia.has(el)) continue;
                     if (!fromStart(el) || (skipBoilerplate && (inChrome(el) || inChrome(hostOf(el))))) continue;
@@ -2400,6 +2512,12 @@ public enum ProbeScript {
                 const cand = document.querySelector(sel);
                 if (cand && (cand.innerText || '').trim().length >= 80) { mainRoot = cand; break; }
               }
+              // The editor a person has in front of them comes first, before what a short excerpt may be cut after, and so do
+              // the fields beside the main content.
+              const isInFront = (el) => { const r = hostOf(el).getBoundingClientRect(); return isEditorRoot(el) && r.bottom > 0 && r.top < innerHeight && r.width * r.height > innerWidth * innerHeight / 8; };
+              for (const el of start ? [] : [...editorsIn(document), ...document.querySelectorAll('textarea')]) {
+                if (isInFront(el) || (mainRoot && !mainRoot.contains(hostOf(el)) && (isEditorRoot(el) || !editorOf(el)))) pushEditor(el);
+              }
               if (mainRoot) {
                 collectFrom(mainRoot, true);
               }
@@ -2416,7 +2534,7 @@ public enum ProbeScript {
                 if (leafRoot) {
                   for (const el of leafRoot.querySelectorAll('div, span, strong')) {
                     if (nextOffset !== null || blocks.length >= 160) break;
-                    if (el.children.length !== 0 || el.closest('pre') || !fromStart(el) || !isVisible(el) || containsSensitiveInput(el)) continue;
+                    if (el.children.length !== 0 || el.closest('pre') || editorOf(el) || !fromStart(el) || !isVisible(el) || containsSensitiveInput(el)) continue;
                     pushText(el.innerText || el.textContent, 240);
                   }
                 }
@@ -2464,9 +2582,17 @@ public enum ProbeScript {
             .replacingOccurrences(of: "__OHM_WITH_HIDDEN__", with: includesHidden ? "true" : "false")
             .replacingOccurrences(of: "__OHM_FROM_TOP__", with: fromTop ? "true" : "false")
             .replacingOccurrences(of: "__OHM_VISIBILITY_HELPER__", with: renderedVisibilityJSHelper)
+            .replacingOccurrences(of: "__OHM_ORDER_HELPER__", with: placedRowsJSHelper)
+            .replacingOccurrences(
+                of: "__OHM_EDITORS_HELPER__", with: PageEditors.listJSHelper + PageEditors.heldJSHelper
+            )
+            .replacingOccurrences(of: "__OHM_SENSITIVE_HELPER__", with: sensitiveElementJSHelper)
             .replacingOccurrences(
                 of: "__OHM_MEDIA_HELPER__",
-                with: PageMediaScript.mainMediaJSHelper + "\n" + PageMediaScript.summaryJSHelper)
+                with: PageMediaScript.mainMediaJSHelper + "\n" + PageMediaScript.summaryJSHelper
+            )
+            // Last, so nothing the page says in an editor is taken for one of these names.
+            .replacingOccurrences(of: "__OHM_EDITORS__", with: editors)
     }
 
     private static func decodeRect(_ raw: Any?) -> CGRect? {
@@ -2494,7 +2620,7 @@ public enum ProbeScript {
         return nil
     }
 
-    private static func encodeJSONString(_ string: String?) -> String {
+    static func encodeJSONString(_ string: String?) -> String {
         guard let string else { return "null" }
         guard let data = try? JSONSerialization.data(withJSONObject: [string], options: []),
             let encoded = String(data: data, encoding: .utf8),

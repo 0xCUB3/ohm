@@ -286,4 +286,48 @@ struct ReadAndActToolTests {
             read.json["cite"] as? String
                 == "[words](https://video.test/watch?v=abc#:~:text=first%20few%20words)")
     }
+
+    @Test(
+        "A call that names no tab is about the chat's tab the person looks at, else the one it used last, and says which"
+    )
+    func unnamedTab() async throws {
+        let bridge = MockBrowserBridge()
+        let (older, newer, persons) = (UUID(), UUID(), UUID())
+        func show(_ id: UUID) async {
+            await bridge.setTabs(
+                [(older, "Older"), (newer, "Newer"), (persons, "Mail")].map { tab in
+                    AgentTabSummary(
+                        id: tab.0, title: tab.1, urlString: "https://\(tab.1.lowercased()).test/",
+                        isActive: tab.0 == id,
+                        isAgentTab: tab.0 != persons)
+                }, active: id)
+        }
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
+        let repl = OhmJSREPL(dispatcher: dispatcher, timeoutSeconds: 5)
+        let context = AgentPolicyContext(trustDialMode: .ask, approvalHandler: { _ in true })
+        func turn(shown: UUID) async {
+            await show(shown)
+            await dispatcher.replaceAttachedTab(older, isShown: false)
+            await dispatcher.resetScopeForNewRun(
+                personWords: "", personRequest: "look at my code", attachedTabs: [older])
+            await dispatcher.startDriving(attachedTabs: 1)
+        }
+        await turn(shown: newer)
+        for code in [
+            "await page.read()", "await page.locator('.view-lines').innerText()", "await tabs.get('\(newer)').read()",
+            "await withTab('\(newer)', (p) => p.read())",
+        ] {
+            let result = try await repl.evaluate(code, context: context)
+            #expect(result.tabs == ["“Newer” https://newer.test/ [tabID: \(newer.uuidString)]"], "\(code)")
+        }
+        await turn(shown: persons)
+        let read = await dispatcher.dispatch(AgentToolCall(name: "browser_read", argumentsJSON: "{}"), context: context)
+        #expect(read.contentJSON.hasPrefix(#"{"tab":"“Newer”"#), "\(read.contentJSON)")
+        #expect(try await repl.evaluate("Object.keys(tabs).join()", context: context).valueJSON.contains("get"))
+        #expect(try await repl.evaluate("(await tabs).length", context: context).valueJSON == "3")
+        for code in ["tabs.find(1)", "tabs.get()", "await page.click()"] {
+            await #expect(throws: OhmJSREPLError.self) { try await repl.evaluate(code, context: context) }
+        }
+        #expect(await bridge.recordedActions.isEmpty)
+    }
 }
