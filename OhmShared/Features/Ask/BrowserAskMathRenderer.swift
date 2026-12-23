@@ -1250,7 +1250,9 @@ struct BrowserAskInlineFormula: TextAttribute {
         let bounds = Math.typographicBounds(for: latex, fitting: .unspecified, font: font, style: .text)
         guard bounds.width > 0.5, bounds.size.height > 0.5 else { return nil }
         size = CGSize(width: bounds.width + 2, height: bounds.size.height)
-        descent = bounds.descent
+        // The cell that keeps it whole hangs it from its middle, so where its letters stand comes from the formula alone.
+        let bare = Math.typographicBounds(for: formula, fitting: .unspecified, font: font, style: .text)
+        descent = bare.descent + (bounds.size.height - bare.size.height) / 2
     }
 
     var room: Text {
