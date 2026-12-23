@@ -81,9 +81,7 @@ private struct OrbitAskPageCard: View {
     let page: OrbitAskPageCards.Page
     let isWorking: Bool
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var picture: NSImage?
-    @State private var frame = CGRect.zero
     @State private var isHovered = false
 
     // MARK: - Body
@@ -103,11 +101,6 @@ private struct OrbitAskPageCard: View {
                 .shadow(color: .black.opacity(isHovered ? 0.16 : 0.09), radius: isHovered ? 9 : 6, y: 2)
             }
             .buttonStyle(.plain)
-            .onGeometryChange(for: CGRect.self) {
-                $0.frame(in: .global)
-            } action: {
-                frame = $0
-            }
             .overlay(alignment: .topLeading) {
                 if page.isAgents {
                     Button("Close Tab", systemImage: "xmark") { model.closeAgentTab(page.id, in: page.space) }
@@ -142,9 +135,7 @@ private struct OrbitAskPageCard: View {
 
     // MARK: - Actions
 
-    /// Shows the tab, with its picture growing from here into the page.
     private func open() {
-        if let picture, !reduceMotion { model.chrome.openingPicture = .init(image: picture, frame: frame) }
         if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
         model.showAgentTab(page.id)
     }
@@ -209,47 +200,5 @@ struct OrbitAskPagePicture: View {
     private func page() -> BrowserPage? {
         model.pages.residentPage(
             matching: .init(tabID: entry.tab.id, spaceID: entry.space.id, profileID: entry.space.profileID))
-    }
-}
-
-/// A page's picture growing from its card to the page's place, as Safari opens a tab from its overview.
-struct OrbitOpeningPicture: View {
-    // MARK: - Types
-
-    struct Source: Equatable {
-        let id = UUID()
-        let image: NSImage
-        /// Where the card is, in the window.
-        let frame: CGRect
-    }
-
-    // MARK: - Variables
-
-    let source: Source
-    let done: () -> Void
-    @State private var isOpen = false
-
-    // MARK: - Body
-
-    var body: some View {
-        GeometryReader { proxy in
-            let place = proxy.frame(in: .global)
-            let end = CGRect(origin: .zero, size: place.size)
-            let frame = isOpen ? end : source.frame.offsetBy(dx: -place.minX, dy: -place.minY)
-            Image(nsImage: source.image).resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: frame.width, height: frame.height, alignment: .top)
-                .clipShape(.rect(cornerRadius: isOpen ? 0 : 10))
-                .offset(x: frame.minX, y: frame.minY)
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .onAppear {
-            withAnimation(.spring(duration: 0.34, bounce: 0.08)) {
-                isOpen = true
-            } completion: {
-                done()
-            }
-        }
     }
 }

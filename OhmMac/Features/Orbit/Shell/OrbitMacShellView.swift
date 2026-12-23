@@ -374,7 +374,7 @@ struct OrbitMacShellView: View {
             }
             .onAppear {
                 agentBeads.onSelectThread = handleStatusThreadClick
-                agentBeads.onOpenInDrawer = openAskInDrawer
+                agentBeads.onOpenInDrawer = { openAskInDrawer($0) }
                 agentBeads.onOpenInTab = openAskInTab
             }
             // Remember the last drawer thread per web tab cleanly.
@@ -387,7 +387,7 @@ struct OrbitMacShellView: View {
             // An agent's tab comes with the chat that works in it, so the person sees both at once.
             .onChange(of: model.browser.shownTab?.id) { _, _ in
                 guard let owner = model.browser.shownTab?.agentID, activeDrawerThreadID != owner else { return }
-                openAskInDrawer(owner)
+                openAskInDrawer(owner, slides: false)
             }
             // The full Ask tab owns its conversation while it is selected.
             .onChange(of: model.isShowingAskSurface) { _, showingAsk in
@@ -487,7 +487,7 @@ struct OrbitMacShellView: View {
             model: model,
             controller: paletteController,
             onOpenInTab: openAskInTab,
-            onOpenInDrawer: openAskInDrawer,
+            onOpenInDrawer: { openAskInDrawer($0) },
             onRunInBackground: {
                 model.chrome.showNotice(
                     BrowserNotice(
@@ -630,15 +630,6 @@ struct OrbitMacShellView: View {
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay {
-                    if let source = model.chrome.openingPicture {
-                        OrbitOpeningPicture(source: source) {
-                            withAnimation(.easeOut(duration: 0.15)) { model.chrome.openingPicture = nil }
-                        }
-                        .id(source.id)
-                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
-                    }
-                }
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
             }
             .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
@@ -803,7 +794,8 @@ struct OrbitMacShellView: View {
         openAskInDrawer(threadID)
     }
 
-    private func openAskInDrawer(_ threadID: UUID) {
+    /// Shows chat `threadID` beside the page, sliding in unless it comes with a page of its own.
+    private func openAskInDrawer(_ threadID: UUID, slides: Bool = true) {
         guard canShowAskDrawer,
             ohm?.intelligence?.ask.visibleThread(id: threadID, within: model.askScope) != nil
         else { return }
@@ -811,7 +803,11 @@ struct OrbitMacShellView: View {
         _ = ohm?.activate()
         model.chrome.dismissCommandPalette()
         drawerSelectedThreadID = threadID
-        moveAskDrawer(toShown: true)
+        if slides {
+            moveAskDrawer(toShown: true)
+        } else {
+            withTransaction(\.disablesAnimations, true) { showsAskDrawer = true }
+        }
         agentBeads.popover = nil
     }
 
