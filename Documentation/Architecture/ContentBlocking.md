@@ -98,11 +98,17 @@ updated or was turned on, the core says so (`CosmeticFiltersChanged`) and every
 open document asks again, so it hides what the new list names without loading
 again.
 
-YouTube, on its full site and its phone one, needs a rule of Ohm's own. It holds the stream of a video back for
-several seconds when it was asked for with ads that then never play. uBlock
-Origin's lists notice the stall and load the video again another way, so each
-one starts late. Ohm's baseline asks for every video that other way from the
-start, as YouTube's own previews do.
+YouTube, on its full site and its phone one, needs rules of Ohm's own. It holds
+the stream of a video back for several seconds when it was asked for with ads
+that then never play. uBlock Origin's lists notice the stall and load the video
+again another way, so each one starts late. Ohm's baseline asks for every video
+that other way from the start, as YouTube's own previews do. A watch page
+already holds the answer for its first video, asked for with ads by YouTube's
+server, so a rule edits the script that starts the player to give it the
+video's ID and start time instead, and the player asks for itself: at once on
+the full site, which plays by itself, and as a video to tap on the phone site,
+which would otherwise start it without sound. An answer
+asked for without ads, or for a video that can't play, stays as it is.
 
 ## Blocking and sites
 
