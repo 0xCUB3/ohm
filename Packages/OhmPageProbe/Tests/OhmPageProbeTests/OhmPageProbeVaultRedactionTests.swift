@@ -224,6 +224,37 @@ struct OhmPageProbeVaultRedactionTests {
         #expect(result.contains("[REDACTED]"))
     }
 
+    @Test(
+        "A one-time code goes only into a field the page has for one, whatever has focus",
+        arguments: [
+            (#"<input id="f" type="password" autocomplete="current-password">"#, false),
+            (#"<input id="f" type="password" name="otp" maxlength="6">"#, false),
+            (#"<input id="f" autocomplete="new-password" name="token">"#, false),
+            (#"<input id="f">"#, false),
+            (#"<input id="f" name="footprint">"#, false),
+            (#"<label for="f">ZIP code</label><input id="f" inputmode="numeric">"#, false),
+            (#"<label for="f">Country code</label><input id="f" type="tel">"#, false),
+            (#"<input name="cardNumber"><label for="f">Security code</label><input id="f" type="tel">"#, false),
+            (#"<input id="f" type="tel" name="phone" placeholder="Phone for verification">"#, false),
+            (#"<input id="f" name="emailForVerification">"#, false),
+            (#"<input id="f" autocomplete="one-time-code">"#, true),
+            (#"<input id="f" name="loginOtpInput">"#, true),
+            (#"<label for="f">One-time password</label><input id="f">"#, true),
+            (#"<span id="L">Enter the verification code</span><input id="f" aria-labelledby="L">"#, true),
+            (#"<label for="f">Enter the code we sent to your phone</label><input id="f" inputmode="numeric">"#, true),
+        ])
+    func aCodeGoesOnlyWhereOneBelongs(_ field: String, takesCode: Bool) async throws {
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        await LoadWaiter().load("<!doctype html><body>\(field)</body>", in: webView)
+        let fill =
+            try await webView.evaluateJavaScript(
+                "document.getElementById('f').focus(); \(ProbeScript.vaultFillTOTPScript(code: "948271"))")
+            as? [String: Any]
+        #expect(fill?["ok"] as? Bool == takesCode)
+        let value = try await webView.evaluateJavaScript("document.getElementById('f').value") as? String
+        #expect(value == (takesCode ? "948271" : ""))
+    }
+
     private final class RelayMessageHandler: NSObject, WKScriptMessageHandler {
         var onMessage: (@MainActor ([String: Any]) -> Void)?
 

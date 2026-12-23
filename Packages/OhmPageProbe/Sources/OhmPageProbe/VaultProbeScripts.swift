@@ -225,7 +225,7 @@ extension ProbeScript {
             """
     }
 
-    /// Injects a TOTP `code` natively into a single OTP input or split single-digit OTP boxes,
+    /// Injects a TOTP `code` natively into the one OTP input or the split single-digit OTP boxes the page has for one,
     /// marking every filled field with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`,
     /// and returns ONLY `{ ok, filled: ["totp"] }` without echoing the code.
     public static func vaultFillTOTPScript(code: String, expectedOrigin: String? = nil) -> String {
@@ -236,35 +236,37 @@ extension ProbeScript {
               const CODE = \(codeLiteral);
               if (!CODE) return { ok: false, filled: [] };
 
-              // 1. Prefer split single-character OTP inputs if their count matches CODE.length.
-              const singleCharInputs = inputs.filter((el) => {
-                const type = (el.type || 'text').toLowerCase();
-                if (!['text', 'tel', 'number', 'password', ''].includes(type)) return false;
-                return el.maxLength === 1;
-              });
-              if (singleCharInputs.length === CODE.length) {
-                for (let i = 0; i < CODE.length; i++) {
-                  setSecret(singleCharInputs[i], CODE[i]);
-                }
+              // A field counts only by what the page says it is for, as in the core's `OneTimeCodeFields`: never a
+              // password's, and never one that merely has focus or a keypad of digits.
+              const tokens = (el, name) => (el.getAttribute(name) || '').split(/\\s+/).filter(Boolean);
+              const declares = (el, token) => tokens(el, 'autocomplete').some((said) => token.test(said));
+              const isCalled = (el, words) => [
+                el.name, el.id, el.placeholder, el.getAttribute('aria-label'), ...Array.from(el.labels || [], (l) => l.textContent),
+                ...tokens(el, 'aria-labelledby').map((id) => el.getRootNode().getElementById?.(id)?.textContent)
+              ].some((said) => said && words.test(said.trim()));
+              const CODE_TOKEN = /^one-time-code$/i;
+              const OTHER_TOKEN = /^(username|email|(current|new)-password|postal-code|tel(-.+)?|cc-.+)$/i;
+              const CALLED_CODE = /(^|[^a-z])(otp|mfa)|(otp|mfa)([^a-z]|$)|2fa|totp|one.?time|two.?factor|authenticator|passcode|security.?code|token|(verification|verify|auth|authentication).?code|^\\W*verification\\W*$/i;
+              const CALLED_SHORT = /Otp|Mfa/;
+              const CALLED_SOME_CODE = /(^|[^a-z])code([^a-z]|$)/i;
+              const CALLED_OTHER = /coupon|promo|voucher|discount|referral|invit|gift|postal|post.?code|zip|pin.?code|(area|country|sort|dial(ing)?|product|item).?code|captcha|phone.?(num|no([^a-z]|$))|^\\W*(phone|mobile|tel)/i;
+              const CALLED_CARD = /card.?(num|no([^a-z]|$)|security|verification|code|holder)|cc.?num|credit.?card|cvc|cvv|cvn/i;
+              const hasCard = inputs.some((el) => declares(el, /^cc-/i) || isCalled(el, CALLED_CARD));
+              const candidates = inputs.filter((el) => ['text', 'tel', 'number'].includes((el.type || 'text').toLowerCase())
+                && (declares(el, CODE_TOKEN) || !(hasCard || declares(el, OTHER_TOKEN) || isCalled(el, CALLED_OTHER))));
+
+              // 1. Split boxes of one character each, as many as the code has.
+              const boxes = candidates.filter((el) => el.maxLength === 1);
+              if (boxes.length === CODE.length) {
+                boxes.forEach((el, place) => setSecret(el, CODE[place]));
                 return { ok: true, filled: ['totp'] };
               }
 
-              // 2. Single OTP input matched by autocomplete, name/id/aria-label, or numeric inputmode.
-              const scoreOTP = (el) => {
-                const type = (el.type || 'text').toLowerCase();
-                if (!['text', 'tel', 'number', 'password', ''].includes(type)) return -1;
-                const ac = (el.getAttribute('autocomplete') || '').toLowerCase();
-                if (ac.includes('one-time-code')) return 100;
-                const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label')].filter(Boolean).join(' ').toLowerCase();
-                if (/(otp|totp|2fa|mfa|passcode|verification|auth.?code|security.?code|token)/i.test(hint)) return 80;
-                if ((el.getAttribute('inputmode') || '').toLowerCase() === 'numeric') return 50;
-                if (document.activeElement === el) return 20;
-                return 0;
-              };
-              const target = inputs
-                .map((el) => ({ el, score: scoreOTP(el) }))
-                .filter((item) => item.score > 0)
-                .sort((a, b) => b.score - a.score)[0]?.el || null;
+              // 2. One field the page declares or calls a code's, or gives a keypad of digits for some "code".
+              const fits = candidates.filter((el) => el.maxLength < 0 || el.maxLength >= CODE.length);
+              const target = fits.find((el) => declares(el, CODE_TOKEN)) || fits.find((el) =>
+                isCalled(el, CALLED_CODE) || isCalled(el, CALLED_SHORT)
+                  || ((el.type !== 'text' || el.inputMode === 'numeric') && el.maxLength <= 10 && isCalled(el, CALLED_SOME_CODE)));
 
               if (!target) return { ok: false, filled: [] };
               setSecret(target, CODE);

@@ -611,7 +611,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return try await fill(
             credential, into: target, action: .fillTOTP,
             asking: String(localized: "Allow \(agentName) to fill a verification code on \(site)"),
-            noField: "No visible one-time code field found on the active page.",
+            noField: "The page shows no field for a one-time code, so the code wasn't filled in anywhere. "
+                + "Go to the step that asks for it first.",
             secret: { totpConfig.generateCode(at: Date()) },
             script: { ProbeScript.vaultFillTOTPScript(code: $0, expectedOrigin: target.origin) })
     }

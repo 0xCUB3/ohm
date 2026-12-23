@@ -622,11 +622,14 @@ final class OhmBrowserBridgeBoundaryTests: XCTestCase {
         XCTAssertEqual(result.account, "person@example.com")
         let typed = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
         XCTAssertEqual(typed as? String, "test-only")
-        // A focused field would take the code.
-        _ = try await page.webView.evaluateJavaScript("document.activeElement.blur()")
+        // The password field still has focus, and no code goes there.
         await assertThrows(
-            OhmVaultError.fillFailed("No visible one-time code field found on the active page.")
+            OhmVaultError.fillFailed(
+                "The page shows no field for a one-time code, so the code wasn't filled in anywhere. "
+                    + "Go to the step that asks for it first.")
         ) { _ = try await bridge.vaultTOTP(tabID: tabID, credentialID: own.id) }
+        let kept = try await page.webView.evaluateJavaScript("document.getElementById('password').value")
+        XCTAssertEqual(kept as? String, "test-only")
         for fill in [bridge.vaultFill, bridge.vaultTOTP] {
             await assertThrows(OhmVaultError.originMismatch(tabOrigin: site, expectedOrigin: "https://other.test")) {
                 _ = try await fill(tabID, other.id)
