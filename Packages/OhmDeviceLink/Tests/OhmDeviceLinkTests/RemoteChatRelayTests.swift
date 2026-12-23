@@ -37,7 +37,7 @@ struct RemoteChatRelayTests {
         let sent = LockedBox<[RemoteChatSendRequest]>([])
         let stopped = LockedBox<[UUID]>([])
         let relay = AgentRelayCapability(
-            onListChatSessions: { [summary] },
+            onListChatSessions: { RemoteChatList([summary]) },
             onFetchChatSession: { id in
                 id == sessionID
                     ? RemoteChatSessionDetail(session: summary, messages: [RemoteChatMessage(role: "user", text: "hi")])
@@ -61,7 +61,7 @@ struct RemoteChatRelayTests {
         let (host, clientSession, _) = try await connect(scope: .approve, relay)
         let client = DeviceLinkClient(session: clientSession)
 
-        #expect(try await client.listChatSessions() == [summary])
+        #expect(try await client.listChatSessions().chats == [summary])
         let detail = try await client.fetchChatSession(sessionID)
         #expect(detail.session == summary && detail.messages.map(\.text) == ["hi"])
         await #expect(throws: (any Error).self) { try await client.fetchChatSession(UUID()) }
@@ -105,7 +105,7 @@ struct RemoteChatRelayTests {
             matchReason: "This site", score: 3, excerpt: "Compile with latexmk.", tokenCost: 6)
         let stopped = RemoteChatMessage(role: "assistant", text: "Half", wasStopped: true, memoryReceipts: [receipt])
         let relay = AgentRelayCapability(
-            onListChatSessions: { [] },
+            onListChatSessions: { RemoteChatList([]) },
             onFetchChatSession: { _ in RemoteChatSessionDetail(session: summary, messages: [failed, stopped]) },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
         )
@@ -129,7 +129,7 @@ struct RemoteChatRelayTests {
     func scopeGating() async throws {
         let calls = LockedBox(0)
         let relay = AgentRelayCapability(
-            onListChatSessions: { [] },
+            onListChatSessions: { RemoteChatList([]) },
             onFetchChatSession: { id in
                 RemoteChatSessionDetail(
                     session: RemoteChatSessionSummary(id: id, title: "t", spaceName: "Work", preview: ""), messages: [])
@@ -149,7 +149,7 @@ struct RemoteChatRelayTests {
         let (host, clientSession, _) = try await connect(scope: .tabsOnly, relay)
         let client = DeviceLinkClient(session: clientSession)
 
-        #expect(try await client.listChatSessions().isEmpty)
+        #expect(try await client.listChatSessions().chats.isEmpty)
         _ = try await client.fetchChatSession(UUID())
         await #expect(throws: (any Error).self) {
             try await client.sendChatMessage(RemoteChatSendRequest(prompt: "hi"))
@@ -281,7 +281,7 @@ struct RemoteChatRelayTests {
 
         let relay = AgentRelayCapability(
             onListChatSessions: {
-                hostSessions.filter(\.isShareable).map(\.detail.session)
+                RemoteChatList(hostSessions.filter(\.isShareable).map(\.detail.session))
             },
             onFetchChatSession: { id in
                 hostSessions.first { $0.isShareable && $0.detail.session.id == id }?.detail
@@ -291,7 +291,7 @@ struct RemoteChatRelayTests {
         let (host, clientSession, serverPipe) = try await connect(scope: .tabsOnly, relay)
         let client = DeviceLinkClient(session: clientSession)
 
-        let sessions = try await client.listChatSessions()
+        let sessions = try await client.listChatSessions().chats
         #expect(sessions.map(\.id) == [workID])
         let summary = try #require(sessions.first)
         #expect(summary.isRunning && summary.messageCount == 2 && summary.spaceName == "Work")
@@ -761,7 +761,7 @@ struct RemoteChatRelayTests {
         let receivedTurnIDs = LockedBox<[String?]>([])
         await server.register(
             AgentRelayCapability(
-                onListChatSessions: { [] },
+                onListChatSessions: { RemoteChatList([]) },
                 onSendChatMessage: { req, _ in
                     receivedTurnIDs.mutate { $0.append(req.turnID) }
                     return RemoteChatSessionDetail(
@@ -813,7 +813,7 @@ struct RemoteChatRelayTests {
             )
         }
         await server.updateAllTrustDials(.ask)
-        #expect(try await client.listChatSessions().isEmpty)
+        #expect(try await client.listChatSessions().chats.isEmpty)
         await #expect(throws: (any Error).self) {
             try await client.sendChatMessage(
                 RemoteChatSendRequest(sessionID: sessionID, prompt: "blocked", turnID: "turn-2"))
@@ -865,7 +865,7 @@ struct RemoteChatRelayTests {
         )
         await server.register(
             AgentRelayCapability(
-                onListChatSessions: { [] },
+                onListChatSessions: { RemoteChatList([]) },
                 onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
             )
         )
@@ -888,7 +888,7 @@ struct RemoteChatRelayTests {
             if await server.connectedPeerCount == 1 { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(try await client1.listChatSessions().isEmpty)
+        #expect(try await client1.listChatSessions().chats.isEmpty)
 
         // Revoking by the host's authoritative peerID closes the session even though it claimed spoofedDeviceID.
         await server.revokePeer(id: storedPeerID)
@@ -928,7 +928,7 @@ struct RemoteChatRelayTests {
         let client3 = DeviceLinkClient(session: session3)
         try await Task.sleep(for: .milliseconds(50))
         #expect(await server.connectedPeerCount == 1)
-        #expect(try await client3.listChatSessions().isEmpty)
+        #expect(try await client3.listChatSessions().chats.isEmpty)
 
         // Per-call authorization re-check rejects and disconnects immediately after peer removal,
         // without waiting for `updateAllTrustDials`.
@@ -972,7 +972,7 @@ struct RemoteChatRelayTests {
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: {
-                    [RemoteChatSessionSummary(id: UUID(), title: "unblocked", spaceName: "Work", preview: "ok")]
+                    RemoteChatList([RemoteChatSessionSummary(id: UUID(), title: "unblocked", spaceName: "Work", preview: "ok")])
                 },
                 onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "", summary: "") }
             )
@@ -1001,7 +1001,7 @@ struct RemoteChatRelayTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(await server.connectedPeerCount == 1)
-        let sessions = try await client.listChatSessions()
+        let sessions = try await client.listChatSessions().chats
         #expect(sessions.first?.title == "unblocked")
 
         await clientSession.close()
@@ -1232,7 +1232,7 @@ struct RemoteChatRelayTests {
         let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
         let relay = AgentRelayCapability(
             onListChatSessions: {
-                [RemoteChatSessionSummary(id: UUID(), title: "ok", spaceName: "Work", preview: "ok")]
+                RemoteChatList([RemoteChatSessionSummary(id: UUID(), title: "ok", spaceName: "Work", preview: "ok")])
             },
             onFetchChatSession: { id in
                 RemoteChatSessionDetail(
@@ -1252,7 +1252,7 @@ struct RemoteChatRelayTests {
         }
 
         // Session stays open and continues serving subsequent calls.
-        let sessions = try await client.listChatSessions()
+        let sessions = try await client.listChatSessions().chats
         #expect(sessions.count == 1)
         #expect(sessions.first?.title == "ok")
 
@@ -1278,7 +1278,7 @@ struct RemoteChatRelayTests {
         let host = LinkSession(channel: sCh, grantedScope: .approve, hostTrustDial: .handsFree)
         let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
         let relay = AgentRelayCapability(
-            onListChatSessions: { [] },
+            onListChatSessions: { RemoteChatList([]) },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
         )
         await host.register(relay)
@@ -1313,7 +1313,7 @@ struct RemoteChatRelayTests {
         let host = LinkSession(channel: sCh, grantedScope: .approve, hostTrustDial: .handsFree)
         let clientSession = LinkSession(channel: cCh, grantedScope: .approve, hostTrustDial: .handsFree)
         let relay = AgentRelayCapability(
-            onListChatSessions: { [] },
+            onListChatSessions: { RemoteChatList([]) },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
         )
         await host.register(relay)
@@ -1361,7 +1361,7 @@ struct RemoteChatRelayTests {
         await server.register(
             AgentRelayCapability(
                 onListChatSessions: {
-                    [RemoteChatSessionSummary(id: UUID(), title: "alive", spaceName: "Work", preview: "ok")]
+                    RemoteChatList([RemoteChatSessionSummary(id: UUID(), title: "alive", spaceName: "Work", preview: "ok")])
                 },
                 onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") }
             )
@@ -1390,7 +1390,7 @@ struct RemoteChatRelayTests {
         await server.broadcastAgentEvent(.textDelta(String(repeating: "x", count: 8_000)), sessionID: UUID())
         #expect(await server.connectedPeerCount == 1)
 
-        let sessions = try await client.listChatSessions()
+        let sessions = try await client.listChatSessions().chats
         #expect(sessions.count == 1)
         #expect(sessions.first?.title == "alive")
 
@@ -1649,7 +1649,7 @@ struct RemoteChatRelayTests {
                 for await _ in gate.stream {
                     break
                 }
-                return []
+                return RemoteChatList([])
             },
             onStopChatSession: { _, _, _ in
                 stopCalled.mutate { $0 = true }
@@ -1668,7 +1668,7 @@ struct RemoteChatRelayTests {
         // Fill all 16 regular slots with slow calls.
         var slowTasks: [Task<[RemoteChatSessionSummary], Error>] = []
         for _ in 0..<16 {
-            slowTasks.append(Task { try await client.listChatSessions() })
+            slowTasks.append(Task { try await client.listChatSessions().chats })
         }
         var startedIterator = allStarted.stream.makeAsyncIterator()
         _ = await startedIterator.next()

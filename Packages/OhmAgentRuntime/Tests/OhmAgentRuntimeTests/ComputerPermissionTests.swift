@@ -49,7 +49,14 @@ private actor FakeMac: OhmBrowserBridge {
     }
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         calls.append(action)
-        return #"{"ok":true}"#
+        return action == "tree" ? tree : #"{"ok":true}"#
+    }
+    /// What the app shows, for an agent that reads it.
+    private var tree = #"{"ok":true}"#
+    func show(_ text: String) {
+        let node = #"{"ref":"c1","depth":0,"role":"AXWindow","name":"\(text)"}"#
+        tree = #"{"app":"Notes","pid":7,"nodes":[\#(node)],"truncated":false,"refsExpireInSeconds":300}"#
+            .replacingOccurrences(of: #"\(text)"#, with: text)
     }
 
     func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
@@ -292,5 +299,51 @@ struct ComputerPermissionTests {
         #expect(await mac.calls.isEmpty)
         await dispatcher.resetScopeForNewRun()
         #expect(await !dispatcher.dispatch(call("tree"), context: Person().context).isError)
+    }
+
+    @Test("An action answers with what it changed, so the agent reads once")
+    func whatChanged() async {
+        let mac = FakeMac()
+        let person = Person()
+        let dispatcher = AgentToolDispatcher(bridge: mac)
+        await mac.show("Before")
+        #expect(await dispatcher.dispatch(call("tree"), context: person.context).contentJSON.contains("Before"))
+        await mac.show("After")
+        let reply = await dispatcher.dispatch(call("click"), context: person.context)
+        #expect(reply.contentJSON.contains("After") && !reply.contentJSON.contains("Before"))
+        #expect(await mac.calls.prefix(3) == ["tree", "click", "tree"])
+    }
+
+    @Test("A wait ends with what it waits for, and a stop ends it first")
+    func waits() async {
+        let mac = FakeMac()
+        let person = Person()
+        let dispatcher = AgentToolDispatcher(bridge: mac)
+        await mac.show("Working")
+        async let waiting = dispatcher.dispatch(call("wait", ["text": "Done", "seconds": 30]), context: person.context)
+        try? await Task.sleep(for: .milliseconds(400))
+        await mac.show("All done")
+        #expect(await waiting.contentJSON.contains("All done"))
+
+        async let stopped = dispatcher.dispatch(
+            call("wait", ["text": "Never", "seconds": 30]), context: person.context)
+        try? await Task.sleep(for: .milliseconds(400))
+        await dispatcher.stopComputerUse()
+        #expect(await stopped.isError)
+    }
+
+    @Test("Choosing a payment from a menu, setting one or dragging it asks as a click does")
+    func payingOtherwise() async {
+        let mac = FakeMac()
+        await mac.pay("Pay $12")
+        let person = Person(hasFullAccess: true)
+        let dispatcher = AgentToolDispatcher(bridge: mac)
+        for (action, more) in [
+            ("menu", ["path": ["Pay $12"]] as [String: Any]), ("set", ["ref": "c1", "text": "on"]),
+            ("drag", ["ref": "c1", "toRef": "c2"]),
+        ] {
+            #expect(await !dispatcher.dispatch(call(action, more), context: person.context).isError)
+        }
+        #expect(person.questions == ["pay", "pay", "pay"])
     }
 }

@@ -246,8 +246,19 @@ public enum SubprocessLifecycle {
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
         posix_spawnattr_setflags(
-            &attr, Int16((ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT))
+            &attr,
+            Int16(
+                (ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT
+                    | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
         posix_spawnattr_setpgroup(&attr, 0)
+        // Swift's worker threads block signals, and a child inherits that. Without SIGCHLD an agent never hears that
+        // a hook or command it ran has ended, and sits out that command's whole time limit.
+        var noSignals = sigset_t()
+        var allSignals = sigset_t()
+        sigemptyset(&noSignals)
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigmask(&attr, &noSignals)
+        posix_spawnattr_setsigdefault(&attr, &allSignals)
 
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
         var pid: pid_t = 0

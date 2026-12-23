@@ -757,7 +757,7 @@ struct NewMCPToolTests {
 
         // A bridge that hasn't wired the hook reports it instead of pretending the log is empty.
         let unwired = await call(AgentToolDispatcher(bridge: MockBrowserBridge()), "browser_console", [:])
-        #expect(unwired.isError && unwired.contentJSON.contains("unsupportedAction"))
+        #expect(unwired.isError && unwired.contentJSON.contains("Ohm can"))
     }
 
     @Test("browser_console and browser_network redact secrets and browser_open restricts schemes")

@@ -28,6 +28,7 @@ final class OhmIntelligence {
             local: local(bridge, vault), remote: OhmRemoteAskBackend(bridge: bridge), deviceLink: deviceLink)
         let memory = MemorySessionStore(backend: vault)
         memory.onForget = { [weak ask] in ask?.concealMemory($0) }
+        deviceLink.onRevoke = { [weak ask] in ask?.forgetChats(of: $0) }
         askStore = ask
         self.ask = ask
         self.memory = memory
@@ -253,15 +254,6 @@ struct OhmAskTrust: Hashable, Sendable {
     var dial: TrustDialMode
     /// Hosts where agents act without asking, sorted.
     private(set) var trustedSites: [String]
-    /// Whether Ask itself acts, whose chats say what was paid. Turning its questions off is for it alone.
-    private(set) var isAsks = true
-
-    /// The same for agents that reach Ohm from the command line.
-    static var commandLine: OhmAskTrust {
-        var trust = saved
-        trust.isAsks = false
-        return trust
-    }
 
     // MARK: - Actions
 
@@ -270,7 +262,7 @@ struct OhmAskTrust: Hashable, Sendable {
 
     @MainActor func permissions(asking questions: FullAccessQuestions) -> AgentPermissions {
         AgentPermissions(
-            mode: dial, questions: isAsks ? questions : .standard,
+            mode: dial, questions: questions,
             runsCommands: UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey))
     }
 
@@ -358,6 +350,11 @@ final class OhmIntelligenceHost {
         let made = make()
         intelligence = made
         return made
+    }
+
+    /// Makes Ohm's intelligence at launch on a device linked with another, whose chats it shows.
+    func activateIfLinked() {
+        if OhmDeviceLinkBridge.hasDevices { activate() }
     }
 
     /// Makes Ohm's intelligence at launch only when the person left Device

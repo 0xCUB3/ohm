@@ -174,7 +174,7 @@ final class CoreState {
         set { publish(newValue, into: \.filterListsStorage, as: \.filterLists) }
     }
     @ObservationIgnored private var filterListsStorage = FilterLists(
-        level: .balanced, isCustomized: false, lists: [], customLists: [], customFilters: "")
+        isOn: true, isCustomized: false, kinds: [], lists: [], customLists: [], customFilters: "", schedule: .automatic)
     /// The content rule lists a page that blocks applies, as the core last
     /// published them. Nil until WebKit's binding first asks for them.
     var contentRuleLists: ContentRuleListSet? {
@@ -182,6 +182,12 @@ final class CoreState {
         set { publish(newValue, into: \.contentRuleListsStorage, as: \.contentRuleLists) }
     }
     @ObservationIgnored private var contentRuleListsStorage: ContentRuleListSet?
+    /// Counts the filters the core put in force for what documents hide.
+    var cosmeticFilterRevision: Int {
+        get { observed(\.cosmeticFilterRevisionStorage, as: \.cosmeticFilterRevision) }
+        set { publish(newValue, into: \.cosmeticFilterRevisionStorage, as: \.cosmeticFilterRevision) }
+    }
+    @ObservationIgnored private var cosmeticFilterRevisionStorage = 0
     /// The sites where Spaces block no ads or trackers.
     var blockingSites: [SiteContentBlocking] {
         get { observed(\.blockingSitesStorage, as: \.blockingSites) }

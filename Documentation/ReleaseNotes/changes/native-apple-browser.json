@@ -1478,6 +1478,164 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "iphone-every-macs-chats",
+      "category": "new",
+      "message": "On iPhone and iPad, the chats of all your Macs are in one list, with whatever their agents are doing now. Tap the title to see one Mac’s.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-new-chat-picks-its-mac",
+      "category": "improved",
+      "message": "A new chat on iPhone and iPad picks the Mac you last used there that’s online. You can change it above the prompt.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-chats-change-on-the-mac",
+      "category": "improved",
+      "message": "Pinning, renaming, settling, reading or deleting a chat on iPhone or iPad does the same on its Mac.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-offline-mac-keeps-chats",
+      "category": "fixed",
+      "message": "A chat on iPhone and iPad no longer says it failed when its Mac goes offline. You can read it, and it catches up when the Mac is back.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mac-questions-readable",
+      "category": "fixed",
+      "message": "Questions Ohm asks keep their glass and stay readable over a dark page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "never-ask-covers-command-line",
+      "category": "improved",
+      "message": "Never ask in Full Access also covers agents that use the ohm command.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-hooks-and-commands-end-on-time",
+      "category": "fixed",
+      "message": "Codex and other agents no longer wait up to 30 seconds before each step when they have hooks, and finished commands no longer show as running.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-model-name-one-line",
+      "category": "fixed",
+      "message": "The model's name stays on one line when Ask's sidebar is narrow.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-tab-opens-in-place",
+      "category": "improved",
+      "message": "In the Compact layout, an agent's tab opens out of the agents' button, so your own tabs stay where they are.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "queued-message-one-click",
+      "category": "improved",
+      "message": "Send Now, Edit and Remove are one click away on a message waiting its turn in Ask.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-inline-math-sharp",
+      "category": "fixed",
+      "message": "Formulas within a sentence in Ask are as sharp as the text around them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-from-the-first-page",
+      "category": "fixed",
+      "message": "Promoted posts on Reddit and ads on similar sites stay hidden from the first page, even when a filter list is slow or its server is down, and pages already open catch up without reloading.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-restyling-filters",
+      "category": "fixed",
+      "message": "Filters that restyle a page now work, so pages such as CNN keep no blank space where an ad was."
+    },
+    {
+      "id": "ad-block-toggle-reloads-chromium",
+      "category": "fixed",
+      "message": "Turning the Ad Blocker off or on takes effect at once on the Chromium page in front of you.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ad-block-choose-what-goes",
+      "category": "new",
+      "message": "Choose what the Ad Blocker blocks and hides, from ads, trackers and malware to cookie notices, app banners, pop-ups, social and chat widgets, and AI features."
+    },
+    {
+      "id": "ad-block-filter-list-browser",
+      "category": "new",
+      "message": "Turn any filter list on or off, find regional ones by language, see what each does and when it last updated, and choose the websites it applies on."
+    },
+    {
+      "id": "ad-block-my-filters",
+      "category": "new",
+      "message": "Write filters of your own in an editor that says which lines Ohm can’t use and why, and import or export them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-updates-and-backup",
+      "category": "new",
+      "message": "Choose how often filter lists update, and carry your Ad Blocker settings to another device in one file.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-hides-notices-by-default",
+      "category": "improved",
+      "message": "The Ad Blocker now starts with cookie notices and app banners hidden and known malware addresses blocked."
+    },
+    {
+      "id": "agent-tab-with-its-chat-at-once",
+      "category": "fixed",
+      "message": "An agent's page and its chat open together in one step, instead of the page filling the window first.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-app-cards",
+      "category": "new",
+      "message": "When Ask uses another app, you see its window live beside the chat, with where Ask points, clicks and types. Click it to go to the app. In the sidebar it shows above the message field.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-pointer",
+      "category": "new",
+      "message": "Ask has its own pointer, which glides over the page or app it works in and never moves yours.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-more",
+      "category": "improved",
+      "message": "Ask can do more in other apps: choose from menus, open shortcut menus, double-click, scroll, drag, set sliders and pop-up menus, select and read text, wait for something to finish, and use menu bar apps.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-faster",
+      "category": "improved",
+      "message": "Ask works in other apps in fewer steps, and gives the front back to the app you were using.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-secrets",
+      "category": "improved",
+      "message": "Pictures of other apps' windows cover passwords and card numbers, for you and for Ask.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-math-on-colored-sidebar",
+      "category": "fixed",
+      "message": "Formulas show in Ask's sidebar when it takes on a page's color.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-formulas-whole",
+      "category": "fixed",
+      "message": "Formulas in Ask are never cut short, whatever their size.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ask-interactive-drawings",
       "category": "improved",
       "message": "Explore interactive diagrams and simulations in Ask, pick up where you left off, or save a visual as an HTML file.",

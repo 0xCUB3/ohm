@@ -30,7 +30,7 @@ struct BrowserBlockingButton: View {
         // Observe changes made in Settings and other windows.
         let _ = (core.state.blockingSites, core.state.filterLists)
         guard let target, let page = model.pages.activePage else { return true }
-        return core.state.filterLists.level.blocksContent
+        return core.state.filterLists.isOn
             && page.pageEngine.registration.supports(.contentBlocking)
             && OrbitAdBlockAction(core: core, spaceID: target.spaceID, url: target.url)?.isBlocking == true
     }

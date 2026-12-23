@@ -184,7 +184,7 @@ struct OrbitMobilePromptOptions: View {
                 ForEach(model.pairedMacs) { mac in
                     Label(
                         mac.isReachable ? mac.name : String(localized: "\(mac.name) (Offline)"),
-                        systemImage: mac.symbol
+                        systemImage: mac.isReachable ? mac.symbol : "wifi.slash"
                     )
                     .tag(Optional(mac.id))
                     .selectionDisabled(!mac.isReachable)
@@ -196,7 +196,7 @@ struct OrbitMobilePromptOptions: View {
                 systemImage: model.askMac?.isReachable == false
                     ? "wifi.slash" : model.askMac?.symbol ?? "desktopcomputer")
         }
-        .disabled(isRunning)
+        .disabled(isRunning && model.shownChat?.lifecycleState != .unreachable)
     }
 
     /// How far agents go on their own on the Mac that answers, which is that

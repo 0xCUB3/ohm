@@ -10,7 +10,7 @@ public sealed record PageBlocksContent(Guid PageId, string Url) : EngineQuestion
 
     internal override bool Answer(OhmApp app, Engine engine) =>
         app.Pages.Hosted(PageId) is { } page && ReferenceEquals(page.Engine, engine)
-            && app.Device.Blocks(page.SpaceId, new WebAddress(Url).Origin);
+            && app.Device.Blocks(new WebAddress(Url).Origin);
 
     #endregion
 }

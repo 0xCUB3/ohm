@@ -91,9 +91,9 @@ internal sealed class CommandPage {
     internal void ToggleContentBlocking(CommandExecution run) {
         if (!HasDocument || !Supports(EngineCapability.ContentBlocking)) return;
         if (WebOrigin is not { } origin) return;
-        if (!run.App.Device.Blocks(page.SpaceId, origin: null)) return;
+        if (!run.App.Device.Blocks(origin: null)) return;
         if (run.App.Pages.Shown(page) is null) return;
-        bool blocks = run.App.Device.Blocks(page.SpaceId, origin);
+        bool blocks = run.App.Device.Blocks(origin);
         run.App.Device.SetBlocking(page.SpaceId, origin, !blocks, run.Changes);
         run.Request(new ReloadHostPage(page.Id));
     }

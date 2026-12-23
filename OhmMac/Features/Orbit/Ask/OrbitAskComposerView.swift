@@ -927,7 +927,7 @@ struct OrbitAskComposerView: View {
 
     private func choiceLabel(_ title: String) -> some View {
         HStack(spacing: 4) {
-            Text(verbatim: title)
+            Text(verbatim: title).lineLimit(1)
             Image(systemName: "chevron.down").imageScale(.small)
         }
         .foregroundStyle(.primary)

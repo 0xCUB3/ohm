@@ -85,10 +85,13 @@ struct OhmCLI {
                    [--effort low|medium|high|max] [--timeout <duration>]
                    [--permission ask|guard|full-access] [--cwd <path>]
                    [--space <name|id>] [--json] [--incognito] <prompt>
-          ohm computer apps|windows|tree|click|type|key|open|screenshot
+          ohm computer apps|windows|open|tree|click|type|key|scroll|drag|set|select|menu|read|wait|screenshot|steps
                        [--app <name>] [--bundle-id <id>] [--pid <n>] [--window-id <n>]
                        [--ref <ref>] [--x <n>] [--y <n>] [--text <text>] [--key <key>]
-                       [--modifiers command,shift] [--depth <n>] [--max-nodes <n>]
+                       [--modifiers command,shift] [--button right] [--count 2] [--replace true]
+                       [--to-ref <ref>] [--to-x <n>] [--to-y <n>] [--direction <way>] [--pages <n>]
+                       [--path "File > Save"] [--seconds <n>] [--gone true] [--steps <json>]
+                       [--depth <n>] [--max-nodes <n>]
           ohm vault list [--origin <url>] [--json]
           ohm vault fill [--tab <id>] --credential <id> [--json]
           ohm vault totp [--tab <id>] --credential <id> [--json]
@@ -167,7 +170,7 @@ struct OhmCLI {
                 - `ohm browse script -e 'await withTabs([a, b], p => p.title())'` runs JavaScript in the running Ohm app (or `--file`, or stdin). The result prints as one line of JSON; console output goes to stderr. `--close` closes every tab the script opens.
                 - `ohm devices` lists paired Macs and drives remote tabs, pairing, or agent sessions via Ohm or `ohmd` (`list`, `host`, `pair`, `access`, `revoke`, `tabs`, `open`, `send`, `steer`, `stop`).
                 - `ohm sync` sets up and runs direct peer sync (Spaces, folders, tabs, archived tabs, history) over LAN and Tailscale with zero iCloud (`status`, `host --on|--off`, `invite`, `pair <invite-url>`, `enable`, `disable`, `now [<device>]`).
-                - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `tree`, `click`, `type`, `key`, `open`, `screenshot`.
+                - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `open`, `tree`, `click`, `type`, `key`, `scroll`, `drag`, `set`, `select`, `menu`, `read`, `wait`, `screenshot`, `steps`.
                 - `ohm memory` searches/lists/reads accepted Markdown vault cards (disabled in `--incognito`).
                 - `ohm skills install` adds the Ohm skill to `~/.agents/skills/ohm`, Claude Code, Codex, and Antigravity; `ohm skills status` shows where it stands.
                 - `ohm mcp` serves MCP over stdio (NDJSON and Content-Length), answers setup requests even while Ohm is closed, starts Ohm in the background on the first tool call, and reconnects if Ohm restarts.

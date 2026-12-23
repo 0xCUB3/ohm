@@ -31,6 +31,10 @@ struct OrbitMacShellView: View {
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     /// Independent thread selection for Ask Side (never collides with the full Ask tab).
     @State private var drawerSelectedThreadID: UUID?
+    /// The last tab the drawer took up with, so the person can close it beside an agent's tab.
+    @State private var drawerTabID: UUID?
+    /// The width a page that comes with its chat keeps until the chat's sidebar has made room for itself.
+    @State private var arrivalWidth: CGFloat?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
     /// Remembers the last drawer thread per web tab so reopening on the same tab brings it right back.
     @State private var lastDrawerThreadByTabID: [UUID: UUID] = [:]
@@ -58,12 +62,28 @@ struct OrbitMacShellView: View {
     }
 
     private var isAskDrawerVisible: Bool {
-        showsAskDrawer && canShowAskDrawer
+        (showsAskDrawer || arrivingThreadID != nil) && canShowAskDrawer
+    }
+
+    /// The chat that works in the agent's tab the person just chose. It shows in the same update as the tab, so the
+    /// page is laid out once, beside it.
+    private var arrivingThreadID: UUID? {
+        guard canShowAskDrawer, let tab = model.browser.shownTab, tab.id != drawerTabID, let owner = tab.agentID,
+            ohm?.intelligence?.ask.visibleThread(id: owner, within: model.askScope) != nil
+        else { return nil }
+        return owner
+    }
+
+    /// The sidebar takes its room a moment after the page shows. The page is as wide as it ends up from the start, so
+    /// nothing on it moves.
+    private var pageWidthOnArrival: CGFloat? {
+        guard arrivingThreadID != nil, !showsAskDrawer else { return arrivalWidth }
+        return max(minimumPageWidth, detailFrame.width - askDrawerWidth - 1)
     }
 
     /// Single derived source of truth for which thread is currently open in the Ask Drawer.
     private var activeDrawerThreadID: UUID? {
-        isAskDrawerVisible ? drawerSelectedThreadID : nil
+        isAskDrawerVisible ? arrivingThreadID ?? drawerSelectedThreadID : nil
     }
 
     private var paneAnimation: Animation? {
@@ -384,10 +404,11 @@ struct OrbitMacShellView: View {
                     lastDrawerThreadByTabID[tabID] = newID
                 }
             }
-            // An agent's tab comes with the chat that works in it, so the person sees both at once.
-            .onChange(of: model.browser.shownTab?.id) { _, _ in
-                guard let owner = model.browser.shownTab?.agentID, activeDrawerThreadID != owner else { return }
-                openAskInDrawer(owner, slides: false)
+            // What came with the agent's tab stays until the person closes it.
+            .onChange(of: model.browser.shownTab?.id) { _, id in
+                arrivalWidth = pageWidthOnArrival
+                if let owner = arrivingThreadID { openAskInDrawer(owner, slides: false) }
+                drawerTabID = id
             }
             // The full Ask tab owns its conversation while it is selected.
             .onChange(of: model.isShowingAskSurface) { _, showingAsk in
@@ -633,7 +654,8 @@ struct OrbitMacShellView: View {
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
             }
             .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))
-            .frame(maxWidth: isReaderFocusMode ? 1120 : .infinity)
+            .frame(maxWidth: isReaderFocusMode ? 1120 : pageWidthOnArrival ?? .infinity)
+            .frame(maxWidth: .infinity, alignment: pageWidthOnArrival == nil ? .center : .leading)
             .overlay(alignment: .bottom) {
                 if let picker = activePicker {
                     BrowserElementPickerBar(picker: picker).id(ObjectIdentifier(picker))
@@ -650,11 +672,13 @@ struct OrbitMacShellView: View {
             $0.frame(in: .named(shellSpace))
         } action: {
             detailFrame = $0
+            arrivalWidth = nil
         }
         .inspector(isPresented: inspector) {
             if canShowAskDrawer {
                 OrbitAskTabView(
-                    boundThreadID: $drawerSelectedThreadID,
+                    boundThreadID: Binding(
+                        get: { arrivingThreadID ?? drawerSelectedThreadID }, set: { drawerSelectedThreadID = $0 }),
                     isDrawerPresented: isAskDrawerVisible,
                     focusRequest: askFocusRequest,
                     header: askHeader,
@@ -672,6 +696,8 @@ struct OrbitMacShellView: View {
                 }
             }
         }
+        // What comes with a tab is there with it. Sliding in instead has the toolbar make room again and again.
+        .transaction { if arrivingThreadID != nil { $0.disablesAnimations = true } }
     }
 
     // MARK: - Actions - Page selection

@@ -255,7 +255,7 @@ struct ExternalCLISetupAndScriptTests {
         #expect(click.toolArguments["action"] as? String == "click")
         #expect(
             try OhmCLIArgParser.parseComputer(["tree", "--bundle-id", "com.apple.Notes", "--max-nodes", "9999"])
-                .arguments["maxNodes"] == .number(2_000))
+                .arguments["maxNodes"] == .number(9_999))
         for bad in [
             [], ["drag"], ["tree"], ["click", "--app", "Notes", "--x", "1"], ["type", "--app", "Notes"],
             ["tree", "--app", "Notes", "--pid", "x"], ["apps", "--all", "1"], ["key", "--app", "Notes", "--key"],
@@ -488,7 +488,7 @@ struct ComputerToolGateTests {
         #expect(requests.count == 1)
         #expect(requests.first?.detail?.contains("2. Type “hello”") == true)
 
-        for bad: [[String: Any]] in [[], [["action": "steps"]], [["action": "open"]], [["action": "click"]]] {
+        for bad: [[String: Any]] in [[], [["action": "steps"]], [["action": "apps"]], [["action": "click"]]] {
             #expect(await dispatcher.dispatch(steps(bad), context: context).isError)
         }
         #expect(await bridge.computerCalls.count == 3)

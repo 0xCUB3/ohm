@@ -337,7 +337,7 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
         let deviceID: UUID?
     }
 
-    let host: Host?
+    var host: Host?
     private(set) var id: UUID
     var prompt: String
     var reply = ""
@@ -384,7 +384,8 @@ struct BrowserAskTurn: Identifiable, Hashable, Sendable, Codable {
     var attachments: [BrowserAskAttachment] = []
     /// Whether a stopped turn was still running when Ohm quit or crashed, so it can go on from there.
     var endedByQuit = false
-    /// Whether the turn waits out a short outage before its agent tries again. Never saved.
+    /// Whether the turn waits out an outage: a short one before its agent tries again, or, on a paired Mac, for as
+    /// long as that Mac can't be reached. Never saved.
     var isReconnecting = false
 
     /// The active approval shown at the front of the turn's approval queue.
@@ -592,6 +593,10 @@ struct BrowserAskLifecycleState: Hashable, Sendable {
     static let working = Self(
         id: "working", title: String(localized: "Working"), pluralSuffix: String(localized: "working"),
         tone: .working, shellRank: 1, settleBlocker: String(localized: "Stop it before settling"))
+    /// A paired Mac had it at work when this device last reached it.
+    static let unreachable = Self(
+        id: "unreachable", title: String(localized: "Offline"), symbol: "wifi.slash",
+        settleBlocker: String(localized: "Connect to its Mac before settling"))
     static let failed = Self(
         id: "failed", title: String(localized: "Failed"), pluralSuffix: String(localized: "failed"),
         symbol: "exclamationmark.triangle.fill", tone: .danger, shellRank: 2)
@@ -644,6 +649,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var hostDeviceID: UUID?
     /// The host's session for the thread, once a paired Mac started one.
     var remoteSessionID: UUID?
+    /// What the paired Mac said of the thread when its turns were last read there, which changes with them.
+    var remoteVersion: String?
     /// The folder the agent works in, or nil for browsing only.
     var workspacePath: String?
     var providerID: String?
@@ -682,7 +689,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var workspaceName: String? { workspacePath.map { URL(fileURLWithPath: $0).lastPathComponent } }
     var pendingApproval: BrowserAskApproval? { turns.last?.approval }
     /// Actively running in the background without waiting on human input.
-    var isWorkingForShelf: Bool { lifecycleState == .working }
+    var isWorkingForShelf: Bool { [.working, .unreachable].contains(lifecycleState) }
     /// Settled only when idle and not awaiting approval.
     var isSettled: Bool { lifecycleState == .settled }
     /// Whether the user can settle this thread right now.
@@ -694,6 +701,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     /// Single source-of-truth lifecycle state used by Ask sidebar, side drawer, and shell status pill.
     var lifecycleState: BrowserAskLifecycleState {
+        if hostDeviceID != nil, runningTurn?.isReconnecting == true { return .unreachable }
         if pendingApproval != nil { return .needsInput }
         if isRunning { return .working }
         if settledAt != nil { return .settled }
@@ -849,6 +857,7 @@ extension BrowserAskThread {
         title = try values.decode(String.self, forKey: .title)
         hostDeviceID = try values.decodeIfPresent(UUID.self, forKey: .hostDeviceID)
         remoteSessionID = try values.decodeIfPresent(UUID.self, forKey: .remoteSessionID)
+        remoteVersion = try values.decodeIfPresent(String.self, forKey: .remoteVersion)
         workspacePath = try values.decodeIfPresent(String.self, forKey: .workspacePath)
         providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
         modelID = try values.decodeIfPresent(String.self, forKey: .modelID)
@@ -965,7 +974,8 @@ struct BrowserAskAttachment: Identifiable, Hashable, Sendable, Codable {
     let id: UUID
     let filename: String
     let mimeType: String
-    let path: String
+    /// Where it is on the Mac that has it, and empty on another device.
+    var path: String
 
     init(id: UUID = UUID(), fileURL: URL) {
         self.id = id
@@ -1029,6 +1039,22 @@ struct BrowserAskTurnRequest: Sendable {
     var personRequest = ""
     /// The pages the person took out of the chat, for a paired Mac that may have them open too.
     var takenOutPages: Set<String> = []
+    /// Whether the paired Mac already runs the turn, which is then followed rather than sent.
+    var isRunningThere = false
+}
+
+/// The chats a paired Mac runs, and the Spaces one may start in there now.
+struct BrowserAskHostedChats: Sendable {
+    var chats: [BrowserAskHostedChat]
+    var spaceIDs: [UUID] = []
+}
+
+/// A chat as the paired Mac that runs it lists it.
+struct BrowserAskHostedChat: Sendable {
+    /// The chat without its turns, under the Mac's own ID for it.
+    var thread: BrowserAskThread
+    /// Whether the Mac keeps the chat to itself for now, and says nothing of it but that it is there.
+    var isWithheld = false
 }
 
 /// What a backend reports while a turn runs.
@@ -1072,6 +1098,8 @@ enum BrowserAskEvent: Sendable {
     case completed(String?)
     case failed(String)
     case stopped
+    /// The paired Mac stopped answering, and may still be at work.
+    case lost
 }
 
 /// Runs Ask turns: this Mac's agents, or a paired Mac's over Device Link.
@@ -1096,6 +1124,16 @@ protocol BrowserAskBackend: AnyObject {
     /// received, as that Mac has them now, by the reply's message ID; nil
     /// when the Mac can't be read.
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]?
+    /// The chats paired Mac `hostDeviceID` runs, and the turns of one of them.
+    func chats(on hostDeviceID: UUID) async throws -> BrowserAskHostedChats
+    func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn]
+    /// Yields whenever paired Mac `hostDeviceID` has other chats to list, until it can't be reached; nil when it
+    /// can't be now.
+    func chatChanges(on hostDeviceID: UUID) async -> AsyncStream<Void>?
+    /// Has a paired Mac do what the person did to its chat here. False when it couldn't be asked.
+    func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool
+    /// Tells a paired Mac which of its chats the person reads here.
+    func view(_ sessionID: UUID?, on hostDeviceID: UUID) async
     /// Ends every turn and frees what the backend holds.
     func shutdown() async
     /// Releases any cached per-thread state (such as sockets or warm agents)
@@ -1137,6 +1175,11 @@ extension BrowserAskBackend {
         await answer(approvalID: approvalID, allowed: allowed, hostDeviceID: hostDeviceID)
     }
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? { nil }
+    func chats(on _: UUID) async throws -> BrowserAskHostedChats { throw CancellationError() }
+    func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] { throw CancellationError() }
+    func chatChanges(on _: UUID) async -> AsyncStream<Void>? { nil }
+    func change(_: UUID, _: ChatChange, on _: UUID) async -> Bool { false }
+    func view(_: UUID?, on _: UUID) async {}
     func keepAnswer(approvalID: UUID, always: Bool) {}
     func forget(threadID: UUID) {}
     func prewarm(

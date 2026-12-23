@@ -63,10 +63,17 @@ extension BrowserPage {
         balancedRuleLists: [WKContentRuleList],
         activation: BrowserContentRuleListActivation = .onNextNavigation
     ) {
-        webKitAdapter?.applyContentBlocking(
+        let reloadsImmediately = activation == .immediately && pageEngine.currentURL != nil
+        guard let webKitAdapter else {
+            // Another engine asks the core about each request, and only has to
+            // load the page again.
+            if reloadsImmediately { performReload(.standard) }
+            return
+        }
+        webKitAdapter.applyContentBlocking(
             policy: policy,
             balancedRuleLists: balancedRuleLists,
-            reloadsImmediately: activation == .immediately && pageEngine.currentURL != nil
+            reloadsImmediately: reloadsImmediately
         )
     }
 
