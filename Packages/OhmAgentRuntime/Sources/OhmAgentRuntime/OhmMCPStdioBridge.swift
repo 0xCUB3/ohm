@@ -34,6 +34,7 @@ public struct OhmSocketClient: Sendable {
     public var socketIsExplicit: Bool
     public var keyFileURL: URL?
     public var chatID: UUID?
+    public var spaceID: UUID?
 
     public init(
         target: OhmLiveTarget = OhmLiveTarget(),
@@ -47,6 +48,7 @@ public struct OhmSocketClient: Sendable {
         self.nonce = target.nonce ?? environment["OHM_MCP_NONCE"]
         self.timeoutSeconds = timeoutSeconds
         self.chatID = target.chatID
+        self.spaceID = target.spaceID
         if (self.nonce ?? "").isEmpty {
             let candidateKey = URL(fileURLWithPath: resolvedSocket)
                 .deletingLastPathComponent()
@@ -160,6 +162,7 @@ public struct OhmSocketClient: Sendable {
                 "nonce": nonce, "clientName": MCPClientIdentity.commandName, "clientPID": Int(getpid()),
             ]
             if let chatID { params["chatID"] = chatID.uuidString }
+            if let spaceID { params["spaceID"] = spaceID.uuidString }
             let auth = try send(fd: fd, ["jsonrpc": "2.0", "id": 0, "method": "ohm_auth", "params": params])
             if let error = auth["error"] as? [String: Any] {
                 if error["code"] as? Int == -32001 { throw OhmSocketClientError.rejectedSessionKey }
@@ -214,6 +217,7 @@ public enum OhmMCPStdioBridge {
         public var authTimeoutSeconds: Int
         /// The chat this bridge works for, which every connection names.
         public var chatID: UUID?
+        public var spaceID: UUID?
 
         public init(
             socketPath: String = OhmUnixMCPServer.defaultSocketURL.path,
@@ -243,6 +247,7 @@ public enum OhmMCPStdioBridge {
                 launchApp: client.socketIsExplicit ? nil : OhmMCPStdioBridge.backgroundLauncher
             )
             chatID = client.chatID
+            spaceID = client.spaceID
         }
     }
 
@@ -586,6 +591,7 @@ private final class StdioSession {
         if let name = clientName ?? MCPClientIdentity.detectAncestorClientName() { params["clientName"] = name }
         if let clientVersion { params["clientVersion"] = clientVersion }
         if let chatID = options.chatID { params["chatID"] = chatID.uuidString }
+        if let spaceID = options.spaceID { params["spaceID"] = spaceID.uuidString }
         guard
             let body = try? JSONSerialization.data(withJSONObject: [
                 "jsonrpc": "2.0", "id": "__ohm_auth__", "method": "ohm_auth", "params": params,

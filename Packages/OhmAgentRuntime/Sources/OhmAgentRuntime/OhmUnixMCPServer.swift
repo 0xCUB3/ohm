@@ -676,7 +676,8 @@ public actor OhmUnixMCPServer {
                         },
                         clientPID: (params?["clientPID"] as? NSNumber)?.int32Value,
                         peerPID: session.peerPID,
-                        chatID: (params?["chatID"] as? String).flatMap(UUID.init(uuidString:))
+                        chatID: (params?["chatID"] as? String).flatMap(UUID.init(uuidString:)),
+                        spaceID: (params?["spaceID"] as? String).flatMap(UUID.init(uuidString:))
                     )
                     if let handler = context.clientAuthorizationHandler,
                         case .deny(let reason) = blockingAwait({ await handler(identity) })

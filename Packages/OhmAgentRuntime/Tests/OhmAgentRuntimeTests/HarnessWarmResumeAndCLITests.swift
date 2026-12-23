@@ -633,6 +633,10 @@ struct OhmCLIErgonomicsTests {
         let (target, rest) = OhmCLIArgParser.extractLiveTarget(copied)
         #expect(target == OhmLiveTarget(socketPath: "/tmp/ohm.sock", nonce: "s3cr3t-key"))
         #expect(rest == ["tabs", "--json"])
+        let space = UUID()
+        #expect(
+            OhmCLIArgParser.extractLiveTarget(["mcp", "--home-space", space.uuidString]).target
+                == OhmLiveTarget(spaceID: space))
 
         let (_, promptArgs) = OhmCLIArgParser.extractLiveTarget(["Summarize", "--nonce", "s3cr3t-key", "this"])
         let opts = try OhmCLIArgParser.parseExec(promptArgs)

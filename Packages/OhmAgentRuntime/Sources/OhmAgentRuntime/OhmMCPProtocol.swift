@@ -47,6 +47,8 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
     public let peerPID: Int32
     /// The chat `ohmd` runs that the connection works for, which has rules of its own about the person's tabs.
     public let chatID: UUID?
+    /// The Space the connection works in, or nil for the one on screen.
+    public let spaceID: UUID?
 
     public init(
         connectionID: UUID = UUID(),
@@ -54,7 +56,8 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         clientVersion: String? = nil,
         clientPID: Int32? = nil,
         peerPID: Int32 = 0,
-        chatID: UUID? = nil
+        chatID: UUID? = nil,
+        spaceID: UUID? = nil
     ) {
         self.connectionID = connectionID
         self.clientName = clientName
@@ -62,6 +65,7 @@ public struct MCPClientIdentity: Sendable, Equatable, Hashable, Codable {
         self.clientPID = clientPID
         self.peerPID = peerPID
         self.chatID = chatID
+        self.spaceID = spaceID
     }
 
     /// What each `ohm` command calls itself; `ohm mcp` gives the name of the app that runs it.
