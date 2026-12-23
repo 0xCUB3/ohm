@@ -305,6 +305,8 @@ struct OrbitSettingsView: View {
                     }
             }
             .scrollBounceBehavior(.basedOnSize)
+            // They would flash while the window grows to a taller pane.
+            .scrollIndicators(.never)
         }
 
         @ViewBuilder
