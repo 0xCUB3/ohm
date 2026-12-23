@@ -109,9 +109,14 @@ final class BrowserCosmeticFilterSession {
     private let picker: BrowserElementPicker
     /// The top document that last posted, where the picker runs.
     private var mainFrame: BrowserContentFrame?
+    /// The documents of the page that asked since its top document started,
+    /// which ask again when the core has a new filter.
+    private var documents: [BrowserContentFrame] = []
+    /// Whether the session follows the core's filter.
+    private var followsFilter = false
 
     /// Whether Ohm blocks at all, so a rule the picker writes would apply.
-    var blocksContent: Bool { core.state.filterLists.level.blocksContent }
+    var blocksContent: Bool { core.state.filterLists.isOn }
 
     // MARK: - Initializers
 
@@ -147,6 +152,11 @@ final class BrowserCosmeticFilterSession {
             }
             return
         }
+        if message.first, !message.retry {
+            if frame.isMainFrame { documents = [] }
+            documents.append(frame)
+            if !followsFilter { followFilter() }
+        }
         if frame.isMainFrame {
             mainFrame = frame
             // A new top document has no picker running, whereas a cold-start
@@ -176,6 +186,23 @@ final class BrowserCosmeticFilterSession {
         }
         let evaluate = evaluate
         Task { _ = try? await evaluate(BrowserCosmeticFilterContentBridge.applyBody, ["answer": reply], frame) }
+    }
+
+    /// Has every document ask again once the core has a new filter, so a page
+    /// open as a list arrives hides what it names without loading again.
+    private func followFilter() {
+        followsFilter = true
+        withObservationTracking {
+            _ = core.state.cosmeticFilterRevision
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                followFilter()
+                for document in documents {
+                    _ = try? await evaluate(BrowserCosmeticFilterContentBridge.refreshBody, [:], document)
+                }
+            }
+        }
     }
 
     /// What goes back to the bridge for `answer` to a `first` ask or a later

@@ -53,11 +53,20 @@ internal sealed record DeviceRecords(IReadOnlyList<SavedWindow> Windows, IReadOn
     /// keeps it launched here.
     public string? LaunchedRelease { get; init; }
 
-    /// The level ad blocking blocks at, or null before one was chosen or first
-    /// answered.
-    public ContentBlockingLevel? ContentBlockingLevel { get; init; }
+    /// Whether Ohm blocks ads and trackers, or null before that was chosen or
+    /// first answered.
+    public bool? BlocksContent { get; init; }
 
-    /// The filter lists the person turned on or off.
+    /// How often the filter lists update.
+    public FilterUpdateSchedule FilterSchedule { get; init; } = FilterUpdateSchedule.Automatic;
+
+    /// The filter lists that stay as they are until the person updates them.
+    public IReadOnlySet<Guid> HeldFilterLists { get; init; } = new HashSet<Guid>();
+
+    /// The websites each filter list applies on, for the ones that don't on all.
+    public IReadOnlyDictionary<Guid, FilterListScope> FilterListScopes { get; init; } = new Dictionary<Guid, FilterListScope>();
+
+    /// The filter lists the person turned on or off against what they start as.
     public IReadOnlyDictionary<FilterList, bool> FilterListChoices { get; init; } = new Dictionary<FilterList, bool>();
 
     /// The persistent session's Spaces' sites where they block no ads or

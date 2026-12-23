@@ -5,7 +5,7 @@
 
     import { ProviderIcon } from "../../palette/CommandPalette";
     import type { Session } from "../../Session";
-    import { LevelSection } from "../../settings/AdBlockingPane";
+    import { BlockingSection } from "../../settings/AdBlockingPane";
     import { Group, Row } from "../../settings/controls";
     import DefaultBrowserGroup from "../../settings/DefaultBrowserGroup.svelte";
     import SymbolIcon from "../../SymbolIcon.svelte";
@@ -47,6 +47,6 @@
         </Group>
     {/if}
     {#if page.lists}
-        <LevelSection {session} lists={page.lists} title={SettingsDestination.adBlocking.title} />
+        <BlockingSection {session} lists={page.lists} title={SettingsDestination.adBlocking.title} />
     {/if}
 </div>

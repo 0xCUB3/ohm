@@ -8,7 +8,7 @@ namespace OhmKernel.Contracts;
 public sealed record ContentBlockingApplies(Guid SpaceId, SiteOrigin? Origin) : Query<bool> {
     #region Actions - Answering
 
-    internal override bool Answer(OhmApp app) => app.Device.Blocks(SpaceId, Origin);
+    internal override bool Answer(OhmApp app) => app.Device.Blocks(Origin);
 
     #endregion
 }

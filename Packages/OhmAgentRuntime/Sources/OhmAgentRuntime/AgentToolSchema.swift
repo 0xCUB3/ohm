@@ -515,16 +515,6 @@ public enum AgentToolCatalog {
             inputSchemaJSON: #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
             isDestructive: true
         ),
-        AgentToolDefinition(
-            name: "skills_list",
-            inputSchemaJSON: #"{"type":"object","properties":{},"additionalProperties":false}"#,
-            isReadOnly: true, isIdempotent: true
-        ),
-        AgentToolDefinition(
-            name: "skills_show",
-            inputSchemaJSON: #"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#,
-            isReadOnly: true, isIdempotent: true
-        ),
         // Ask-only host-confined project folder tools
         AgentToolDefinition(
             name: "workspace_create",
@@ -573,7 +563,6 @@ public enum AgentToolCatalog {
         "browser_network", "browser_spaces", "computer",
         "vault_list", "vault_fill", "vault_totp", "vault_passkey", "vault_new_password",
         "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
-        "skills_list", "skills_show",
     ]
 
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
@@ -1175,16 +1164,6 @@ public actor AgentToolDispatcher {
 
         case "memory_forget":
             return try await executeMemoryForget(args: args, context: context)
-
-        case "skills_list":
-            return try encodeCodable(SkillsCatalog.list(in: pack))
-
-        case "skills_show":
-            let skillName = try Self.string("name", in: args)
-            guard let skill = SkillsCatalog.show(name: skillName, in: pack) else {
-                throw AgentDispatchError.invalidArguments("Unknown skill: \(skillName)")
-            }
-            return try encodeCodable(skill)
 
         case "workspace_create":
             let folderName = try Self.string("name", in: args)
@@ -2291,12 +2270,6 @@ public actor AgentToolDispatcher {
                 : try encodeCodable(await bridge.listSpaces())
             return AgentResourceContent(uri: uri, mimeType: json, text: text)
         }
-        if let skillName = uri.hasPrefix("ohm://skills/") ? String(uri.dropFirst("ohm://skills/".count)) : nil {
-            guard let skill = SkillsCatalog.show(name: skillName.removingPercentEncoding ?? skillName, in: pack) else {
-                throw AgentDispatchError.invalidArguments("Unknown skill: \(skillName)")
-            }
-            return AgentResourceContent(uri: uri, mimeType: "text/markdown", text: skill.markdown)
-        }
         if let tabID = Self.tabID(inResourceURI: uri) {
             guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
@@ -2410,7 +2383,7 @@ public actor AgentToolDispatcher {
             "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript",
             "browser_screenshot", "browser_spaces", "browser_menu", "browser_repl", "browser_console",
             "browser_network",
-            "memory_recall", "memory_search", "memory_read", "skills_list", "skills_show",
+            "memory_recall", "memory_search", "memory_read",
             "workspace_locate", "workspace_list", "workspace_read",
         ]
         if !readOnlyTools.contains(toolName) {

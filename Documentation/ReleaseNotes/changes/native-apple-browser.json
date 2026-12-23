@@ -1472,12 +1472,6 @@
       "platforms": ["mac", "ios"]
     },
     {
-      "id": "linking-syncs",
-      "category": "fixed",
-      "message": "Connecting an iPhone, iPad or Mac to your Mac is all it takes to sync with it. The message that sync wasn’t enabled for the device is gone.",
-      "platforms": ["mac", "ios"]
-    },
-    {
       "id": "sync-deletes-stay-deleted",
       "category": "fixed",
       "message": "A tab deleted on one device no longer stays on another, and moving a tab while another device changes it is no longer lost.",
@@ -1488,6 +1482,158 @@
       "category": "improved",
       "message": "What’s in a locked Space stays on its device, over iCloud too. Your other devices lock their copy.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-address-placeholder",
+      "category": "fixed",
+      "message": "The search field’s placeholder on iPhone sits at its leading edge, as in Safari.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "site-skills-removed",
+      "category": "internal",
+      "message": "Removes the site skills agents had to look up, which didn't make them faster or more accurate.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "linking-starts-sync",
+      "category": "fixed",
+      "message": "Linking an iPhone or another Mac is all it takes to sync with it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-compact-pin-opens",
+      "category": "improved",
+      "message": "In Compact, a pinned tab opens into the address where it is, as in Safari, instead of moving every tab.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "passwords-outlive-spaces",
+      "category": "fixed",
+      "message": "Your passwords and passkeys stay when a Space is deleted, on this device or another.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passkeys-shared-like-passwords",
+      "category": "fixed",
+      "message": "Spaces that share sign-ins share passkeys as well as passwords.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "iphone-every-macs-chats",
+      "category": "new",
+      "message": "On iPhone and iPad, the chats of all your Macs are in one list, with whatever their agents are doing now. Tap the title to see one Mac’s.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-new-chat-picks-its-mac",
+      "category": "improved",
+      "message": "A new chat on iPhone and iPad picks the Mac you last used there that’s online. You can change it above the prompt.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-chats-change-on-the-mac",
+      "category": "improved",
+      "message": "Pinning, renaming, settling, reading or deleting a chat on iPhone or iPad does the same on its Mac.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-offline-mac-keeps-chats",
+      "category": "fixed",
+      "message": "A chat on iPhone and iPad no longer says it failed when its Mac goes offline. You can read it, and it catches up when the Mac is back.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mac-questions-readable",
+      "category": "fixed",
+      "message": "Questions Ohm asks keep their glass and stay readable over a dark page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "never-ask-covers-command-line",
+      "category": "improved",
+      "message": "Never ask in Full Access also covers agents that use the ohm command.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-hooks-and-commands-end-on-time",
+      "category": "fixed",
+      "message": "Codex and other agents no longer wait up to 30 seconds before each step when they have hooks, and finished commands no longer show as running.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-model-name-one-line",
+      "category": "fixed",
+      "message": "The model's name stays on one line when Ask's sidebar is narrow.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agent-tab-opens-in-place",
+      "category": "improved",
+      "message": "In the Compact layout, an agent's tab opens out of the agents' button, so your own tabs stay where they are.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "queued-message-one-click",
+      "category": "improved",
+      "message": "Send Now, Edit and Remove are one click away on a message waiting its turn in Ask.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-inline-math-sharp",
+      "category": "fixed",
+      "message": "Formulas within a sentence in Ask are as sharp as the text around them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-from-the-first-page",
+      "category": "fixed",
+      "message": "Promoted posts on Reddit and ads on similar sites stay hidden from the first page, even when a filter list is slow or its server is down, and pages already open catch up without reloading.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-restyling-filters",
+      "category": "fixed",
+      "message": "Filters that restyle a page now work, so pages such as CNN keep no blank space where an ad was."
+    },
+    {
+      "id": "ad-block-toggle-reloads-chromium",
+      "category": "fixed",
+      "message": "Turning the Ad Blocker off or on takes effect at once on the Chromium page in front of you.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ad-block-choose-what-goes",
+      "category": "new",
+      "message": "Choose what the Ad Blocker blocks and hides, from ads, trackers and malware to cookie notices, app banners, pop-ups, social and chat widgets, and AI features."
+    },
+    {
+      "id": "ad-block-filter-list-browser",
+      "category": "new",
+      "message": "Turn any filter list on or off, find regional ones by language, see what each does and when it last updated, and choose the websites it applies on."
+    },
+    {
+      "id": "ad-block-my-filters",
+      "category": "new",
+      "message": "Write filters of your own in an editor that says which lines Ohm can’t use and why, and import or export them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-updates-and-backup",
+      "category": "new",
+      "message": "Choose how often filter lists update, and carry your Ad Blocker settings to another device in one file.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-hides-notices-by-default",
+      "category": "improved",
+      "message": "The Ad Blocker now starts with cookie notices and app banners hidden and known malware addresses blocked."
+    },
+    {
+      "id": "agent-tab-with-its-chat-at-once",
+      "category": "fixed",
+      "message": "An agent's page and its chat open together in one step, instead of the page filling the window first.",
+      "platforms": ["mac"]
     }
   ]
 }

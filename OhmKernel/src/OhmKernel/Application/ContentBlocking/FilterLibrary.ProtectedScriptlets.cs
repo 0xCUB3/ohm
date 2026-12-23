@@ -28,14 +28,14 @@ internal sealed partial class FilterLibrary {
 
     #region Actions - Protected scriptlets
 
-    private List<(string Name, string Digest)> ProtectedInputs(FilterPreferences chosen) {
-        var inputs = new List<(string Name, string Digest)>();
+    private List<Input> ProtectedInputs(FilterPreferences chosen) {
+        var inputs = new List<Input>();
         if (copies.GetValueOrDefault(ResourcesName)?.Digest != resourcesDigest) return inputs;
         foreach (var source in Lists(chosen).Where(IsCatalog)) {
             if (copies.GetValueOrDefault(source.Name) is { Native: true, Digest: { } digest })
-                inputs.Add((source.Name, digest));
+                inputs.Add(new(source.Name, digest, ScopeOf(source.Id, chosen)));
         }
-        if (inputs.Count > 0) inputs.Add((ResourcesName, resourcesDigest));
+        if (inputs.Count > 0) inputs.Add(new(ResourcesName, resourcesDigest));
         return inputs;
     }
 
@@ -66,14 +66,14 @@ internal sealed partial class FilterLibrary {
         }
     }
 
-    private void BuildProtectedScriptlets(string key, IReadOnlyList<(string Name, string Digest)> inputs, long writes) {
+    private void BuildProtectedScriptlets(string key, IReadOnlyList<Input> inputs, long writes) {
         ContentFilter? built = null;
         bool stale = false, again;
         try {
             if (VerifiedText(ResourcesName, resourcesDigest, writes) is { } resources && InputTexts(inputs, "", writes) is { } texts) {
                 // An editable rule or a custom URL can be set by the
                 // interface. Neither may contribute code in a protected page.
-                var catalog = texts.Select(input => new FilterListText(input.Text).Resolved(engineConditions)).ToList();
+                var catalog = texts.Select(input => input.Text.Resolved(engineConditions)).ToList();
                 if (catalog.Count > 0) built = ContentFilter.Compile(catalog, [], resources);
             } else {
                 stale = true;

@@ -5,6 +5,12 @@ import SwiftUI
 @main
 struct OhmMobileApp: App {
     @State private var launch = BrowserApplicationLaunch { try BrowserMobileApplication() }
+    @Environment(\.scenePhase) private var scenePhase
+
+    /// The Macs whose chats to keep up to date: all of them while Ohm is on screen.
+    private var followedMacs: [UUID] {
+        scenePhase == .background ? [] : launch.value?.ohm.intelligence?.deviceLink.pairedMacs.map(\.id) ?? []
+    }
 
     var body: some Scene {
         WindowGroup(for: MobileWindowRequest.self) { $request in
@@ -31,6 +37,7 @@ struct OhmMobileApp: App {
         } defaultValue: {
             MobileWindowRequest()
         }
+        .onChange(of: followedMacs, initial: true) { _, macs in launch.value?.follow(macs) }
         .commands {
             if let application = launch.value {
                 MobileBrowserCommands(shortcuts: application.shortcuts)
@@ -61,6 +68,7 @@ private final class BrowserMobileApplication {
     let usesEphemeralWebsiteDataStores: Bool
     let presentsInstalledApplicationUI: Bool
     let memoryPressure: BrowserMemoryPressureMonitor
+    private var following: Task<Void, Never>?
 
     init() throws {
         #if OHM_REVIEW_BUILD
@@ -134,6 +142,7 @@ private final class BrowserMobileApplication {
         self.spaceAccess = spaceAccess
         downloadNotices.open = { [weak pages] download in pages?.openDownload(download.id, in: .quickLook) }
         let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
+        vault.sharePasskeys { [weak browser] in browser?.credentialSpaceIDs(of: $0) ?? [$0] }
         vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)
@@ -169,6 +178,12 @@ private final class BrowserMobileApplication {
         memoryPressure.ohmIntelligence = { [ohm] in ohm.intelligence }
     }
 
+    /// Follows the chats of `macs`, and no longer those of any other.
+    func follow(_ macs: [UUID]) {
+        following?.cancel()
+        following = macs.isEmpty ? nil : Task { [ohm] in await ohm.intelligence?.ask.followMacs(macs) }
+    }
+
     func windowContent(id windowID: UUID) -> some View {
         MobileBrowserWindowScene(
             id: windowID,
@@ -202,6 +217,7 @@ private final class BrowserMobileApplication {
         .task {
             self.browser.family.configureSpaceDataCleanup(self.pageStoreRegistry, from: self.browser)
             self.filterLists.start()
+            self.ohm.activateIfLinked()
             guard (try? await Task.sleep(for: BrowserCloudSyncController.launchDelay)) != nil else { return }
             await self.sync.start()
         }

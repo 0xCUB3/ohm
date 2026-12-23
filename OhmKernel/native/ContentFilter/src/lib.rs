@@ -11,8 +11,9 @@ use std::sync::{Arc, RwLock};
 
 use adblock::Engine;
 use adblock::content_blocking::{CbRule, CbType};
-use adblock::filters::network::NetworkFilterMaskHelper;
-use adblock::lists::{FilterSet, ParseOptions, ParsedLine, parse_filter};
+use adblock::filters::cosmetic::CosmeticFilterError;
+use adblock::filters::network::{NetworkFilterError, NetworkFilterMaskHelper};
+use adblock::lists::{FilterParseError, FilterSet, ParseOptions, ParsedLine, parse_filter};
 use adblock::request::Request;
 use adblock::resources::{PermissionMask, Resource};
 use serde::{Deserialize, Serialize};
@@ -197,6 +198,55 @@ fn blocks_for_redirect(line: &str) -> bool {
     }
     matches!(parse_filter(line, false, ParseOptions::default()),
              Ok(ParsedLine::Network(filter)) if filter.is_redirect() && filter.also_block_redirect() && !filter.is_exception())
+}
+
+/// A line of a person's own filters the engine cannot use, counted from one,
+/// and why, as the core names it.
+#[derive(Serialize)]
+struct Problem {
+    line: usize,
+    kind: &'static str,
+}
+
+/// What keeps lines of `text` from being used. Comments, headers and hosts
+/// lines, which the core reads itself, are none.
+fn problems(text: &str) -> Vec<Problem> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line = line.trim();
+            if line.is_empty()
+                || line.starts_with(['!', '['])
+                || line.starts_with("0.0.0.0 ")
+                || line.starts_with("127.0.0.1 ")
+            {
+                return None;
+            }
+            let kind = match parse_filter(line, true, ParseOptions::default()) {
+                // An address holds no space, so words are no rule.
+                Ok(ParsedLine::Network(_))
+                    if !line.starts_with(['/', '@'])
+                        && line.split('$').next().is_some_and(|pattern| pattern.contains(' ')) =>
+                {
+                    "unreadable"
+                }
+                Ok(_) => return None,
+                Err(FilterParseError::Network(error)) => match error {
+                    NetworkFilterError::UnrecognisedOption => "option",
+                    NetworkFilterError::FilterParseError => "unreadable",
+                    _ => "unsupported",
+                },
+                Err(FilterParseError::Cosmetic(error)) => match error {
+                    CosmeticFilterError::InvalidCssSelector => "selector",
+                    CosmeticFilterError::InvalidScriptletArgs => "scriptlet",
+                    CosmeticFilterError::PunycodeError | CosmeticFilterError::EmptyRule => "unreadable",
+                    _ => "unsupported",
+                },
+                Err(_) => "unreadable",
+            };
+            Some(Problem { line: index + 1, kind })
+        })
+        .collect()
 }
 
 fn request_kind(kind: u8) -> Option<&'static str> {
@@ -534,6 +584,28 @@ pub unsafe extern "C" fn ohm_content_filter_content_rules(lists: *const Text, co
             }
             let rules = ContentRules::convert(&self::lists(lists, count)?)?;
             hand_over(serde_json::to_vec(&rules).map_err(|_| FAILED)?, out);
+            Ok(())
+        })())
+    })
+}
+
+/// The lines of `text`, a person's own filters, that cannot be used: a JSON
+/// array of `line`, counted from one, and `kind`. Only the core calls this, so
+/// the header engines share leaves it out.
+///
+/// # Safety
+/// `text` is lent for the call; `out` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ohm_content_filter_problems(text: Text, out: *mut Buffer) -> i32 {
+    guarded(|| {
+        answer((|| {
+            if out.is_null() {
+                return Err(INVALID_ARGUMENT);
+            }
+            hand_over(
+                serde_json::to_vec(&problems(self::text(&text)?)).map_err(|_| FAILED)?,
+                out,
+            );
             Ok(())
         })())
     })

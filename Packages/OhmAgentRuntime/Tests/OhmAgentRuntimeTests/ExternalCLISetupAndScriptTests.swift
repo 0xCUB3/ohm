@@ -263,8 +263,6 @@ struct ExternalCLISetupAndScriptTests {
             #expect(throws: (any Error).self, "\(bad)") { try OhmCLIArgParser.parseComputer(bad) }
         }
 
-        #expect(try OhmCLIArgParser.parseSkills(["list"]) == .list)
-        #expect(try OhmCLIArgParser.parseSkills(["show", "github"]) == .show("github"))
         #expect(try OhmCLIArgParser.parseSkills(["install"]) == .installAuto)
         #expect(try OhmCLIArgParser.parseSkills(["install", "--auto"]) == .installAuto)
         #expect(try OhmCLIArgParser.parseSkills(["status", "--json"]) == .status(asJSON: true))

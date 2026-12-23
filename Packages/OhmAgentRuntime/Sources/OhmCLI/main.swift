@@ -79,7 +79,7 @@ struct OhmCLI {
           ohm devices [list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
           ohm sync [status | on | off] [--json]
           ohm service install [--binary <path>] | uninstall | status [--json]
-          ohm skills install | list | show <name> | status [--json]
+          ohm skills install | status [--json]
           ohm status [--json]
           ohm exec [--model <m>] [--harness auto|claude|codex|acp|pi]
                    [--effort low|medium|high|max] [--timeout <duration>]
@@ -140,7 +140,7 @@ struct OhmCLI {
                   click(ref)                   type(ref, text)             press(ref, key)
                   hover(ref)                   focus(ref)                  scroll(ref, dir?)
                   read()
-                  screenshot(annotated?)       memorySearch(query, limit?) skillsList() / skillsShow(name)
+                  screenshot(annotated?)       memorySearch(query, limit?)
                   sleep(ms)                    console.log(...)
                   fs.{mkdir, writeFile, readFile, stat, readdir} (jailed strictly inside ./artifacts/)
                 Page methods:
@@ -169,7 +169,7 @@ struct OhmCLI {
                 - `ohm sync` says how Sync stands, or turns it `on` or `off`. Sync keeps Spaces, saved tabs and history the same on the person's devices, by itself; `ohm devices` connects them.
                 - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `tree`, `click`, `type`, `key`, `open`, `screenshot`.
                 - `ohm memory` searches/lists/reads accepted Markdown vault cards (disabled in `--incognito`).
-                - `ohm skills` prints pure-Markdown site skills (`youtube`, `github`, `gmail`, `slack`, `notion`, `linear`, `google-docs`, `google-sheets`, `google-search`, `linkedin`, `calendar`, `ohm`). `ohm skills install` adds the Ohm skill to `~/.agents/skills/ohm`, Claude Code, Codex, and Antigravity; `ohm skills status` shows where it stands.
+                - `ohm skills install` adds the Ohm skill to `~/.agents/skills/ohm`, Claude Code, Codex, and Antigravity; `ohm skills status` shows where it stands.
                 - `ohm mcp` serves MCP over stdio (NDJSON and Content-Length), answers setup requests even while Ohm is closed, starts Ohm in the background on the first tool call, and reconnects if Ohm restarts.
                 - `ohm connect` shows which AI apps are installed and use Ohm; `ohm connect --install claude|codex|cursor|opencode|all` adds Ohm to them (no keys in their config).
                 """)
@@ -737,15 +737,6 @@ struct OhmCLI {
             fail("\(error)", code: 2)
         }
         switch command {
-        case .list:
-            for skill in SkillsCatalog.list() {
-                print("\(skill.name)\t\(skill.domain)\t\(skill.summary)")
-            }
-        case .show(let name):
-            guard let skill = SkillsCatalog.show(name: name) else {
-                fail("ohm skills: no skill named '\(name)'. Run `ohm skills list` to see them.")
-            }
-            print(skill.markdown)
         case .installAuto:
             do {
                 printSkillStatuses(try ExternalAgentSetup.installSkillsAuto())

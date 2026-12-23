@@ -1214,8 +1214,6 @@ public final class OhmJSREPL: @unchecked Sendable {
               globalThis.computer = (action, opts) => __ohmDispatch('computer', { nodes: true, ...(opts || {}), action: String(action ?? '') });
 
               globalThis.memorySearch = (query, limit) => __ohmDispatch('memory_search', { query: String(query ?? ''), limit: limit === undefined ? 10 : Number(limit) });
-              globalThis.skillsList = () => __ohmDispatch('skills_list', {});
-              globalThis.skillsShow = (name) => __ohmDispatch('skills_show', { name: String(name ?? '') });
 
               // Live `page`/`tabs` getters; a top-level `const page = …` / `const tabs = …` (rewritten to a
               // globalThis assignment) replaces the getter with the user's value instead of silently dropping it.

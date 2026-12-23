@@ -56,7 +56,7 @@ final class BrowserSync {
         } else {
             choice = BrowserSyncChoice(
                 iCloud: cloud.isEnabled, direct: defaults.bool(forKey: Self.directSyncKey),
-                hasLinkedDevices: OhmDeviceLinkBridge.hasLinkedDevices)
+                hasLinkedDevices: OhmDeviceLinkBridge.hasDevices)
             defaults.set(choice.rawValue, forKey: Self.choiceKey)
         }
         cloud.isEnabled = choice.usesICloud
@@ -162,7 +162,7 @@ final class BrowserSync {
     private func followDevices() {
         if let deviceLink = ohm.intelligence?.deviceLink {
             deviceLink.setSyncing(choice.usesDevices)
-        } else if choice.usesDevices, OhmDeviceLinkBridge.hasLinkedDevices {
+        } else if choice.usesDevices, OhmDeviceLinkBridge.hasDevices {
             ohm.activate()
         }
     }

@@ -318,6 +318,8 @@ struct BrowserLocationButton: View {
     var inSidebar = false
     var compact = false
     var showsCloseButton = false
+    /// Whether the address opens out of a pinned tab, whose own icon stays where it was in front of it.
+    var followsPin = false
     /// Whether there is room beside the address for what else a page says. A narrow tab keeps all it has for the address.
     @State private var isRoomy = true
 
@@ -368,7 +370,7 @@ struct BrowserLocationButton: View {
                         Image(systemName: "sparkles")
                     } else if !model.selectedSpaceIsLocked, !inSidebar, !model.browser.isPrivateBrowsing,
                         let tab = model.browser.shownTab,
-                        !location.isEmpty || (compact && !isPlaceholder && tab.nativeView != nil)
+                        !followsPin, !location.isEmpty || (compact && !isPlaceholder && tab.nativeView != nil)
                     {
                         OrbitTabFaviconView(
                             tab: tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
@@ -389,11 +391,11 @@ struct BrowserLocationButton: View {
                 .foregroundStyle(isPlaceholder && !inSidebar ? .secondary : .primary)
                 .frame(
                     maxWidth: .infinity, minHeight: inSidebar ? OrbitSidebarMetrics.rowHeight : 32,
-                    alignment: inSidebar || isPlaceholder ? .leading : .center
+                    alignment: inSidebar || isPlaceholder || followsPin ? .leading : .center
                 )
                 .contentShape(Rectangle())
             }
-            .padding(.leading, !inSidebar && page != nil && isRoomy ? 26 : 0)
+            .padding(.leading, followsPin ? 24 : !inSidebar && page != nil && isRoomy ? 26 : 0)
             .accessibilityLabel("Smart Search Field")
             .accessibilityValue(label)
             .modifier(

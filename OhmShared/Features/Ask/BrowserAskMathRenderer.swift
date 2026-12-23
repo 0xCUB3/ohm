@@ -1074,7 +1074,6 @@ struct BrowserAskRichParagraph: View {
     var isMuted: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
 
     static func inlineMarkdown(_ text: String) -> AttributedString {
         if let parsed = try? AttributedString(
@@ -1184,7 +1183,7 @@ struct BrowserAskRichParagraph: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else if runs.count == 1, case .math(let latex, let raw, let url?) = runs[0] {
             Link(destination: url) {
-                mathText(latex: latex, raw: raw)
+                mathText(latex: latex, raw: raw).textRenderer(BrowserAskInlineMathTextRenderer())
             }
             .font(font)
             .fixedSize(horizontal: false, vertical: true)
@@ -1201,6 +1200,7 @@ struct BrowserAskRichParagraph: View {
                     }
                 }
             }
+            .textRenderer(BrowserAskInlineMathTextRenderer())
             .font(font)
             .foregroundStyle(isMuted ? .secondary : .primary)
             .fixedSize(horizontal: false, vertical: true)
@@ -1212,10 +1212,11 @@ struct BrowserAskRichParagraph: View {
             latex: latex,
             fontSize: mathFontSize,
             colorScheme: colorScheme,
-            scale: displayScale,
             isMuted: isMuted
         ) {
-            return Text(rendered.image).baselineOffset(-rendered.descent)
+            return Text(Image(size: rendered.size) { _ in })
+                .baselineOffset(-rendered.descent)
+                .customAttribute(rendered)
         }
         return Text(verbatim: raw)
     }
@@ -1499,18 +1500,36 @@ private struct OrbitAskCodeBlockView: View {
     }
 }
 
+/// Draws a line's formulas as shapes along with its letters. A picture in text is always drawn as pixels first, which
+/// blurs wherever it doesn't land on whole ones.
+struct BrowserAskInlineMathTextRenderer: TextRenderer {
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                guard let math = run[BrowserAskInlineMathCache.Entry.self] else {
+                    context.draw(run)
+                    continue
+                }
+                let place = run.typographicBounds.rect
+                context.withCGContext {
+                    $0.translateBy(x: place.minX, y: place.maxY)
+                    $0.scaleBy(x: 1, y: -1)
+                    $0.drawPDFPage(math.page)
+                }
+            }
+        }
+    }
+}
+
 @MainActor
 final class BrowserAskInlineMathCache {
     static let shared = BrowserAskInlineMathCache()
 
-    final class Entry {
-        let image: Image
+    /// A formula as shapes.
+    struct Entry: TextAttribute {
+        let page: CGPDFPage
+        let size: CGSize
         let descent: CGFloat
-
-        init(image: Image, descent: CGFloat) {
-            self.image = image
-            self.descent = descent
-        }
     }
 
     private final class CachedEntry {
@@ -1533,13 +1552,11 @@ final class BrowserAskInlineMathCache {
         latex: String,
         fontSize: CGFloat,
         colorScheme: ColorScheme,
-        scale: CGFloat,
         isMuted: Bool = false
     ) -> Entry? {
         let tone = isMuted ? "m" : "p"
         let key =
-            "\(latex)|\(Int((fontSize * 10).rounded()))|\(colorScheme == .dark ? "d" : "l")|\(tone)|\(Int(scale.rounded()))"
-            as NSString
+            "\(latex)|\(Int((fontSize * 10).rounded()))|\(colorScheme == .dark ? "d" : "l")|\(tone)" as NSString
         if let hit = cache.object(forKey: key) {
             return hit.entry
         }
@@ -1571,12 +1588,24 @@ final class BrowserAskInlineMathCache {
             .environment(\.colorScheme, colorScheme)
 
         let renderer = ImageRenderer(content: view)
-        renderer.scale = max(2.0, scale)
-        guard let image = Self.renderImage(from: renderer) else {
+        let data = NSMutableData()
+        var size = CGSize.zero
+        renderer.render(rasterizationScale: 4) { drawn, draw in
+            size = drawn
+            var box = CGRect(origin: .zero, size: drawn)
+            guard let consumer = CGDataConsumer(data: data),
+                let pdf = CGContext(consumer: consumer, mediaBox: &box, nil)
+            else { return }
+            pdf.beginPDFPage(nil)
+            draw(pdf)
+            pdf.endPDFPage()
+            pdf.closePDF()
+        }
+        guard let page = CGDataProvider(data: data).flatMap(CGPDFDocument.init)?.page(at: 1) else {
             cache.setObject(CachedEntry(nil), forKey: key)
             return nil
         }
-        let entry = Entry(image: image, descent: bounds.descent)
+        let entry = Entry(page: page, size: size, descent: bounds.descent)
         cache.setObject(CachedEntry(entry), forKey: key)
         return entry
     }

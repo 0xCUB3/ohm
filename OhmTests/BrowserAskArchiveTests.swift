@@ -1638,6 +1638,98 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.finishStream()
     }
 
+    // MARK: - Actions - Paired Macs
+
+    func testEveryMacsChatsAreOneListAndAnOfflineMacKeepsItsOwn() async throws {
+        let (mini, book) = (UUID(), UUID())
+        let backend = StubEventStreamBackend()
+        let older = hostedChat("Older", on: mini, at: 1)
+        let newer = hostedChat("Newer", on: book, at: 2)
+        backend.hosted = [mini: [older], book: [newer]]
+        let store = makeStore(remote: backend)
+
+        await store.syncChats(with: mini)
+        await store.syncChats(with: book)
+        XCTAssertEqual(store.threads.map(\.title), ["Newer", "Older"])
+        XCTAssertEqual(store.threads.map { $0.turns.map(\.reply) }, [["Newer"], ["Older"]])
+
+        backend.hosted[book] = nil
+        await store.syncChats(with: book)
+        XCTAssertEqual(store.threads.map(\.title), ["Newer", "Older"], "A Mac that can't be reached loses no chat")
+
+        // A chat in a locked Space stays as it was. One the Mac deleted goes.
+        let locked = BrowserAskHostedChat(
+            thread: BrowserAskThread(id: older.thread.id, title: "", hostDeviceID: mini, remoteSessionID: older.thread.id),
+            isWithheld: true)
+        backend.hosted[mini] = [locked]
+        await store.syncChats(with: mini)
+        XCTAssertEqual(store.threads.map(\.title), ["Newer", "Older"])
+        backend.hosted[mini] = []
+        await store.syncChats(with: mini)
+        XCTAssertEqual(store.threads.map(\.title), ["Newer"])
+    }
+
+    func testWhatThePersonDidToAnOfflineMacsChatOutlastsItsListUntilTheMacHeard() async throws {
+        let mac = UUID()
+        let backend = StubEventStreamBackend()
+        let chat = hostedChat("Chat", on: mac, at: 1)
+        let gone = hostedChat("Gone", on: mac, at: 2)
+        backend.hosted = [mac: [chat, gone]]
+        let store = makeStore(remote: backend)
+        await store.syncChats(with: mac)
+        let id = try XCTUnwrap(store.threads.first { $0.title == "Chat" }?.id)
+
+        backend.takesChanges = false
+        store.togglePin(id)
+        store.deleteThread(try XCTUnwrap(store.threads.first { $0.title == "Gone" }?.id))
+        await store.syncChats(with: mac)
+        XCTAssertEqual(store.threads.map(\.title), ["Chat"])
+        XCTAssertEqual(store.thread(id)?.isPinned, true)
+
+        backend.takesChanges = true
+        await store.syncChats(with: mac)
+        XCTAssertEqual(backend.changes[chat.thread.id]?.isPinned, true)
+        XCTAssertEqual(backend.changes[gone.thread.id]?.isDeleted, true)
+        XCTAssertNil(store.macModels[mac]?.changes)
+        // Told once, the Mac's word counts again.
+        await store.syncChats(with: mac)
+        XCTAssertEqual(store.thread(id)?.isPinned, false)
+    }
+
+    func testARunItsMacDroppedOutOfIsOfflineUntilTheMacSaysHowItWent() async throws {
+        let mac = UUID()
+        let backend = StubEventStreamBackend()
+        var chat = hostedChat("Chat", on: mac, at: 1)
+        backend.hosted = [mac: [chat]]
+        backend.hostedState = .running
+        let store = makeStore(remote: backend)
+        await store.syncChats(with: mac)
+        await backend.waitForRun()
+        XCTAssertEqual(backend.requests.map(\.isRunningThere), [true])
+        XCTAssertEqual(store.threads.first?.lifecycleState, .working)
+
+        backend.hosted = [:]
+        backend.emit(.lost)
+        backend.finishStream()
+        await waitUntil { store.threads.first?.lifecycleState == .unreachable }
+        XCTAssertEqual(store.threads.first?.lifecycleState, .unreachable)
+
+        backend.hostedState = .done
+        chat.thread.hasUnread = true
+        chat.thread.remoteVersion = "done"
+        backend.hosted = [mac: [chat]]
+        await store.syncChats(with: mac)
+        XCTAssertEqual(store.threads.first?.lifecycleState, .unreadDone)
+    }
+
+    private func hostedChat(_ title: String, on mac: UUID, at time: TimeInterval) -> BrowserAskHostedChat {
+        let id = UUID()
+        return BrowserAskHostedChat(
+            thread: BrowserAskThread(
+                id: id, title: title, hostDeviceID: mac, remoteSessionID: id, remoteVersion: "1",
+                updatedAt: Date(timeIntervalSince1970: time)))
+    }
+
     func testApprovalExpiredRemovesPendingAndRecordsTimedOutReceipt() async throws {
         let approval = BrowserAskApproval(
             id: UUID(), summary: "Submit form", site: "example.com", toolName: "act"
@@ -2338,6 +2430,25 @@ private final class StubEventStreamBackend: BrowserAskBackend {
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
     func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { takesAnswers }
     func forget(threadID: UUID) { forgottenThreadIDs.append(threadID) }
+
+    /// What each paired Mac lists, and none for one out of reach.
+    var hosted: [UUID: [BrowserAskHostedChat]] = [:]
+    var hostedState = BrowserAskTurnState.done
+    var takesChanges = true
+    private(set) var changes: [UUID: ChatChange] = [:]
+
+    func chats(on mac: UUID) async throws -> BrowserAskHostedChats {
+        guard let chats = hosted[mac] else { throw CancellationError() }
+        return .init(chats: chats)
+    }
+    func turns(of sessionID: UUID, on mac: UUID) async throws -> [BrowserAskTurn] {
+        guard let chat = hosted[mac]?.first(where: { $0.thread.id == sessionID }) else { throw CancellationError() }
+        return [BrowserAskTurn(id: sessionID, prompt: "Go", reply: chat.thread.title, state: hostedState)]
+    }
+    func change(_ sessionID: UUID, _ change: ChatChange, on _: UUID) async -> Bool {
+        if takesChanges { changes[sessionID] = change }
+        return takesChanges
+    }
     func shutdown() async {}
 }
 

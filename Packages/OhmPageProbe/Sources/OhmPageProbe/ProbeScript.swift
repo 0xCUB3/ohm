@@ -1930,9 +1930,11 @@ public enum ProbeScript {
         """
     }
 
-    /// For the next second, keeps a file field the page's own scripts press from opening the engine's chooser, and
-    /// remembers it. It runs in the page's world, whose scripts press it.
-    public static let catchFileField = """
+    /// For the next second, remembers a file field the page's own scripts press until it has files, and unless the chooser
+    /// `opens` keeps it from opening. A page may hold such a field nowhere else, and one nothing holds can go before its
+    /// files come. It runs in the page's world, whose scripts press it.
+    public static func catchFileField(opens: Bool) -> String {
+        """
         (() => {
           const kept = {};
           globalThis.__ohmFileField = null;
@@ -1943,6 +1945,9 @@ public enum ProbeScript {
             const stand = function (...values) {
               if (this.type !== 'file') return own.apply(this, values);
               globalThis.__ohmFileField = this;
+              // The page may empty the field as it takes the files, so their count says nothing.
+              this.addEventListener('change', () => { globalThis.__ohmFileField = null; }, { capture: true, once: true });
+              if (\(opens)) return own.apply(this, values);
             };
             stand.__ohm = true;
             HTMLInputElement.prototype[name] = stand;
@@ -1951,6 +1956,8 @@ public enum ProbeScript {
           return 'ok';
         })()
         """
+    }
+
     public static let hasCaughtFileField = "globalThis.__ohmFileField ? 'yes' : 'no'"
     /// Gives the field the files handed over before it.
     public static let fillCaughtFileField = """

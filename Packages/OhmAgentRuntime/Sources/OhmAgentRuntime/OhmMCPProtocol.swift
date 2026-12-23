@@ -204,8 +204,8 @@ public enum OhmMCPProtocol {
         return ["tools": tools]
     }
 
-    public static func resourcesListResult(pack: AskPack = .current) -> [String: Any] {
-        var resources: [[String: Any]] = [
+    public static func resourcesListResult() -> [String: Any] {
+        let resources: [[String: Any]] = [
             [
                 "uri": "ohm://tabs", "name": "Open tabs", "mimeType": "application/json",
                 "description": "Open non-private tabs with Space and split info.",
@@ -215,12 +215,6 @@ public enum OhmMCPProtocol {
                 "description": "Non-private Spaces and their tab counts.",
             ],
         ]
-        for skill in SkillsCatalog.list(in: pack) {
-            resources.append([
-                "uri": "ohm://skills/\(skill.name)", "name": "Skill: \(skill.name)", "mimeType": "text/markdown",
-                "description": skill.summary,
-            ])
-        }
         return ["resources": resources]
     }
 
@@ -230,11 +224,7 @@ public enum OhmMCPProtocol {
                 [
                     "uriTemplate": "ohm://tab/{id}/text", "name": "Tab text", "mimeType": "text/markdown",
                     "description": "Clean readable text of a non-private tab (ids from ohm://tabs).",
-                ],
-                [
-                    "uriTemplate": "ohm://skills/{name}", "name": "Site skill", "mimeType": "text/markdown",
-                    "description": "Markdown site skill by name.",
-                ],
+                ]
             ]
         ]
     }

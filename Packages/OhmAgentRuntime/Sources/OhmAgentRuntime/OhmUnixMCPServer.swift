@@ -782,7 +782,7 @@ public actor OhmUnixMCPServer {
                 OhmMCPProtocol.toolsListResult(includeWorkspaceTools: context.allowWorkspaceTools, pack: context.pack))
 
         case "resources/list":
-            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult(pack: context.pack))
+            return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourcesListResult())
 
         case "resources/templates/list":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.resourceTemplatesListResult())

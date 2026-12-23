@@ -199,7 +199,7 @@ struct OhmAgentRuntimeCoreTests {
     @Test("The same call runs as often as it is asked for")
     func repeatedCalls() async {
         let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge())
-        for _ in 0..<12 { #expect(!(await dispatcher.dispatch(AgentToolCall(name: "skills_list"))).isError) }
+        for _ in 0..<12 { #expect(!(await dispatcher.dispatch(AgentToolCall(name: "browser_tabs"))).isError) }
     }
 
     @Test("Lean AgentToolCatalog keeps workspace tools off external MCP and removes speculative tools")

@@ -178,6 +178,7 @@ final class BrowserMacApplication {
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let privateTransientBrowsing = BrowserTransientBrowsingCoordinator()
         let spaceAccess = BrowserSpaceAccessController(core: core)
+        vault.sharePasskeys { [weak browser] in browser?.credentialSpaceIDs(of: $0) ?? [$0] }
         vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)

@@ -7,6 +7,8 @@ import Security
 /// Storage abstraction for Ohm Vault passkeys (implemented by Keychain in production and in-memory for tests).
 public protocol VaultPasskeyStoring: Sendable {
     func passkeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata]
+    /// The passkeys the Space may use: its own, then those of the Spaces it shares sign-ins with.
+    func usablePasskeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata]
     func passkeys(matchingRPID rpId: String, in spaceID: UUID) async throws -> [VaultPasskeyMetadata]
     func passkeyRecord(id: UUID, in spaceID: UUID) async throws -> VaultPasskeyRecord?
     func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async throws
@@ -16,6 +18,10 @@ public protocol VaultPasskeyStoring: Sendable {
 }
 
 extension VaultPasskeyStoring {
+    public func usablePasskeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
+        try await passkeys(in: spaceID)
+    }
+
     public func copyAll(from source: UUID, to destination: UUID) async throws {
         guard source != destination else { return }
         let sourceMetadata = try await passkeys(in: source)

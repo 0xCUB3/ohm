@@ -4,12 +4,17 @@ import OhmCore
 
 // MARK: - Types
 
-/// What a paired Mac last offered and the model last chosen there, kept so its models show at once next time.
-private struct AskMacModels: Codable, Sendable {
+/// What a paired Mac last offered, the model last chosen there, so its models show at once next time, and what it
+/// still has to hear.
+struct AskMacModels: Codable, Sendable {
     var snapshot: RemoteProviderSettingsSnapshot?
     var providerID: String?
     var modelID: String?
     var effortID: String?
+    /// What the person did here to the Mac's chats and it hasn't heard yet, by the Mac's ID for each.
+    var changes: [UUID: ChatChange]?
+    /// The Spaces a chat may start in on the Mac.
+    var spaceIDs: [UUID]?
 }
 
 /// How far an answer to a paired Mac got. One that arrived is forgotten.
@@ -56,7 +61,7 @@ final class AskSessionStore {
     private static let remoteProgressInterval: Duration = .seconds(1)
     private static let remoteProgressLimit = 12
     /// How long to wait before each new try at a Mac that didn't answer; the last repeats.
-    private static let remoteRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
+    static let remoteRetryDelays: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
     /// How long a turn waits before each new try during a short outage.
     static let reconnectDelays: [Duration] = [.seconds(1), .seconds(4), .seconds(10)]
 
@@ -74,15 +79,15 @@ final class AskSessionStore {
     @ObservationIgnored var onThreadOver: ((UUID) -> Void)?
 
     /// Every thread, most recently used first.
-    private(set) var threads: [BrowserAskThread]
+    var threads: [BrowserAskThread]
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     var selectedThreadID: UUID?
     /// What each thread's next prompt carries, under nil before a thread exists.
-    private(set) var composers: [UUID?: AskComposer] = [:]
+    var composers: [UUID?: AskComposer] = [:]
     /// The agents this Mac can run, empty on a device that only asks Macs.
     private(set) var providers: [BrowserAskProvider] = []
     /// What each paired Mac last said it offers, this launch or an earlier one, and what was chosen of it.
-    private var macModels: [UUID: AskMacModels] = [:]
+    var macModels: [UUID: AskMacModels] = [:]
     /// The one refresh running for each paired Mac, which every caller shares.
     private var remoteRefreshes: [UUID: (task: Task<Void, Never>, isForced: Bool)] = [:]
     var refreshingRemoteHosts: Set<UUID> { Set(remoteRefreshes.keys) }
@@ -131,6 +136,10 @@ final class AskSessionStore {
             if grantsFullAccess != newValue.editsFiles { grantsFullAccess = newValue.editsFiles }
         }
     }
+    /// The one Mac whose chats the list shows, or nil for every Mac's. Kept for next launch.
+    var shownMacID = UserDefaults.standard.string(forKey: "ohm.ask.shownMac").flatMap(UUID.init(uuidString:)) {
+        didSet { UserDefaults.standard.set(shownMacID?.uuidString, forKey: "ohm.ask.shownMac") }
+    }
     /// Told once the person chose another mode for Ask, which is saved by then.
     @ObservationIgnored var trustDialChanged: (() -> Void)?
 
@@ -176,8 +185,8 @@ final class AskSessionStore {
     var selectedThread: BrowserAskThread? { selectedThreadID.flatMap { thread($0) } }
 
     @ObservationIgnored private let local: (any BrowserAskBackend)?
-    @ObservationIgnored private let remote: any BrowserAskBackend
-    @ObservationIgnored private let deviceLink: DeviceLinkSessionStore
+    @ObservationIgnored let remote: any BrowserAskBackend
+    @ObservationIgnored let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
     /// Where this Mac's new chats in each Space work.
@@ -187,7 +196,9 @@ final class AskSessionStore {
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
     @ObservationIgnored private let reconnectDelays: [Duration]
     /// The task streaming each running turn, by turn ID.
-    @ObservationIgnored private var running: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored var running: [UUID: Task<Void, Never>] = [:]
+    /// The last sync with each paired Mac, which the next one waits for.
+    @ObservationIgnored var macSyncs: [UUID: Task<Void, Never>] = [:]
     /// Monotonic counter guarding local provider-default sync against out-of-order apply completions.
     @ObservationIgnored private var providerSettingsSyncGeneration = 0
     /// Monotonic counter ensuring concurrent provider scans never commit stale snapshots.
@@ -253,7 +264,10 @@ final class AskSessionStore {
                     }
                 }
             }
-            if let index = thread.turns.indices.last, thread.turns[index].state.isRunning {
+            if thread.remoteSessionID != nil, thread.isRunning {
+                // Its Mac went on with it, and says how it went once it is reached.
+                thread.turns[thread.turns.count - 1].isReconnecting = true
+            } else if let index = thread.turns.indices.last, thread.turns[index].state.isRunning {
                 thread.turns[index].state = .stopped
                 thread.turns[index].endedByQuit = true
                 thread.turns[index].approval = nil
@@ -270,6 +284,7 @@ final class AskSessionStore {
         selectedThreadID = nil
         macModels = macArchive.read() ?? [:]
         if scrubbedLegacyExcerpts { save() }
+        for thread in threads where thread.lifecycleState == .unreachable { rejoin(thread.id) }
     }
 
     // MARK: - Actions - Providers
@@ -526,9 +541,10 @@ final class AskSessionStore {
         }
     }
 
-    private func saveMacModels() {
+    func saveMacModels() {
         let paired = Set(deviceLink.pairedMacs.map(\.id))
-        macArchive.write(macModels.filter { paired.contains($0.key) && $0.value.snapshot != nil })
+        macArchive.write(
+            macModels.filter { paired.contains($0.key) && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil) })
     }
 
     static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
@@ -981,16 +997,22 @@ final class AskSessionStore {
         }
         threads[index].hasUnread = false
         threads[index].isPinned = false
+        tellMac(of: id) { $0.isSettled = true }
     }
 
     /// Registers which thread an Ask surface (full tab or drawer) currently displays on screen,
     /// marking it read immediately so active viewers never see spurious unread badges.
     func setViewedThread(_ threadID: UUID?, forSurface surfaceID: UUID) {
+        let left = viewedThreadBySurface.removeValue(forKey: surfaceID).flatMap(thread)
         if let threadID {
             viewedThreadBySurface[surfaceID] = threadID
             markRead(threadID)
-        } else {
-            viewedThreadBySurface.removeValue(forKey: surfaceID)
+        }
+        guard !runsLocally else { return }
+        let shown = threadID.flatMap(thread)
+        for mac in Set([left?.hostDeviceID, shown?.hostDeviceID].compactMap(\.self)) {
+            let sessionID = shown?.hostDeviceID == mac ? shown?.remoteSessionID : nil
+            Task { [remote] in await remote.view(sessionID, on: mac) }
         }
     }
 
@@ -1026,6 +1048,7 @@ final class AskSessionStore {
         update(id, touch: false) {
             $0.settledAt = nil
         }
+        tellMac(of: id) { $0.isSettled = false }
     }
 
     /// Brings `chat` back as it was before it was settled.
@@ -1034,6 +1057,11 @@ final class AskSessionStore {
             $0.settledAt = nil
             $0.isPinned = chat.isPinned
             $0.hasUnread = chat.hasUnread
+        }
+        tellMac(of: chat.id) {
+            $0.isSettled = false
+            $0.isPinned = chat.isPinned
+            $0.isUnread = chat.hasUnread
         }
     }
 
@@ -1044,6 +1072,7 @@ final class AskSessionStore {
             $0.hasUnread = true
             $0.settledAt = nil
         }
+        tellMac(of: id) { $0.isUnread = true }
     }
 
     func markRead(_ id: UUID) {
@@ -1051,6 +1080,7 @@ final class AskSessionStore {
         update(id, touch: false) {
             $0.hasUnread = false
         }
+        tellMac(of: id) { $0.isUnread = false }
     }
 
     func renameThread(_ id: UUID, to title: String) {
@@ -1061,10 +1091,12 @@ final class AskSessionStore {
             $0.title = title
             $0.awaitsTitle = false
         }
+        tellMac(of: id) { $0.title = title }
     }
 
     func deleteThread(_ id: UUID) {
         let existing = thread(id)
+        tellMac(of: id) { $0.isDeleted = true }
         let runningRemoteStop: (turnID: UUID, sessionID: UUID?, hostID: UUID)?
         if let existing {
             if let turn = existing.runningTurn {
@@ -1117,7 +1149,7 @@ final class AskSessionStore {
     }
 
     private func isBlank(_ thread: BrowserAskThread) -> Bool {
-        thread.turns.isEmpty && !thread.isPinned
+        thread.turns.isEmpty && !thread.isPinned && thread.remoteSessionID == nil
             && (thread.workspacePath == nil || thread.workspacePath == folders[thread.spaceID]?.path)
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
@@ -1181,9 +1213,9 @@ final class AskSessionStore {
             $0.effortID = effortID
         }
         if let targetHostID {
-            macModels[targetHostID] = AskMacModels(
-                snapshot: macModels[targetHostID]?.snapshot, providerID: providerID, modelID: modelID,
-                effortID: effortID)
+            macModels[targetHostID, default: .init()].providerID = providerID
+            macModels[targetHostID]?.modelID = modelID
+            macModels[targetHostID]?.effortID = effortID
             saveMacModels()
         } else {
             defaultProviderID = providerID
@@ -1256,7 +1288,7 @@ final class AskSessionStore {
     }
 
     /// Runs `request`, waiting out short outages of this Mac's agents. A paired Mac waits out its own.
-    private func start(_ request: BrowserAskTurnRequest, tries: Int = 0) {
+    func start(_ request: BrowserAskTurnRequest, tries: Int = 0) {
         let id = request.threadID
         let turnID = request.turnID
         let events = backend(for: request.hostDeviceID).run(request)
@@ -1285,6 +1317,10 @@ final class AskSessionStore {
                     batcher.appendText(text)
                 case .reasoningDelta(let text):
                     batcher.appendReasoning(text)
+                case .lost:
+                    batcher.flushNow()
+                    self?.apply(event, to: turnID, in: id)
+                    return
                 default:
                     batcher.flushNow()
                     self?.apply(event, to: turnID, in: id)
@@ -1833,6 +1869,8 @@ final class AskSessionStore {
             $0.isPinned.toggle()
             if $0.isPinned { $0.settledAt = nil }
         }
+        let isPinned = thread(id)?.isPinned
+        tellMac(of: id) { $0.isPinned = isPinned }
     }
 
     /// Binds thread `id` to tab `tabID`, or to none, and to Space `spaceID`
@@ -2119,6 +2157,10 @@ final class AskSessionStore {
         case .stopped:
             endTurn(turnID, in: id, as: .stopped, steps: .interrupted, at: .now)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
+        case .lost:
+            running[turnID] = nil
+            setTurn(turnID, in: id) { $0.isReconnecting = true }
+            rejoin(id)
         }
         onTurnEvent?(id, turnID, event)
     }
@@ -2216,7 +2258,7 @@ final class AskSessionStore {
 
     /// Changes thread `id` and saves. A touching change also makes the
     /// thread the most recent.
-    private func update(_ id: UUID, touch: Bool = true, _ change: (inout BrowserAskThread) -> Void) {
+    func update(_ id: UUID, touch: Bool = true, _ change: (inout BrowserAskThread) -> Void) {
         guard let index = threads.firstIndex(where: { $0.id == id }) else { return }
         change(&threads[index])
         if touch {
@@ -2226,14 +2268,14 @@ final class AskSessionStore {
         save()
     }
 
-    private func setTurn(_ turnID: UUID, in id: UUID, _ change: (inout BrowserAskTurn) -> Void) {
+    func setTurn(_ turnID: UUID, in id: UUID, _ change: (inout BrowserAskTurn) -> Void) {
         guard let index = threads.firstIndex(where: { $0.id == id }),
             let turn = threads[index].turns.firstIndex(where: { $0.id == turnID })
         else { return }
         change(&threads[index].turns[turn])
     }
 
-    private func save() {
+    func save() {
         archive.write(threads.map(\.archived))
     }
 

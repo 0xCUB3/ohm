@@ -246,8 +246,19 @@ public enum SubprocessLifecycle {
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
         posix_spawnattr_setflags(
-            &attr, Int16((ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT))
+            &attr,
+            Int16(
+                (ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT
+                    | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
         posix_spawnattr_setpgroup(&attr, 0)
+        // Swift's worker threads block signals, and a child inherits that. Without SIGCHLD an agent never hears that
+        // a hook or command it ran has ended, and sits out that command's whole time limit.
+        var noSignals = sigset_t()
+        var allSignals = sigset_t()
+        sigemptyset(&noSignals)
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigmask(&attr, &noSignals)
+        posix_spawnattr_setsigdefault(&attr, &allSignals)
 
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
         var pid: pid_t = 0
@@ -758,7 +769,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     case read, edit, command, webSearch, codeSearch, fetch, browser, memory, reasoning, agent, mcp, other
 
     private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
-    private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "skills_", "workspace_"]
+    private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "workspace_"]
     private static let agentRuntimePathFragments = [
         "/ohm/ask/providers/",
         "/antigravity-acp/",
@@ -811,7 +822,6 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         }
         if name.hasPrefix("browser_") { return .browser }
         if name.hasPrefix("vault_") || name.hasPrefix("memory_") { return .memory }
-        if name.hasPrefix("skills_") { return .read }
         if name.hasPrefix("workspace_") { return .read }
         return .mcp
     }

@@ -60,10 +60,8 @@ public sealed class SettingsSection {
 
     // Ad Blocking
 
-    public static readonly SettingsSection ContentBlockingLevel = new(name: "contentBlockingLevel", title: null);
-    public static readonly SettingsSection AdsAndTrackers = new(name: "adsAndTrackers", title: "Ads and Trackers");
-    public static readonly SettingsSection RegionalFilterLists = new(name: "regionalFilterLists", title: "Regional");
-    public static readonly SettingsSection AnnoyancesFilterLists = new(name: "annoyancesFilterLists", title: "Annoyances");
+    public static readonly SettingsSection ContentBlocking = new(name: "contentBlocking", title: null);
+    public static readonly SettingsSection FilterLists = new(name: "filterLists", title: "Filter Lists");
     public static readonly SettingsSection FilterListUpdates = new(name: "filterListUpdates", title: null);
     public static readonly SettingsSection CustomFilterLists = new(name: "customFilterLists", title: "Your Lists");
     public static readonly SettingsSection CustomFilters = new(name: "customFilters", title: "My Filters");
@@ -149,7 +147,7 @@ public sealed class SettingsSection {
         NewTabs, PinnedAndSavedTabs, SplitView, Switching, Tidy, SidebarWidgets, ExternalLinks, QuickWindow, Peek, Routing,
         AppIdentity, SoftwareUpdates, ReleaseNotes, CommunityAndSupport, Setup, FeatureFlags, ImportAndExport,
         Search, Results, PaletteSections, AlsoShow, Typing, SearchProviders,
-        ContentBlockingLevel, AdsAndTrackers, RegionalFilterLists, AnnoyancesFilterLists, FilterListUpdates,
+        ContentBlocking, FilterLists, FilterListUpdates,
         CustomFilterLists, CustomFilters, BlockingSites, Shortcuts, Performance, EngineFeatureFlags,
         LookAndFeelPreview, AddressBar, SpaceIcons, Window, TabsAndPins, TabStatus, AddressField, Folders, Groups,
         HoverPreviews, HoldPreviews, Page, AppIcon, MoreCustomization, LookAndFeelReset, SpaceBrowsing, SpaceAutofill, SpacePinnedTabs,

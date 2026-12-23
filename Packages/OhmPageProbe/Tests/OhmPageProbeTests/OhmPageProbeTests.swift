@@ -501,6 +501,33 @@ struct OhmPageProbeTests {
             #expect(await page.page("changed") == "1")
         }
 
+        @Test("A field the page makes as it is pressed gets its files once, though the page empties it at once")
+        func uploadThroughMadeField() async {
+            let page = await LiveProbePage(
+                html: """
+                    <script>window.got = ''; function choose() {
+                      const field = document.createElement('input'); field.type = 'file';
+                      field.onchange = () => { got += field.files[0].name; field.value = ''; }; field.click(); }</script>
+                    """)
+            await page.run(ProbeScript.catchFileField(opens: false), world: .page)
+            #expect(await page.page("(choose(), got)") == "")
+            #expect(await page.run(ProbeScript.hasCaughtFileField, world: .page) as? String == "yes")
+            await page.run(
+                ProbeScript.filePartScript(
+                    "cGRm", name: "resume.pdf", type: "application/pdf", startsFile: true, startsUpload: true),
+                world: .page)
+            await page.run(ProbeScript.fillCaughtFileField, world: .page)
+            #expect(await page.page("got") == "resume.pdf")
+            // A chooser's answer is only a change event, and it settles the field too.
+            await page.run(ProbeScript.catchFileField(opens: false), world: .page)
+            _ = await page.page(
+                """
+                (HTMLInputElement.prototype.click.call(window.kept = Object.assign(document.createElement('input'), \
+                { type: 'file' })), kept.dispatchEvent(new Event('change')))
+                """)
+            #expect(await page.run(ProbeScript.hasCaughtFileField, world: .page) as? String == "no")
+        }
+
         @Test("State flags from ARIA and class tokens: selected, check-in, unavailable, disabled, expanded")
         func stateFlags() async {
             let page = await LiveProbePage(

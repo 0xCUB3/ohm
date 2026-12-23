@@ -405,7 +405,7 @@ final class OhmMacExternalAgentHost {
             },
             permissions: { [weak self] in
                 guard await self?.isStopped == false else { return AgentPermissions(mode: .look) }
-                return await OhmAskTrust.commandLine.permissions
+                return await OhmAskTrust.saved.permissions
             })
     }
 
@@ -417,6 +417,7 @@ final class OhmMacExternalAgentHost {
 
     /// Whether a new chat may work in the folder `request` names, where agents haven't worked before.
     private func approves(_ request: WorkspaceApprovalRequest) async -> Bool {
+        if OhmAskTrust.saved.permissions.asksNothing { return true }
         let question = Question()
         return await withTaskCancellationHandler {
             await approvals.allows(
@@ -430,7 +431,7 @@ final class OhmMacExternalAgentHost {
 
     private func approves(_ request: AgentApprovalRequest) async -> Bool {
         guard !Task.isCancelled else { return false }
-        switch OhmAskTrust.commandLine.decision(on: request) {
+        switch OhmAskTrust.saved.decision(on: request) {
         case .allow: return true
         case .block: return false
         case .ask: break
