@@ -55,7 +55,7 @@ Set up the providers Ask uses, what agents may do and on which websites, when As
 
 ### Devices
 
-Turn on **Sync with iCloud**, connect to a Mac by checking a number on both screens, choose what each may do, and sync directly between them. See [Sync Ohm across devices](../spaces/sync-across-devices.md).
+Turn on **Sync** and choose what syncs, connect to a Mac by checking a number on both screens, and choose what each may do. See [Sync Ohm across devices](../spaces/sync-across-devices.md).
 
 ### Shortcuts
 
@@ -74,6 +74,6 @@ Search every command, record a new shortcut, reset one, and choose what happens 
 - **Spaces**: tap a Space to choose how long it keeps history, archived tabs and its download list, when it archives unused tabs, and whether to **Require Face ID, Touch ID or passcode**. The lock works as it does on Mac. Swipe a Space, or touch and hold it, to rename or delete it.
 - **Ad Blocker**: the same choices as on Mac.
 - **Ask & Memory**: the Mac that runs Ask, its providers and permissions, and saved memory.
-- **Devices**: iCloud and direct sync, and pairing with a Mac.
+- **Devices**: Sync and what it carries, and connecting to a Mac.
 - **Passwords & Vault**: your passwords, import and export, and whether agents can use them.
 - **Privacy**: choose a Space, then clear its browsing data, manage its website data, or change its website permissions.

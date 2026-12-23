@@ -80,6 +80,8 @@ final class OhmKernel {
     /// Called each time the core staged the session's edits in its sync
     /// journal, so the cloud transport can schedule an upload.
     @ObservationIgnored var syncJournalChangeHandler: (() -> Void)?
+    /// Called with the settings another device set that the app stores itself.
+    @ObservationIgnored var platformSettingsHandler: (([PlatformSettingValue]) -> Void)?
     @ObservationIgnored nonisolated let handle: UInt64
     @ObservationIgnored private let wake = CoreWakeRelay()
     private let changeFollowers = Followers<[Change]>()

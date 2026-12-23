@@ -173,11 +173,12 @@ internal sealed class ContentBlockingLedger {
     }
 
     /// Adds the list at `url`, or one added as text without one, as `id`, on.
-    /// Answers whether anything changed.
-    public bool AddCustomFilterList(Guid id, string? url) {
+    /// Answers whether anything changed. The most lists limits adding one, not
+    /// one that `isSynced` from another device.
+    public bool AddCustomFilterList(Guid id, string? url, bool isSynced = false) {
         var address = url is null ? null : Address(url) ?? throw new Rejected(new FilterListAddressInvalid(url));
         if (customFilterLists.Any(list => list.Id == id || address is not null && list.Url == address)) return false;
-        if (customFilterLists.Count >= MaximumCustomFilterLists)
+        if (!isSynced && customFilterLists.Count >= MaximumCustomFilterLists)
             throw new Rejected(new CustomFilterListLimitReached(MaximumCustomFilterLists));
         customFilterLists.Add(new(id, address, IsOn: true, Name: null, Summary: null, FilterListGroup.Custom));
         return true;

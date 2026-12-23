@@ -15,17 +15,20 @@ public sealed record RecordsToUpload(IReadOnlyList<SyncRecordReference> Records)
 
     #region Actions - Answering
 
-    internal override UploadBatch Answer(OhmApp app) => Answer(app.StoredSyncSession());
+    internal override UploadBatch Answer(OhmApp app) => Answer(app.StoredSyncSession(), app.Settings, app.Device.SyncPartsOff);
 
     /// The journal's current record for each reference `query` names, and the
     /// references it no longer holds, which is every one while this session is
     /// a disposable seed. Throws `Rejected` as `AttachedSync` does.
-    private UploadBatch Answer(NativeSessionAuthority workspace) {
+    private UploadBatch Answer(NativeSessionAuthority workspace, SettingsSync settings, IReadOnlySet<SyncPart> off) {
         var (journal, uploadsNothing) = workspace.SyncedJournal();
         var held = new List<SyncRecord>(Records.Count);
         var gone = new List<SyncRecordReference>();
         foreach (var reference in Records) {
-            if (uploadsNothing || !journal.Holds(reference)) gone.Add(reference);
+            if (reference.Kind.IsSetting) {
+                if (settings.Record(reference) is { } setting) held.Add(setting);
+                else gone.Add(reference);
+            } else if (uploadsNothing || off.Contains(SyncPart.Of(reference.Kind)) || !journal.Holds(reference)) gone.Add(reference);
             else if (journal.Uploading(reference) is { } record) held.Add(record);
         }
         return new(held, gone);

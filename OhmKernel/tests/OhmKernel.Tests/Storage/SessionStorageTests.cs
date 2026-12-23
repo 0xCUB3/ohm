@@ -139,9 +139,10 @@ public sealed unsafe partial class BrowserContractsTests {
             app.Send(Adoption(document));
             var workspace = TestWorkspaces.OpenStored(app).Workspace;
             for (int edit = 1; edit <= 20; edit++) app.Send(Renaming(workspace, document, $"Edit {edit}"));
-            var announced = DrainUntil(app, changes => changes.OfType<Saved>().Any(saved => saved.Revision == 21));
+            var announced = DrainUntil(app, changes => changes.OfType<Saved>().Any(saved => saved.Revision >= 21));
             var saved = announced.OfType<Saved>().Select(change => change.Revision).ToArray();
-            Assert.Equal(21, saved[^1]);
+            // The settings the document holds are staged to sync once, in a save of their own.
+            Assert.InRange(saved[^1], 21, 22);
             Assert.Equal(saved.Order(), saved);
             Assert.Equal(saved.Distinct(), saved);
             Assert.DoesNotContain(announced, change => change is StorageFailed);
@@ -289,7 +290,7 @@ public sealed unsafe partial class BrowserContractsTests {
         using var app = new OhmApp(new AppConfiguration(directory.Path, DevicePlatform.Desktop));
         app.Send(Adoption(document, journal));
         app.Send(Renaming(TestWorkspaces.OpenStored(app).Workspace, document, "Edited before staging"));
-        app.Send(new AcknowledgeUploads([new(new(SyncRecordKind.Tab, fixture.Tab), new SyncVersion(9, device))]));
+        app.Send(new AcknowledgeUploads([new(new(SyncRecordKind.Tab, fixture.Tab), new SyncVersion(9, device))], []));
 
         // Whichever write came first, the journal is on disk with the session it followed.
         var stored = StoredParts(directory.File);

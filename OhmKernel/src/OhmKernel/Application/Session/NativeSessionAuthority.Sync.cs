@@ -10,9 +10,26 @@ namespace OhmKernel.Application;
 
 /// What one intent of the cloud transport needs: the sync component the
 /// session stages into, the time it runs at, where the identities repair gives
-/// come from, and the lock the host's intents take, which a merge or
-/// replacement commits holding, taken before its journal transaction.
-internal sealed record CloudSyncTurn(NativeSyncAuthority Sync, DateTimeOffset Now, IIdSource Ids, Lock CommitGate);
+/// come from, the lock the host's intents take, which a merge or
+/// replacement commits holding, taken before its journal transaction, the
+/// settings that sync beside the session, and the parts kept off this device.
+internal sealed record CloudSyncTurn(NativeSyncAuthority Sync, DateTimeOffset Now, IIdSource Ids, Lock CommitGate, SettingsSync Settings,
+    IReadOnlySet<SyncPart> Off) {
+    #region Actions - Parts
+
+    /// The session's records among `records`, which came `from` there, once
+    /// the settings took theirs.
+    public IReadOnlyList<SyncRecord> Session(IReadOnlyList<SyncRecord> records, SettingsSource from) => Settings.Take(records, from);
+
+    /// Those with this device's own of each part it keeps to itself, so
+    /// replacing the rest leaves it as it is.
+    public IReadOnlyList<SyncRecord> Whole(IReadOnlyList<SyncRecord> records) {
+        Sync.Flush();
+        return [.. Session(records, SettingsSource.WholeCloud), .. Sync.Snapshot.UploadingKinds(kind => Off.Contains(SyncPart.Of(kind)))];
+    }
+
+    #endregion
+}
 
 #endregion
 
@@ -59,10 +76,11 @@ public sealed partial class NativeSessionAuthority {
     /// order whole; an intent about the journal alone never takes it. Answers
     /// the intent's receipts: `SyncRecordsSkipped` when it left records out.
     /// Throws `Rejected`.
-    internal IReadOnlyList<Change> Handle(CloudSyncIntent intent, DateTimeOffset now, IIdSource ids, Lock commitGate) {
+    internal IReadOnlyList<Change> Handle(CloudSyncIntent intent, DateTimeOffset now, IIdSource ids, Lock commitGate, SettingsSync settings,
+        IReadOnlySet<SyncPart> off) {
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(ids);
-        var records = intent.Apply(this, new CloudSyncTurn(AttachedSync(), now, ids, commitGate));
+        var records = intent.Apply(this, new CloudSyncTurn(AttachedSync(), now, ids, commitGate, settings, off));
         return records?.Receipt ?? [];
     }
 
@@ -318,12 +336,12 @@ public sealed partial class NativeSessionAuthority {
 
     #region Actions - Uploads
 
-    /// The records of this session's journal that wait to upload; none while
-    /// it is a disposable seed. Throws `Rejected` as `AttachedSync` does.
-    internal PendingUploadList Answer(PendingUploads query) {
-        ArgumentNullException.ThrowIfNull(query);
+    /// The records of this session's journal that wait to upload, without
+    /// those of a part in `off`; none while it is a disposable seed. Throws
+    /// `Rejected` as `AttachedSync` does.
+    internal IReadOnlyList<SyncRecordReference> PendingRecords(IReadOnlySet<SyncPart> off) {
         var (journal, uploadsNothing) = SyncedJournal();
-        return new(uploadsNothing ? [] : journal.PendingReferences());
+        return uploadsNothing ? [] : [.. journal.PendingReferences().Where(record => !off.Contains(SyncPart.Of(record.Kind)))];
     }
 
     /// The journal this session's sync accepted last, and whether this session

@@ -426,6 +426,12 @@ internal sealed partial class FilterLibrary {
         }
     }
 
+    /// What tells the text of the list the person added as `id` from another,
+    /// and what the list is titled, or null for one whose text is gone.
+    public (string Mark, string? Title)? Kept(Guid id) {
+        lock (gate) return copies.GetValueOrDefault(NameOf(id)) is { Digest: { } digest } copy ? (digest, copy.Title) : null;
+    }
+
     /// The downloads due now: each one in force whose copy is missing or due,
     /// unless one was handed out moments ago. Handing them out keeps them
     /// from being handed out again for a while.

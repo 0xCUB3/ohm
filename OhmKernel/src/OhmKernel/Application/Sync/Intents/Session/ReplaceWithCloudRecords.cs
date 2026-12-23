@@ -11,7 +11,7 @@ public sealed record ReplaceWithCloudRecords(IReadOnlyList<SyncRecord> Records) 
     #region Actions - Sync
 
     internal override IncomingSyncRecords? Apply(NativeSessionAuthority workspace, CloudSyncTurn turn) {
-        var records = new IncomingSyncRecords(Records);
+        var records = new IncomingSyncRecords(turn.Whole(Records));
         workspace.Converging(turn.Sync, records, replacing: true, turn.Now, turn.Ids, turn.CommitGate);
         return records;
     }

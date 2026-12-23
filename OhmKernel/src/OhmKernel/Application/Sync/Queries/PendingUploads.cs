@@ -14,8 +14,11 @@ public sealed record PendingUploads : Query<PendingUploadList> {
 
     #region Actions - Answering
 
-    /// The app asks the stored session the same question before it overwrites the cloud.
-    internal override PendingUploadList Answer(OhmApp app) => app.StoredSyncSession().Answer(this);
+    internal override PendingUploadList Answer(OhmApp app) {
+        var session = app.StoredSyncSession().PendingRecords(app.Device.SyncPartsOff);
+        var (uploads, removals) = app.Settings.Pending();
+        return new([.. session, .. uploads], removals);
+    }
 
     #endregion
 }

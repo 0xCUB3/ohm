@@ -57,7 +57,7 @@ public sealed record SearchOptionSetting(SearchProviderOption Option, string Val
 #endregion
 
 /// The search providers this device offers, which the device store keeps and
-/// never syncs: every built-in, on or off with the person's shortcuts and
+/// `SearchSettings` syncs, but for the language and region: every built-in, on or off with the person's shortcuts and
 /// options, the providers the person added, the default search a Space
 /// follows unless it chose its own and the one a private window's Space
 /// follows, whether the default suggests searches, and the language and

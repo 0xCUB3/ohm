@@ -117,9 +117,10 @@ internal sealed partial class Device {
     /// as `id`, on. Answers whether that changed anything: adding an address
     /// already added changes nothing. Refused for
     /// an address that is not https, so no one on the network can change the
-    /// list on its way, or past the most lists kept.
-    internal bool AddCustomFilterList(Guid id, string? url) =>
-        UpdateContentBlocking(ledger => ledger.AddCustomFilterList(id, url));
+    /// list on its way, or past the most lists kept, which one that `isSynced`
+    /// from another device may pass.
+    internal bool AddCustomFilterList(Guid id, string? url, bool isSynced = false) =>
+        UpdateContentBlocking(ledger => ledger.AddCustomFilterList(id, url, isSynced));
 
     /// Removes the list the person added as `id`. Answers whether it was there.
     internal bool RemoveCustomFilterList(Guid id) => UpdateContentBlocking(ledger => ledger.RemoveCustomFilterList(id));
@@ -160,6 +161,7 @@ internal sealed partial class Device {
     private bool UpdateContentBlocking(Func<ContentBlockingLedger, bool> edit) {
         lock (gate) {
             if (!edit(contentBlocking)) return false;
+            blockingRevision++;
             storage?.EnqueueDevice(Records());
             return true;
         }
@@ -199,6 +201,7 @@ internal sealed partial class Device {
         lock (gate) {
             var (changed, storesChange) = contentBlocking.SetBlocking(spaceId, origin, blocks, keeps);
             if (!changed) return;
+            if (storesChange) blockingRevision++;
             if (storesChange) storage?.EnqueueDevice(Records());
             changes.Publish(new SiteContentBlockingChanged(contentBlocking.BlockingSites));
         }

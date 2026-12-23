@@ -111,18 +111,23 @@ struct TailscaleAndPeerSyncTests {
         private var allows = true
         private(set) var asked: [Int] = []
 
-        init(_ name: String) { identity = DeviceIdentity(name: name, kind: .macDesktop) }
+        private let takes: Set<String>
 
-        func write(_ id: UUID, clock: UInt64, body: String = "") {
+        init(_ name: String, takes: Set<String> = PeerSyncManifest.kindsOfAnEarlierOhm) {
+            identity = DeviceIdentity(name: name, kind: .macDesktop)
+            self.takes = takes
+        }
+
+        func write(_ id: UUID, kind: String = "tab", clock: UInt64, body: String = "") {
             let record = PeerSyncRecord(
-                kind: "tab", id: id, spaceID: UUID(), clock: clock, deviceID: identity.deviceID, schema: 3,
+                kind: kind, id: id, spaceID: UUID(), clock: clock, deviceID: identity.deviceID, schema: 3,
                 body: Data(body.utf8), isTombstone: false)
             records[record.key] = record
         }
 
         func allow(_ allows: Bool) { self.allows = allows }
-        func body(_ id: UUID) -> String? {
-            records[PeerSyncRecordKey(kind: "tab", id: id)].map { String(decoding: $0.body, as: UTF8.self) }
+        func body(_ id: UUID, kind: String = "tab") -> String? {
+            records[PeerSyncRecordKey(kind: kind, id: id)].map { String(decoding: $0.body, as: UTF8.self) }
         }
         func count() -> Int { records.count }
 
@@ -133,7 +138,9 @@ struct TailscaleAndPeerSyncTests {
                     merge: { await self.merge($0) }, allows: { _ in await self.allows }))
         }
 
-        private func manifest() -> [PeerSyncManifestEntry] { records.values.map(\.manifestEntry) }
+        private func manifest() -> PeerSyncManifest {
+            PeerSyncManifest(entries: records.values.map(\.manifestEntry), takes: takes)
+        }
         private func give(_ keys: [PeerSyncRecordKey]) -> [PeerSyncRecord] {
             asked.append(keys.count)
             return keys.compactMap { records[$0] }
@@ -144,17 +151,10 @@ struct TailscaleAndPeerSyncTests {
         }
     }
 
-    /// Two linked devices hold the same after one exchange, send only what
-    /// changed after that, and send nothing once either turns sync off.
-    @Test func linkedDevicesConvergeAndThenSendOnlyWhatChanged() async throws {
-        let (host, client) = (Device("Mac"), Device("iPhone"))
-        let shared = UUID()
-        for _ in 0..<450 { await host.write(UUID(), clock: 1) }
-        await host.write(shared, clock: 5, body: "older")
-        await client.write(shared, clock: 6, body: "newer")
-        await client.write(UUID(), clock: 1)
-        let (serving, asking) = (host.engine, client.engine)
-
+    /// A link from `client` to `host`, which serves sync with `serving`.
+    private func linked(_ host: Device, _ client: Device, serving: PeerSyncEngine) async throws
+        -> (DeviceLinkClient, host: LinkSession, client: LinkSession)
+    {
         let (clientPipe, hostPipe) = await InMemoryLinkPipe.makePair()
         async let hostChannel = SecureChannel.establish(
             over: hostPipe, localIdentity: host.identity, isInitiator: false,
@@ -168,6 +168,21 @@ struct TailscaleAndPeerSyncTests {
         let clientSession = LinkSession(channel: try await clientChannel, grantedScope: .tabsOnly)
         await clientSession.start()
         let link = DeviceLinkClient(session: clientSession)
+        return (link, hostSession, clientSession)
+    }
+
+    /// Two linked devices hold the same after one exchange, send only what
+    /// changed after that, and send nothing once either turns sync off.
+    @Test func linkedDevicesConvergeAndThenSendOnlyWhatChanged() async throws {
+        let (host, client) = (Device("Mac"), Device("iPhone"))
+        let shared = UUID()
+        for _ in 0..<450 { await host.write(UUID(), clock: 1) }
+        await host.write(shared, clock: 5, body: "older")
+        await client.write(shared, clock: 6, body: "newer")
+        await client.write(UUID(), clock: 1)
+        let (serving, asking) = (host.engine, client.engine)
+
+        let (link, hostSession, clientSession) = try await linked(host, client, serving: serving)
 
         await host.allow(false)
         await #expect(throws: PeerSyncError.refused) {
@@ -205,5 +220,34 @@ struct TailscaleAndPeerSyncTests {
             try await asking.exchange(with: host.identity.deviceID, over: link)
         }
         await hostSession.close()
+    }
+
+    /// A device is never sent a kind of record it doesn't take, and takes the
+    /// ones it does though they are many times what a message holds.
+    @Test func onlyWhatADeviceTakesTravelsHoweverLong() async throws {
+        let kinds = PeerSyncManifest.kindsOfAnEarlierOhm.union(["filter-text"])
+        let (host, client, earlier) = (Device("Mac", takes: kinds), Device("iPhone", takes: kinds), Device("Older"))
+        let long = String(repeating: "||ads.example^\n", count: 8_000)
+        let pieces = (0..<60).map { _ in UUID() }
+        for piece in pieces { await host.write(piece, kind: "filter-text", clock: 1, body: long) }
+        let given = UUID()
+        await client.write(given, kind: "filter-text", clock: 1, body: long)
+        let tab = UUID()
+        await host.write(tab, clock: 1)
+        let serving = host.engine
+
+        let (link, hostSession, clientSession) = try await linked(host, client, serving: serving)
+        try await client.engine.exchange(with: host.identity.deviceID, over: link)
+        for piece in pieces { #expect(await client.body(piece, kind: "filter-text") == long) }
+        #expect(await host.body(given, kind: "filter-text") == long)
+
+        let (older, olderHost, olderSession) = try await linked(host, earlier, serving: serving)
+        try await earlier.engine.exchange(with: host.identity.deviceID, over: older)
+        #expect(await earlier.count() == 1)
+        #expect(await earlier.body(tab) != nil)
+        // An Ohm from before kinds were named asks without them.
+        let named = try await older.fetchSyncManifest().entries.map(\.kind)
+        #expect(named == ["tab"])
+        for session in [hostSession, clientSession, olderHost, olderSession] { await session.close() }
     }
 }

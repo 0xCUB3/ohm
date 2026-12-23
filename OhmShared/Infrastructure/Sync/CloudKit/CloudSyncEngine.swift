@@ -89,9 +89,7 @@ actor BrowserCloudSyncEngine {
             }
         }
         if transport.engineState == nil {
-            syncEngine.state.add(pendingDatabaseChanges: [
-                .saveZone(codec.recordZone)
-            ])
+            syncEngine.state.add(pendingDatabaseChanges: codec.zones.map { .saveZone($0) })
         }
         await enqueueLocalChanges(on: syncEngine)
         // The engine fetches on a push, and one sent while Ohm was closed
@@ -133,7 +131,7 @@ actor BrowserCloudSyncEngine {
             if transport.requiresFullPull {
                 _ = try await pullFromICloud()
             }
-            try await syncEngine.fetchChanges(.init(scope: .zoneIDs([codec.recordZoneID])))
+            try await syncEngine.fetchChanges(.init(scope: .zoneIDs(codec.zoneIDs)))
             guard !isStopped else { throw CancellationError() }
             guard !transport.awaitsAccountDecision else {
                 await updateStatus(.pausedForAccountConfirmation)
@@ -150,7 +148,7 @@ actor BrowserCloudSyncEngine {
                     String(localized: "Pull from iCloud to recover an incomplete download."))
             }
             await enqueueLocalChanges(on: syncEngine)
-            try await syncEngine.sendChanges(.init(scope: .zoneIDs([codec.recordZoneID])))
+            try await syncEngine.sendChanges(.init(scope: .zoneIDs(codec.zoneIDs)))
             guard !isStopped else { throw CancellationError() }
             if let failure = eventFailureDescription {
                 throw BrowserCloudSyncError.remoteChangeNotApplied(failure)
@@ -197,7 +195,7 @@ actor BrowserCloudSyncEngine {
             await activityHandler?(.fetched(recordCount: records.count))
             // Nothing uploads while a pull runs or is required, and the saves
             // that waited are not offered again on their own.
-            try await syncEngine.sendChanges(.init(scope: .zoneIDs([codec.recordZoneID])))
+            try await syncEngine.sendChanges(.init(scope: .zoneIDs(codec.zoneIDs)))
             if let failure = eventFailureDescription {
                 throw BrowserCloudSyncError.remoteChangeNotApplied(failure)
             }
@@ -279,7 +277,7 @@ actor BrowserCloudSyncEngine {
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.FetchChangesOptions {
         var options = context.options
-        options.scope = .zoneIDs(context.options.scope.contains(codec.recordZoneID) ? [codec.recordZoneID] : [])
+        options.scope = .zoneIDs(codec.zoneIDs.filter(context.options.scope.contains))
         return options
     }
 
@@ -293,7 +291,7 @@ actor BrowserCloudSyncEngine {
         let changes = syncEngine.state.pendingRecordZoneChanges.filter {
             switch $0 {
             case .saveRecord(let id), .deleteRecord(let id):
-                return id.zoneID == codec.recordZoneID && context.options.scope.contains($0)
+                return codec.zoneIDs.contains(id.zoneID) && context.options.scope.contains($0)
             @unknown default:
                 return false
             }
@@ -350,14 +348,16 @@ actor BrowserCloudSyncEngine {
         // asks again.
         guard let pending = try? await pendingUploads() else { return }
         guard !isStopped, !transport.awaitsAccountDecision else { return }
-        syncEngine.state.add(pendingRecordZoneChanges: pending.map { .saveRecord(codec.recordID(for: $0)) })
+        syncEngine.state.add(
+            pendingRecordZoneChanges: pending.records.map { .saveRecord(codec.recordID(for: $0)) }
+                + pending.removals.map { .deleteRecord(codec.recordID(for: $0)) })
     }
 
-    /// The records the core's journal holds waiting to upload, once every
-    /// stage the core queued has settled.
-    private func pendingUploads() async throws -> [SyncRecordReference] {
+    /// The records that wait to upload, and those iCloud can let go of, once
+    /// every stage the core queued has settled.
+    private func pendingUploads() async throws -> PendingUploadList {
         await core.settleSync()
-        return try core.query(PendingUploads()).records
+        return try core.query(PendingUploads())
     }
 
     /// Sends the core an intent from the cloud on a utility thread: the core
@@ -417,7 +417,7 @@ actor BrowserCloudSyncEngine {
         var fromNewerBuild = 0
         var fields = CloudFieldChanges()
         for modification in event.modifications {
-            guard modification.record.recordID.zoneID == codec.recordZoneID else { continue }
+            guard codec.zoneIDs.contains(modification.record.recordID.zoneID) else { continue }
             fields.update(with: modification.record)
             if let record = codec.syncRecord(from: modification.record) {
                 records.append(record)
@@ -452,7 +452,7 @@ actor BrowserCloudSyncEngine {
 
         // A record somebody deleted from iCloud is saved again; a later batch
         // drops the save of one the journal no longer holds.
-        for deletion in event.deletions where deletion.recordID.zoneID == codec.recordZoneID {
+        for deletion in event.deletions where codec.zoneIDs.contains(deletion.recordID.zoneID) {
             fields.remove(recordName: deletion.recordID.recordName)
             if codec.reference(for: deletion.recordID) != nil {
                 syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(deletion.recordID)])
@@ -474,9 +474,7 @@ actor BrowserCloudSyncEngine {
         let loss = Self.loss(afterZoneDeletion: deletion.reason)
         try await send(ForgetCloudZone(loss: loss))
         if loss.restoresLocalRecords {
-            syncEngine.state.add(pendingDatabaseChanges: [
-                .saveZone(codec.recordZone)
-            ])
+            syncEngine.state.add(pendingDatabaseChanges: codec.zones.map { .saveZone($0) })
             await enqueueLocalChanges(on: syncEngine)
         } else {
             // Somebody removed Ohm's data from iCloud on purpose. Recreating
@@ -505,12 +503,18 @@ actor BrowserCloudSyncEngine {
     ) async throws {
         var uploaded: [UploadedRecord] = []
         var fields = CloudFieldChanges()
-        for record in event.savedRecords where record.recordID.zoneID == codec.recordZoneID {
+        for record in event.savedRecords where codec.zoneIDs.contains(record.recordID.zoneID) {
             fields.update(with: record)
             if let saved = codec.uploadedRecord(record) { uploaded.append(saved) }
         }
+        // A record that is gone already is as good as removed.
+        let removed =
+            (event.deletedRecordIDs + event.failedRecordDeletes.filter { $0.value.code == .unknownItem }.map(\.key))
+            .compactMap(codec.reference(for:))
+        if !uploaded.isEmpty || !removed.isEmpty {
+            try await deliver(AcknowledgeUploads(records: uploaded, removed: removed))
+        }
         if !uploaded.isEmpty {
-            try await deliver(AcknowledgeUploads(records: uploaded))
             if !transport.requiresFullPull {
                 await activityHandler?(.uploaded(recordCount: uploaded.count))
             }
@@ -518,7 +522,7 @@ actor BrowserCloudSyncEngine {
 
         for failure in event.failedRecordSaves {
             let recordID = failure.record.recordID
-            guard recordID.zoneID == codec.recordZoneID else { continue }
+            guard codec.zoneIDs.contains(recordID.zoneID) else { continue }
             switch failure.error.code {
             case .serverRecordChanged:
                 if let serverRecord = failure.error.serverRecord {
@@ -556,9 +560,7 @@ actor BrowserCloudSyncEngine {
                 }
             case .zoneNotFound:
                 fields.remove(recordName: recordID.recordName)
-                syncEngine.state.add(pendingDatabaseChanges: [
-                    .saveZone(codec.recordZone)
-                ])
+                syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: recordID.zoneID))])
                 syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(recordID)])
             case .unknownItem:
                 fields.remove(recordName: recordID.recordName)

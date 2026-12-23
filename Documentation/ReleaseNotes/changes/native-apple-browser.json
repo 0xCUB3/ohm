@@ -1922,6 +1922,24 @@
       "category": "fixed",
       "message": "A linked Mac is called offline only when Ohm can't reach it again, not each time its connection starts over.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-ad-blocker",
+      "category": "new",
+      "message": "Your Ad Blocker follows you to your other devices: which lists are on, the lists you added, your own filters and the websites you paused.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-settings",
+      "category": "new",
+      "message": "Settings about you follow too, such as your search engine, theme, Start Page, keyboard shortcuts and how tabs behave. What agents may do without asking stays on each device.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-choose-parts",
+      "category": "new",
+      "message": "Choose what syncs on each device: Spaces and Tabs, History, Ad Blocker and Settings.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

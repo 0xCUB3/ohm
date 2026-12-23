@@ -105,6 +105,12 @@ internal sealed record DeviceRecords(IReadOnlyList<SavedWindow> Windows, IReadOn
     /// The extensions each profile the persistent session browses with has.
     public IReadOnlyDictionary<Guid, ExtensionLibrary> Extensions { get; init; } = new Dictionary<Guid, ExtensionLibrary>();
 
+    /// What this device keeps of the settings it syncs.
+    public SettingsLedger SettingsLedger { get; init; } = SettingsLedger.Empty;
+
+    /// The parts of sync this device keeps to itself.
+    public IReadOnlySet<SyncPart> SyncPartsOff { get; init; } = new HashSet<SyncPart>();
+
     /// How Ohm looks on this device.
     public DeviceAppearance Appearance { get; init; } = DeviceAppearance.Default;
 

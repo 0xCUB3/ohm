@@ -97,13 +97,16 @@ struct OrbitDevicesSettingsPane: View {
                 OrbitSettingsForm {
                     if let sync {
                         OrbitSettingsRow("Sync") {
-                            Toggle("Sync Spaces, saved tabs and history", isOn: isOn(sync))
+                            Toggle("Sync with your other devices", isOn: isOn(sync))
                         }
                         if let status = sync.state.text {
                             OrbitSettingsCaption(
                                 Text(verbatim: status), underCheckbox: true, isError: sync.state.isStopped)
                         }
                         if sync.state == .needsYou(.chooseCopy) { HStack { copyButtons(sync.cloud) } }
+                        VStack(alignment: .leading, spacing: 6) { partToggles(sync) }
+                            .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
+                            .disabled(!sync.choice.syncs)
                         OrbitSettingsCaption(
                             Text("Private windows, and what’s in a locked Space, stay on this Mac."),
                             underCheckbox: true)
@@ -200,9 +203,14 @@ struct OrbitDevicesSettingsPane: View {
                                     Text(verbatim: status)
                                 }
                             }
-                            Text(
-                                "Spaces, saved tabs and history stay the same on your devices. Private windows, and what’s in a locked Space, stay on this one."
-                            )
+                            if !sync.choice.syncs { Text("Keeps Ohm the same on your devices.") }
+                        }
+                    }
+                    if sync.choice.syncs {
+                        Section {
+                            partToggles(sync)
+                        } footer: {
+                            Text("Private windows, and what’s in a locked Space, stay on this device.")
                         }
                     }
                 }
@@ -274,6 +282,16 @@ struct OrbitDevicesSettingsPane: View {
     #endif
 
     // MARK: - Actions - Sections
+
+    /// What syncs on this device, one switch for each part.
+    private func partToggles(_ sync: BrowserSync) -> some View {
+        ForEach(SyncPart.all, id: \.self) { part in
+            Toggle(
+                String(localized: part.title),
+                isOn: Binding(
+                    get: { !sync.partsKeptHere.contains(part) }, set: { sync.setSyncs(part, $0) }))
+        }
+    }
 
     /// The one question iCloud sync asks, after the signed-in account changed.
     @ViewBuilder
