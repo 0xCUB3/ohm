@@ -37,7 +37,7 @@ To stop them, choose **Ohm > Stop Command Line Agents** or press **Option-Comman
 - The tabs of your unlocked Spaces. A locked Space, its name and its tabs stay out of reach until you unlock it.
 - Never a private window. Agents don't see its tabs and can't open one.
 - Only web pages, never Ohm's own pages, such as Settings.
-- Not your passwords. An agent can ask Ohm to fill in a saved sign-in you let agents use, which Ohm does without showing the agent the password. Ohm's own password suggestions open only for your clicks and keys.
+- Not your passwords. An agent can ask Ohm to sign in to a website with what you let agents use: a password and its code, a passkey, or an account such as Google. Ohm does it and tells the agent only whether it worked. When a site sends you a code or asks something only you can answer, Ohm asks you. Ohm's own password suggestions open only for your clicks and keys.
 - Other apps only while **Settings > Advanced > Let command line agents use other apps** is on.
 
 Any program that runs as you on your Mac can run the command. Use agents you trust, and turn the command line off when you don't need it.

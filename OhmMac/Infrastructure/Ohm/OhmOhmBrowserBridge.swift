@@ -57,9 +57,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// in the Space the front window shows.
     var homeSpaceID: UUID?
     /// Whether this is Ask's own bridge, the only one Full Access lets sign in by itself.
-    private var isAsk: Bool { agentClient == nil }
-    /// Whether the vault may take this Mac's Full Access for this bridge's chat, whose folder may hold it back.
-    private var isFullAccessChat: Bool { isAsk && trust(of: agentID).dial == .handsFree }
+    var isAsk: Bool { agentClient == nil }
+    /// Who uses the vault here. Full Access counts only while this Mac is in it and the chat's folder doesn't hold it
+    /// back.
+    var vaultAsker: VaultAsker {
+        guard isAsk else { return .agent }
+        return application.vault.isInFullAccess() && trust(of: agentID).dial == .handsFree ? .fullAccess : .ask
+    }
     /// The refs and outline of each tab's latest snapshot observed by this bridge.
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
@@ -70,7 +74,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// The console and network sequence each tab's reads start after.
     private var consoleRead: [UUID: Int64] = [:]
     private var networkRead: [UUID: Int64] = [:]
-    private let hiddenCopies = OhmHiddenCopies()
+    let hiddenCopies = OhmHiddenCopies()
     /// What each page in use asks, which this agent answers, and its frames of other sites as its last outline had them.
     private var desks: [UUID: OhmPageDesk] = [:]
     private var frames: [UUID: [any EnginePageFrame]] = [:]
@@ -78,7 +82,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Whose hands are on each tab the person can see, when its page was last
     /// moved for them, and when the window last said so.
     private var gates: [UUID: VisiblePageGate] = [:]
-    private var lastMoved: [UUID: ContinuousClock.Instant] = [:]
+    var lastMoved: [UUID: ContinuousClock.Instant] = [:]
+    /// The sign-ins that wait for the person's answer, by tab.
+    var signIns: [UUID: AgentSignIn] = [:]
     private var lastNotice: ContinuousClock.Instant?
     /// The tabs its pointer shows in.
     private var marked: Set<UUID> = []
@@ -410,65 +416,37 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     // MARK: - Actions - Ohm Vault (Blind Agentic Credentials)
 
-    func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {
-        guard !frontmostWindowIsPrivate, let browser = activeBrowser, !browser.isPrivateBrowsing else {
-            throw OhmVaultError.privateSpaceBlocked
-        }
-        guard let space = workingSpace, !application.spaceAccess.isLocked(space) else {
-            throw OhmVaultError.lockedSpaceBlocked
-        }
-        let items = try await application.vault.listSummaries(
-            in: space.id,
-            browser: browser,
-            originFilter: origin,
-            isAsk: isFullAccessChat
-        )
-        await audit(
-            .list, .allowed, in: space.id, origin: Self.sanitizedAuditOrigin(origin), detail: "count=\(items.count)")
-        return items
-    }
-
-    private static func sanitizedAuditOrigin(_ raw: String?) -> String {
-        guard let raw else { return "*" }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "*" }
-        if let url = VaultOriginMatcher.canonicalOrigin(from: trimmed) {
-            if let origin = ProbeScript.originString(for: url), origin != "null" {
-                return origin
-            }
-            if let host = url.host, !host.isEmpty {
-                return host.lowercased()
-            }
-        }
-        return "*"
-    }
-
-    /// The page a vault call works on, as its tab showed it when the call began.
-    private struct VaultTarget {
+    /// The page a vault call works on, as it showed when the call began: a tab's, or a window's it opened to sign in.
+    struct VaultTarget {
         let tabID: UUID
+        /// The tab that opened the window, or the tab itself.
+        let ownerID: UUID
         let space: SpaceModel
         let page: BrowserPage
         let url: URL
         let origin: String
     }
 
-    private func committedVaultTarget(tabID: UUID) throws -> VaultTarget {
+    func committedVaultTarget(tabID: UUID, in window: BrowserPage? = nil) throws -> VaultTarget {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         guard let (space, _) = locate(tabID), !application.spaceAccess.isLocked(space) else {
             throw BrowserBridgeError.tabNotFound(tabID)
         }
-        let page = try page(tabID)
-        guard !page.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
+        let own = try page(tabID)
+        let page = window ?? own
+        guard !page.isPrivateBrowsing, page.spaceID == own.spaceID else { throw OhmVaultError.privateSpaceBlocked }
         guard let committedURL = page.live.documentURL,
             let expectedOrigin = ProbeScript.originString(for: committedURL),
             expectedOrigin != "null"
         else {
             throw OhmVaultError.insecureOrigin("")
         }
-        return VaultTarget(tabID: tabID, space: space, page: page, url: committedURL, origin: expectedOrigin)
+        return VaultTarget(
+            tabID: page === own ? tabID : page.corePage.id, ownerID: tabID, space: space, page: page,
+            url: committedURL, origin: expectedOrigin)
     }
 
-    private func audit(
+    func audit(
         _ action: VaultAuditEntry.Action, _ outcome: VaultAuditEntry.Outcome, credentialID: UUID? = nil,
         in spaceID: UUID, origin: String, detail: String? = nil
     ) async {
@@ -503,7 +481,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         throw await customScriptRefusal(action, credentialID: credentialID, in: target.space.id, origin: origin)
     }
 
-    private func verifyVaultTargetAfterApproval(
+    func verifyVaultTargetAfterApproval(
         _ target: VaultTarget, credentialID: UUID, action: VaultAuditEntry.Action, under policy: VaultAgentPolicy,
         kept: VaultAgentPolicy? = nil
     ) async throws {
@@ -517,7 +495,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard !browser.isPrivateBrowsing, !page.isPrivateBrowsing else {
             throw OhmVaultError.privateSpaceBlocked
         }
-        guard let (currentSpace, _) = locate(target.tabID),
+        guard let (currentSpace, _) = locate(target.ownerID),
             currentSpace.id == spaceID,
             !application.spaceAccess.isLocked(currentSpace)
         else {
@@ -539,17 +517,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         // The person may have left Full Access, or chosen Never, since this was allowed.
         guard
             application.vault.stillAllows(
-                credentialID, in: spaceID, under: policy, isAsk: isFullAccessChat, kept: kept)
+                credentialID, under: policy, asker: vaultAsker, kept: kept)
         else {
             throw OhmVaultError.deniedByPolicy(.never)
         }
-    }
-
-    func vaultCredential(tabID: UUID, account: String?, kind: VaultUse.Kind) async throws -> UUID {
-        let target = try committedVaultTarget(tabID: tabID)
-        let candidates = try await application.vault.candidates(
-            for: kind, at: target.url, in: target.space.id, browser: browser)
-        return try VaultAccountCandidate.choice(from: candidates, named: account).id
     }
 
     /// Runs `script`, which types something from the vault into `page`, with
@@ -564,7 +535,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func credential(
         _ id: UUID, for target: VaultTarget, action: VaultAuditEntry.Action
     ) async throws -> BrowserCredential {
-        guard let credential = try await browser.credential(id: id, in: target.space.id) else {
+        guard let credential = try await browser.credentialVault.credential(id: id) else {
             throw OhmVaultError.credentialNotFound(id)
         }
         let originMatched = credential.descriptor.origins.contains { origin in
@@ -585,14 +556,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// then, since a code lasts seconds, and `script` types it.
     private func fill(
         _ credential: BrowserCredential, into target: VaultTarget, action: VaultAuditEntry.Action, asking: String,
-        noField: String, secret: () -> String, script: (String) -> String
-    ) async throws -> VaultFillResult {
+        secret: () -> String, script: (String) -> String
+    ) async throws -> Bool {
         let id = credential.descriptor.id
         let (page, spaceID) = (target.page, target.space.id)
         try await rejectIfCustomScriptRan(on: target, origin: target.origin, credentialID: id, action: action)
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: spaceID, origin: target.origin, actionDescription: asking,
-            actor: agentClient ?? agentName, action: action, isAsk: isFullAccessChat)
+            actor: agentClient ?? agentName, action: action, asker: vaultAsker)
         try await verifyVaultTargetAfterApproval(target, credentialID: id, action: action, under: policy)
 
         let secret = secret()
@@ -614,49 +585,57 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         await audit(
             action, ok ? .allowed : .failed, credentialID: id, in: spaceID, origin: target.origin,
             detail: "filled=\(filled.joined(separator: ","))")
-        guard ok else { throw OhmVaultError.fillFailed(noField) }
-        return VaultFillResult(
-            ok: true, filled: filled, site: target.url.host(), account: credential.descriptor.username)
+        return ok
     }
 
-    func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
-        let target = try committedVaultTarget(tabID: tabID)
-        let credential = try await credential(credentialID, for: target, action: .fillPassword)
+    /// Fills the login `id` into the target's form. False when the page has no field for it.
+    func fillLogin(_ id: UUID, into target: VaultTarget) async throws -> Bool {
+        let credential = try await credential(id, for: target, action: .fillPassword)
         let descriptor = credential.descriptor
         return try await fill(
             credential, into: target, action: .fillPassword,
             asking: String(localized: "Allow \(agentName) to sign in to \(descriptor.origin.description)"),
-            noField: "No visible login form fields found on the active page.", secret: { credential.password },
+            secret: { credential.password },
             script: {
                 ProbeScript.vaultFillLoginScript(
                     username: descriptor.username, password: $0, expectedOrigin: target.origin)
             })
     }
 
-    func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
-        let target = try committedVaultTarget(tabID: tabID)
-        let credential = try await credential(credentialID, for: target, action: .fillTOTP)
-        guard let extras = try await browser.credentialExtras(id: credentialID, in: target.space.id),
-            let codeLink = extras.codeLink,
-            let totpConfig = VaultTOTPConfiguration(otpauthURI: codeLink)
-        else {
-            throw OhmVaultError.missingSecret("TOTP verification code")
-        }
+    private func codes(of id: UUID) async -> VaultTOTPConfiguration? {
+        guard let extras = try? await browser.credentialVault.extras(id: id) else { return nil }
+        return extras.codeLink.flatMap(VaultTOTPConfiguration.init(otpauthURI:))
+    }
+
+    func makesCodes(_ id: UUID) async -> Bool { await codes(of: id) != nil }
+
+    /// Fills the code the login `id` makes now. False when it makes none, or the page has no field for one.
+    func fillCode(_ id: UUID, into target: VaultTarget) async throws -> Bool {
+        guard let codes = await codes(of: id) else { return false }
+        let credential = try await credential(id, for: target, action: .fillTOTP)
         let site = credential.descriptor.origin.description
         return try await fill(
             credential, into: target, action: .fillTOTP,
             asking: String(localized: "Allow \(agentName) to fill a verification code on \(site)"),
-            noField: "The page shows no field for a one-time code, so the code wasn't filled in anywhere. "
-                + "Go to the step that asks for it first.",
-            secret: { totpConfig.generateCode(at: Date()) },
+            secret: { codes.generateCode(at: Date()) },
             script: { ProbeScript.vaultFillTOTPScript(code: $0, expectedOrigin: target.origin) })
     }
 
-    func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
-        let target = try committedVaultTarget(tabID: tabID)
+    /// Lets the target's page go on at a provider with the account `id`.
+    func allowAccount(_ id: UUID, on target: VaultTarget) async throws {
+        try await application.vault.enforceAgentPolicy(
+            credentialID: id, in: target.space.id, origin: target.origin,
+            actionDescription: String(localized: "Allow \(agentName) to sign in to \(target.origin)"),
+            actor: agentClient ?? agentName, action: .useAccount, asker: vaultAsker)
+        _ = try committedVaultTarget(tabID: target.ownerID)
+        await audit(.useAccount, .allowed, credentialID: id, in: target.space.id, origin: target.origin)
+    }
+
+    /// Lets the page's next request for a passkey have `id`, once.
+    func armPasskey(_ id: UUID, on target: VaultTarget) async throws {
         let (space, expectedOrigin) = (target.space, target.origin)
-        guard let record = try await application.vault.passkeyStore.passkeyRecord(id: credentialID, in: space.id) else {
-            throw OhmVaultError.credentialNotFound(credentialID)
+        guard let record = try await application.vault.passkeyStore.passkeyRecord(id: id) else {
+            throw OhmVaultError.credentialNotFound(id)
         }
         try VaultOriginMatcher.validateRPID(record.metadata.rpId, forTabOrigin: expectedOrigin)
 
@@ -666,15 +645,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             var isVerified: Bool { verified.load(ordering: .acquiring) }
         }
         let kept = record.metadata.agentPolicy
-        let policy = await application.vault.agentPolicy(
-            for: credentialID, in: space.id, isAsk: isFullAccessChat, kept: kept)
+        let policy = await application.vault.agentPolicy(for: id, asker: vaultAsker, kept: kept)
         let didVerifyUser = VerificationFlag()
         let context = VirtualAuthenticatorContext(
             spaceID: space.id,
             isPrivateSpace: false,
             isSpaceLocked: false,
             spaceDefaultPolicy: .never,
-            policyOverride: { $0 == credentialID ? policy : nil },
+            policyOverride: { $0 == id ? policy : nil },
             actor: agentClient ?? agentName,
             isAgentInitiated: true,
             isDeviceUnlocked: { OhmAgentVaultController.isSessionUnlocked() },
@@ -694,37 +672,28 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let authorized = try await application.vault.authenticator.authorizePasskey(
             rpId: record.metadata.rpId,
             tabOrigin: expectedOrigin,
-            recordID: credentialID,
+            recordID: id,
             context: context
         )
         try await verifyVaultTargetAfterApproval(
-            target, credentialID: credentialID, action: .signPasskey, under: policy, kept: kept)
+            target, credentialID: id, action: .signPasskey, under: policy, kept: kept)
         await target.page.installWebAuthnPageBridgeIfNeeded()
         try await verifyVaultTargetAfterApproval(
-            target, credentialID: credentialID, action: .signPasskey, under: policy, kept: kept)
+            target, credentialID: id, action: .signPasskey, under: policy, kept: kept)
         guard
             application.vault.armPasskeyAssertion(
                 tabID: target.page.corePage.id,
-                credentialID: credentialID,
+                credentialID: id,
                 rpId: authorized.rpId,
                 origin: expectedOrigin,
                 preAuthorized: true,
                 preAuthorizedUserVerified: didVerifyUser.isVerified,
-                isAsk: isFullAccessChat,
+                asker: vaultAsker,
                 under: policy
             )
         else {
             throw OhmVaultError.insecureOrigin(expectedOrigin)
         }
-
-        return VaultPasskeyResult(
-            ok: true,
-            rpId: authorized.rpId,
-            credentialID: authorized.credentialIDBase64URL,
-            signCount: authorized.signCount,
-            detail: "Ohm Vault passkey pre-authorized and armed for \(authorized.rpId).",
-            account: authorized.userName
-        )
     }
 
     /// Makes a strong password for a sign-up or change form, saves it, then fills it into the form's new
@@ -741,15 +710,28 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         guard form?["ok"] as? Bool == true else {
             throw OhmVaultError.fillFailed("No visible new password field found on the active page.")
         }
+        // Outside Full Access the person was asked for this, the password it replaces included.
+        let wasAsked = trust(of: agentID).dial != .handsFree
+        if wasAsked { application.vault.allow(id) }
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: space.id, origin: expectedOrigin,
             actionDescription: String(localized: "Allow \(agentName) to save a new password for \(expectedOrigin)"),
-            actor: agentClient ?? agentName, action: .savePassword, isAsk: isFullAccessChat)
+            actor: agentClient ?? agentName, action: .savePassword, asker: vaultAsker)
         guard
             let password = try browser.core.query(StrongPassword(requirements: .none, style: .grouped)).drawPassword()
         else { throw OhmVaultError.fillFailed("No password could be made.") }
         try await verifyVaultTargetAfterApproval(target, credentialID: id, action: .savePassword, under: policy)
-        let username = account?.nilIfEmpty ?? (form?["account"] as? String) ?? ""
+        var username = account?.nilIfEmpty ?? (form?["account"] as? String) ?? ""
+        // A form that changes a password asks for the one it replaces, which is filled before the new one exists.
+        if form?["asksForCurrent"] as? Bool == true,
+            let current = try await savedSignIns(at: target.url, named: username.nilIfEmpty).first(where: {
+                if case .login = $0 { $0.fits(target.url) } else { false }
+            })
+        {
+            username = current.account
+            if wasAsked { application.vault.allow(current.id) }
+            _ = try await fillLogin(current.id, into: target)
+        }
         let saved = try await browser.saveCredential(
             username: username, password: password, for: target.url, in: space.id)
         try await verifyVaultTargetAfterApproval(target, credentialID: id, action: .savePassword, under: policy)
@@ -1615,7 +1597,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     // MARK: - Actions - Reach
 
-    private var browser: BrowserStore { application.browser }
+    var browser: BrowserStore { application.browser }
     private var core: OhmKernel { application.browser.core }
 
     private var frontmostWindowIsPrivate: Bool {
@@ -1669,7 +1651,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    private func locate(_ tabID: UUID) -> (SpaceModel, TabStateModel)? {
+    func locate(_ tabID: UUID) -> (SpaceModel, TabStateModel)? {
         guard !takenOut().contains(tabID) else { return nil }
         for space in spaces() {
             if let tab = space.tabs.model(tabID), tab.nativeView == nil { return (space, tab) }
@@ -1755,7 +1737,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// in the window that it will. Throws, having moved nothing, when they are
     /// watching full screen, go on using the page, or took it back since the
     /// agent last moved it. A page out of sight needs no turn.
-    private func takeTurn(on page: BrowserPage, tabID: UUID) async throws {
+    func takeTurn(on page: BrowserPage, tabID: UUID) async throws {
         guard hiddenCopies.page(tabID) == nil, Self.isOnScreen(page) else { return }
         var gate = gates[tabID] ?? VisiblePageGate()
         defer { gates[tabID] = gate }
@@ -1786,7 +1768,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         announce(on: page)
     }
 
-    private func endTurn(_ tabID: UUID) {
+    func endTurn(_ tabID: UUID) {
         guard gates[tabID] != nil else { return }
         gates[tabID]?.end()
         lastMoved[tabID] = .now
@@ -1866,7 +1848,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    private func forget(_ tabID: UUID) {
+    func forget(_ tabID: UUID) {
         refs[tabID] = nil
         frames[tabID] = nil
         Self.latestGenerationByTab[tabID] = nil

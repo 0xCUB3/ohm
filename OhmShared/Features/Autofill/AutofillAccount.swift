@@ -14,14 +14,22 @@ struct AutofillAccount: Equatable {
     /// The name a login without a username goes by.
     let name: String?
     let usedAt: Date
+    /// Who the account signs in with, for one the person has elsewhere.
+    var provider: CredentialProvider?
 
-    var title: String { username.nilIfEmpty ?? name ?? host }
+    var title: String {
+        provider.map { String(localized: "Continue with \($0.title)") } ?? username.nilIfEmpty ?? name ?? host
+    }
+
+    /// What the account signs in with, or which one it is of a provider's.
+    var detail: String { provider == nil ? mark.name : username.nilIfEmpty ?? host }
 
     // MARK: - Initializers
 
     init(_ login: CredentialDescriptor, as mark: AutofillMark = .password) {
         id = login.id
-        self.mark = mark
+        provider = login.scope.provider
+        self.mark = provider == nil ? mark : .provider
         username = login.username
         host = login.origin.host
         name = login.displayName

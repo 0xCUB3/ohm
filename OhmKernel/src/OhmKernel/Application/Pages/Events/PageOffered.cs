@@ -101,7 +101,7 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
         // extension, never by the person, so it may close itself as it would
         // in any browser, and it stays on the engine that opened it.
         var page = new Page(pages.Ids.Next(), engine, space.ProfileId, workspaceId, space.Id, tabId, windowId, transient: null,
-            openedByPage: true, openerTabId: source?.TabId);
+            openedByPage: true, openerTabId: source?.TabId, signIn: source?.SignIn);
         pages.Add(page);
         turn.Changes.Publish(new PageOpened(page.State));
         turn.Changes.Publish(new OfferedPageAdopted(page.Id, workspaceId, windowId, space.Id, tabId,
@@ -123,7 +123,7 @@ public sealed record PageOffered(Guid OfferId, Guid ProfileId, Guid? SourcePageI
             || OpenerSpace(pages.Device, workspace, source) is not { } space || space.ProfileId != ProfileId)
             return false;
         var page = new Page(pages.Ids.Next(), engine, space.ProfileId, source.WorkspaceId, space.Id, tabId: null, source.WindowId,
-            TransientPresentation.QuickWindow, openedByPage: true);
+            TransientPresentation.QuickWindow, openedByPage: true, signIn: source.SignIn);
         pages.Add(page);
         turn.Changes.Publish(new PageOpened(page.State));
         var adopted = new OfferedWindowAdopted(page.Id, source.Id, source.WorkspaceId, source.WindowId, space.Id, Url,

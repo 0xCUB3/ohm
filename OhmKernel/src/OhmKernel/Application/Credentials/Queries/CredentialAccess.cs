@@ -19,16 +19,17 @@ public sealed record CredentialAccess(Guid WorkspaceId, Guid SpaceId, Credential
         var session = authority.Current;
         var space = session.KnownSpace(SpaceId);
         IReadOnlyList<Guid> vaults = session.GroupOf(space.Id) is { } group ? [.. group.Members.Select(member => member.Id)] : [space.Id];
-        return new(Refusal(space, authority.IsPrivateBrowsing), vaults);
+        return new(Refusal(space, session.Spaces, authority.IsPrivateBrowsing), vaults);
     }
 
-    /// Why `space` refuses the use, or null when it allows it.
-    private CredentialRefusal? Refusal(SpaceState space, bool isPrivate) {
+    /// Why `space` refuses the use, or null when it allows it. A site excluded in
+    /// any of the workspace's `spaces` is excluded in all: the passwords are shared.
+    private CredentialRefusal? Refusal(SpaceState space, IReadOnlyList<SpaceState> spaces, bool isPrivate) {
         if (Use.RefusedInPrivate && isPrivate) return CredentialRefusal.PrivateBrowsing;
         if (!Use.NeedsManager) return null;
         if (!space.Settings.CredentialPreferences.IsEnabled) return CredentialRefusal.ManagerOff;
         if (Origin is { IsSecure: false }) return CredentialRefusal.InsecureOrigin;
-        return Use.OffersSave && Origin is { } site && space.Settings.CredentialPreferences.NeverSaves(site)
+        return Use.OffersSave && Origin is { } site && spaces.Any(shown => shown.Settings.CredentialPreferences.NeverSaves(site))
             ? CredentialRefusal.NeverSaved : null;
     }
 

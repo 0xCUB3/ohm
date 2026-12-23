@@ -1131,20 +1131,12 @@ public final class OhmJSREPL: @unchecked Sendable {
 
               globalThis.openBackgroundTab = (url) => globalThis.openTab(url, true);
 
+              globalThis.signIn = (account, tabID) => __ohmDispatch('browser_sign_in', {
+                ...(account ? { account: String(account) } : {}),
+                ...(tabID ? { tabID: String(tabID) } : {})
+              });
+
               globalThis.vault = {
-                list: (origin) => __ohmDispatch('vault_list', origin ? { origin: String(origin) } : {}),
-                fill: (credentialID, tabID) => __ohmDispatch('vault_fill', {
-                  ...(credentialID ? { credentialID: String(credentialID) } : {}),
-                  ...(tabID ? { tabID: String(tabID) } : {})
-                }),
-                totp: (credentialID, tabID) => __ohmDispatch('vault_totp', {
-                  ...(credentialID ? { credentialID: String(credentialID) } : {}),
-                  ...(tabID ? { tabID: String(tabID) } : {})
-                }),
-                passkey: (credentialID, tabID) => __ohmDispatch('vault_passkey', {
-                  ...(credentialID ? { credentialID: String(credentialID) } : {}),
-                  ...(tabID ? { tabID: String(tabID) } : {})
-                }),
                 newPassword: (account, tabID) => __ohmDispatch('vault_new_password', {
                   ...(account ? { account: String(account) } : {}),
                   ...(tabID ? { tabID: String(tabID) } : {})

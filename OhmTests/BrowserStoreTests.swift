@@ -123,8 +123,8 @@ final class BrowserStoreTests: XCTestCase {
             spaceID: retainedSpace.id,
             username: "keep-me"
         )
-        try await vault.save(deletedCredential, in: deletedSpace.id)
-        try await vault.save(retainedCredential, in: retainedSpace.id)
+        try await vault.save(deletedCredential)
+        try await vault.save(retainedCredential)
         let deleter = RecordingSpaceDataDeleter(core: store.core)
 
         try await store.deleteSpace(deletedSpace.id, dataDeleter: deleter)
@@ -134,15 +134,8 @@ final class BrowserStoreTests: XCTestCase {
         XCTAssertNil(store.spaceModel(deletedSpace.id))
         XCTAssertEqual(store.selectedSpaceID, retainedSpace.id)
         XCTAssertTrue(store.deletingSpaceIDs.isEmpty)
-        let deletedDescriptors = try await vault.descriptors(
-            in: deletedSpace.id
-        )
-        let retainedDescriptors = try await vault.descriptors(
-            in: retainedSpace.id
-        )
-        XCTAssertTrue(deletedDescriptors.isEmpty)
-        XCTAssertEqual(
-            Set(retainedDescriptors.map(\.id)), [retainedCredential.descriptor.id, deletedCredential.descriptor.id])
+        let kept = try await vault.descriptors()
+        XCTAssertEqual(Set(kept.map(\.id)), [retainedCredential.descriptor.id, deletedCredential.descriptor.id])
         let deletedRecord = try XCTUnwrap(try harness.storedJournal().record(.space, deletedSpace.id))
         XCTAssertTrue(deletedRecord.isTombstone)
         XCTAssertEqual(deletedRecord.deletionReason, .explicitDelete)

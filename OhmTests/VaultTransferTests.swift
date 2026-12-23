@@ -48,7 +48,7 @@ final class VaultTransferTests: XCTestCase {
 
         func prepare(_ items: [CXFImportedItem]) async {
             controller.imports.prepare(
-                CXFImportBatch(exporterDisplayName: "Passwords", items: items), into: spaceID, browser: browser)
+                CXFImportBatch(exporterDisplayName: "Passwords", items: items), browser: browser)
             await controller.imports.settled()
         }
 
@@ -64,7 +64,7 @@ final class VaultTransferTests: XCTestCase {
             return report
         }
 
-        func saved() async throws -> [CredentialVaultRecord] { try await browser.credentialRecords(in: spaceID) }
+        func saved() async throws -> [CredentialVaultRecord] { try await browser.credentialVault.records() }
     }
 
     private func login(
@@ -119,7 +119,7 @@ final class VaultTransferTests: XCTestCase {
             second.credential.descriptor.origins.map(\.description), ["https://a.example", "https://b.example"])
         XCTAssertEqual(second.credential.descriptor.passwordChangedAt, Date(timeIntervalSince1970: 200))
         XCTAssertEqual(second.extras.notes, "pin")
-        let passkeyCount = await fixture.passkeys.passkeys(in: fixture.spaceID).count
+        let passkeyCount = await fixture.passkeys.passkeys().count
         XCTAssertEqual(passkeyCount, 1)
 
         // The same data again has nothing to ask about and saves nothing.
@@ -231,25 +231,9 @@ final class VaultTransferTests: XCTestCase {
         XCTAssertTrue(saved.isEmpty)
     }
 
-    /// A Sub-Space saves new passwords in its group's first Space, so that is where they are looked for.
-    func testImportingIntoASubSpaceTwiceAddsNothingTwice() async throws {
-        let fixture = try Fixture()
-        try fixture.browser.addSpace(sharingWith: fixture.spaceID)
-        let subSpaceID = try XCTUnwrap(fixture.browser.selectedSpaceID)
-        XCTAssertNotEqual(subSpaceID, fixture.spaceID)
-        let batch = CXFImportBatch(exporterDisplayName: "Passwords", items: [login("a.example", "a")])
-        fixture.controller.imports.prepare(batch, into: subSpaceID, browser: fixture.browser)
-        await fixture.controller.imports.settled()
-        await fixture.run()
-        XCTAssertEqual(try fixture.report().added, 1)
-        fixture.controller.imports.prepare(batch, into: subSpaceID, browser: fixture.browser)
-        await fixture.controller.imports.settled()
-        XCTAssertEqual(try fixture.report().alreadyHere, 1)
-    }
-
     // MARK: - Actions - Exporting
 
-    func testExportSendsTheSpaceOrTheSelectionAfterAskingTheDeviceOwner() async throws {
+    func testExportSendsEverythingOrTheSelectionAfterAskingTheDeviceOwner() async throws {
         let fixture = try Fixture()
         let key = P256.Signing.PrivateKey()
         await fixture.prepare([
@@ -257,8 +241,14 @@ final class VaultTransferTests: XCTestCase {
             passkey("d.example", key: key.derRepresentation),
         ])
         await fixture.run()
+        // An account from elsewhere has no password another app could take.
+        try await fixture.browser.rememberProviderSignIn(
+            ProviderSignIn(
+                site: try VaultSecrets.site("e.example"), otherSites: [], provider: "google", account: "e", page: nil,
+                control: nil),
+            in: fixture.spaceID)
         let exporter = Exporter()
-        await fixture.controller.exports.export(from: fixture.spaceID, browser: fixture.browser, through: exporter)
+        await fixture.controller.exports.export(browser: fixture.browser, through: exporter)
         XCTAssertEqual(fixture.authenticator.asked, 1)
         let batch = try XCTUnwrap(exporter.sent.first)
         XCTAssertEqual(batch.logins.map(\.password).sorted(), ["a", "c"])
@@ -268,7 +258,7 @@ final class VaultTransferTests: XCTestCase {
 
         let one = try XCTUnwrap(batch.logins.first)
         await fixture.controller.exports.export(
-            from: fixture.spaceID, only: [one.id], browser: fixture.browser, through: exporter)
+            only: [one.id], browser: fixture.browser, through: exporter)
         XCTAssertEqual(fixture.authenticator.asked, 2, "Each export asks again.")
         XCTAssertEqual(exporter.sent.last?.logins.map(\.id), [one.id])
         XCTAssertEqual(exporter.sent.last?.passkeys.count, 0)
@@ -278,7 +268,7 @@ final class VaultTransferTests: XCTestCase {
         XCTAssertFalse(entries.contains { "\($0)".contains("example") || "\($0)".contains("pin") })
     }
 
-    func testExportIsRefusedWithoutApprovalAndFromLockedOrPrivateSpaces() async throws {
+    func testExportIsRefusedWithoutApprovalAndFromPrivateWindows() async throws {
         let fixture = try Fixture()
         await fixture.prepare([login("a.example", "a")])
         await fixture.run()
@@ -286,28 +276,15 @@ final class VaultTransferTests: XCTestCase {
         let exporter = Exporter()
 
         fixture.authenticator.approves = false
-        await exports.export(from: fixture.spaceID, browser: fixture.browser, through: exporter)
+        await exports.export(browser: fixture.browser, through: exporter)
         XCTAssertEqual(exporter.requests, 0)
 
         fixture.authenticator.approves = true
-        fixture.controller.spaceLockChecker = { _ in true }
-        await exports.export(from: fixture.spaceID, browser: fixture.browser, through: exporter)
-        XCTAssertEqual(exporter.requests, 0)
-
-        // It locks while the system's sheet is open.
-        fixture.controller.spaceLockChecker = { _ in false }
-        exporter.onRequest = { fixture.controller.spaceLockChecker = { _ in true } }
-        await exports.export(from: fixture.spaceID, browser: fixture.browser, through: exporter)
-        XCTAssertEqual(exporter.requests, 1)
-
-        fixture.controller.spaceLockChecker = { _ in false }
-        exporter.onRequest = {}
         let privateBrowser = BrowserStore(
             seed: SessionState.Seed.preview, credentialVault: KeychainCredentialVault.inMemory(),
             workspaceKind: .private)
-        let privateSpaceID = try XCTUnwrap(privateBrowser.selectedSpaceID)
-        await exports.export(from: privateSpaceID, browser: privateBrowser, through: exporter)
-        XCTAssertEqual(exporter.requests, 1)
+        await exports.export(browser: privateBrowser, through: exporter)
+        XCTAssertEqual(exporter.requests, 0)
         XCTAssertTrue(exporter.sent.isEmpty)
     }
 
@@ -319,13 +296,13 @@ final class VaultTransferTests: XCTestCase {
         var now = Date()
         let exports = VaultExport(
             passkeyStore: fixture.passkeys, auditLog: fixture.controller.auditLog,
-            authenticator: fixture.authenticator, isLocked: { _ in false }, now: { now })
+            authenticator: fixture.authenticator, now: { now })
         let exporter = Exporter()
         exporter.onRequest = {
             now += 3_600
             fixture.authenticator.approves = false
         }
-        await exports.export(from: fixture.spaceID, browser: fixture.browser, through: exporter)
+        await exports.export(browser: fixture.browser, through: exporter)
         XCTAssertEqual(fixture.authenticator.asked, 2)
         XCTAssertTrue(exporter.sent.isEmpty)
     }

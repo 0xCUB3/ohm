@@ -124,6 +124,9 @@ final class OhmKernel {
     /// Who hears each Quick Window or Peek page the core closed, once its
     /// batch is applied.
     private let transientCloseFollowers = Followers<TransientPageClosed>()
+    /// Who hears each sign-in with an account from elsewhere that worked, once
+    /// its batch is applied.
+    private let providerSignInFollowers = Followers<SignedInWithProvider>()
     /// Who waits for each close preparation to end, by its request.
     @ObservationIgnored private var closeWaiters: [UUID: @MainActor (Bool) -> Void] = [:]
     /// Whether the app prepares to quit, or quits: a quit asked for that the
@@ -429,6 +432,7 @@ final class OhmKernel {
         if !batch.broughtForward.isEmpty { broughtForwardFollowers.send(batch.broughtForward) }
         if !batch.adoptedWindows.isEmpty { windowAdoptionFollowers.send(batch.adoptedWindows) }
         if !batch.closedTransientPages.isEmpty { transientCloseFollowers.send(batch.closedTransientPages) }
+        if !batch.providerSignIns.isEmpty { providerSignInFollowers.send(batch.providerSignIns) }
         if let appearance = batch.deviceAppearance { appearanceFollowers.send([appearance]) }
         if !changes.isEmpty { changeFollowers.send([changes]) }
         #if DEBUG || OHM_TEST_FIXTURES
@@ -503,6 +507,12 @@ final class OhmKernel {
     /// `state`. The registration lasts as long as `owner`.
     func followRehostedPages(_ owner: AnyObject, _ handler: @escaping @MainActor (PageRehosted) -> Void) {
         rehostFollowers.follow(owner, handler)
+    }
+
+    /// Calls `handler` with each sign-in with an account from elsewhere that a
+    /// page proved, for as long as `owner` lives.
+    func followProviderSignIns(_ owner: AnyObject, _ handler: @escaping @MainActor (SignedInWithProvider) -> Void) {
+        providerSignInFollowers.follow(owner, handler)
     }
 
     /// Calls `handler` with each page an engine opened by itself that the core

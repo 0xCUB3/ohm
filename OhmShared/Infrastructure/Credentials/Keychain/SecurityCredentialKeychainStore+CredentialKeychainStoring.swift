@@ -2,6 +2,17 @@ import Foundation
 import Security
 
 extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
+    func services(withPrefix prefix: String) async throws -> [String] {
+        try await Task.detached(priority: .userInitiated) { [self] in
+            var query = baseQuery()
+            query[kSecMatchLimit] = kSecMatchLimitAll
+            query[kSecReturnAttributes] = true
+            let found = try copyMatching(query)
+            let items = found as? [NSDictionary] ?? [found as? NSDictionary].compactMap { $0 }
+            return Set(items.compactMap { $0[kSecAttrService] as? String }.filter { $0.hasPrefix(prefix) }).sorted()
+        }.value
+    }
+
     func descriptorItems(
         in service: String
     ) async throws -> [CredentialKeychainDescriptorItem] {
@@ -83,14 +94,13 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
     }
 
     func delete(account: String, in service: String) async throws {
-        try deleteItem(account: account, in: service)
+        try delete(baseQuery(service: service, account: account))
     }
 
-    func deleteAll(in service: String) async throws {
-        let status = client.delete(baseQuery(service: service))
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw SecurityCredentialKeychainError.status(status)
-        }
+    func remove(_ item: CredentialKeychainItem, in service: String) async throws {
+        var query = baseQuery(service: service, account: item.account)
+        query[kSecAttrSynchronizable] = item.isSynchronizable
+        try delete(query)
     }
 
     private func add(
@@ -117,25 +127,23 @@ extension SecurityCredentialKeychainStore: CredentialKeychainStoring {
         return kSecAttrAccessibleWhenUnlocked
     }
 
-    private func deleteItem(account: String, in service: String) throws {
-        let status = client.delete(
-            baseQuery(service: service, account: account)
-        )
+    private func delete(_ query: [CFString: Any]) throws {
+        let status = client.delete(query)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw SecurityCredentialKeychainError.status(status)
         }
     }
 
     private func baseQuery(
-        service: String,
+        service: String? = nil,
         account: String? = nil
     ) -> [CFString: Any] {
         var query: [CFString: Any] = [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: service,
             kSecAttrSynchronizable: kSecAttrSynchronizableAny,
             kSecUseDataProtectionKeychain: true,
         ]
+        if let service { query[kSecAttrService] = service }
         if let account {
             query[kSecAttrAccount] = account
         }

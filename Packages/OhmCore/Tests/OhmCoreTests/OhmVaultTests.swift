@@ -214,7 +214,7 @@ struct OhmVaultTests {
             agentPolicy: .whileUnlocked
         )
         let record = VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation)
-        await store.savePasskey(record, in: spaceID)
+        await store.savePasskey(record)
 
         let challenge = Data("random-webauthn-challenge-bytes".utf8)
 
@@ -286,9 +286,9 @@ struct OhmVaultTests {
         #expect(try Self.verifies(assertion2, publicKey: privateKey.publicKey))
 
         // 4e. Policy `.never` denies assertion.
-        var neverRecord = try #require(await store.passkeyRecord(id: metadata.id, in: spaceID))
+        var neverRecord = try #require(await store.passkeyRecord(id: metadata.id))
         neverRecord.metadata.agentPolicy = .never
-        await store.savePasskey(neverRecord, in: spaceID)
+        await store.savePasskey(neverRecord)
         await #expect(throws: OhmVaultError.deniedByPolicy(.never)) {
             _ = try await authenticator.assert(
                 rpId: "github.com",
@@ -299,9 +299,9 @@ struct OhmVaultTests {
         }
 
         // 4f. Policy `.ask` requires confirmation: declined throws userDeclined, approved succeeds.
-        var askRecord = try #require(await store.passkeyRecord(id: metadata.id, in: spaceID))
+        var askRecord = try #require(await store.passkeyRecord(id: metadata.id))
         askRecord.metadata.agentPolicy = .ask
-        await store.savePasskey(askRecord, in: spaceID)
+        await store.savePasskey(askRecord)
 
         await #expect(throws: OhmVaultError.userDeclined) {
             _ = try await authenticator.assert(
@@ -349,8 +349,7 @@ struct OhmVaultTests {
             agentPolicy: .always
         )
         await store.savePasskey(
-            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation),
-            in: spaceID
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation)
         )
 
         let challenge = Data("uv-test-challenge".utf8)
@@ -446,8 +445,7 @@ struct OhmVaultTests {
             agentPolicy: .always
         )
         await store.savePasskey(
-            VaultPasskeyRecord(metadata: ipv6Meta, privateKeyData: P256.Signing.PrivateKey().derRepresentation),
-            in: spaceID
+            VaultPasskeyRecord(metadata: ipv6Meta, privateKeyData: P256.Signing.PrivateKey().derRepresentation)
         )
         let ipv6Assertion = try await authenticator.assert(
             rpId: "::1",
@@ -562,8 +560,7 @@ struct OhmVaultTests {
             agentPolicy: .ask
         )
         await store.savePasskey(
-            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation),
-            in: spaceID
+            VaultPasskeyRecord(metadata: metadata, privateKeyData: privateKey.derRepresentation)
         )
 
         actor PromptCounter {
@@ -707,21 +704,17 @@ struct OhmVaultTests {
                 self.gate = gate
             }
 
-            func passkeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
-                await base.passkeys(in: spaceID)
+            func passkeys() async throws -> [VaultPasskeyMetadata] { await base.passkeys() }
+            func homes() async throws -> [UUID: UUID] { await base.homes() }
+            func passkeyRecord(id: UUID) async throws -> VaultPasskeyRecord? {
+                await base.passkeyRecord(id: id)
             }
-            func passkeys(matchingRPID rpId: String, in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
-                await base.passkeys(matchingRPID: rpId, in: spaceID)
-            }
-            func passkeyRecord(id: UUID, in spaceID: UUID) async throws -> VaultPasskeyRecord? {
-                await base.passkeyRecord(id: id, in: spaceID)
-            }
-            func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async throws {
+            func savePasskey(_ record: VaultPasskeyRecord) async throws {
                 await gate.waitForBlocker()
-                await base.savePasskey(record, in: spaceID)
+                await base.savePasskey(record)
             }
-            func deletePasskey(id: UUID, in spaceID: UUID) async throws {
-                await base.deletePasskey(id: id, in: spaceID)
+            func deletePasskey(id: UUID) async throws {
+                await base.deletePasskey(id: id)
             }
         }
 
@@ -762,7 +755,7 @@ struct OhmVaultTests {
         await #expect(throws: OhmVaultError.lockedSpaceBlocked) {
             _ = try await queuedTask.value
         }
-        let persistedAfterLock = try #require(await store.passkeyRecord(id: metadata.id, in: spaceID))
+        let persistedAfterLock = try #require(await store.passkeyRecord(id: metadata.id))
         #expect(persistedAfterLock.metadata.signCount == 13)
 
         // Locked Space is STILL blocked even if preAuthorized is true.
@@ -778,8 +771,8 @@ struct OhmVaultTests {
         }
 
         // Serialized deletion removes the credential cleanly.
-        try await authenticator.deletePasskey(id: metadata.id, in: spaceID)
-        #expect(await store.passkeyRecord(id: metadata.id, in: spaceID) == nil)
+        try await authenticator.deletePasskey(id: metadata.id)
+        #expect(await store.passkeyRecord(id: metadata.id) == nil)
     }
 
     // MARK: - 5. SecretRedactor Vault Extensions

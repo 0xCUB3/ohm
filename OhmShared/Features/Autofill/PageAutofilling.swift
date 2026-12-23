@@ -20,6 +20,10 @@ protocol PageAutofilling: AnyObject {
     /// The store whose passwords `request` may be offered now, or nil when
     /// none may.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore?
+    /// Follows the page's sign-ins with accounts from elsewhere.
+    var signIn: PageSignIn { get }
+    /// The store that may keep a login for `site` now, or nil when none may.
+    func store(savingFor site: CredentialOrigin) -> BrowserStore?
     /// The store that may keep `candidate` now, or nil when none may.
     func store(saving candidate: BrowserCredentialSaveCandidate) -> BrowserStore?
     /// Asks the person whether to save, over the page. A page no window shows
@@ -42,13 +46,30 @@ extension PageAutofilling {
         return (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
     }
 
+    /// The accounts from elsewhere that sign in to the site that asks.
+    func providerSignIns(
+        for request: BrowserCredentialFillRequest, from browser: BrowserStore
+    ) async -> [CredentialDescriptor] {
+        guard let page else { return [] }
+        return (try? await browser.providerSignIns(for: request.origin, in: page.spaceID)) ?? []
+    }
+
+    /// Signs in to the site with the account from elsewhere `id` names.
+    func signIn(with id: UUID, for request: BrowserCredentialFillRequest) async throws {
+        guard let page, let browser = store(offering: request),
+            let login = await providerSignIns(for: request, from: browser).first(where: { $0.id == id })
+        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
+        guard await signIn.go(on: login) else { throw BrowserCredentialFillError.formChanged }
+        page.credentialState.dismissFillRequest()
+    }
+
     /// The logins for the site that make verification codes, best first.
     func codeAccounts(
         for request: BrowserCredentialFillRequest, from browser: BrowserStore
     ) async -> [AutofillAccount] {
         let logins = await logins(for: request, from: browser)
-        guard !logins.isEmpty, let page,
-            let extras = try? await browser.savedCredentialInventory(in: page.spaceID).extras
+        guard !logins.isEmpty,
+            let extras = try? await browser.credentialVault.inventory().extras
         else { return [] }
         let accounts = logins.filter { extras[$0.id]?.hasCode == true }.map { AutofillAccount($0, as: .code) }
         return AutofillAccount.ranked(accounts, for: request)
@@ -60,20 +81,19 @@ extension PageAutofilling {
     func fillLogin(_ id: UUID, for live: BrowserCredentialFillRequest) async throws {
         guard let page, let browser = store(offering: live),
             await logins(for: live, from: browser).contains(where: { $0.id == id }),
-            let credential = try await browser.credential(id: id, in: page.spaceID),
+            let credential = try await browser.credentialVault.credential(id: id),
             store(offering: live) === browser
         else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
         if live.fields.password != nil { keepFromAgents(credential.password) }
-        try await page.fillCredential(
-            credential, for: live.id,
-            vaults: try browser.credentialAccess(.fill, in: page.spaceID, origin: live.origin).vaults)
+        try await page.fillCredential(credential, for: live.id)
+        try? await browser.noteUse(of: credential)
     }
 
     /// Fills the code the login `id` makes now, by the same rules.
     func fillCode(of id: UUID, for live: BrowserCredentialFillRequest) async throws {
         guard let page, let fields = live.codeFields, let browser = store(offering: live),
             await logins(for: live, from: browser).contains(where: { $0.id == id }),
-            let link = try await browser.credentialExtras(id: id, in: page.spaceID)?.codeLink,
+            let link = try await browser.credentialVault.extras(id: id)?.codeLink,
             let setup = try browser.core.query(ParseCodeSetup(text: link)).setup,
             store(offering: live) === browser
         else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
@@ -122,7 +142,7 @@ extension PageAutofilling {
         let login = made.login
         guard !submitted.username.isEmpty, login.username != submitted.username else { return true }
         _ = try? await browser.editCredential(
-            id: login.id, in: page.spaceID,
+            id: login.id,
             edit: BrowserCredentialEdit(
                 title: login.displayName ?? "", username: submitted.username, sites: login.sites, password: nil,
                 extras: nil))

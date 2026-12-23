@@ -774,21 +774,15 @@ public protocol OhmBrowserBridge: Sendable {
     /// Tells the person, before each action, that an agent is using an app.
     func showComputerUse(_ use: ComputerUse) async
     func endComputerUse(chatID: UUID) async
-    /// Lists safe, secret-free metadata for Ohm Vault credentials (passwords, TOTP, passkeys) in the active unlocked
-    /// Space, optionally filtered to credentials matching `origin`. Never returns secret values.
-    func vaultList(origin: String?) async throws -> [VaultCredentialSummary]
-    /// Blindly injects a saved login (username + password) into `tabID` after verifying strict eTLD+1 origin match
-    /// and the credential's `VaultAgentPolicy`. Never returns password bytes.
-    func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult
-    /// Blindly computes and injects a live RFC 6238 TOTP code into `tabID` after verifying strict eTLD+1 origin match
-    /// and the credential's `VaultAgentPolicy`. Never returns the TOTP code or secret.
-    func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult
-    /// Authorizes/executes an Ohm Vault WebAuthn P-256 passkey assertion for `tabID`'s verified `rpId` under the
-    /// credential's `VaultAgentPolicy`. Never returns private key bytes.
-    func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult
-    /// The saved sign-in to use in a tab: the account the person named, the only one, or the one used last.
-    func vaultCredential(tabID: UUID, account: String?, kind: VaultUse.Kind) async throws -> UUID
-    /// Makes, saves and fills a strong password in a sign-up or change form. Never returns it.
+    /// Signs `tabID` in with what the person last used on its site, as far as it goes alone. No secret is ever part of
+    /// the answer.
+    func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome
+    /// Whether the page still waits for what the person was asked for. Nil while it doesn't say.
+    func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool?
+    /// The saved way in to the site of a page nobody is signed in on, in a few words, or nil.
+    func signInHint(tabID: UUID) async -> String?
+    /// Makes, saves and fills a strong password in a sign-up or change form, which the person has let the agent do.
+    /// Never returns it.
     func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult
 }
 
@@ -799,25 +793,13 @@ extension OhmBrowserBridge {
         throw BrowserBridgeError.unsupportedAction("computer(\(action))")
     }
 
-    public func vaultList(origin: String?) async throws -> [VaultCredentialSummary] {
-        throw BrowserBridgeError.unsupportedAction("vault_list")
+    public func signIn(tabID: UUID, _ turn: SignInTurn) async throws -> SignInOutcome {
+        throw BrowserBridgeError.unsupportedAction("browser_sign_in")
     }
 
-    public func vaultFill(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
-        throw BrowserBridgeError.unsupportedAction("vault_fill")
-    }
+    public func isWaiting(for need: SignInNeed, tabID: UUID) async -> Bool? { nil }
 
-    public func vaultTOTP(tabID: UUID, credentialID: UUID) async throws -> VaultFillResult {
-        throw BrowserBridgeError.unsupportedAction("vault_totp")
-    }
-
-    public func vaultPasskey(tabID: UUID, credentialID: UUID) async throws -> VaultPasskeyResult {
-        throw BrowserBridgeError.unsupportedAction("vault_passkey")
-    }
-
-    public func vaultCredential(tabID: UUID, account: String?, kind: VaultUse.Kind) async throws -> UUID {
-        throw BrowserBridgeError.unsupportedAction("vault")
-    }
+    public func signInHint(tabID: UUID) async -> String? { nil }
 
     public func vaultNewPassword(tabID: UUID, account: String?) async throws -> VaultFillResult {
         throw BrowserBridgeError.unsupportedAction("vault_new_password")

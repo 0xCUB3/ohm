@@ -32,13 +32,14 @@ Every persistent Space owns its own browsing state. A Space boundary includes:
 
 - the engine profile: a WebKit website data store or a Chromium profile, with its cookies, cache, and sessions
 - tabs, pinned sites, folders, history, archive, and appearance
-- Ohm Passwords and credential matching
 - content-blocking and permission state
 - synchronization records and deletion tombstones
 
 Private Spaces use non-persistent engine storage and do not join normal persistence or sync. Quick Window and Peek are transient presentations, but deliberately borrow the selected Space's session boundary when a signed-in preview is useful.
 
-Space deletion is coordinated across browser state, website data, credentials, sync records, and window restoration. A stale synced record must not resurrect a deleted Space.
+Passwords, codes, passkeys and accounts from elsewhere belong to no Space: every Space uses one library, so deleting, replacing or syncing a Space never reaches one. Only the person's own Delete in Passwords removes a secret. A login keeps the Space it was saved in, whose lock goes on covering it: while that Space is locked it shows and fills nowhere.
+
+Space deletion is coordinated across browser state, website data, sync records, and window restoration. A stale synced record must not resurrect a deleted Space.
 
 ## Data and synchronization
 
@@ -74,7 +75,9 @@ The macOS window coordinator, live-page handoff and mirrored preview, Blank Wind
 
 ## Credentials and privacy
 
-Ohm Passwords are stored in the Keychain and matched by origin. Each Space can disable Ohm-owned suggestions, generation, save prompts, and HTTP-auth reuse without deleting its stored credentials. Sensitive reveals and exports require device authentication. Page-to-app credential messages are schema-checked and origin-bound. Ohm's suggestions answer only the person's own input: before an agent's input reaches a page, the credential bridge in each of its documents closes the popup, and until the engine has delivered that input no field offers a fill and no key reaches the popup.
+Ohm Passwords are stored in the Keychain as one library and matched by origin. `CredentialLibraryMigration` brings in what builds before it filed under each Space, item by item and from any stop; what is in iCloud also stays where it was for devices whose builds read only Spaces, which don't see what changes in the library. Each Space can disable Ohm-owned suggestions, generation, save prompts, and HTTP-auth reuse without deleting its stored credentials. Sensitive reveals and exports require device authentication. Page-to-app credential messages are schema-checked and origin-bound. An account the person has elsewhere, such as Google's or their school's, is kept as a login of its own with its provider and account and no password. The core learns it from what happened (`SignInWatch`): the site asked the person to sign in or sent them by itself, the page or a window it opened reached the provider, and it came back to the site signed in. Refused, closed, private and unproven sign-ins leave nothing. Ohm's suggestions answer only the person's own input: before an agent's input reaches a page, the credential bridge in each of its documents closes the popup, and until the engine has delivered that input no field offers a fill and no key reaches the popup.
+
+An agent signs in through one tool. `AgentSignIn` looks at the page, takes the step it asks for with what the person last used on the site, and looks again; it sends nothing to the same form twice, and hands back what only the person can do or allow. `OhmAgentVaultController` decides what an agent may use, and the agent hears the method and account, never a secret.
 
 The privacy manifest is shipped from `OhmShared/Resources/PrivacyInfo.xcprivacy`. The macOS app declares Apple's approved Web Browser Public Key Credential entitlement for system passkey access and the iCloud Passwords helper. Its signing profiles must include that capability; system passkey access also requires the user's authorization. Other managed capabilities remain gated on platform-specific Apple approval.
 

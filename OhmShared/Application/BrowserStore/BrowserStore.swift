@@ -33,7 +33,6 @@ final class BrowserStore {
     /// The process's core, which every window of every browsing mode shares.
     @ObservationIgnored let core: OhmKernel
     @ObservationIgnored let credentialVault: any CredentialVault
-    @ObservationIgnored weak var agentVault: OhmAgentVaultController?
 
     /// The last password save, which the next one waits for.
     @ObservationIgnored var credentialSave: Task<Void, any Error>?
@@ -307,7 +306,6 @@ extension BrowserStore {
             linkPreferences: linkPreferences,
             core: core
         )
-        store.agentVault = agentVault
         store.localSyncErrorDescription = localSyncErrorDescription
         return store
     }

@@ -25,6 +25,7 @@ struct CoreChangeBatch {
     var broughtForward: [WindowBroughtForward] = []
     var adoptedWindows: [OfferedWindowAdopted] = []
     var closedTransientPages: [TransientPageClosed] = []
+    var providerSignIns: [SignedInWithProvider] = []
     var closesReady: [CloseReady] = []
     var dataDeleted: [DataDeleted] = []
     var websiteDataRead: [WebsiteDataRead] = []

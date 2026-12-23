@@ -17,9 +17,9 @@ struct VaultSecret: Sendable, CustomStringConvertible, CustomDebugStringConverti
     var debugDescription: String { description }
 }
 
-/// Shows and changes a Space's saved logins for the device owner. The first secret needs their approval,
-/// which lasts a few minutes, so copying several asks once. A locked or private Space gives none. Only
-/// Passwords uses this: no agent or automation command reaches it.
+/// Shows and changes saved logins for the device owner. The first secret needs their approval, which lasts a
+/// few minutes, so copying several asks once. The library gives none saved in a locked Space, and a private
+/// window gives none at all. Only Passwords uses this: no agent or automation command reaches it.
 @MainActor
 final class VaultSecrets {
     // MARK: - Types
@@ -44,54 +44,49 @@ final class VaultSecrets {
 
     private let passkeyStore: any VaultPasskeyStoring
     private let authenticator: any BrowserDeviceAuthenticating
-    /// Whether a Space is locked. Unknown Spaces count as locked.
-    private let isLocked: @MainActor (UUID) -> Bool
     private let now: @MainActor () -> Date
-    /// When the device owner approved seeing each Space's passwords.
-    private var approvals: [UUID: Date] = [:]
+    /// When the device owner approved seeing the passwords.
+    private var approvedAt: Date?
 
     // MARK: - Initializers
 
     init(
         passkeyStore: any VaultPasskeyStoring, authenticator: any BrowserDeviceAuthenticating,
-        isLocked: @escaping @MainActor (UUID) -> Bool, now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() }
     ) {
         self.passkeyStore = passkeyStore
         self.authenticator = authenticator
-        self.isLocked = isLocked
         self.now = now
     }
 
     // MARK: - Actions - Reading
 
-    /// Asks the device owner to open a Space's passwords, and answers until when their approval stands.
-    func unlock(_ spaceID: UUID, browser: BrowserStore) async throws -> Date {
-        try await approve(spaceID, browser: browser)
-        return (approvals[spaceID] ?? now()).addingTimeInterval(Self.approvalLifetime)
+    /// Asks the device owner to open the passwords, and answers until when their approval stands.
+    func unlock(browser: BrowserStore) async throws -> Date {
+        try await approve(browser)
+        return (approvedAt ?? now()).addingTimeInterval(Self.approvalLifetime)
     }
 
     /// The login `id`, once the device owner approves.
-    func reveal(_ id: UUID, in spaceID: UUID, browser: BrowserStore) async throws -> VaultSecret {
-        try await approve(spaceID, browser: browser)
-        guard let saved = try await browser.credential(id: id, in: spaceID) else {
+    func reveal(_ id: UUID, browser: BrowserStore) async throws -> VaultSecret {
+        try await approve(browser)
+        guard let saved = try await browser.credentialVault.credential(id: id) else {
             throw CredentialVaultError.missingCredential
         }
-        let extras = try await browser.credentialExtras(id: id, in: spaceID) ?? .empty
-        // Reading took a moment, in which the Space may have been locked.
-        try requireAccess(to: spaceID, browser: browser)
+        let extras = try await browser.credentialVault.extras(id: id) ?? .empty
         return VaultSecret(
             id: id, title: saved.descriptor.displayName ?? "", username: saved.descriptor.username,
             password: saved.password, sites: saved.descriptor.origins, notes: extras.notes, codeLink: extras.codeLink)
     }
 
     /// Asks for approval again before the next secret.
-    func forgetApprovals() { approvals = [:] }
+    func forgetApprovals() { approvedAt = nil }
 
     // MARK: - Actions - Changing
 
     /// Saves a new login, or what changed about one.
-    func save(_ secret: VaultSecret, isNew: Bool, in spaceID: UUID, browser: BrowserStore) async throws {
-        try requireAccess(to: spaceID, browser: browser)
+    func save(_ secret: VaultSecret, isNew: Bool, browser: BrowserStore) async throws {
+        guard let spaceID = browser.credentialHome else { throw CredentialVaultError.missingSpace }
         guard let origin = secret.sites.first else { throw Failure.invalidWebsite }
         let extras = BrowserCredentialExtras(notes: secret.notes, codeLink: secret.codeLink)
         if isNew {
@@ -102,24 +97,23 @@ final class VaultSecrets {
             try await browser.importCredential(
                 BrowserCredential(descriptor: descriptor, password: secret.password), extras: extras, in: spaceID)
         } else {
-            try await approve(spaceID, browser: browser)
+            try await approve(browser)
             try await browser.editCredential(
-                id: secret.id, in: spaceID,
+                id: secret.id,
                 edit: BrowserCredentialEdit(
                     title: secret.title, username: secret.username, sites: secret.sites, password: secret.password,
                     extras: extras))
         }
     }
 
-    /// Deletes logins and passkeys for good, once the device owner approves.
-    func delete(_ items: [VaultListItem], in spaceID: UUID, browser: BrowserStore) async throws {
-        try await approve(spaceID, browser: browser)
+    /// Deletes logins and passkeys for good, once the device owner approves. Nothing else ever does.
+    func delete(_ items: [VaultListItem], browser: BrowserStore) async throws {
+        try await approve(browser)
         for item in items {
-            try requireAccess(to: spaceID, browser: browser)
             if item.isPasskey {
-                try await passkeyStore.deletePasskey(id: item.id, in: spaceID)
+                try await passkeyStore.deletePasskey(id: item.id)
             } else {
-                try await browser.deleteCredential(id: item.id, in: spaceID)
+                try await browser.credentialVault.delete(id: item.id)
             }
         }
     }
@@ -149,25 +143,13 @@ final class VaultSecrets {
 
     // MARK: - Actions - Access
 
-    private func requireAccess(to spaceID: UUID, browser: BrowserStore) throws {
+    private func approve(_ browser: BrowserStore) async throws {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
-        guard browser.spaceModel(spaceID) != nil else { throw CredentialVaultError.missingSpace }
-        guard !isLocked(spaceID) else {
-            approvals[spaceID] = nil
-            throw OhmVaultError.lockedSpaceBlocked
-        }
-    }
-
-    private func approve(_ spaceID: UUID, browser: BrowserStore) async throws {
-        try requireAccess(to: spaceID, browser: browser)
-        if let approved = approvals[spaceID], (0...Self.approvalLifetime).contains(now().timeIntervalSince(approved)) {
-            return
-        }
-        approvals[spaceID] = nil
+        if let approvedAt, (0...Self.approvalLifetime).contains(now().timeIntervalSince(approvedAt)) { return }
+        approvedAt = nil
         guard try await authenticator.authenticate(reason: String(localized: "show your passwords")) else {
             throw OhmVaultError.userDeclined
         }
-        try requireAccess(to: spaceID, browser: browser)
-        approvals[spaceID] = now()
+        approvedAt = now()
     }
 }

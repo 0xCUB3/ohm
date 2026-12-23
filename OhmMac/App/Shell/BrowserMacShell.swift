@@ -242,17 +242,10 @@ final class BrowserMacShell {
             return
         }
         let application = running.application
-        guard let spaceID = application.browser.shownSpace?.id ?? application.browser.spaceModels.first?.id else {
-            return
-        }
         OrbitSettingsWindowController.shared.show(application: application, destination: .passwords)
         Task { @MainActor in
             if #available(macOS 26.0, *) {
-                await application.vault.imports.receive(
-                    token: token,
-                    into: spaceID,
-                    browser: application.browser
-                )
+                await application.vault.imports.receive(token: token, browser: application.browser)
             }
         }
     }

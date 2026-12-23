@@ -96,7 +96,7 @@ extension AskSessionStore {
         tellMac(of: id) { $0.spaceID = spaceID }
     }
 
-    /// Hands the chats of Space `spaceID`, which goes, to `heirID`, as its passwords are. One that asked for the
+    /// Hands the chats of Space `spaceID`, which goes, to `heirID`. One that asked for the
     /// device's owner has no heir and takes them with it.
     func spaceWent(_ spaceID: UUID, to heirID: UUID?) {
         for chat in threads where chat.spaceID == spaceID {

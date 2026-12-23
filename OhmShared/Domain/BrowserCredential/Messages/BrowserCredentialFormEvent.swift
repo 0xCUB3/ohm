@@ -68,6 +68,19 @@ struct BrowserCredentialFormEvent: Hashable, Sendable, Decodable {
                 && !message.containsSubmission
         })
 
+    /// Something the person pressed, with what the page showed about being
+    /// signed in. It may set out to sign them in with an account they have
+    /// elsewhere.
+    static let press = BrowserCredentialFormEvent(
+        name: "press", captureEvent: nil,
+        accepts: { message in
+            message.isTrustedUserEvent
+                && message.signIn != nil
+                && !message.containsFields
+                && !message.containsValues
+                && !message.containsSubmission
+        })
+
     /// A sent form: trusted, with its fields, how it was sent, and the values
     /// that belong to its fields.
     private static let sent: @Sendable (BrowserCredentialFormFields) -> Bool = { message in
@@ -80,7 +93,9 @@ struct BrowserCredentialFormEvent: Hashable, Sendable, Decodable {
             && message.values?.isEmpty == false
     }
 
-    static let all: [BrowserCredentialFormEvent] = [username, focus, submit, documentState, fieldGeometry, key]
+    static let all: [BrowserCredentialFormEvent] = [
+        username, focus, submit, documentState, fieldGeometry, key, press,
+    ]
 
     // MARK: - Variables
 

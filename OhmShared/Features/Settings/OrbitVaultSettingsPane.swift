@@ -1,7 +1,7 @@
 import OhmCore
 import SwiftUI
 
-/// The Passwords pane: opens a Space's Passwords, brings some in from another app and sends them to one,
+/// The Passwords pane: opens Passwords, brings some in from another app and sends them to one,
 /// and says what agents may use.
 struct OrbitVaultSettingsPane: View {
     // MARK: - Variables
@@ -13,32 +13,12 @@ struct OrbitVaultSettingsPane: View {
     #endif
 
     @Environment(OhmAgentVaultController.self) private var vault: OhmAgentVaultController?
-    @State private var selectedSpaceID: UUID?
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var showsActivity = false
     @State private var showsExcluded = false
 
-    private var selectedSpace: SpaceModel? {
-        browser.spaceModel(selectedSpaceID ?? browser.selectedSpaceID) ?? browser.spaceModels.first
-    }
-
-    private var isLocked: Bool { selectedSpace.map { spaceAccess.isLocked($0) } ?? true }
-
     var body: some View {
-        content
-            .onAppear {
-                guard selectedSpaceID == nil else { return }
-                selectedSpaceID = vault?.imports.spaceID ?? browser.selectedSpaceID
-            }
-            .onChange(of: selectedSpaceID) { _, spaceID in
-                if let spaceID { vault?.imports.retarget(to: spaceID) }
-                vault?.exports.dismiss()
-            }
-            .onChange(of: isLocked) { _, isLocked in
-                guard isLocked else { return }
-                auditEntries = []
-                showsActivity = false
-            }
+        content.onAppear { vault?.exports.dismiss() }
     }
 
     // MARK: - Actions - Layout
@@ -46,99 +26,77 @@ struct OrbitVaultSettingsPane: View {
     #if os(macOS)
         private var content: some View {
             OrbitSettingsForm {
-                OrbitSettingsSpacePopUp(spaces: browser.spaceModels, selection: $selectedSpaceID)
-                if let space = selectedSpace, let vault {
-                    if spaceAccess.isLocked(space) {
-                        lockedSection(space)
-                    } else {
-                        OrbitSettingsRow("Passwords") {
-                            Button("Open Passwords…") { OrbitSettingsPlatform.openPasswords(space.id) }
-                        }
-                        .orbitSettingsGroup()
-                        if !excludedSites(of: space).isEmpty {
-                            Button("Show Excluded Websites…") { showsExcluded = true }.buttonStyle(.link)
-                        }
-                        OrbitSettingsRow("Import and export") {
-                            OrbitVaultTransferControls(space: space, browser: browser, vault: vault)
-                        }
-                        .orbitSettingsGroup()
-                        OrbitSettingsRow("Agents can use passwords") {
-                            HStack {
-                                Picker("Agents can use passwords", selection: spacePolicy(of: space, in: vault)) {
-                                    policyChoices
-                                }
-                                .labelsHidden()
-                                .orbitSettingsPopUpWidth(180)
-                                Button("Agent Activity…") { showsActivity = true }
-                            }
-                        }
-                        .orbitSettingsGroup()
-                        OrbitSettingsCaption(
-                            policySummary(of: space, in: vault))
+                if let vault {
+                    OrbitSettingsRow("Passwords") {
+                        Button("Open Passwords…") { OrbitSettingsPlatform.openPasswords() }
                     }
+                    .orbitSettingsGroup()
+                    if !browser.excludedPasswordSites.isEmpty {
+                        Button("Show Excluded Websites…") { showsExcluded = true }.buttonStyle(.link)
+                    }
+                    OrbitSettingsRow("Import and export") {
+                        OrbitVaultTransferControls(browser: browser, vault: vault)
+                    }
+                    .orbitSettingsGroup()
+                    OrbitSettingsRow("Agents can use passwords") {
+                        HStack {
+                            Picker("Agents can use passwords", selection: Bindable(vault).defaultPolicy) {
+                                policyChoices
+                            }
+                            .labelsHidden()
+                            .orbitSettingsPopUpWidth(180)
+                            Button("Agent Activity…") { showsActivity = true }
+                        }
+                    }
+                    .orbitSettingsGroup()
+                    OrbitSettingsCaption(policySummary(of: vault))
                 }
             }
-            .sheet(isPresented: $showsExcluded) {
-                if let space = selectedSpace { OrbitExcludedWebsitesSheet(space: space, browser: browser) }
-            }
+            .sheet(isPresented: $showsExcluded) { OrbitExcludedWebsitesSheet(browser: browser) }
             .sheet(isPresented: $showsActivity) {
-                if let space = selectedSpace, let vault {
+                if let vault {
                     OrbitSettingsSheet {
                         List { activityRows }
                             .orbitSettingsList(empty: auditEntries.isEmpty ? "No Agent Activity" : nil)
                     }
-                    .task { await loadActivity(of: space, from: vault) }
+                    .task { await loadActivity(from: vault) }
                 }
             }
         }
     #else
         private var content: some View {
             Form {
-                if browser.spaceModels.count > 1 {
-                    Section { Picker("Space", selection: $selectedSpaceID) { spaceChoices } }
-                }
-                if let space = selectedSpace, let vault {
-                    if spaceAccess.isLocked(space) {
-                        lockedSection(space)
-                    } else {
+                if let vault {
+                    Section {
+                        Button("Open Passwords", systemImage: "key") {
+                            passwords = OrbitPasswordsModel(browser: browser, spaceAccess: spaceAccess, vault: vault)
+                        }
+                    }
+                    let excluded = browser.excludedPasswordSites
+                    if !excluded.isEmpty {
                         Section {
-                            Button("Open Passwords", systemImage: "key") {
-                                passwords = OrbitPasswordsModel(
-                                    browser: browser, spaceAccess: spaceAccess, vault: vault, spaceID: space.id)
-                            }
-                        }
-                        let excluded = excludedSites(of: space)
-                        if !excluded.isEmpty {
-                            Section {
-                                ForEach(excluded, id: \.self) { Text(verbatim: $0.shortName) }
-                                    .onDelete { places in
-                                        for site in places.map({ excluded[$0] }) {
-                                            browser.allowSavingCredentials(for: site, in: space.id)
-                                        }
-                                    }
-                            } header: {
-                                Text("Excluded Websites")
-                            } footer: {
-                                Text("Ohm doesn’t offer to save passwords for these websites.")
-                            }
-                        }
-                        Section("Import and export") {
-                            OrbitVaultTransferControls(space: space, browser: browser, vault: vault)
-                        }
-                        Section {
-                            Picker("Agents can use passwords", selection: spacePolicy(of: space, in: vault)) {
-                                policyChoices
-                            }
-                            DisclosureGroup("Agent activity", isExpanded: $showsActivity) {
-                                if auditEntries.isEmpty { Text("No Agent Activity").foregroundStyle(.secondary) }
-                                activityRows
-                            }
-                            .task(id: showsActivity) {
-                                if showsActivity { await loadActivity(of: space, from: vault) }
-                            }
+                            ForEach(excluded, id: \.self) { Text(verbatim: $0.shortName) }
+                                .onDelete {
+                                    for site in $0.map({ excluded[$0] }) { browser.allowSavingCredentials(for: site) }
+                                }
+                        } header: {
+                            Text("Excluded Websites")
                         } footer: {
-                            policySummary(of: space, in: vault)
+                            Text("Ohm doesn’t offer to save passwords for these websites.")
                         }
+                    }
+                    Section("Import and export") {
+                        OrbitVaultTransferControls(browser: browser, vault: vault)
+                    }
+                    Section {
+                        Picker("Agents can use passwords", selection: Bindable(vault).defaultPolicy) { policyChoices }
+                        DisclosureGroup("Agent activity", isExpanded: $showsActivity) {
+                            if auditEntries.isEmpty { Text("No Agent Activity").foregroundStyle(.secondary) }
+                            activityRows
+                        }
+                        .task(id: showsActivity) { if showsActivity { await loadActivity(from: vault) } }
+                    } footer: {
+                        policySummary(of: vault)
                     }
                 }
             }
@@ -149,22 +107,6 @@ struct OrbitVaultSettingsPane: View {
         }
     #endif
 
-    private func excludedSites(of space: SpaceModel) -> [CredentialOrigin] {
-        space.settings.credentialPreferences.neverSavedSites
-    }
-
-    private func lockedSection(_ space: SpaceModel) -> some View {
-        OrbitSettingsLockedSpaceSection(
-            space: space, spaceAccess: spaceAccess,
-            description: "Unlock \(space.settings.name) to see its passwords."
-        )
-        .id(space.id)
-    }
-
-    private var spaceChoices: some View {
-        ForEach(browser.spaceModels) { Text($0.settings.name).tag(Optional($0.id)) }
-    }
-
     @ViewBuilder
     private var policyChoices: some View {
         Text("Default").tag(VaultAgentPolicy?.none)
@@ -172,11 +114,11 @@ struct OrbitVaultSettingsPane: View {
         ForEach(VaultAgentPolicy.allCases, id: \.self) { Text($0.title).tag(Optional($0)) }
     }
 
-    /// What the Space's choice means, or what happens while there is none.
-    private func policySummary(of space: SpaceModel, in vault: OhmAgentVaultController) -> Text {
-        if let choice = spacePolicy(of: space, in: vault).wrappedValue { return Text(verbatim: choice.summary) }
+    /// What the choice means, or what happens while there is none.
+    private func policySummary(of vault: OhmAgentVaultController) -> Text {
+        if let choice = vault.defaultPolicy { return Text(verbatim: choice.summary) }
         return Text(
-            "Only Ask in \(TrustDialMode.handsFree.title) can use saved passwords, codes and passkeys. You confirm that once."
+            "Only Ask can sign in for you. It asks first, or in \(TrustDialMode.handsFree.title) goes ahead once you confirm that."
         )
     }
 
@@ -195,23 +137,13 @@ struct OrbitVaultSettingsPane: View {
         }
     }
 
-    // MARK: - Actions - Policies
-
-    private func spacePolicy(of space: SpaceModel, in vault: OhmAgentVaultController) -> Binding<VaultAgentPolicy?> {
-        Binding(
-            get: { vault.spacePolicyChoice(for: space.id) },
-            set: { policy in
-                guard !spaceAccess.isLocked(space) else { return }
-                vault.setSpaceDefaultPolicy(policy, for: space.id)
-            })
-    }
-
     // MARK: - Actions - Loading
 
-    private func loadActivity(of space: SpaceModel, from vault: OhmAgentVaultController) async {
-        let entries = await vault.auditLog.recent(limit: 500)
-        guard !spaceAccess.isLocked(space) else { return }
-        auditEntries = Array(entries.filter { $0.spaceID == space.id }.prefix(50))
+    /// The latest activity, but for what happened in a Space that is locked now.
+    private func loadActivity(from vault: OhmAgentVaultController) async {
+        let locked = spaceAccess.lockedSpaceIDs
+        auditEntries = await Array(
+            vault.auditLog.recent(limit: 500).filter { $0.spaceID.map { !locked.contains($0) } ?? true }.prefix(50))
     }
 }
 
@@ -220,13 +152,12 @@ struct OrbitVaultSettingsPane: View {
     private struct OrbitExcludedWebsitesSheet: View {
         // MARK: - Variables
 
-        let space: SpaceModel
         let browser: BrowserStore
 
         @State private var selection: Set<CredentialOrigin> = []
 
         var body: some View {
-            let sites = space.settings.credentialPreferences.neverSavedSites
+            let sites = browser.excludedPasswordSites
             OrbitSettingsSheet {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Excluded Websites").font(.headline)
@@ -245,7 +176,7 @@ struct OrbitVaultSettingsPane: View {
         // MARK: - Actions - Changing
 
         private func remove() {
-            for site in selection { browser.allowSavingCredentials(for: site, in: space.id) }
+            for site in selection { browser.allowSavingCredentials(for: site) }
             selection = []
         }
     }
@@ -262,6 +193,7 @@ extension VaultAuditEntry.Action {
         case .importCXF: String(localized: "Imported passwords")
         case .exportCXF: String(localized: "Exported passwords")
         case .savePassword: String(localized: "Saved new password")
+        case .useAccount: String(localized: "Used account")
         }
     }
 }

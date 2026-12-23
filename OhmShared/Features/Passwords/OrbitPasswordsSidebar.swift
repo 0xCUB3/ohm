@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The categories as tiles, over the Spaces whose passwords can be shown.
+/// The categories as tiles, over the locked Spaces whose passwords would join them.
 struct OrbitPasswordsSidebar: View {
     // MARK: - Static Variables
 
@@ -34,7 +34,7 @@ struct OrbitPasswordsSidebar: View {
                         .buttonStyle(.plain)
                     }
                 }
-                if model.browser.spaceModels.count > 1 { spaces }
+                if !model.lockedSpaces.isEmpty { lockedSpaces }
             }
             .padding(.horizontal, Self.spacing + 4)
             .padding(.vertical, 8)
@@ -47,15 +47,15 @@ struct OrbitPasswordsSidebar: View {
 
     // MARK: - Actions - Spaces
 
-    private var spaces: some View {
+    private var lockedSpaces: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Spaces")
+            Text("Locked Spaces")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .padding(.leading, 4)
                 .padding(.bottom, 4)
             VStack(spacing: 0) {
-                ForEach(model.browser.spaceModels) { spaceRow($0) }
+                ForEach(model.lockedSpaces) { spaceRow($0) }
             }
             #if os(iOS)
                 .padding(.vertical, 6)
@@ -68,7 +68,7 @@ struct OrbitPasswordsSidebar: View {
 
     private func spaceRow(_ space: SpaceModel) -> some View {
         Button {
-            model.show(space.id)
+            Task { await model.spaceAccess.unlock(space) }
         } label: {
             HStack(spacing: 8) {
                 Image(systemName: space.settings.symbol.nilIfEmpty ?? "circle.grid.2x2")
@@ -78,18 +78,14 @@ struct OrbitPasswordsSidebar: View {
                     .background(.gray, in: .circle)
                 Text(verbatim: space.settings.name).lineLimit(1)
                 Spacer(minLength: 4)
-                if space.id == model.spaceID {
-                    Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.secondary)
-                } else if model.spaceAccess.isLocked(space) {
-                    Image(systemName: "lock.fill").foregroundStyle(.tertiary)
-                }
+                Image(systemName: "lock.fill").foregroundStyle(.tertiary)
             }
             .padding(.horizontal, Self.rowInset)
             .padding(.vertical, Self.rowInset * 0.6 + 2)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityAddTraits(space.id == model.spaceID ? .isSelected : [])
+        .accessibilityHint("Unlocks the Space to show its passwords")
     }
 }
 

@@ -153,7 +153,7 @@ public sealed partial class BrowserContractsTests {
         "selectedSearchProviderID":"duckDuckGo","dataRetention":{"archive":"forever","history":"forever","downloads":"forever"},
         "currentTabCleanupPolicy":"after12Hours"}
         """;
-    private static (JsonObject Document, Guid Space, Guid Tab) SavedSession() {
+    internal static (JsonObject Document, Guid Space, Guid Tab) SavedSession() {
         var space = Guid.NewGuid(); var tab = Guid.NewGuid();
         var folder = Guid.NewGuid();
         JsonObject savedTab = new() {

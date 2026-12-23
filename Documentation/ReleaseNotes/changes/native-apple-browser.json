@@ -1490,6 +1490,30 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "remember-provider-sign-ins",
+      "category": "new",
+      "message": "Ohm remembers when you sign in to a website with Google, Apple, your school or another account, lists it in Passwords, and offers it the next time you sign in.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-one-library",
+      "category": "improved",
+      "message": "Every Space uses the same passwords, passkeys and codes, and nothing that happens to a Space can remove them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-signs-in-by-itself",
+      "category": "improved",
+      "message": "Ask signs in to a website the way you last did, with a password and its code, a passkey, or an account such as Google. It starts from any page of the site and asks you only for what it can't do itself.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-asks-before-signing-in",
+      "category": "new",
+      "message": "Outside Full Access, Ask can use a saved sign-in after asking you, and you can always allow it for that website.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "iphone-every-macs-chats",
       "category": "new",
       "message": "On iPhone and iPad, the chats of all your Macs are in one list, with whatever their agents are doing now. Tap the title to see one Mac’s.",

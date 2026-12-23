@@ -39,13 +39,13 @@ struct PasskeyChoiceRequest {
 // MARK: - Actions - Passkeys
 
 extension BrowserPageAutofill {
-    /// The passkeys the page's Space keeps for the sign-in that waits, for a
+    /// The passkeys saved for the sign-in that waits, for a
     /// field of the page that asked: only ones of the site it named, and of
     /// those only the ones it would take.
     func passkeys(for request: BrowserCredentialFillRequest) async -> [VaultPasskeyMetadata] {
-        guard let page, let waiting = waitingPasskey(for: request), let vault = OhmAgentVaultController.active,
+        guard let waiting = waitingPasskey(for: request), let vault = OhmAgentVaultController.active,
             (try? VaultOriginMatcher.validateRPID(waiting.site, forTabOrigin: waiting.origin)) != nil,
-            let kept = try? await vault.passkeyStore.passkeys(matchingRPID: waiting.site, in: page.spaceID)
+            let kept = try? await vault.passkeyStore.passkeys(matchingRPID: waiting.site)
         else { return [] }
         return kept.filter { waiting.allowed?.contains($0.credentialID) ?? true }
     }

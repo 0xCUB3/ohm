@@ -88,7 +88,7 @@ final class BrowserCredentialTests: XCTestCase {
             username: "saved-user",
             password: "saved-secret"
         )
-        try await vault.save(stored, in: space.id)
+        try await vault.save(stored)
 
         let suggestions = try await store.credentialSuggestions(
             for: try XCTUnwrap(URL(string: origin.description)),
@@ -134,7 +134,7 @@ final class BrowserCredentialTests: XCTestCase {
         }
     }
 
-    func testKeychainVaultUsesAnExactServiceNamespaceBeforeLookup() async throws {
+    func testKeychainVaultKeepsOneLibraryAndListsWithoutReadingSecrets() async throws {
         let work = UUID()
         let personal = UUID()
         let origin = try XCTUnwrap(
@@ -156,26 +156,24 @@ final class BrowserCredentialTests: XCTestCase {
             password: "personal-secret"
         )
 
-        try await vault.save(workCredential, in: work)
-        try await vault.save(personalCredential, in: personal)
-        _ = try await vault.descriptors(matching: origin, in: work)
-        _ = try await vault.credential(id: workCredential.descriptor.id, in: personal)
+        try await vault.save(workCredential)
+        try await vault.save(personalCredential)
+        _ = try await vault.descriptors(matching: origin)
+        _ = try await vault.credential(id: workCredential.descriptor.id)
 
-        let workService = CredentialKeychainNamespace.service(for: work, prefix: "test.ohm")
-        let personalService = CredentialKeychainNamespace.service(for: personal, prefix: "test.ohm")
+        let service = CredentialKeychainNamespace.service(prefix: "test.ohm")
         let requests = await itemStore.requests
 
-        XCTAssertTrue(requests.contains(.init(call: .upsert, service: workService)))
-        XCTAssertTrue(requests.contains(.init(call: .upsert, service: personalService)))
-        XCTAssertTrue(requests.contains(.init(call: .descriptorItems, service: workService)))
+        XCTAssertEqual(requests.count { $0 == .init(call: .upsert, service: service) }, 2)
+        XCTAssertTrue(requests.contains(.init(call: .descriptorItems, service: service)))
         XCTAssertFalse(
-            requests.contains(.init(call: .items, service: workService)),
+            requests.contains(.init(call: .items, service: service)),
             "Listing password metadata must not read every Keychain secret."
         )
         XCTAssertTrue(
             requests.contains(
                 .init(
-                    call: .item, service: personalService,
+                    call: .item, service: service,
                     account: workCredential.descriptor.id.uuidString.lowercased()
                 )
             )
@@ -186,7 +184,7 @@ final class BrowserCredentialTests: XCTestCase {
             })
 
         let storedWorkItemResult = await itemStore.item(
-            account: workCredential.descriptor.id.uuidString.lowercased(), in: workService)
+            account: workCredential.descriptor.id.uuidString.lowercased(), in: service)
         let storedWorkItem = try XCTUnwrap(storedWorkItemResult)
         XCTAssertTrue(storedWorkItem.isSynchronizable)
         XCTAssertEqual(String(data: storedWorkItem.secret, encoding: .utf8), "work-secret")
@@ -195,42 +193,7 @@ final class BrowserCredentialTests: XCTestCase {
         )
     }
 
-    func testKeychainVaultFailsClosedForCrossSpaceMetadata() async throws {
-        let work = UUID()
-        let personal = UUID()
-        let origin = try XCTUnwrap(
-            CredentialOrigin(url: try XCTUnwrap(URL(string: "https://example.com")))
-        )
-        let itemStore = WatchedKeychain()
-        let vault = KeychainCredentialVault(store: itemStore, servicePrefix: "test.ohm")
-        let hostileDescriptor = makeCredential(
-            spaceID: personal,
-            origin: origin,
-            username: "intruder",
-            password: "secret"
-        ).descriptor
-        let hostileItem = CredentialKeychainItem(
-            account: hostileDescriptor.id.uuidString.lowercased(),
-            metadata: try JSONEncoder().encode(hostileDescriptor),
-            secret: Data("secret".utf8),
-            isSynchronizable: false
-        )
-        try await itemStore.upsert(
-            hostileItem,
-            in: CredentialKeychainNamespace.service(for: work, prefix: "test.ohm")
-        )
-
-        let offered = try await vault.descriptors(matching: origin, in: work)
-        XCTAssertTrue(offered.isEmpty, "Cross-Space metadata must never be offered")
-        do {
-            _ = try await vault.credential(id: hostileDescriptor.id, in: work)
-            XCTFail("Expected malformed cross-Space metadata to fail closed")
-        } catch {
-            XCTAssertEqual(error as? CredentialVaultError, .malformedStoredCredential)
-        }
-    }
-
-    func testBrowserStoreScopesSuggestionsAndSecretLookupToTheirSpace() async throws {
+    func testEverySpaceIsOfferedEveryLoginForTheSite() async throws {
         let vault = KeychainCredentialVault.inMemory()
         let store = BrowserStore(
             seed: .preview,
@@ -246,19 +209,12 @@ final class BrowserCredentialTests: XCTestCase {
         let personalDescriptor = try await store.saveCredential(
             username: "same-user", password: "personal-secret", for: url, in: personal.id)
 
-        for (space, mine, secret, other) in [
-            (work.id, workDescriptor, "work-secret", personalDescriptor),
-            (personal.id, personalDescriptor, "personal-secret", workDescriptor),
-        ] {
+        for space in [work.id, personal.id] {
             let suggested = try await store.credentialSuggestions(for: url, in: space)
-            XCTAssertEqual(suggested, [mine])
-            let kept = try await store.savedCredentialInventory(in: space)
-            XCTAssertEqual(kept.descriptors, [mine])
-            let credential = try await store.credential(id: mine.id, in: space)
-            XCTAssertEqual(credential?.password, secret)
-            let elsewhere = try await store.credential(id: other.id, in: space)
-            XCTAssertNil(elsewhere)
+            XCTAssertEqual(Set(suggested.map(\.id)), [workDescriptor.id, personalDescriptor.id])
         }
+        let credential = try await store.credentialVault.credential(id: workDescriptor.id)
+        XCTAssertEqual(credential?.password, "work-secret")
     }
 
     func testBrowserStoreDoesNotSuggestOrSavePasswordsOnHTTP() async throws {
@@ -300,42 +256,8 @@ final class BrowserCredentialTests: XCTestCase {
         async let second: Void = save("second")
         _ = try await (first, second)
 
-        let kept = try await store.credentialRecords(in: spaceID)
+        let kept = try await store.credentialVault.records()
         XCTAssertEqual(kept.count, 1)
-    }
-
-    /// A group keeps its passwords in its primary: one saved in a Sub-Space
-    /// is kept there and fills in every Space of the group. Deleting the
-    /// primary hands them to the Sub-Space that takes the group over, even
-    /// when the deletion stops after it began and resumes later.
-    func testAGroupKeepsItsPasswordsInItsPrimaryAndHandsThemToItsSuccessor() async throws {
-        var seed = SessionState.Seed.preview
-        let primary = seed.spaces[0]
-        seed.spaces[1].membership = SpaceMembership(
-            primaryID: primary.id, sharedProfileID: primary.ownProfileID, modifiedAt: Date(timeIntervalSince1970: 1_000)
-        )
-        let subSpace = seed.spaces[1]
-        let vault = KeychainCredentialVault.inMemory()
-        let store = BrowserStore(seed: seed, credentialVault: vault)
-        let url = try XCTUnwrap(URL(string: "https://accounts.ohm.test/login"))
-
-        let saved = try await store.saveCredential(username: "member", password: "secret", for: url, in: subSpace.id)
-        XCTAssertEqual(saved.spaceID, primary.id)
-        let suggested = try await store.credentialSuggestions(for: url, in: subSpace.id)
-        XCTAssertEqual(suggested.map(\.id), [saved.id])
-
-        let interrupted = GroupDeletionDeleter(core: store.core, failures: 1)
-        do {
-            try await store.deleteSpace(primary.id, newPrimaryID: subSpace.id, dataDeleter: interrupted)
-            XCTFail("The first attempt stops before it erases anything.")
-        } catch {}
-        await store.resumePendingSpaceDeletions(dataDeleter: interrupted)
-
-        let handedOver = try await vault.descriptors(in: subSpace.id)
-        XCTAssertEqual(handedOver.map(\.id), [saved.id])
-        let left = try await vault.descriptors(in: primary.id)
-        XCTAssertTrue(left.isEmpty)
-        XCTAssertNil(store.spaceModel(primary.id))
     }
 
     private func makeCredential(
@@ -355,25 +277,5 @@ final class BrowserCredentialTests: XCTestCase {
             ),
             password: password
         )
-    }
-}
-
-/// Erases what a deletion names, after stopping the first `failures` times.
-@MainActor
-private final class GroupDeletionDeleter: BrowserSpaceDataDeleting {
-    private let core: OhmKernel
-    private var failures: Int
-
-    init(core: OhmKernel, failures: Int) {
-        self.core = core
-        self.failures = failures
-    }
-
-    func deleteData(for deletion: SpaceDeletionState) async throws {
-        guard failures == 0 else {
-            failures -= 1
-            throw BrowserSpaceDeletionError.dataNotErased
-        }
-        try await core.eraseProfiles(of: deletion)
     }
 }

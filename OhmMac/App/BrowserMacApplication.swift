@@ -172,7 +172,7 @@ final class BrowserMacApplication {
         BrowserAppPreferenceStore.shared.reconcileWebKitSpellChecking()
         let privateBrowser = BrowserStore.privateBrowsing(core: core)
         let passkeyAccess = BrowserPasskeyAccessController(core: core)
-        let vault = vault ?? OhmAgentVaultController(isolated: usesIsolatedLaunch)
+        let vault = vault ?? OhmAgentVaultController(isolated: usesIsolatedLaunch, locks: core.credentialLocks)
         OhmAgentVaultController.active = vault
         let cloudSync =
             usesIsolatedLaunch
@@ -181,12 +181,13 @@ final class BrowserMacApplication {
         let transientBrowsing = BrowserTransientBrowsingCoordinator()
         let privateTransientBrowsing = BrowserTransientBrowsingCoordinator()
         let spaceAccess = BrowserSpaceAccessController(core: core)
-        vault.sharePasskeys { [weak browser] in browser?.credentialSpaceIDs(of: $0) ?? [$0] }
         vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)
         }
-        browser.attachAgentVault(vault)
+        Task { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
+            await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
+        }
         let permissionCenter = BrowserSitePermissionCenter(core: core)
         permissionCenter.adoptLegacyRecords(legacyDevice.sitePermissions)
         let hostedNotificationCenter = BrowserHostedWebNotificationSystemCenter()
@@ -362,8 +363,11 @@ final class BrowserMacApplication {
                     view.isDescendant(of: page.nativeView)
                 }
             })
-        BrowserPageAutofill.openPasswords = { [weak self] in self?.openPasswords(of: $0.spaceID) }
-        OrbitSettingsPlatform.openPasswords = { [weak self] in self?.openPasswords(of: $0) }
+        BrowserPageAutofill.openPasswords = { [weak self] in
+            _ = $0
+            self?.openPasswords()
+        }
+        OrbitSettingsPlatform.openPasswords = { [weak self] in self?.openPasswords() }
         BrowserPage.importPasskeys = { [weak self] page in
             guard let self, let window = page.host?.windowID, let space = browser.spaceModel(page.spaceID) else {
                 return

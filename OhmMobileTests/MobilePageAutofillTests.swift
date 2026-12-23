@@ -77,22 +77,23 @@ final class MobilePageAutofillTests: XCTestCase {
 
     // MARK: - Actions - Offering
 
-    func testOnlyTheSpacesLoginsForTheSiteFillAndOnlyForTheirOwner() async throws {
+    func testOnlyLoginsForTheSiteFillAndOnlyForTheirOwner() async throws {
         let mine = try await save("mine")
         try await save("parent", at: "https://ohm.test/")
-        try await save("elsewhere", in: otherSpaceID)
+        let elsewhere = try await save("elsewhere", in: otherSpaceID)
         try await focusField()
         try await waitUntil("the logins") { !self.offered.isEmpty }
         let offered = self.offered
-        XCTAssertEqual(offered.map(\.id), [mine.id])
+        XCTAssertEqual(Set(offered.map(\.id)), [mine.id, elsewhere.id], "Every Space uses the one library.")
+        let first = try XCTUnwrap(offered.first { $0.id == mine.id })
 
         owner.approves = false
-        await page.autofill.take(try XCTUnwrap(offered.first))
+        await page.autofill.take(first)
         var values = try await fieldValues()
         XCTAssertEqual(values, ["", ""])
 
         owner.approves = true
-        await page.autofill.take(try XCTUnwrap(offered.first))
+        await page.autofill.take(first)
         values = try await fieldValues()
         XCTAssertEqual(values, ["mine", "mine-secret"])
         XCTAssertEqual(owner.asked, 2)
@@ -116,7 +117,7 @@ final class MobilePageAutofillTests: XCTestCase {
         let mine = try await save("mine")
         let link = "otpauth://totp/Ohm?secret=JBSWY3DPEHPK3PXP"
         _ = try await browser.editCredential(
-            id: mine.id, in: space.id,
+            id: mine.id,
             edit: BrowserCredentialEdit(
                 title: "", username: "mine", sites: [], password: nil,
                 extras: BrowserCredentialExtras(notes: "", codeLink: link)))
@@ -285,7 +286,7 @@ final class MobilePageAutofillTests: XCTestCase {
         let origin = try candidate("any").origin
         var passwords: [String] = []
         for login in try await browser.credentialSuggestions(for: origin, in: space.id) {
-            passwords.append(try await browser.credential(id: login.id, in: space.id)?.password ?? "")
+            passwords.append(try await browser.credentialVault.credential(id: login.id)?.password ?? "")
         }
         return passwords
     }

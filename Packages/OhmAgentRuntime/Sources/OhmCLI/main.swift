@@ -46,7 +46,7 @@ struct OhmCLI {
             case "sync": handleSync(rest, target: target)
             case "service": handleService(rest)
             case "computer": handleComputer(rest, target: target)
-            case "vault": handleVault(rest, target: target)
+            case "sign-in": handleSignIn(rest, target: target)
             case "mcp": handleMCP(target: target)
             case "connect": handleConnect(rest)
             case "exec": await handleExec(rest, target: target)
@@ -92,10 +92,7 @@ struct OhmCLI {
                        [--to-ref <ref>] [--to-x <n>] [--to-y <n>] [--direction <way>] [--pages <n>]
                        [--path "File > Save"] [--seconds <n>] [--gone true] [--steps <json>]
                        [--depth <n>] [--max-nodes <n>]
-          ohm vault list [--origin <url>] [--json]
-          ohm vault fill [--tab <id>] --credential <id> [--json]
-          ohm vault totp [--tab <id>] --credential <id> [--json]
-          ohm vault passkey [--tab <id>] --credential <id> [--json]
+          ohm sign-in [--tab <id>] [--account <name>]
           ohm mcp
           ohm connect [--install|--uninstall claude|codex|cursor|opencode|all]
                       [--scope user|project] [--binary <path>] [--json]
@@ -815,42 +812,12 @@ struct OhmCLI {
         }
     }
 
-    private static func handleVault(_ args: [String], target: OhmLiveTarget) {
-        let command: OhmCLIVaultCommand
+    private static func handleSignIn(_ args: [String], target: OhmLiveTarget) {
         do {
-            command = try OhmCLIArgParser.parseVault(args)
+            let arguments = try OhmCLIArgParser.parseSignIn(args)
+            print(try OhmSocketClient(target: target).callTool("browser_sign_in", arguments: arguments))
         } catch {
-            fail("ohm vault: \(OhmSocketClient.plainMessage("\(error)"))", code: 2)
-        }
-        do {
-            let reply = try OhmSocketClient(target: target).callTool(command.toolName, arguments: command.toolArguments)
-            if command.asJSON {
-                print(reply)
-                return
-            }
-            if case .list = command,
-                let data = reply.data(using: .utf8),
-                let items = try? JSONDecoder().decode([VaultCredentialSummary].self, from: data)
-            {
-                if items.isEmpty {
-                    print("No matching credentials in Ohm Vault.")
-                } else {
-                    for item in items {
-                        var kinds: [String] = []
-                        if item.hasPassword { kinds.append("password") }
-                        if item.hasTOTP { kinds.append("totp") }
-                        if item.hasPasskey { kinds.append("passkey") }
-                        let site = item.rpId ?? item.origin
-                        print(
-                            "\(item.id.uuidString)\t\(site)\t\(item.username)\t[\(kinds.joined(separator: ","))]\tpolicy=\(item.policy.rawValue)"
-                        )
-                    }
-                }
-                return
-            }
-            print(reply)
-        } catch {
-            fail("ohm vault: \(error)")
+            fail("ohm sign-in: \(OhmSocketClient.plainMessage("\(error)"))", code: 2)
         }
     }
 

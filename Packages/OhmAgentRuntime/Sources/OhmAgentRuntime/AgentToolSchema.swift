@@ -341,9 +341,9 @@ public enum AgentToolCatalog {
             isIdempotent: true
         ),
         AgentToolDefinition(
-            name: "browser_wait_for_sign_in",
+            name: "browser_sign_in",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"}},"additionalProperties":false}"#
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"account":{"type":"string","description":"The user name or email the person asked for, when they named one."}},"additionalProperties":false}"#
         ),
         AgentToolDefinition(
             name: "browser_navigate",
@@ -448,38 +448,6 @@ public enum AgentToolCatalog {
             isIdempotent: false
         ),
         AgentToolDefinition(
-            name: "vault_list",
-            inputSchemaJSON:
-                #"{"type":"object","properties":{"origin":{"type":"string","description":"Optional URL or origin to filter matching credentials."}}}"#,
-            isReadOnly: true,
-            isDestructive: false,
-            isIdempotent: true
-        ),
-        AgentToolDefinition(
-            name: "vault_fill",
-            inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Credential UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
-            isReadOnly: false,
-            isDestructive: false,
-            isIdempotent: false
-        ),
-        AgentToolDefinition(
-            name: "vault_totp",
-            inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Credential UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
-            isReadOnly: false,
-            isDestructive: false,
-            isIdempotent: false
-        ),
-        AgentToolDefinition(
-            name: "vault_passkey",
-            inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the person asked for, when they named one."},"credentialID":{"type":"string","description":"Passkey UUID from vault_list. Leave it out to use the account named, the only one, or the one used last."}}}"#,
-            isReadOnly: false,
-            isDestructive: false,
-            isIdempotent: false
-        ),
-        AgentToolDefinition(
             name: "vault_new_password",
             inputSchemaJSON:
                 #"{"type":"object","properties":{"tabID":{"type":"string","description":"Target tab UUID (defaults to active tab)."},"account":{"type":"string","description":"The user name the password is for, if the form doesn't show it."}}}"#,
@@ -553,14 +521,14 @@ public enum AgentToolCatalog {
     public static let allTools: [AgentToolDefinition] = definitions.map(\.namingItsIntent)
 
     public static let mcpToolNames: Set<String> = [
-        "browser_tabs", "browser_open", "browser_close", "browser_focus", "browser_wait_for_sign_in",
+        "browser_tabs", "browser_open", "browser_close", "browser_focus", "browser_sign_in",
         "browser_navigate", "browser_snapshot", "browser_read", "browser_transcript", "browser_copy", "browser_show",
         "browser_act",
         "browser_batch", "browser_menu", "browser_screenshot", "browser_evaluate", "browser_repl", "browser_fetch",
         "browser_search",
         "browser_console",
         "browser_network", "browser_spaces", "computer",
-        "vault_list", "vault_fill", "vault_totp", "vault_passkey", "vault_new_password",
+        "vault_new_password",
         "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
     ]
 
@@ -915,9 +883,11 @@ public actor AgentToolDispatcher {
             if ok { attachedTabID = tabID }
             return encodeJSON(["ok": ok, "tabID": tabID.uuidString])
 
-        case "browser_wait_for_sign_in":
+        case "browser_sign_in":
+            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
-            return try await waitForSignIn(tabID: tabID, bridge: bridge, context: context)
+            return try await signIn(
+                tabID: tabID, account: args["account"] as? String, bridge: bridge, context: context)
 
         case "browser_navigate":
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
@@ -961,7 +931,7 @@ public actor AgentToolDispatcher {
             }
             let result = try await bridge.navigate(tabID: tabID, action: action, url: targetURL)
             invalidatePendingGrantsOnMutation()
-            return try encodeCodable(result)
+            return await sayingSignIn(OhmJSON.object(result) as? [String: Any] ?? [:], tabID: tabID, bridge: bridge)
 
         case "browser_snapshot":
             let (bridge, tabID) = try await tabToUse(from: args)
@@ -974,7 +944,8 @@ public actor AgentToolDispatcher {
                 bridge: bridge,
                 context: context
             )
-            return try part(of: snap, from: max(0, Self.intArg(args["offset"]) ?? 0))
+            return await sayingSignIn(
+                part(of: snap, from: max(0, Self.intArg(args["offset"]) ?? 0)), tabID: tabID, bridge: bridge)
 
         case "browser_read":
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
@@ -995,6 +966,7 @@ public actor AgentToolDispatcher {
                         var output = OhmJSON.object(page) as? [String: Any] ?? [:]
                         output["tabID"] = authorized.uuidString
                         output["cite"] = citation(of: page.url, tabID: authorized, as: Self.passageCitation)
+                        output["signIn"] = await bridge.signInHint(tabID: authorized)
                         outputs.append(output)
                     } catch {
                         outputs.append(["tabID": rawID, "error": "\(error)"])
@@ -1007,7 +979,7 @@ public actor AgentToolDispatcher {
             await recordPageRead(page, in: tabID)
             var output = OhmJSON.object(page) as? [String: Any] ?? [:]
             output["cite"] = citation(of: page.url, tabID: tabID, as: Self.passageCitation)
-            return encodeJSON(output)
+            return await sayingSignIn(output, tabID: tabID, bridge: bridge)
 
         case "browser_transcript":
             return try await executeTranscript(args: args)
@@ -1246,43 +1218,17 @@ public actor AgentToolDispatcher {
                     command: command, candidatePath: args["candidatePath"] as? String,
                     timeoutSeconds: Self.doubleArg(args["timeoutSeconds"]), context: context))
 
-        case "vault_list":
-            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-            let origin = (args["origin"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let items = try await bridge.vaultList(origin: (origin?.isEmpty == false) ? origin : nil)
-            return try encodeCodable(items)
-
-        case "vault_fill":
-            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
-            let credentialID = try await vaultCredentialID(from: args, for: .password, tabID: tabID, bridge: bridge)
-            let result = try await bridge.vaultFill(tabID: tabID, credentialID: credentialID)
-            await finishVaultUse(
-                .password, site: result.site, account: result.account, tabID: tabID, bridge: bridge, context: context)
-            return try encodeCodable(result)
-
-        case "vault_totp":
-            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
-            let credentialID = try await vaultCredentialID(from: args, for: .code, tabID: tabID, bridge: bridge)
-            let result = try await bridge.vaultTOTP(tabID: tabID, credentialID: credentialID)
-            await finishVaultUse(
-                .code, site: result.site, account: result.account, tabID: tabID, bridge: bridge, context: context)
-            return try encodeCodable(result)
-
-        case "vault_passkey":
-            guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
-            let (bridge, tabID) = try await tabToUse(from: args, uses: context)
-            let credentialID = try await vaultCredentialID(from: args, for: .passkey, tabID: tabID, bridge: bridge)
-            let result = try await bridge.vaultPasskey(tabID: tabID, credentialID: credentialID)
-            await finishVaultUse(
-                .passkey, site: result.rpId, account: result.account, tabID: tabID, bridge: bridge, context: context)
-            return try encodeCodable(result)
-
         case "vault_new_password":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
+            let url = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            let site = URL(string: url)?.host ?? ""
+            try await authorize(
+                AgentApprovalRequest(
+                    toolName: "vault_new_password", domain: site, actionSummary: "Save a new password for \(site)",
+                    reversibility: .siteCanUndo, tabID: tabID,
+                    targetOrigin: Self.strictCanonicalOrigin(forURLString: url), kind: .fill),
+                asksAlways: true, context: context)
             let result = try await bridge.vaultNewPassword(tabID: tabID, account: args["account"] as? String)
             await finishVaultUse(
                 .newPassword, site: result.site, account: result.account, tabID: tabID, bridge: bridge,
@@ -1295,19 +1241,6 @@ public actor AgentToolDispatcher {
     }
 
     // MARK: - Vault
-
-    /// The saved sign-in a call names, or the one its account, or the tab's site alone, leads to.
-    private func vaultCredentialID(
-        from args: [String: Any], for kind: VaultUse.Kind, tabID: UUID, bridge: any OhmBrowserBridge
-    ) async throws -> UUID {
-        guard let raw = (args["credentialID"] as? String) ?? (args["credential"] as? String), !raw.isEmpty else {
-            return try await bridge.vaultCredential(tabID: tabID, account: args["account"] as? String, kind: kind)
-        }
-        guard let id = UUID(uuidString: raw) else {
-            throw AgentDispatchError.invalidArguments("`credentialID` must be a UUID from vault_list")
-        }
-        return id
-    }
 
     /// Remembers that the tab's site now holds a sign-in, and says in the chat which one was used.
     private func finishVaultUse(
@@ -1755,8 +1688,9 @@ public actor AgentToolDispatcher {
     }
 
     /// `snap` from line `offset` on, as far as one answer goes.
-    private func part(of snap: AgentSnapshotResult, from offset: Int) throws -> String {
-        guard offset > 0 || snap.tree.count > Self.outlineChars else { return try encodeCodable(snap) }
+    private func part(of snap: AgentSnapshotResult, from offset: Int) -> [String: Any] {
+        var output = OhmJSON.object(snap) as? [String: Any] ?? [:]
+        guard offset > 0 || snap.tree.count > Self.outlineChars else { return output }
         let lines = snap.tree.split(separator: "\n", omittingEmptySubsequences: false)
         var (kept, size) = ([Substring](), 0)
         for line in lines.dropFirst(offset) where size + line.count <= Self.outlineChars || kept.isEmpty {
@@ -1764,11 +1698,10 @@ public actor AgentToolDispatcher {
             size += line.count + 1
             if size > Self.outlineChars { break }
         }
-        var output = OhmJSON.object(snap) as? [String: Any] ?? [:]
         output["tree"] = kept.joined(separator: "\n")
         output["diff"] = ""
         if offset + kept.count < lines.count { output["nextOffset"] = offset + kept.count }
-        return encodeJSON(output)
+        return output
     }
 
     private func executeBatch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -2789,60 +2722,94 @@ public actor AgentToolDispatcher {
             hasCardFields: names.contains { $0.contains("card number") || $0.contains("cvc") || $0.contains("cvv") })
     }
 
-    // MARK: - Waiting for the Person
+    // MARK: - Signing In
 
-    /// Asks the person to sign in on the page in `tabID`, and goes on by itself once they have, or once they say so.
-    /// It allows nothing: what comes after passes every check as before.
-    private func waitForSignIn(tabID: UUID, bridge: any OhmBrowserBridge, context: AgentPolicyContext) async throws
-        -> String
+    /// `output` of a page, with how Ohm could sign in there while nobody is.
+    private func sayingSignIn(_ output: [String: Any], tabID: UUID, bridge: any OhmBrowserBridge) async -> String {
+        var output = output
+        output["signIn"] = await bridge.signInHint(tabID: tabID)
+        return encodeJSON(output)
+    }
+
+    /// Signs the tab in, and asks the person only for their yes to a saved sign-in and for what they alone can do,
+    /// each once.
+    private func signIn(tabID: UUID, account: String?, bridge: any OhmBrowserBridge, context: AgentPolicyContext)
+        async throws -> String
     {
-        let start = await resolveTabURLString(tabID: tabID, bridge: bridge)
-        let host = URL(string: start)?.host ?? ""
+        var turn = SignInTurn.begin(account: account)
+        var asked: Set<SignInNeed> = []
+        while true {
+            let outcome = try await bridge.signIn(tabID: tabID, turn)
+            invalidatePendingGrantsOnMutation()
+            let url = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            var answer: [String: Any] = ["tabID": tabID.uuidString, "url": url]
+            switch outcome {
+            case .signedIn(let way):
+                markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: url))
+                if let way {
+                    answer["with"] = way.method
+                    answer["account"] = way.account
+                    let site = URL(string: url)?.host ?? ""
+                    await context.onVaultUsed?(
+                        VaultUse(kind: .signIn(method: way.method), site: site, account: way.account))
+                }
+                answer["signedIn"] = true
+                return encodeJSON(answer)
+            case .asksFirst(let id, let way, let site):
+                // A folder in Full Access says nothing about saved sign-ins while this Mac isn't in it.
+                let isAllowed = try await authorize(
+                    AgentApprovalRequest(
+                        toolName: "browser_sign_in", domain: site, actionSummary: way.request(to: site),
+                        reversibility: .siteCanUndo, tabID: tabID, targetOrigin: "https://\(site)", kind: .fill,
+                        isSwitchedOff: await context.currentPermissions().hasFullAccess),
+                    asksAlways: true, context: context)
+                guard isAllowed else { throw OhmVaultError.deniedByPolicy(.never) }
+                turn = .allowed(id)
+            case .needsPerson(let need) where asked.insert(need).inserted:
+                try await wait(for: need, tabID: tabID, site: url, bridge: bridge, context: context)
+                turn = .personDone
+            case .needsPerson(let need):
+                answer["signedIn"] = false
+                answer["needs"] = need.request
+                return encodeJSON(answer)
+            }
+        }
+    }
+
+    /// Asks the person for what only they can do on the page, and goes on by itself once they have, or once they say
+    /// so. It allows nothing: what comes after passes every check as before.
+    private func wait(
+        for need: SignInNeed, tabID: UUID, site: String, bridge: any OhmBrowserBridge, context: AgentPolicyContext
+    ) async throws {
         let request = AgentApprovalRequest(
-            toolName: Self.signInTool, domain: host, actionSummary: "Sign in to \(host) to go on",
-            reversibility: .ohmCanUndo, tabID: tabID, targetOrigin: Self.strictCanonicalOrigin(forURLString: start),
-            reason: "Click the page to open it. Ask carries on by itself once you’re signed in.")
+            toolName: Self.signInTool, domain: URL(string: site)?.host ?? "", actionSummary: need.request,
+            reversibility: .ohmCanUndo, tabID: tabID, targetOrigin: Self.strictCanonicalOrigin(forURLString: site),
+            reason: "Click the page to open it. Ask carries on by itself once you’re done.")
         guard let handler = context.approvalHandler else { throw AgentDispatchError.approvalRequired(request) }
         personWait.begin()
         defer { personWait.end() }
         let answered = await withTaskGroup(of: Bool.self) { group in
             group.addTask { await handler(request) }
-            group.addTask { await self.noticesSignIn(tabID: tabID, from: start, bridge: bridge) }
+            group.addTask { await Self.notices(need, isMetIn: tabID, bridge: bridge) }
             let first = await group.next() ?? false
             group.cancelAll()
             return first
         }
         try Task.checkCancellation()
         guard answered else { throw AgentDispatchError.declinedByPerson(request) }
-        invalidatePendingGrantsOnMutation()
-        let end = await resolveTabURLString(tabID: tabID, bridge: bridge)
-        markCredentialed(origin: Self.strictCanonicalOrigin(forURLString: end))
-        return encodeJSON([
-            "ok": true, "tabID": tabID.uuidString, "url": end,
-            "stillAsksForSignIn": await asksForSignIn(tabID: tabID, bridge: bridge),
-        ])
     }
 
-    /// True once the page has left its sign-in for two looks in a row, so a redirect on the way doesn't count. False
-    /// when the wait ends first, or the tab is gone.
-    private func noticesSignIn(tabID: UUID, from start: String, bridge: any OhmBrowserBridge) async -> Bool {
-        let hadForm = await asksForSignIn(tabID: tabID, bridge: bridge)
-        var isIn = false
+    /// True once the page has stopped waiting for two looks in a row, so a redirect on the way doesn't count. False
+    /// when the wait ends first.
+    private static func notices(_ need: SignInNeed, isMetIn tabID: UUID, bridge: any OhmBrowserBridge) async -> Bool {
+        var isMet = false
         while !Task.isCancelled {
-            try? await Task.sleep(for: Self.signInPollInterval)
-            let url = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            guard !url.isEmpty, !Task.isCancelled else { return false }
-            let asks = await asksForSignIn(tabID: tabID, bridge: bridge)
-            let looksIn = !asks && (hadForm || url != start)
-            if looksIn, isIn { return true }
-            isIn = looksIn
+            try? await Task.sleep(for: signInPollInterval)
+            let waits = await bridge.isWaiting(for: need, tabID: tabID) ?? true
+            if !waits, isMet, !Task.isCancelled { return true }
+            isMet = !waits
         }
         return false
-    }
-
-    /// Whether the page is still one to sign in on. One that doesn't answer is loading, so it still is.
-    private func asksForSignIn(tabID: UUID, bridge: any OhmBrowserBridge) async -> Bool {
-        (try? await bridge.evaluateReadOnly(tabID: tabID, expression: Self.signInPageQuery)) != "no"
     }
 
     // MARK: - Snapshots & Actions Helpers
@@ -2982,7 +2949,7 @@ public actor AgentToolDispatcher {
             dict["paragraphs"] = readResult.paragraphs
             dict["links"] = readResult.links.map { ["text": $0.text, "url": $0.url] }
         }
-        return encodeJSON(dict)
+        return await sayingSignIn(dict, tabID: tab.id, bridge: bridge)
     }
 
     private func resolveActionText(
@@ -3339,30 +3306,15 @@ public actor AgentToolDispatcher {
         })()
         """
 
-    /// Asks the person for a sign-in only they can do.
+    /// What a question about a step of signing in that only the person can do is called.
     public static let signInTool = "browser_wait_for_sign_in"
-    private static let signInPollInterval: Duration = .seconds(1)
-
-    /// "yes" while the page takes a password or a code, or its address is a step of signing in, and "no" after.
-    public static let signInPageQuery = """
-        (() => {
-          if (document.readyState === 'loading') return 'yes';
-          const shown = (el) => !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
-          const field = Array.from(document.querySelectorAll('input')).some((el) => shown(el) && (el.type === 'password'
-            || /username|current-password|one-time-code|webauthn/.test(el.autocomplete || '')
-            || /\\b(otp|totp|2fa|mfa|passcode|verification.?code)\\b/i.test([el.name, el.id].join(' '))));
-          const step = /(^|[\\/._-])(log-?in|sign-?in|signon|sso|saml2?|oauth2?|authorize|auth|challenge|2fa|mfa|two-?factor|verify|identifier|checkpoint)([\\/._-]|$)/i;
-          return field || step.test(location.pathname) || /^(login|signin|sso|auth|accounts|idp)\\./i.test(location.hostname)
-            ? 'yes' : 'no';
-        })()
-        """
+    private static let signInPollInterval: Duration = .milliseconds(700)
 
     /// The size of what the page shows at once, in its own pixels.
     public static let viewportQuery = "JSON.stringify([innerWidth, innerHeight])"
 
     public static func safeEvaluateExpression(for query: String) -> String? {
         switch query {
-        case "sign_in_page": signInPageQuery
         case "title": "document.title || ''"
         case "url": "location.href || ''"
         case "selection": "(window.getSelection ? String(window.getSelection()) : '')"

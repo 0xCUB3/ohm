@@ -1,1 +1,0 @@
-When a page needs the user to sign in, enter a code or pass a check you can't do yourself (try `vault_fill` first), call this instead of ending your turn. It asks them, waits as long as they take, notices when they're in and returns the page they land on, so you go straight on.

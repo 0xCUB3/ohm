@@ -85,7 +85,8 @@ internal sealed class Page {
                 WithCertificate: SiteConnection(security: live.Security, origin: SiteControlOrigin, hasCertificate: true),
                 IsErrorPage: SiteControlShowsError, ListingExtensionId: SiteControlListingExtensionId)
                 : null;
-            return new(Id, WorkspaceId, SpaceId, TabId, Engine.Kind, Phase, live, SiteControlDocument: siteControl, WindowId: WindowId);
+            return new(Id, WorkspaceId, SpaceId, TabId, Engine.Kind, Phase, live, SiteControlDocument: siteControl, WindowId: WindowId,
+                SignIn: SignIn.Stage);
         }
     }
 
@@ -99,6 +100,10 @@ internal sealed class Page {
         History.CanGoBack || failure is { ReplacedDocument: false } && shown.Url is not null || OpenerTabId is not null,
         History.CanGoForward,
         PageSecurity.Judging(shown.Security, shown.Url), failure, shown.Media) { DisplayedAddress = displayedAddress };
+
+    /// What learns how the person signs in to the page's site with an account
+    /// they have elsewhere, shared with the page that opened this one to.
+    public SignInWatch SignIn { get; }
 
     /// The page's back and forward history across the engines it moved
     /// through, as their reports and the page's moves left it.
@@ -274,7 +279,7 @@ internal sealed class Page {
     #region Constructors
 
     public Page(Guid id, Engine engine, Guid profileId, Guid workspaceId, Guid spaceId, Guid? tabId, Guid windowId,
-        TransientPresentation? transient, bool openedByPage = false, Guid? openerTabId = null) {
+        TransientPresentation? transient, bool openedByPage = false, Guid? openerTabId = null, SignInWatch? signIn = null) {
         Id = id;
         Engine = engine;
         ProfileId = profileId;
@@ -285,6 +290,7 @@ internal sealed class Page {
         Transient = transient;
         OpenedByPage = openedByPage;
         OpenerTabId = openerTabId;
+        SignIn = signIn is { Stage: not SignInStage.None } ? signIn : new(id);
     }
 
     #endregion

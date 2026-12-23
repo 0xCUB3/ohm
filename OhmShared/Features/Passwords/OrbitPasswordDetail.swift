@@ -30,7 +30,7 @@ struct OrbitPasswordsSelection: View {
                 }
                 // It stays for what can't be edited, or the list's buttons would move into its place.
                 ToolbarItem {
-                    let login = selected.count == 1 ? selected.first { !$0.isPasskey } : nil
+                    let login = selected.count == 1 ? selected.first(where: \.hasPassword) : nil
                     Button("Edit") { if let login { Task { await model.edit(login) } } }.disabled(login == nil)
                 }
             }
@@ -43,20 +43,17 @@ struct OrbitPasswordsSelection: View {
         VStack(spacing: 14) {
             Text("\(items.count) Items Selected").font(.title2).foregroundStyle(.secondary)
             HStack {
-                if let space = model.space {
-                    OrbitVaultExportButton(
-                        title: "Export Selected…", space: space, ids: Set(items.map(\.id)), browser: model.browser,
-                        vault: model.vault
-                    )
-                    .disabled(model.vault.imports.spaceID != nil)
-                }
+                OrbitVaultExportButton(
+                    title: "Export Selected…", ids: Set(items.map(\.id)), browser: model.browser, vault: model.vault
+                )
+                .disabled(model.vault.imports.isPending)
                 Button("Delete…") { model.deleting = items }
             }
         }
     }
 }
 
-/// Everything about a login or passkey on one card. Its password stays dots until the person asks, and
+/// Everything about a login, passkey or account from elsewhere on one card. Its password stays dots until the person asks, and
 /// goes back to dots after a minute; only a code and notes are read by themselves.
 private struct OrbitPasswordDetail: View {
     // MARK: - Static Variables
@@ -84,6 +81,8 @@ private struct OrbitPasswordDetail: View {
                 }
                 if item.isPasskey {
                     LabeledContent("Passkey") { Text("Created \(item.createdAt, format: Self.dateFormat)") }
+                } else if let provider = item.provider {
+                    LabeledContent("Sign In With") { Text(verbatim: provider.title) }
                 } else {
                     passwordRow
                 }
@@ -97,7 +96,7 @@ private struct OrbitPasswordDetail: View {
                 }
                 ForEach(item.sites, id: \.self) { website($0) }
                 Picker("Agent Access", selection: policy) {
-                    if let choice = model.spacePolicy {
+                    if let choice = model.vault.defaultPolicy {
                         Text("Default (\(choice.title))").tag(VaultAgentPolicy?.none)
                     } else {
                         Text("Default").tag(VaultAgentPolicy?.none)
@@ -119,8 +118,12 @@ private struct OrbitPasswordDetail: View {
             if let failure = model.failure {
                 Text(verbatim: failure).font(.subheadline).foregroundStyle(OhmStatusTone.danger.color)
             }
-            if item.isPasskey {
-                Section { Button("Delete Passkey…", role: .destructive) { model.deleting = [item] } }
+            if !item.hasPassword {
+                Section {
+                    Button(item.isPasskey ? "Delete Passkey…" : "Delete…", role: .destructive) {
+                        model.deleting = [item]
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -130,7 +133,7 @@ private struct OrbitPasswordDetail: View {
         #endif
         #if os(iOS)
             .toolbar {
-                if !item.isPasskey {
+                if item.hasPassword {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Edit") { Task { await model.edit(item) } }
                     }

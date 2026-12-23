@@ -11,6 +11,7 @@ extension AutofillMark {
             .passkey: { try await $0.sign(with: $1, for: $2) },
             .password: { try await $0.fillLogin($1, for: try await $0.proven($2)) },
             .code: { try await $0.fillCode(of: $1, for: try await $0.proven($2)) },
+            .provider: { try await $0.signIn(with: $1, for: $2) },
         ]
 }
 
@@ -23,6 +24,8 @@ struct AutofillChoice: Identifiable {
     let title: String
     /// What a saved account signs in with; nil for a command.
     var mark: AutofillMark?
+    /// What the account signs in with, or which one it is of a provider's.
+    var kind: String?
     /// The site an account came from, when it isn't the one that asks.
     var site: String?
     var icon: NSImage?
@@ -36,7 +39,7 @@ struct AutofillChoice: Identifiable {
 
     /// What the account signs in with, and where it came from if elsewhere.
     var detail: String? {
-        guard let mark else { return nil }
-        return site.map { String(localized: "\(mark.name) from \($0)") } ?? mark.name
+        guard let kind else { return nil }
+        return site.map { String(localized: "\(kind) from \($0)") } ?? kind
     }
 }
