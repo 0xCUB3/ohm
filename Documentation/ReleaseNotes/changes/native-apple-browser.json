@@ -1242,6 +1242,42 @@
       "category": "improved",
       "message": "Ask opens a page in front of you whenever that's what you want, however you ask, and a task has no cap on tabs, searches or fetched pages.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-answers-page-questions",
+      "category": "fixed",
+      "platforms": ["mac"],
+      "message": "Ask answers a page's own dialogs and file choosers itself, so none come up in your window while it works in the background."
+    },
+    {
+      "id": "ask-reaches-everything-on-a-page",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask can use forms embedded from other sites, drawings and maps, and it can drag, double-click and right-click."
+    },
+    {
+      "id": "ask-uploads-any-size",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask uploads several files at once, of any size."
+    },
+    {
+      "id": "ask-browser-commands",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "Ask can use Ohm itself: Reader, translation, zoom, pinning, muting, your downloads and history, full-page pictures and saving a page as a PDF."
+    },
+    {
+      "id": "ask-long-pages",
+      "category": "improved",
+      "platforms": ["mac"],
+      "message": "Ask reads long pages and big PDFs to the end, repeats a step as often as you ask, and fills in several fields in one go without starting over."
+    },
+    {
+      "id": "ask-no-questions-switch",
+      "category": "new",
+      "platforms": ["mac"],
+      "message": "One switch in Ask settings lets Full Access do everything without asking, after Touch ID or your password. It's off by default and stays on this Mac. If you had already let Ask pay without asking, that stays exactly as it was."
     }
   ]
 }

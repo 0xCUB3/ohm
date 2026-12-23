@@ -298,6 +298,39 @@ public struct AgentActResult: Sendable, Codable, Hashable {
     }
 }
 
+/// Where in the page an action goes, when a ref alone doesn't say.
+public struct AgentActPlace: Sendable, Hashable {
+    /// The point of the viewport it starts at, in place of the middle of its ref.
+    public var at: CGPoint?
+    /// Where a drag ends: a point, or another ref.
+    public var to: CGPoint?
+    public var toRef: String?
+    /// Whether its ref was made for what is there rather than listed in an outline.
+    var isFound = false
+
+    public init(at: CGPoint? = nil, to: CGPoint? = nil, toRef: String? = nil) {
+        self.at = at
+        self.to = to
+        self.toRef = toRef
+    }
+}
+
+/// One thing Ohm's own menus do, as `browser_menu` lists it.
+public struct AgentMenuCommand: Sendable, Codable, Hashable {
+    public let name: String
+    public let title: String
+    public let isOn: Bool?
+    /// Closes, clears or deletes something, so it can lose what the person has.
+    public let isDestructive: Bool
+
+    public init(name: String, title: String, isOn: Bool? = nil, isDestructive: Bool = false) {
+        self.name = name
+        self.title = title
+        self.isOn = isOn
+        self.isDestructive = isDestructive
+    }
+}
+
 public enum AgentConsoleLevel: String, Sendable, Codable, Hashable, CaseIterable {
     case debug, log, info, warn, error
 }
@@ -606,6 +639,25 @@ public protocol OhmBrowserBridge: Sendable {
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool) async throws -> AgentActResult
     func act(tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?)
         async throws -> AgentActResult
+    /// Acts at a place of its own in the page: a point, or from one place to another. `accept` and `dismiss` answer the
+    /// dialog the page shows.
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult
+    /// The ref of what is at `point` of the viewport, or of what has the keyboard, made for it when the last outline
+    /// doesn't list it.
+    func ref(at point: CGPoint?, tabID: UUID) async throws -> String
+    /// What the dialog the page shows says, or nil when it shows none.
+    func pageQuestion(tabID: UUID) async -> String?
+    /// What Ohm's menus do now for `tabID`, or the tab shown.
+    func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand]
+    /// Runs one of them, bringing its tab forward first.
+    func runMenuCommand(_ name: String, tabID: UUID?) async throws
+    /// The person's `downloads`, `history` or `saved` pages as JSON, newest first, that hold every word of `query`.
+    func library(_ list: String, matching query: String, offset: Int, limit: Int) async throws -> String
+    /// Saves the page as a PDF in the person's Downloads folder and answers where.
+    func savePDF(tabID: UUID) async throws -> URL
     /// Called after a click/press/submit settle; returns once an in-flight navigation finishes or `timeoutMs` elapses.
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data
@@ -787,6 +839,36 @@ extension OhmBrowserBridge {
     ) async throws -> AgentActResult {
         try await act(tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst)
     }
+
+    public func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
+        guard place == AgentActPlace() else { throw BrowserBridgeError.unsupportedAction(action) }
+        return try await act(
+            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst,
+            expectedGeneration: expectedGeneration)
+    }
+
+    public func ref(at point: CGPoint?, tabID: UUID) async throws -> String {
+        throw BrowserBridgeError.unsupportedAction("act at a point")
+    }
+
+    public func pageQuestion(tabID: UUID) async -> String? { nil }
+
+    public func menuCommands(tabID: UUID?) async throws -> [AgentMenuCommand] {
+        throw BrowserBridgeError.unsupportedAction("browser_menu")
+    }
+
+    public func runMenuCommand(_ name: String, tabID: UUID?) async throws {
+        throw BrowserBridgeError.unsupportedAction("browser_menu")
+    }
+
+    public func library(_ list: String, matching query: String, offset: Int, limit: Int) async throws -> String {
+        throw BrowserBridgeError.unsupportedAction("browser_menu")
+    }
+
+    public func savePDF(tabID: UUID) async throws -> URL { throw BrowserBridgeError.unsupportedAction("savePDF") }
 
     public func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {}
 

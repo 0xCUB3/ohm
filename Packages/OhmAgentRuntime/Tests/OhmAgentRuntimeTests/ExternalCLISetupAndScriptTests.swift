@@ -427,7 +427,6 @@ struct ComputerToolGateTests {
         // A no holds until the person asks for something new.
         #expect(await dispatcher.dispatch(type, context: context(true)).isError)
         await dispatcher.resetScopeForNewRun()
-        await dispatcher.resetLoopBreaker()
         #expect(await !dispatcher.dispatch(type, context: context(true)).isError)
         #expect(await bridge.computerCalls.map(\.action) == ["apps", "type"])
         let request = try #require(asked.withLock { $0.last })

@@ -4,6 +4,7 @@ import OhmCore
 import OhmMemory
 import OhmPageProbe
 import Synchronization
+import UniformTypeIdentifiers
 
 /// Ohm's browser tools over Ohm: Ask's agents see and drive the tabs of
 /// the person's own Spaces through it, the same on WebKit and Chromium,
@@ -24,6 +25,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     // MARK: - Static Variables
 
     private static let scriptTimeout: Duration = .seconds(15)
+    /// An agent's own script may wait for something to happen, until the person stops it.
+    private static let customScriptTimeout: Duration = .seconds(3600)
     private static let loadTimeout: Duration = .seconds(8)
     private static let inputTimeout: Duration = .seconds(10)
     /// How long a visible action waits for the person to pause.
@@ -64,6 +67,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var consoleRead: [UUID: Int64] = [:]
     private var networkRead: [UUID: Int64] = [:]
     private let hiddenCopies = OhmHiddenCopies()
+    /// What each page in use asks, which this agent answers, and its frames of other sites as its last outline had them.
+    private var desks: [UUID: OhmPageDesk] = [:]
+    private var frames: [UUID: [any EnginePageFrame]] = [:]
     private let personActivity = OhmPersonActivity()
     /// Whose hands are on each tab the person can see, when its page was last
     /// moved for them, and when the window last said so.
@@ -118,6 +124,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         for (tabID, pageID) in observed where agentEnginePage(tabID)?.id == pageID {
             agentEnginePage(tabID)?.observeActivity(false)
         }
+        for desk in desks.values { desk.close() }
+        desks.removeAll()
+        frames.removeAll()
         held.removeAll()
         observed.removeAll()
         consoleRead.removeAll()
@@ -312,9 +321,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let page = try page(tabID)
         try await takeTurn(on: page, tabID: tabID)
         defer { endTurn(tabID) }
+        let desk = desk(tabID, page)
+        // Leaving a page answers whatever it still asks.
+        _ = desk.answer(false, text: nil)
+        desk.touch()
         switch action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "goto":
-            guard let url, url.webScheme != nil else { throw BrowserBridgeError.navigationFailed("Missing URL") }
+            guard let url, Self.isReadable(url) else { throw BrowserBridgeError.navigationFailed("Missing URL") }
             page.load(URLRequest(url: url))
         case "back":
             page.refreshNavigationState()
@@ -864,9 +877,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         await settle(page)
         Self.nextSnapshotGeneration += 1
         let requestedGeneration = Self.nextSnapshotGeneration
-        let snapshot = try await probe(page).snapshot(
+        var snapshot = try await probe(page).snapshot(
             generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
             selector: selector, rootRef: rootRef, previousTree: trees[tabID])
+        if rootRef == nil, selector == nil {
+            snapshot = await addingFrames(
+                to: snapshot, of: page, tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden)
+        }
         if let current = Self.latestGenerationByTab[tabID], snapshot.generation < current {
             return AgentSnapshotResult(snapshot: snapshot)
         }
@@ -881,6 +898,61 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return AgentSnapshotResult(snapshot: snapshot)
     }
 
+    /// Refs in frames of other sites start at this frame number, and each such frame has as many to itself.
+    private static let frameNumbers = 100
+
+    /// `snapshot` with what the page's frames of other sites show, which its own scripts can't see.
+    private func addingFrames(
+        to snapshot: OhmPageProbe.PageSnapshot, of page: BrowserPage, tabID: UUID, interactiveOnly: Bool,
+        showHidden: Bool
+    ) async -> OhmPageProbe.PageSnapshot {
+        let found = await page.enginePage.agentFrames()
+        frames[tabID] = found
+        guard !found.isEmpty else { return snapshot }
+        var (lines, refs) = ([snapshot.tree], snapshot.refs)
+        for (index, frame) in found.enumerated() {
+            let part = try? await OhmPageProbeExecutor(page: OhmFrameScripts(frame: frame)).snapshot(
+                generation: snapshot.generation, interactiveOnly: interactiveOnly, showHidden: showHidden,
+                selector: nil, rootRef: nil, previousTree: nil, frameBase: (index + 1) * Self.frameNumbers)
+            guard let part, !part.tree.isEmpty else { continue }
+            lines.append("# frame from \(frame.origin)\n\(part.tree)")
+            refs += part.refs
+        }
+        let tree = lines.joined(separator: "\n")
+        return OhmPageProbe.PageSnapshot(
+            generation: snapshot.generation, url: snapshot.url, title: snapshot.title, origin: snapshot.origin,
+            tree: tree, diff: ProbeScript.computeLineDiff(previous: trees[tabID], current: tree), refs: refs,
+            truncated: snapshot.truncated)
+    }
+
+    /// The scripts of the frame of another site that `ref` is in, or nil for one in the page's own documents.
+    private func frameScripts(of ref: PageRef?, tabID: UUID) -> OhmFrameScripts? {
+        guard let ref, ref.frameID >= Self.frameNumbers, let found = frames[tabID],
+            found.indices.contains(ref.frameID / Self.frameNumbers - 1)
+        else { return nil }
+        return OhmFrameScripts(frame: found[ref.frameID / Self.frameNumbers - 1])
+    }
+
+    func ref(at point: CGPoint?, tabID: UUID) async throws -> String {
+        let page = try page(tabID)
+        guard
+            let answer = try await probe(page).evaluateJSON(ProbeScript.refAtPointScript(point))
+                as? [String: Any]
+        else { throw BrowserBridgeError.scriptError("Nothing is at that point of the page.") }
+        if let known = answer["known"] as? String { return known }
+        guard let made = ProbeScript.decodeRef(answer) else {
+            throw BrowserBridgeError.scriptError("Nothing is at that point of the page.")
+        }
+        if made.tag == "iframe", frames[tabID]?.isEmpty == false {
+            throw BrowserBridgeError.scriptError(
+                "That is inside another site's frame. Use the refs the snapshot lists under “frame from”.")
+        }
+        refs[tabID, default: []].append(made)
+        return made.raw
+    }
+
+    func pageQuestion(tabID: UUID) async -> String? { desks[tabID]?.question?.message }
+
     func readPage(tabID: UUID) async throws -> AgentPageReadResult {
         try await readPage(tabID: tabID, options: AgentPageReadOptions())
     }
@@ -888,9 +960,19 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func readPage(tabID: UUID, options: AgentPageReadOptions) async throws -> AgentPageReadResult {
         let page = try page(tabID, reading: true)
         await settle(page)
-        let content = try await probe(page).read(
+        if let document = try await pdfText(of: page, options: options) { return document }
+        var content = try await probe(page).read(
             offset: options.offset, maxChars: options.maxChars, includesHidden: options.includesHidden,
             fromTop: options.fromTop)
+        if content.nextOffset == nil {
+            for frame in await page.enginePage.agentFrames() {
+                let part = try? await OhmPageProbeExecutor(page: OhmFrameScripts(frame: frame)).read(
+                    maxChars: options.maxChars, includesHidden: options.includesHidden)
+                guard let part, !part.blocks.isEmpty else { continue }
+                content.blocks += ["[Frame from \(frame.origin)]"] + part.blocks
+                content.links += part.links
+            }
+        }
         let known = application.vault.recentSecrets(forTab: tabID)
         return AgentPageReadResult(
             title: content.title, url: page.live.url ?? "",
@@ -936,6 +1018,23 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func act(
         tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?
     ) async throws -> AgentActResult {
+        try await act(
+            tabID: tabID, ref: ref, action: action, text: text, clearFirst: clearFirst,
+            expectedGeneration: expectedGeneration, place: AgentActPlace())
+    }
+
+    func act(
+        tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,
+        place: AgentActPlace
+    ) async throws -> AgentActResult {
+        if action == "accept" || action == "dismiss" {
+            guard let desk = desks[tabID], desk.answer(action == "accept", text: text) else {
+                throw BrowserBridgeError.scriptError("The page shows no dialog.")
+            }
+            // What the page does next can be another dialog.
+            try? await Task.sleep(for: .milliseconds(200))
+            return AgentActResult(ok: true, ref: "", action: action, detail: desk.report)
+        }
         let page = try page(tabID)
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         try await takeTurn(on: page, tabID: tabID)
@@ -952,31 +1051,85 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 "Snapshot reference \(ref) was not found in generation \(expectedGeneration). Take a fresh snapshot."
             )
         }
-        let kind = Self.action(action, text: text, clearFirst: clearFirst)
-        let probe = probe(page)
+        let kind = Self.action(action, text: text, clearFirst: clearFirst, place: place)
+        let scripts = frameScripts(of: known, tabID: tabID)
+        let probe = scripts.map { OhmPageProbeExecutor(page: $0) } ?? probe(page)
+        let desk = desk(tabID, page)
         let target = known?.raw ?? ref
         let began = ContinuousClock.now
-        let revealed = try await probe.reveal(target)
+        let revealed = place.at == nil ? try await probe.reveal(target) : .shown
         let touched = Self.isOnScreen(page) && personActivity.lastUse(of: page).map { $0 >= began } ?? false
         guard revealed != .interrupted, !touched else {
             gates[tabID]?.personTouched()
             throw BrowserBridgeError.scriptError(Self.interruptedMessage)
         }
+        let document = page.committedNavigationCount
+        let files = kind == .upload ? Self.files(text) : []
         // The page script focuses fields and types into plain ones itself, so
         // Ohm's credential suggestions stay shut for the whole action.
-        let (result, trusted) = try await page.whileAgentActs { () async throws -> (PageActionResult, Bool) in
-            if let native = try await actNatively(
-                kind, on: target, origin: known?.origin, tabID: tabID, expectedGeneration: expectedGeneration,
-                page: page, probe: probe)
-            {
-                return native
+        let outcome = try await desk.whileActing { [self] in
+            try await page.whileAgentActs { () async throws -> (PageActionResult, Bool) in
+                if kind == .upload {
+                    let result = try await upload(
+                        files, to: target, origin: known?.origin, page: page, probe: probe, desk: desk)
+                    return (result, true)
+                }
+                if scripts == nil,
+                    let native = try await actNatively(
+                        kind, on: target, origin: known?.origin, tabID: tabID, expectedGeneration: expectedGeneration,
+                        page: page, probe: probe, point: place.at)
+                {
+                    return native
+                }
+                try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
+                return (
+                    try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin, point: place.at), true
+                )
             }
-            try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
-            return (try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin), true)
         }
-        if result.navigatedURL != nil { forget(tabID) }
-        let detail = result.error ?? (trusted ? "" : Self.untrustedNote)
-        return AgentActResult(ok: result.succeeded, ref: ref, action: action, detail: detail)
+        guard let (result, trusted) = outcome else {
+            return AgentActResult(ok: true, ref: ref, action: action, detail: desk.report)
+        }
+        if page.committedNavigationCount != document { forget(tabID) }
+        let detail = [result.error ?? (trusted ? "" : Self.untrustedNote), desk.report].filter { !$0.isEmpty }
+        return AgentActResult(ok: result.succeeded, ref: ref, action: action, detail: detail.joined(separator: " "))
+    }
+
+    /// Gives `files` to the chooser that pressing `ref` opens, or to the file field it is or labels where the engine
+    /// opens a chooser of its own.
+    private func upload(
+        _ files: [URL], to ref: String, origin: String?, page: BrowserPage, probe: OhmPageProbeExecutor,
+        desk: OhmPageDesk
+    ) async throws -> PageActionResult {
+        if page.corePage.state?.engine == .webKit {
+            desk.give(files)
+            defer { desk.takeBackFiles() }
+            let pressed = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
+            guard pressed.succeeded else { return pressed }
+            for _ in 0..<20 where desk.hasFiles { try await Task.sleep(for: .milliseconds(50)) }
+            if !desk.hasFiles { return pressed }
+        }
+        for (index, file) in files.enumerated() {
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            let type = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            var isStart = true
+            repeat {
+                let part = try handle.read(upToCount: 3_000_000) ?? Data()
+                if part.isEmpty, !isStart { break }
+                _ = try await probe.evaluate(
+                    ProbeScript.filePartScript(
+                        part.base64EncodedString(), name: file.lastPathComponent, type: type, startsFile: isStart,
+                        startsUpload: isStart && index == 0))
+                isStart = false
+            } while true
+        }
+        return try await probe.act(ref: ref, action: .upload, expectedOrigin: origin)
+    }
+
+    private static func files(_ text: String?) -> [URL] {
+        let named = (try? JSONSerialization.jsonObject(with: Data((text ?? "").utf8))) as? [String: [String]]
+        return (named?["paths"] ?? []).map { URL(fileURLWithPath: $0) }
     }
 
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async {
@@ -988,7 +1141,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
         let queries = [
             "title", "url", "selection", "headings", "status_text", "visible_text", "links_count", "payment_page",
-            "sign_in_page",
+            "sign_in_page", "viewport",
         ]
         let trimmed = expression.trimmingCharacters(in: .whitespacesAndNewlines)
         let safe =
@@ -999,7 +1152,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         let page = try page(tabID, reading: true)
         if page.committedNavigationCount == 0 { await settle(page) }
-        let raw = try await probe(page).evaluate(safe)
+        var raw = try await probe(page).evaluate(safe)
+        if safe == AgentToolDispatcher.paymentPageQuery {
+            for frame in frames[tabID] ?? [] {
+                let part = try? await OhmPageProbeExecutor(page: OhmFrameScripts(frame: frame)).evaluate(safe)
+                raw = AgentPaymentCheck.joining(raw, part ?? "")
+            }
+        }
         return SecretRedactor.redact(raw, knownSecrets: application.vault.recentSecrets(forTab: tabID))
     }
 
@@ -1106,7 +1265,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let raw: Any?
         let evalError: Error?
         do {
-            raw = try await probe(targetPage, world: inPageWorld ? .page : .agent).evaluateJSON(wrapped)
+            raw = try await probe(
+                targetPage, world: inPageWorld ? .page : .agent, timeout: Self.customScriptTimeout
+            ).evaluateJSON(wrapped)
             evalError = nil
         } catch {
             raw = nil
@@ -1245,13 +1406,23 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// doesn't know; the flag says whether the engine's input was trusted.
     private func actNatively(
         _ kind: PageActionKind, on ref: String, origin: String?, tabID: UUID, expectedGeneration: Int?,
-        page: BrowserPage, probe: OhmPageProbeExecutor
+        page: BrowserPage, probe: OhmPageProbeExecutor, point: CGPoint?
     ) async throws -> (PageActionResult, Bool)? {
+        // WebKit has no input of its own to give, so its page script does what a plain press doesn't say.
+        if page.corePage.state?.engine == .webKit,
+            kind == .doubleClick || kind == .rightClick || (kind == .click && point != nil)
+        {
+            return nil
+        }
         let inputs: (PagePoint) -> [EnginePageInput]
         let preparing: PageActionKind
         switch kind {
         case .click:
             (preparing, inputs) = (kind, { [.click(at: $0)] })
+        case .doubleClick:
+            (preparing, inputs) = (kind, { [.click(at: $0, count: 2)] })
+        case .rightClick:
+            (preparing, inputs) = (kind, { [.click(at: $0, button: .secondary)] })
         case .hover:
             (preparing, inputs) = (kind, { [.hover(at: $0)] })
         case .type(let text, _):
@@ -1262,8 +1433,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         default:
             return nil
         }
-        let prepared = try await probe.act(ref: ref, action: preparing, expectedOrigin: origin, prepareOnly: true)
+        let prepared = try await probe.act(
+            ref: ref, action: preparing, expectedOrigin: origin, prepareOnly: true, point: point)
         guard prepared.succeeded, let rect = prepared.rect else { return (prepared, true) }
+        if case .type = kind, let point {
+            // Another site's frame takes the keyboard once it is pressed.
+            _ = await deliver([.click(at: PagePoint(x: point.x, y: point.y))], to: page)
+        }
         if case .type = kind {
             let focused = try await probe.evaluate(Self.focusedFieldScript)
             // Standard <input>/<textarea> controls fill cleanly via a single atomic in-page probe.act call (<2 ms)
@@ -1390,7 +1566,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// this turn. A page on screen already renders, and holding it would make a
     /// page the person isn't typing in believe it has the keyboard, so `reading`
     /// leaves that alone.
-    private func page(_ tabID: UUID, reading: Bool = false) throws -> BrowserPage {
+    func page(_ tabID: UUID, reading: Bool = false) throws -> BrowserPage {
         // A step that outlives its turn must not wake the pages the turn let go.
         guard !isReleased, !Task.isCancelled else { throw CancellationError() }
         // Asked again as each step reaches the page, which the person may have taken out since it was allowed.
@@ -1400,9 +1576,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             let page = hiddenCopies.page(tabID)
                 ?? locate(tabID).flatMap({ application.pages.agentPage(for: $0.1, in: $0.0) })
         else { throw BrowserBridgeError.tabNotFound(tabID) }
-        guard page.live.url.map({ URL(string: $0)?.webScheme != nil || $0 == "about:blank" }) ?? true else {
-            throw BrowserBridgeError.scriptError("Ask works only on web pages.")
+        guard page.live.url.map({ URL(string: $0).map(Self.isReadable) ?? true }) ?? true else {
+            throw BrowserBridgeError.scriptError("This is one of Ohm's own pages, which agents can't use.")
         }
+        if let question = desk(tabID, page).question { throw BrowserBridgeError.scriptError(question.agentPrompt) }
         if hiddenCopies.page(tabID) == nil { onWork?(tabID) }
         let enginePage = page.enginePage
         if held[tabID] != enginePage.id, !(reading && Self.isOnScreen(page)),
@@ -1419,6 +1596,19 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             networkRead[tabID] = nil
         }
         return page
+    }
+
+    /// The desk that takes what tab `tabID`'s page asks.
+    private func desk(_ tabID: UUID, _ page: BrowserPage) -> OhmPageDesk {
+        let desk = desks[tabID] ?? OhmPageDesk { [weak page] in page.map { !Self.isOnScreen($0) } ?? true }
+        desks[tabID] = desk
+        page.agentDesk = desk
+        return desk
+    }
+
+    /// Whether agents may read what is at `url`: the web, and files on this Mac.
+    static func isReadable(_ url: URL) -> Bool {
+        url.webScheme != nil || url.isFileURL || url.absoluteString == "about:blank"
     }
 
     private func agentEnginePage(_ tabID: UUID) -> EnginePage? {
@@ -1554,6 +1744,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     private func forget(_ tabID: UUID) {
         refs[tabID] = nil
+        frames[tabID] = nil
         Self.latestGenerationByTab[tabID] = nil
         trees[tabID] = nil
     }
@@ -1589,7 +1780,9 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// The probe action `name` asks for; a name it doesn't know, such as
     /// submit, clicks.
-    private static func action(_ name: String, text: String?, clearFirst: Bool) -> PageActionKind {
+    private static func action(_ name: String, text: String?, clearFirst: Bool, place: AgentActPlace)
+        -> PageActionKind
+    {
         let text = text ?? ""
         switch name.lowercased() {
         case "press": return .press(keys: text)
@@ -1597,11 +1790,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         case "select": return .select(value: text)
         case "focus": return .focus
         case "hover": return .hover
-        case "upload":
-            let file = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: String]
-            return .upload(
-                fileName: file?["fileName"] ?? "document.txt", content: file?["content"] ?? text,
-                mimeType: file?["mimeType"] ?? "text/plain")
+        case "upload": return .upload
+        case "doubleclick": return .doubleClick
+        case "rightclick": return .rightClick
+        case "drag": return .drag(to: place.to, toRef: place.toRef)
         case "scroll":
             switch text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
             case "bottom", "end": return .scroll(deltaX: 0, deltaY: 100_000)
@@ -1803,4 +1995,12 @@ struct OhmEnginePageScripts: OhmPageScriptRunning {
         guard let json = evaluated.json else { return nil }
         return try? JSONSerialization.jsonObject(with: Data(json.utf8), options: .fragmentsAllowed)
     }
+}
+
+/// Runs Ohm's probes in one frame of another site.
+@MainActor
+struct OhmFrameScripts: OhmPageScriptRunning {
+    let frame: any EnginePageFrame
+
+    func runProbe(_ body: String) async throws -> Any? { try await frame.evaluate(body) }
 }

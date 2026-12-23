@@ -49,6 +49,10 @@ final class WebKitEnginePages: EnginePages {
         request.answer(on: self)
     }
 
+    #if os(macOS)
+        func agentFrames(in pageID: UUID) async -> [any EnginePageFrame] { await agents.frames(in: pageID) }
+    #endif
+
     /// The binding's page `pageID` names, while its owner keeps it.
     func page(_ pageID: UUID) -> WebKitEnginePage? {
         binding.page(pageID)

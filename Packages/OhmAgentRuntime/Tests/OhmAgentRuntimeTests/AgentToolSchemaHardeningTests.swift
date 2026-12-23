@@ -499,7 +499,7 @@ struct AgentToolSchemaHardeningTests {
         #expect(AgentToolDispatcher.listLimit(Double.nan) == 50)
         #expect(AgentToolDispatcher.listLimit(Double.infinity) == 50)
         #expect(AgentToolDispatcher.listLimit(1e30) == 50)
-        #expect(AgentToolDispatcher.listLimit(99_999) == 500)
+        #expect(AgentToolDispatcher.listLimit(99_999) == 99_999)
     }
 
     @Test("Approval requests carry canonical sourceOrigin preferring lastCredentialedOrigin")
@@ -725,45 +725,18 @@ struct AgentToolSchemaHardeningTests {
         #expect(await bridge.recordedActions.map(\.ref) == ["g2-f0-e1", "g2-f2-e1"])
     }
 
-    @Test("Read-only tools reset loop breaker streak and non-private out-of-scope tabs return tabOutOfScope")
+    @Test("A press repeats as often as asked, and errors say what is wrong in words")
     func actionableErrorsAndReadOnlyExemption() async {
         let bridge = HardeningTestBridge()
         let otherTab = UUID()
-        let dispatcher = AgentToolDispatcher(bridge: bridge, loopThreshold: 3)
+        let dispatcher = AgentToolDispatcher(bridge: bridge)
         let context = AgentPolicyContext(trustDialMode: .ask)
 
-        // Read-only polling never trips the loop breaker.
-        for _ in 0..<5 {
-            let res = await dispatcher.dispatch(AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"))
-            #expect(!res.isError)
-        }
-        for _ in 0..<5 {
-            let res = await dispatcher.dispatch(AgentToolCall(name: "browser_tabs", argumentsJSON: "{}"))
-            #expect(!res.isError)
-        }
-
-        // Interleaved click -> snapshot -> click -> snapshot -> click resets the streak each read.
-        for _ in 0..<3 {
+        for _ in 0..<7 {
             let act = await dispatcher.dispatch(
-                AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#),
-                context: context)
+                AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#), context: context)
             #expect(!act.isError)
-            let snap = await dispatcher.dispatch(
-                AgentToolCall(name: "browser_snapshot", argumentsJSON: "{}"),
-                context: context)
-            #expect(!snap.isError)
         }
-
-        // Three consecutive identical non-exempt calls still trip the loop breaker.
-        await dispatcher.resetLoopBreaker()
-        let repeatCall = AgentToolCall(name: "browser_act", argumentsJSON: #"{"ref":"e4","action":"click"}"#)
-        #expect(!(await dispatcher.dispatch(repeatCall, context: context)).isError)
-        #expect(!(await dispatcher.dispatch(repeatCall, context: context)).isError)
-        let tripped = await dispatcher.dispatch(repeatCall, context: context)
-        #expect(tripped.isError)
-        #expect(
-            tripped.contentJSON.contains(
-                AgentDispatchError.loopBreakerTripped(tool: "browser_act", consecutiveCount: 3).description))
 
         // AgentDispatchError descriptions stay non-empty without leaking raw enum case names.
         let desc = AgentDispatchError.tabOutOfScope(tabID: otherTab).description

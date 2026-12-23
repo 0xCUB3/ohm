@@ -135,12 +135,17 @@ public struct PageSnapshot: Sendable, Codable, Equatable {
 /// Supported actions executed on a validated `PageRef`.
 public enum PageActionKind: Sendable, Equatable, Codable {
     case click
+    case doubleClick
+    case rightClick
+    /// Takes the element to a point of the viewport, or to the middle of another ref.
+    case drag(to: CGPoint?, toRef: String?)
     case type(text: String, clearFirst: Bool)
     case select(value: String)
     case scroll(deltaX: Double, deltaY: Double)
     case focus
     case hover
-    case upload(fileName: String, content: String, mimeType: String)
+    /// Gives a file field the files handed over before it.
+    case upload
     /// Space-separated key names, each optionally with modifiers (`Enter`, `ArrowRight ArrowRight`, `Shift+Tab`).
     case press(keys: String)
 }

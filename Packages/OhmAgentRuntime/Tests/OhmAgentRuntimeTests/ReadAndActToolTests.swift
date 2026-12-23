@@ -239,8 +239,8 @@ struct ReadAndActToolTests {
         #expect(await paying.copies.isEmpty)
     }
 
-    @Test("Copies opened side by side stay within the limit, and one still loading as the work ends is closed")
-    func copiesStayWithinTheLimit() async {
+    @Test("Any number of copies open side by side, and one still loading as the work ends is closed")
+    func copiesCloseWithTheWork() async {
         let bridge = PersonsTabBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge)
         await withTaskGroup(of: Void.self) { group in
@@ -252,7 +252,7 @@ struct ReadAndActToolTests {
                 }
             }
         }
-        #expect(await bridge.copies.count == AgentToolDispatcher.maximumHiddenCopies)
+        #expect(await bridge.copies.count == 30)
         await dispatcher.closeHiddenCopies()
         #expect(await bridge.copies.isEmpty)
         async let late = run("browser_copy", ["url": "https://a.test/late"], on: bridge, dispatcher: dispatcher)

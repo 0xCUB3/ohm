@@ -123,7 +123,7 @@ public enum PageMediaScript {
         let wanted = (try? JSONEncoder().encode(language)).map { String(decoding: $0, as: UTF8.self) } ?? "null"
         return """
             (async () => {
-              const WANTED = \(wanted), OFFSET = \(max(0, offset)), MAX_CHARS = \(min(max(maxChars, 1_000), 60_000));
+              const WANTED = \(wanted), OFFSET = \(max(0, offset)), MAX_CHARS = \(max(maxChars, 1_000));
             \(mainMediaJSHelper)
               const all = pageMedia();
               const media = all.find((m) => m.textTracks && m.textTracks.length) || all[0];

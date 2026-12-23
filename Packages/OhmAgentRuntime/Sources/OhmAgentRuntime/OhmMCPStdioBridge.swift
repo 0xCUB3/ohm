@@ -37,7 +37,7 @@ public struct OhmSocketClient: Sendable {
 
     public init(
         target: OhmLiveTarget = OhmLiveTarget(),
-        timeoutSeconds: Int = 150,
+        timeoutSeconds: Int = 3_700,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         let explicitSocket = target.socketPath ?? environment["OHM_MCP_SOCKET"].flatMap { $0.isEmpty ? nil : $0 }

@@ -15,6 +15,7 @@ extension BrowserPage: BrowserPromptPresenting {
         let reply: @MainActor @Sendable (Bool, String?) -> Void = { accepted, text in
             corePage.answer(AnswerScriptDialog(promptID: promptID, accepted: accepted, text: text))
         }
+        if agentDesk?.takes(question, reply: reply) == true { return }
         question.kind.present(
             question, request: request, display: corePage.scriptDialogDisplay(for: promptID),
             dismissal: dismissal, on: self, reply: reply)

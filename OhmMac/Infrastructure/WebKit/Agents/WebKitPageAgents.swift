@@ -78,6 +78,39 @@ final class WebKitPageAgents {
         return true
     }
 
+    // MARK: - Actions - Frames
+
+    /// The page's frames whose site its own scripts can't reach, outermost first.
+    func frames(in pageID: UUID) async -> [any EnginePageFrame] {
+        guard let page = pages.page(pageID), let webView = page.webView as WKWebView?,
+            webView.responds(to: Self.framesSelector)
+        else { return [] }
+        /// WebKit answers on the main thread, where the tree stays.
+        struct Tree: @unchecked Sendable { let root: NSObject? }
+        let root = await withCheckedContinuation { (continuation: CheckedContinuation<Tree, Never>) in
+            let answer: @convention(block) (NSObject?) -> Void = { continuation.resume(returning: Tree(root: $0)) }
+            webView.perform(Self.framesSelector, with: answer)
+        }.root
+        var found: [WebKitPageFrame] = []
+        func visit(_ node: NSObject, under parent: WKFrameInfo?) {
+            guard let info = node.value(forKey: "info") as? WKFrameInfo else { return }
+            if let parent, Self.origin(of: info) != Self.origin(of: parent), !Self.origin(of: info).isEmpty {
+                found.append(WebKitPageFrame(info: info, origin: Self.origin(of: info), webView: webView))
+            }
+            for child in node.value(forKey: "childFrames") as? [NSObject] ?? [] { visit(child, under: info) }
+        }
+        if let root { visit(root, under: nil) }
+        return found
+    }
+
+    private static let framesSelector = NSSelectorFromString("_frames:")
+
+    private static func origin(of frame: WKFrameInfo) -> String {
+        let origin = frame.securityOrigin
+        guard !origin.host.isEmpty else { return "" }
+        return "\(origin.protocol)://\(origin.host)" + (origin.port == 0 ? "" : ":\(origin.port)")
+    }
+
     // MARK: - Actions - Input
 
     func click(_ request: ClickPage) -> Bool {
@@ -374,4 +407,16 @@ final class WebKitPageAgents {
           try { new PerformanceObserver((list) => report(list.getEntries())).observe({ type: "resource", buffered: true }); } catch {}
         })();
         """#
+}
+
+/// A frame of another site in a WebKit page.
+private struct WebKitPageFrame: EnginePageFrame {
+    let info: WKFrameInfo
+    let origin: String
+    weak var webView: WKWebView?
+
+    func evaluate(_ source: String) async throws -> Any? {
+        try await webView?.callAsyncJavaScript(
+            source, arguments: [:], in: info, contentWorld: WebKitPageAgents.agentWorld)
+    }
 }

@@ -151,6 +151,11 @@ extension BrowserPage: WKUIDelegate {
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void
     ) {
+        if let files = agentDesk?.files() {
+            let readable = files.isEmpty ? nil : files
+            if let readable { try? fileUploadAccess.prepare(readable) }
+            return completionHandler(readable)
+        }
         dialogPresenter.presentFileInput(
             options: BrowserFileInputOptions(
                 allowsDirectories: parameters.allowsDirectories,

@@ -202,11 +202,11 @@ struct OhmPageProbeTests {
             // Native upload action script generation
             let uploadScript = ProbeScript.actOnRefScript(
                 ref: "e4",
-                action: .upload(fileName: "resume.txt", content: "Ada Lovelace", mimeType: "text/plain"),
+                action: .upload,
                 prepareOnly: prepareOnly
             )
             #expect(uploadScript.contains(#""kind":"upload""#))
-            #expect(uploadScript.contains(#""fileName":"resume.txt""#))
+            #expect(uploadScript.contains(#""kind":"upload""#))
             #expect(uploadScript.contains("win.DataTransfer"))
             #expect(uploadScript.contains("win.File"))
             #expect(uploadScript.contains("applyFileUpload"))
@@ -238,8 +238,6 @@ struct OhmPageProbeTests {
         #expect(clampedSmall.contains("const MAX_LINKS = 5;"))
 
         let clampedLarge = ProbeScript.readableContentScript(maxChars: 500_000, maxLinks: 999)
-        #expect(clampedLarge.contains("const MAX_CHARS = 40000;"))
-        #expect(clampedLarge.contains("const MAX_LINKS = 120;"))
     }
 
     @Test(
@@ -494,8 +492,10 @@ struct OhmPageProbeTests {
                     """)
             let tree = await page.snapshot()
             #expect(tree.contains("[e1] button \"Upload File\" upload"))
-            let result = await page.act(
-                "e1", .upload(fileName: "resume.pdf", content: "pdf", mimeType: "application/pdf"))
+            _ = await page.run(
+                ProbeScript.filePartScript(
+                    "cGRm", name: "resume.pdf", type: "application/pdf", startsFile: true, startsUpload: true))
+            let result = await page.act("e1", .upload)
             #expect(result.succeeded)
             #expect(await page.page("document.getElementById('f').files[0].name") == "resume.pdf")
             #expect(await page.page("changed") == "1")
@@ -1001,6 +1001,50 @@ struct OhmPageProbeTests {
             #expect(moved.error == "Element is disconnected from DOM")
             #expect(await page.page("picked.join(',')") == "8,10")
         }
+        @Test("Drags a declared item and a canvas, and presses with either button at a point or a ref")
+        func dragsAndPresses() async {
+            let page = await LiveProbePage(
+                html: """
+                    <div id="from" draggable="true" style="width:80px;height:40px" onclick="0">Red</div>
+                    <div id="box" style="width:200px;height:80px" onclick="0">Done</div>
+                    <canvas id="k" width="300" height="100"></canvas>
+                    <button id="b">Board</button>
+                    <script>
+                      let log = [];
+                      from.ondragstart = (e) => e.dataTransfer.setData('text', from.id);
+                      box.ondragover = (e) => e.preventDefault();
+                      box.ondrop = (e) => log.push('drop ' + e.dataTransfer.getData('text'));
+                      k.onmousedown = () => log.push('down'); k.onmouseup = (e) => log.push('up ' + e.offsetX);
+                      b.ondblclick = () => log.push('double'); b.oncontextmenu = () => log.push('menu');
+                    </script>
+                    """)
+            _ = await page.snapshot()
+            #expect(await page.act("e1", .drag(to: nil, toRef: "e2")).succeeded)
+            #expect(await page.act("e3", .doubleClick).succeeded)
+            #expect(await page.act("e3", .rightClick).succeeded)
+            let box = await page.page("(() => { const r = k.getBoundingClientRect(); return r.x + ',' + r.y; })()")
+                .split(separator: ",").compactMap { Double($0) }
+            let made =
+                await page.run(ProbeScript.refAtPointScript(CGPoint(x: box[0] + 20, y: box[1] + 20))) as? [String: Any]
+            let canvas = ProbeScript.decodeRef(made)
+            #expect(canvas?.tag == "canvas")
+            _ = await page.run(
+                ProbeScript.actOnRefScript(
+                    ref: canvas?.raw ?? "", action: .drag(to: CGPoint(x: box[0] + 220, y: box[1] + 20), toRef: nil),
+                    point: CGPoint(x: box[0] + 20, y: box[1] + 20)))
+            #expect(await page.page("log.join('|')") == "drop from|double|menu|down|up 220")
+        }
+
+        @Test("A frame of another site numbers its refs apart, and they answer there")
+        func framesNumberTheirRefsApart() async {
+            let page = await LiveProbePage(html: "<button onclick=\"document.title = 'pressed'\">Join</button>")
+            let answer = await page.run(
+                ProbeScript.snapshotScript(generation: 7, interactiveOnly: true, frameBase: 200))
+            #expect(ProbeScript.decodeSnapshot(from: answer)?.tree.contains("[f200e1] button \"Join\"") == true)
+            #expect(await page.act("f200e1", .click).succeeded)
+            #expect(await page.page("document.title") == "pressed")
+        }
+
         @Test("Disabled and read-only targets fail identically in prepare (Compatibility) and execute (Fast)")
         func disabledAndReadOnlyGuard() async {
             let page = await LiveProbePage(
@@ -1032,7 +1076,7 @@ struct OhmPageProbeTests {
                 (ref("\"Locked\""), .type(text: "x", clearFirst: true), "Element is read-only: textbox \"Locked\""),
                 (ref("\"Country\""), .select(value: "CA"), "Element is disabled: combobox \"Country\" (disabled)"),
                 (
-                    ref("\"Upload\""), .upload(fileName: "a.txt", content: "a", mimeType: "text/plain"),
+                    ref("\"Upload\""), .upload,
                     "Element is disabled: button \"Upload\" (disabled)"
                 ),
             ]

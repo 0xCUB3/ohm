@@ -343,7 +343,7 @@ public final class REPLEvaluationToken: Sendable {
 /// Persistent sandboxed JavaScriptCore REPL.
 /// Runs on a dedicated serial queue with NO Node, NO `import`/`require`, NO arbitrary filesystem/network escape,
 /// persistent top-level scope bindings across calls, Playwright-style `page`/`locator` APIs,
-/// strictly-jailed `./artifacts/` `fs`, FIFO evaluation serialization, cancellation propagation, and a 120s timeout.
+/// strictly-jailed `./artifacts/` `fs`, FIFO evaluation serialization, cancellation propagation, and an hour to finish.
 public final class OhmJSREPL: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ohm.jsrepl.serial")
     private let evaluationGate = EvaluationGate()
@@ -361,7 +361,7 @@ public final class OhmJSREPL: @unchecked Sendable {
 
     public init(
         dispatcher: AgentToolDispatcher,
-        timeoutSeconds: TimeInterval = 120.0,
+        timeoutSeconds: TimeInterval = 3_600,
         artifactsDirectory: URL? = nil
     ) {
         self.dispatcher = dispatcher

@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import OhmCore
 import OhmMemory
@@ -195,7 +194,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
 public struct AgentPolicyContext: Sendable {
     public let isPrivateSpace: Bool
     public let trustDialMode: TrustDialMode
-    public let allowUnattendedPurchases: Bool
     public let autoStartDriving: Bool
     public let isHumanDirectAction: Bool
     public let computerUseEnabled: Bool
@@ -204,9 +202,9 @@ public struct AgentPolicyContext: Sendable {
     public let workspaceApprovalHandler: (@Sendable (WorkspaceApprovalRequest) async -> WorkspaceApprovalDecision)?
     public let onWorkspaceBound: (@Sendable (WorkspaceBindingEvent) async -> Void)?
     /// The person's settings, read again at each action so a change reaches the next one; nil follows
-    /// `trustDialMode` and `allowUnattendedPurchases`.
+    /// `trustDialMode`.
     public let permissions: (@Sendable () async -> AgentPermissions)?
-    /// Told about each payment that went ahead because the person turned on payments without asking.
+    /// Told about each payment that went ahead because the person turned that question off.
     public let onUnaskedPayment: (@Sendable (AgentApprovalRequest) async -> Void)?
     /// Hears of each saved sign-in an agent used, for the chat to say.
     public let onVaultUsed: (@Sendable (VaultUse) async -> Void)?
@@ -214,7 +212,6 @@ public struct AgentPolicyContext: Sendable {
     public init(
         isPrivateSpace: Bool = false,
         trustDialMode: TrustDialMode = .ask,
-        allowUnattendedPurchases: Bool = false,
         autoStartDriving: Bool = true,
         isHumanDirectAction: Bool = false,
         computerUseEnabled: Bool = false,
@@ -228,7 +225,6 @@ public struct AgentPolicyContext: Sendable {
     ) {
         self.isPrivateSpace = isPrivateSpace
         self.trustDialMode = trustDialMode
-        self.allowUnattendedPurchases = allowUnattendedPurchases
         self.autoStartDriving = autoStartDriving
         self.isHumanDirectAction = isHumanDirectAction
         self.computerUseEnabled = computerUseEnabled
@@ -243,7 +239,7 @@ public struct AgentPolicyContext: Sendable {
 
     func currentPermissions() async -> AgentPermissions {
         if let permissions { return await permissions() }
-        return AgentPermissions(mode: trustDialMode, paysWithoutAsking: allowUnattendedPurchases)
+        return AgentPermissions(mode: trustDialMode)
     }
 
     public var effectiveMemoryAccess: MemoryAccessContext {
@@ -266,7 +262,6 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
     case sessionStopped
     case dispatchGrantInvalidated
     case approvalRequired(AgentApprovalRequest)
-    case loopBreakerTripped(tool: String, consecutiveCount: Int)
     case noTabSelected
     case replUnavailable
     case computerUseBlocked(String)
@@ -304,8 +299,6 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
         case .approvalRequired(let request):
             return
                 "Approval required before running '\(request.toolName)': \(request.actionSummary). \(request.reason ?? "") Nobody can answer that here, so it stays blocked."
-        case .loopBreakerTripped(let tool, let count):
-            return "Stopped after \(count) identical consecutive '\(tool)' calls. Change arguments or inspect state."
         case .noTabSelected:
             return "No active browser tab is selected. Call browser_open or pass a tabID from browser_tabs."
         case .replUnavailable:
@@ -357,19 +350,19 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_snapshot",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"interactiveOnly":{"type":"boolean","default":true},"showHidden":{"type":"boolean","default":false},"selector":{"type":"string"},"ref":{"type":"string"}}}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"interactiveOnly":{"type":"boolean","default":true},"showHidden":{"type":"boolean","default":false},"selector":{"type":"string"},"ref":{"type":"string"},"offset":{"type":"integer","minimum":0}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_read",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"tabIDs":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":1000,"maximum":40000},"hidden":{"type":"boolean","default":false},"fromTop":{"type":"boolean","default":false}}}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"tabIDs":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":1000},"hidden":{"type":"boolean","default":false},"fromTop":{"type":"boolean","default":false}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_transcript",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"language":{"type":"string"},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":1000,"maximum":60000}}}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"language":{"type":"string"},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer","minimum":1000}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
@@ -386,23 +379,28 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_act",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"ref":{"type":"string"},"action":{"type":"string","enum":["click","fill","type","press","select","hover","focus","scroll","upload"]},"text":{"type":"string"},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"contentBase64":{"type":"string"},"path":{"type":"string"},"returnSnapshot":{"type":"boolean","default":true}},"required":["ref","action"]}"#
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"ref":{"type":"string"},"action":{"type":"string","enum":["click","doubleclick","rightclick","drag","fill","type","press","select","hover","focus","scroll","upload","accept","dismiss"]},"text":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"paths":{"type":"array","items":{"type":"string"}},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"contentBase64":{"type":"string"},"returnSnapshot":{"type":"boolean","default":true}},"required":["action"]}"#
         ),
         AgentToolDefinition(
             name: "browser_batch",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"actions":{"type":"array","items":{"type":"object","properties":{"ref":{"type":"string"},"action":{"type":"string"},"text":{"type":"string"},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"mimeType":{"type":"string"},"contentBase64":{"type":"string"},"path":{"type":"string"}},"required":["ref","action"]}}},"required":["actions"]}"#
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"actions":{"type":"array","items":{"type":"object","properties":{"ref":{"type":"string"},"action":{"type":"string","enum":["click","doubleclick","rightclick","drag","fill","type","press","select","hover","focus","scroll","upload","accept","dismiss"]},"text":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"paths":{"type":"array","items":{"type":"string"}},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"contentBase64":{"type":"string"}},"required":["action"]}}},"required":["actions"]}"#
+        ),
+        AgentToolDefinition(
+            name: "browser_menu",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"do":{"type":"string","description":"A command's name"},"times":{"type":"integer","default":1},"list":{"type":"string","enum":["commands","downloads","history","saved"]},"query":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer","default":50},"tabID":{"type":"string"}}}"#
         ),
         AgentToolDefinition(
             name: "browser_screenshot",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"annotated":{"type":"boolean","default":false},"format":{"type":"string","enum":["jpeg","png"],"default":"jpeg"}}}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"annotated":{"type":"boolean","default":false},"fullPage":{"type":"boolean","default":false},"part":{"type":"integer","default":1},"format":{"type":"string","enum":["jpeg","png","pdf"],"default":"jpeg"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
             name: "browser_evaluate",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"query":{"type":"string"},"expression":{"type":"string"}}}"#
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"query":{"type":"string"},"expression":{"type":"string"},"world":{"type":"string","enum":["agent","page"],"default":"agent"}}}"#
         ),
         AgentToolDefinition(
             name: "browser_repl",
@@ -411,7 +409,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_fetch",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"grep":{"type":"string"},"maxChars":{"type":"integer"},"maxLinks":{"type":"integer"}}}"#,
+                #"{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"grep":{"type":"string"},"offset":{"type":"integer","minimum":0},"maxChars":{"type":"integer"},"maxLinks":{"type":"integer"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
@@ -565,7 +563,8 @@ public enum AgentToolCatalog {
         "browser_tabs", "browser_open", "browser_close", "browser_focus", "browser_wait_for_sign_in",
         "browser_navigate", "browser_snapshot", "browser_read", "browser_transcript", "browser_copy", "browser_show",
         "browser_act",
-        "browser_batch", "browser_screenshot", "browser_evaluate", "browser_repl", "browser_fetch", "browser_search",
+        "browser_batch", "browser_menu", "browser_screenshot", "browser_evaluate", "browser_repl", "browser_fetch",
+        "browser_search",
         "browser_console",
         "browser_network", "browser_spaces", "computer",
         "vault_list", "vault_fill", "vault_totp", "vault_passkey", "vault_new_password",
@@ -594,13 +593,11 @@ public actor AgentToolDispatcher {
 
     /// How many tabs of one request load side by side; the rest follow as those are done.
     private static let tabsOpenedAtOnce = 8
-    /// How many hidden copies a turn keeps loaded, which only memory limits.
-    static let maximumHiddenCopies = 24
-    static let maxEvaluateExpressionChars = 8_192
     private static let scriptEvaluationGate = "browser_evaluate_script"
     private static let computerControlGate = "computer_control"
     private static let spaceSetupGate = "browser_spaces setup"
-    private static let maxUploadBytes = 20_000_000
+    /// How much of an outline one answer holds; the rest reads on from `nextOffset`.
+    private static let outlineChars = 30_000
 
     private struct TextRoute: Hashable {
         let source: String
@@ -635,15 +632,13 @@ public actor AgentToolDispatcher {
     public private(set) var attachedTabIDs: Set<UUID> = []
     /// The copies this dispatcher opened that no window shows.
     public private(set) var hiddenCopyIDs: Set<UUID> = []
-    /// Copies still loading, which count against the limit, and which turn's work they belong to.
-    private var openingCopies = 0
+    /// Which turn's work a copy still loading belongs to.
     private var copyGeneration = 0
     public private(set) var drivingSessionGeneration: UInt64 = 0
     public var replEvaluator: (@Sendable (String, AgentPolicyContext) async throws -> String)?
     public private(set) var drivingSession = DrivingSession()
     public private(set) var scopeTaintGate = ScopeTaintGate()
     public private(set) var dispatchGrantGate = DispatchGrantGate()
-    public let loopThreshold: Int
     /// Whether an action here waits for the person, which no deadline ends.
     public nonisolated let personWait = PersonWait()
 
@@ -664,8 +659,6 @@ public actor AgentToolDispatcher {
     private var latestRefsByTabID: [UUID: [PageRef]] = [:]
     private var latestGenerationByTabID: [UUID: Int] = [:]
     private var latestTreeByTabID: [UUID: String] = [:]
-    private var lastCallSignature: String?
-    private var identicalCallStreak: Int = 0
     private var computerUse = ComputerUseSession()
     private var computerTrees = ComputerTreeMemory()
     private var onComputerStopped: (@Sendable () async -> Void)?
@@ -679,7 +672,6 @@ public actor AgentToolDispatcher {
             "ohm-artifacts", isDirectory: true),
         workspaceService: OhmWorkspaceService? = nil,
         allowedToolNames: Set<String>? = nil,
-        loopThreshold: Int = 3,
         pack: AskPack? = nil
     ) {
         self.bridge = bridge
@@ -687,7 +679,6 @@ public actor AgentToolDispatcher {
         self.artifactsDirectory = artifactsDirectory
         self.workspaceService = workspaceService ?? OhmWorkspaceService()
         self.allowedToolNames = allowedToolNames
-        self.loopThreshold = max(2, loopThreshold)
         self.ownPack = pack
     }
 
@@ -790,17 +781,7 @@ public actor AgentToolDispatcher {
         replEvaluator = evaluator
     }
 
-    public func resetLoopBreaker() {
-        lastCallSignature = nil
-        identicalCallStreak = 0
-    }
-
     // MARK: - Actions - Dispatch
-
-    private static let loopBreakerExemptTools: Set<String> = [
-        "browser_snapshot", "browser_read", "browser_transcript", "browser_tabs", "browser_console", "browser_network",
-        "browser_screenshot", "memory_read", "workspace_read", "vault_list",
-    ]
 
     /// The tabs one call was let into.
     private final class ReachedTabs: Sendable {
@@ -818,23 +799,6 @@ public actor AgentToolDispatcher {
                 throw AgentDispatchError.unknownTool(call.name)
             }
             let args = try decodeArguments(call.argumentsJSON)
-
-            if Self.loopBreakerExemptTools.contains(call.name) {
-                resetLoopBreaker()
-            } else {
-                // The same call under another name for its purpose is still the same call.
-                let signature = Self.callSignature(
-                    name: call.name, argumentsJSON: OhmJSON.string(args.filter { $0.key != "intent" }))
-                if signature == lastCallSignature {
-                    identicalCallStreak += 1
-                } else {
-                    lastCallSignature = signature
-                    identicalCallStreak = 1
-                }
-                if identicalCallStreak >= loopThreshold {
-                    throw AgentDispatchError.loopBreakerTripped(tool: call.name, consecutiveCount: identicalCallStreak)
-                }
-            }
 
             try enforceTrustDial(toolName: call.name, mode: await context.currentPermissions().mode)
             await configureScopeTaintGate(context: context)
@@ -953,7 +917,7 @@ public actor AgentToolDispatcher {
             }
             let targetURL: URL?
             if action == "goto" {
-                guard let raw = args["url"] as? String, let url = URL(string: raw) else {
+                guard let url = Self.address(args["url"] as? String) else {
                     throw AgentDispatchError.invalidArguments("browser_navigate goto requires a valid 'url'")
                 }
                 try await authorizeOpening(url, toolName: "browser_navigate", context: context)
@@ -976,7 +940,7 @@ public actor AgentToolDispatcher {
                 bridge: bridge,
                 context: context
             )
-            return try encodeCodable(snap)
+            return try part(of: snap, from: max(0, Self.intArg(args["offset"]) ?? 0))
 
         case "browser_read":
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
@@ -1026,21 +990,41 @@ public actor AgentToolDispatcher {
         case "browser_batch":
             return try await executeBatch(args: args, context: context)
 
+        case "browser_menu":
+            return try await executeMenu(args: args, context: context)
+
         case "browser_screenshot":
             let (bridge, tabID) = try await tabToUse(from: args)
+            if (args["format"] as? String)?.lowercased() == "pdf" {
+                try enforceTrustDial(toolName: "browser_act", mode: await context.currentPermissions().mode)
+                return encodeJSON(["ok": true, "path": try await bridge.savePDF(tabID: tabID).path])
+            }
             let annotated = (args["annotated"] as? Bool) ?? false
             let requested =
                 ((args["format"] as? String)?.lowercased()).flatMap {
                     $0 == "jpg" ? .jpeg : ScreenshotFormat(rawValue: $0)
                 } ?? .png
-            let rawData = try await bridge.screenshot(
-                tabID: tabID, annotated: annotated, fullPage: (args["fullPage"] as? Bool) ?? false)
-            let image = await ScreenshotScaler.encode(rawData, format: requested)
+            let isFullPage = (args["fullPage"] as? Bool) ?? false
+            var (rawData, parts) = (
+                try await bridge.screenshot(tabID: tabID, annotated: annotated, fullPage: isFullPage), 1
+            )
+            // One pixel of the picture is one of the page's, so a point in it is where a press goes.
+            var side = 1_280
+            if isFullPage {
+                (rawData, parts) = await ScreenshotScaler.part(Self.intArg(args["part"]) ?? 1, of: rawData)
+                side = 1_800
+            } else if let size = try? await bridge.evaluateReadOnly(tabID: tabID, expression: Self.viewportQuery),
+                let longest = (try? JSONDecoder().decode([Int].self, from: Data(size.utf8)))?.max(), longest > 0
+            {
+                side = longest
+            }
+            let image = await ScreenshotScaler.encode(rawData, maxDimension: side, format: requested)
             let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
             recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
             return encodeJSON([
                 "tabID": tabID.uuidString,
                 "byteCount": image.data.count,
+                "parts": parts,
                 "mimeType": image.format.mimeType,
                 image.format == .jpeg ? "base64JPEG" : "base64PNG": image.data.base64EncodedString(),
             ])
@@ -1064,10 +1048,6 @@ public actor AgentToolDispatcher {
                     throw AgentDispatchError.invalidArguments(
                         "browser_evaluate needs `expression` or a `query` preset: title, url, selection, headings, status_text, visible_text, links_count"
                     )
-                }
-                guard expression.count <= Self.maxEvaluateExpressionChars else {
-                    throw AgentDispatchError.invalidArguments(
-                        "Expression exceeds \(Self.maxEvaluateExpressionChars) chars")
                 }
                 let world = ((args["world"] as? String) ?? "agent").lowercased()
                 guard world == "agent" || world == "page" else {
@@ -1323,10 +1303,10 @@ public actor AgentToolDispatcher {
             throw AgentDispatchError.invalidArguments("browser_search requires 'query' or non-empty 'queries'")
         }
         try await authorizeOutboundSearch(queries, context: context)
-        let limit = min(max(Self.intArg(args["limit"]) ?? 8, 1), 25)
-        let fetchTop = min(max(Self.intArg(args["fetchTop"]) ?? (queries.count > 1 ? 2 : 3), 0), 10)
+        let limit = max(Self.intArg(args["limit"]) ?? 8, 1)
+        let fetchTop = max(Self.intArg(args["fetchTop"]) ?? (queries.count > 1 ? 2 : 3), 0)
         let grep = (args["grep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let maxChars = min(max(Self.intArg(args["maxChars"]) ?? (fetchTop > 1 ? 3_800 : 10_000), 1), 100_000)
+        let maxChars = max(Self.intArg(args["maxChars"]) ?? (fetchTop > 1 ? 3_800 : 10_000), 1)
         var responses = await BrowserFetchService.searchMany(
             queries: queries, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
         for index in responses.indices {
@@ -1356,13 +1336,13 @@ public actor AgentToolDispatcher {
             }
         }
         let isBatch = rawURLs.count > 1
-        let maxChars = min(max(Self.intArg(args["maxChars"]) ?? (isBatch ? 4_500 : 12_000), 1), 100_000)
-        let maxLinks = min(max(Self.intArg(args["maxLinks"]) ?? (isBatch ? 12 : 40), 0), 200)
+        let maxChars = max(Self.intArg(args["maxChars"]) ?? (isBatch ? 4_500 : 12_000), 1)
+        let maxLinks = max(Self.intArg(args["maxLinks"]) ?? (isBatch ? 12 : 40), 0)
         let grepPattern = (args["grep"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let allowedOrigins = await redirectOrigins(context: context)
         var pages = await BrowserFetchService.fetchMany(
             urls: rawURLs, maxChars: maxChars, maxLinks: maxLinks, grep: grepPattern,
-            allowedOrigins: allowedOrigins)
+            offset: max(0, Self.intArg(args["offset"]) ?? 0), allowedOrigins: allowedOrigins)
         await recoverBlockedPages(
             in: &pages, context: context, maxChars: max(maxChars, 18_000), maxLinks: maxLinks,
             allowedOrigins: allowedOrigins)
@@ -1449,7 +1429,7 @@ public actor AgentToolDispatcher {
         var results = [String](repeating: "", count: rawURLs.count)
         var validIndices: [Int] = []
         for (idx, raw) in rawURLs.enumerated() {
-            if URL(string: raw) != nil {
+            if Self.address(raw) != nil {
                 validIndices.append(idx)
             } else {
                 results[idx] = encodeJSON([
@@ -1502,7 +1482,7 @@ public actor AgentToolDispatcher {
         let language = (args["language"] as? String).flatMap { $0.isEmpty ? nil : String($0.prefix(35)) }
         let transcript = try await bridge.transcript(
             tabID: tabID, language: language, offset: max(0, Self.intArg(args["offset"]) ?? 0),
-            maxChars: min(max(Self.intArg(args["maxChars"]) ?? 24_000, 1_000), 60_000))
+            maxChars: max(Self.intArg(args["maxChars"]) ?? 24_000, 1_000))
         recordPageRead(
             AgentPageReadResult(
                 title: transcript.title, url: transcript.url, paragraphs: transcript.cues.map(\.text), links: []))
@@ -1530,30 +1510,12 @@ public actor AgentToolDispatcher {
             source = tabID
             address = await resolveTabURLString(tabID: tabID, bridge: bridge)
         }
-        guard let url = URL(string: address), let scheme = url.scheme?.lowercased(),
-            scheme == "http" || scheme == "https"
-        else { throw AgentDispatchError.invalidArguments("browser_copy needs an http or https page") }
-        // Loading such a page again can itself do something: pay twice, or use up a one-time sign-in.
-        guard !Self.isSensitiveURL(url) else {
-            throw AgentDispatchError.invalidArguments(
-                "This page isn't copied, because loading a payment or sign-in page again can have effects. Read the open tab instead."
-            )
+        guard let url = Self.address(address) else {
+            throw AgentDispatchError.invalidArguments("browser_copy needs a web address or a file's path")
         }
         try await authorizeOpening(url, toolName: "browser_copy", context: context)
-        // Calls run side by side, so a copy holds its place from before it loads.
-        guard hiddenCopyIDs.count + openingCopies < Self.maximumHiddenCopies else {
-            throw AgentDispatchError.invalidArguments("Close a hidden copy with browser_close before opening another")
-        }
         let generation = copyGeneration
-        openingCopies += 1
-        let copy: AgentTabSummary
-        do {
-            copy = try await bridge.openHiddenCopy(of: url, like: source ?? attachedTabID)
-            openingCopies -= 1
-        } catch {
-            openingCopies -= 1
-            throw error
-        }
+        let copy = try await bridge.openHiddenCopy(of: url, like: source ?? attachedTabID)
         // The work that asked for it ended while it loaded.
         guard generation == copyGeneration else {
             _ = await bridge.closeTab(id: copy.id)
@@ -1603,26 +1565,26 @@ public actor AgentToolDispatcher {
 
     private func executeAct(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args, uses: context)
-        guard let ref = args["ref"] as? String, !ref.isEmpty,
-            let rawAction = args["action"] as? String, !rawAction.isEmpty
-        else {
-            throw AgentDispatchError.invalidArguments("Missing 'ref' or 'action'")
+        guard let rawAction = args["action"] as? String, !rawAction.isEmpty else {
+            throw AgentDispatchError.invalidArguments("Missing 'action'")
         }
-        let text = try await resolveActionText(
-            rawAction: rawAction, args: args, tabID: tabID, bridge: bridge, context: context)
         let returnSnapshot = (args["returnSnapshot"] as? Bool) ?? true
         let previousURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
-        let result = try await performValidatedAction(
-            toolName: "browser_act", tabID: tabID, ref: ref, rawAction: rawAction,
-            text: text, clearFirstOverride: args["clearFirst"] as? Bool, bridge: bridge, context: context)
+        let tabsBefore = Set(await bridge.listTabs(includePrivate: false).map(\.id))
+        let result = try await perform(
+            rawAction, args, toolName: "browser_act", tabID: tabID, bridge: bridge, context: context)
         if returnSnapshot, result.ok, !context.isPrivateSpace {
             let lowerAction = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             await settleAfterAction(
-                mayNavigate: lowerAction == "click" || lowerAction == "press" || lowerAction == "submit",
+                mayNavigate: lowerAction.hasSuffix("click") || lowerAction == "accept" || lowerAction == "press"
+                    || lowerAction == "submit",
                 tabID: tabID, bridge: bridge)
+            // A page it opened is where the work goes on.
+            let opened = await bridge.listTabs(includePrivate: false).filter { !tabsBefore.contains($0.id) }
             if let snap = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context) {
                 let navigated = !previousURL.isEmpty && snap.url != previousURL
                 return encodeJSON([
+                    "openedTabs": opened.map { ["id": $0.id.uuidString, "title": $0.title, "url": $0.urlString] },
                     "ok": result.ok, "ref": result.ref, "action": result.action, "detail": result.detail,
                     "url": snap.url, "title": snap.title, "generation": snap.generation,
                     "diff": snap.diff,
@@ -1635,14 +1597,147 @@ public actor AgentToolDispatcher {
         return try encodeCodable(result)
     }
 
+    /// One action as its arguments give it: on a ref, at a point, or as the answer to the page's dialog.
+    private func perform(
+        _ rawAction: String, _ args: [String: Any], toolName: String, tabID: UUID, bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
+    ) async throws -> AgentActResult {
+        let action = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if action == "accept" || action == "dismiss" {
+            return try await answerDialog(
+                action, text: args["text"] as? String, toolName: toolName, tabID: tabID, bridge: bridge,
+                context: context)
+        }
+        func point(_ x: String, _ y: String) -> CGPoint? {
+            guard let x = Self.doubleArg(args[x]), let y = Self.doubleArg(args[y]) else { return nil }
+            return CGPoint(x: x, y: y)
+        }
+        let toRef = (args["toRef"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        var place = AgentActPlace(
+            at: point("x", "y"), to: point("toX", "toY"),
+            toRef: toRef.map { raw in latestRefsByTabID[tabID]?.first { Self.refMatches($0, target: raw) }?.raw ?? raw }
+        )
+        guard action != "drag" || place.to != nil || place.toRef != nil else {
+            throw AgentDispatchError.invalidArguments("drag needs `toRef`, or `toX` and `toY`")
+        }
+        let ref: String
+        if let given = args["ref"] as? String, !given.isEmpty {
+            ref = given
+        } else if place.at != nil || action == "press" || action == "type" {
+            // Keys with no place of their own go to whatever has the keyboard, as in a drawing or a game.
+            place.isFound = true
+            ref = try await bridge.ref(at: place.at, tabID: tabID)
+        } else {
+            throw AgentDispatchError.invalidArguments("Give `ref`, or `x` and `y`")
+        }
+        let text = try await resolveActionText(
+            rawAction: rawAction, args: args, tabID: tabID, bridge: bridge, context: context)
+        return try await performValidatedAction(
+            toolName: toolName, tabID: tabID, ref: ref, rawAction: rawAction, text: text,
+            clearFirstOverride: args["clearFirst"] as? Bool, place: place, bridge: bridge, context: context)
+    }
+
+    /// Answers the page's dialog. Accepting one is what its question says it is.
+    private func answerDialog(
+        _ action: String, text: String?, toolName: String, tabID: UUID, bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
+    ) async throws -> AgentActResult {
+        guard let question = await bridge.pageQuestion(tabID: tabID) else {
+            throw AgentDispatchError.invalidArguments("The page shows no dialog.")
+        }
+        if action == "accept" {
+            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+            let domain = URL(string: tabURL)?.host ?? ""
+            let origin = Self.strictCanonicalOrigin(forURLString: tabURL)
+            // The dialog holds the page up, so what it last showed says whether this pays.
+            let check = AgentPaymentCheck(
+                url: tabURL, title: "", text: latestTreeByTabID[tabID] ?? "", hasCardFields: false)
+            let pays = check.pays(
+                action: "click", text: nil, control: .init(name: question, role: "button", isSubmit: true))
+            let carried = signedInTextCarried(by: [text ?? ""], to: origin, target: origin ?? domain)
+            try await requireHighImpactGrant(
+                AgentApprovalRequest(
+                    toolName: toolName, domain: domain,
+                    actionSummary: pays
+                        ? Self.paymentApprovalTitle(amount: check.amount, targetName: question, domain: domain)
+                        : "Answer “\(question.prefix(120))” on \(domain) with OK",
+                    reversibility: pays ? .irreversible : .siteCanUndo, tabID: tabID, detail: text,
+                    targetOrigin: origin,
+                    kind: pays ? .pay : .submit, signedInTextSource: carried?.site, reason: carried?.reason(to: domain)),
+                tabID: nil, ref: nil, context: context)
+        }
+        try await checkStillAllowed(toolName, context: context)
+        return try await bridge.act(
+            tabID: tabID, ref: "", action: action, text: text, clearFirst: false, expectedGeneration: nil,
+            place: AgentActPlace())
+    }
+
+    /// Lists what Ohm's own menus, downloads, history and saved pages hold, or runs a command.
+    private func executeMenu(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
+        guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
+        let query = (args["query"] as? String) ?? ""
+        let list = (args["list"] as? String) ?? "commands"
+        guard let name = (args["do"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) else {
+            guard list == "commands" else {
+                scopeTaintGate.markReadCredentialed()
+                scopeTaintGate.markReadUntrusted()
+                return try await bridge.library(
+                    list, matching: query, offset: max(0, Self.intArg(args["offset"]) ?? 0),
+                    limit: Self.listLimit(args["limit"]))
+            }
+            let tabID =
+                Self.rawTabID(args) == nil ? nil : try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+            return try encodeCodable(
+                await bridge.menuCommands(tabID: tabID).filter {
+                    query.isEmpty || "\($0.name) \($0.title)".localizedCaseInsensitiveContains(query)
+                })
+        }
+        try enforceTrustDial(toolName: "browser_act", mode: await context.currentPermissions().mode)
+        let tabID = Self.rawTabID(args) == nil ? nil : try await tabToUse(from: args, uses: context).1
+        let commands = try await bridge.menuCommands(tabID: tabID)
+        guard
+            let command = commands.first(where: { $0.name == name })
+                ?? commands.first(where: { $0.title.caseInsensitiveCompare(name) == .orderedSame })
+        else {
+            throw AgentDispatchError.invalidArguments(
+                "“\(name)” can't be done here now. List the commands for this tab to see what can.")
+        }
+        try await authorize(
+            AgentApprovalRequest(
+                toolName: "browser_menu", domain: "", actionSummary: command.title,
+                reversibility: command.isDestructive ? .irreversible : .ohmCanUndo, tabID: tabID,
+                kind: command.isDestructive ? .delete : .draft),
+            asksAlways: command.isDestructive, context: context)
+        for _ in 0..<max(1, Self.intArg(args["times"]) ?? 1) {
+            try await checkStillAllowed("browser_act", context: context)
+            try await bridge.runMenuCommand(command.name, tabID: tabID)
+        }
+        invalidatePendingGrantsOnMutation()
+        return encodeJSON(["ok": true, "did": command.title])
+    }
+
+    /// `snap` from line `offset` on, as far as one answer goes.
+    private func part(of snap: AgentSnapshotResult, from offset: Int) throws -> String {
+        guard offset > 0 || snap.tree.count > Self.outlineChars else { return try encodeCodable(snap) }
+        let lines = snap.tree.split(separator: "\n", omittingEmptySubsequences: false)
+        var (kept, size) = ([Substring](), 0)
+        for line in lines.dropFirst(offset) where size + line.count <= Self.outlineChars || kept.isEmpty {
+            kept.append(line)
+            size += line.count + 1
+            if size > Self.outlineChars { break }
+        }
+        var output = OhmJSON.object(snap) as? [String: Any] ?? [:]
+        output["tree"] = kept.joined(separator: "\n")
+        output["diff"] = ""
+        if offset + kept.count < lines.count { output["nextOffset"] = offset + kept.count }
+        return encodeJSON(output)
+    }
+
     private func executeBatch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args, uses: context)
         guard let rawActions = args["actions"] as? [[String: Any]], !rawActions.isEmpty else {
             throw AgentDispatchError.invalidArguments("Missing or empty 'actions' array")
-        }
-        guard rawActions.count <= 24 else {
-            throw AgentDispatchError.invalidArguments(
-                "browser_batch supports at most 24 actions per call (got \(rawActions.count))")
         }
         let previousURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         var results: [[String: Any]] = []
@@ -1656,18 +1751,15 @@ public actor AgentToolDispatcher {
                 try enforceTrustDial(toolName: "browser_act", mode: await context.currentPermissions().mode)
                 await configureScopeTaintGate(context: context)
                 try await enforceDrivingSession(for: "browser_act", context: context)
-                guard let ref = step["ref"] as? String, !ref.isEmpty,
-                    let rawAction = step["action"] as? String, !rawAction.isEmpty
-                else {
-                    throw AgentDispatchError.invalidArguments("Missing 'ref' or 'action' at batch step \(index)")
+                guard let rawAction = step["action"] as? String, !rawAction.isEmpty else {
+                    throw AgentDispatchError.invalidArguments("Missing 'action' at batch step \(index)")
                 }
-                let text = try await resolveActionText(
-                    rawAction: rawAction, args: step, tabID: tabID, bridge: bridge, context: context)
-                let stepResult = try await performValidatedAction(
-                    toolName: "browser_batch", tabID: tabID, ref: ref, rawAction: rawAction,
-                    text: text, clearFirstOverride: step["clearFirst"] as? Bool, bridge: bridge, context: context)
+                let stepResult = try await perform(
+                    rawAction, step, toolName: "browser_batch", tabID: tabID, bridge: bridge, context: context)
                 let lowerStep = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if lowerStep == "click" || lowerStep == "press" || lowerStep == "submit" {
+                if lowerStep.hasSuffix("click") || lowerStep == "accept" || lowerStep == "press"
+                    || lowerStep == "submit"
+                {
                     ranInteractiveTrigger = true
                 }
                 results.append([
@@ -1722,7 +1814,7 @@ public actor AgentToolDispatcher {
         guard !access.isPrivateSpace else { return "[]" }
         let query = ((args["query"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { throw AgentDispatchError.invalidArguments("Missing 'query'") }
-        let limit = min(max(Self.intArg(args["limit"]) ?? 10, 1), 25)
+        let limit = max(Self.intArg(args["limit"]) ?? 10, 1)
         let requested = Set(((args["sources"] as? [String]) ?? []).compactMap(RecallHit.Source.init(rawValue:)))
         let sources = requested.isEmpty ? Set(RecallHit.Source.allCases) : requested
         var lists: [[RecallHit]] = []
@@ -2236,7 +2328,8 @@ public actor AgentToolDispatcher {
 
     private func enforceDrivingSession(for toolName: String, context: AgentPolicyContext) async throws {
         let mutatingTools: Set<String> = [
-            "browser_act", "browser_batch", "browser_open", "browser_copy", "browser_show", "browser_close",
+            "browser_act", "browser_batch", "browser_menu", "browser_open", "browser_copy", "browser_show",
+            "browser_close",
             "browser_focus",
             "browser_navigate", Self.scriptEvaluationGate, Self.computerControlGate,
         ]
@@ -2271,7 +2364,8 @@ public actor AgentToolDispatcher {
         guard mode == .look else { return }
         let readOnlyTools: Set<String> = [
             "browser_tabs", "browser_search", "browser_fetch", "browser_snapshot", "browser_read", "browser_transcript",
-            "browser_screenshot", "browser_spaces", "browser_repl", "browser_console", "browser_network",
+            "browser_screenshot", "browser_spaces", "browser_menu", "browser_repl", "browser_console",
+            "browser_network",
             "memory_recall", "memory_search", "memory_read", "skills_list", "skills_show",
             "workspace_locate", "workspace_list", "workspace_read",
         ]
@@ -2284,11 +2378,17 @@ public actor AgentToolDispatcher {
         _ request: AgentApprovalRequest, tabID: UUID?, ref: String?, context: AgentPolicyContext
     ) async throws {
         dispatchGrantGate.issueGrant(bindingValid: isBindingValid(tabID: tabID, ref: ref))
+        let isAnswered: Bool
         do {
-            try await authorize(request, asksAlways: true, context: context)
+            isAnswered = try await authorize(request, asksAlways: true, context: context)
         } catch {
             dispatchGrantGate.expire()
             throw error
+        }
+        // The grant holds the person's answer to the page they saw. Where nobody was asked there is none to hold.
+        guard isAnswered else {
+            dispatchGrantGate.expire()
+            return
         }
         if drivingSession.humanDriving {
             dispatchGrantGate.revokeByStop()
@@ -2357,10 +2457,11 @@ public actor AgentToolDispatcher {
     private func authorizeSending(_ request: AgentApprovalRequest, target: String, context: AgentPolicyContext)
         async throws
     {
-        let hasFullAccess = await context.currentPermissions().hasFullAccess
         let approved = try await authorize(request, asksAlways: true, context: context)
+        let permissions = await context.currentPermissions()
         scopeTaintGate.requestOutOfScopeEgress(
-            approved: approved, hasFullAccess: hasFullAccess, carriesSignedInText: request.signedInTextSource != nil)
+            approved: approved, hasFullAccess: permissions.hasFullAccess, asksNothing: permissions.asksNothing,
+            carriesSignedInText: request.signedInTextSource != nil)
         guard scopeTaintGate.egressAllowed else { throw AgentDispatchError.declinedByPerson(request) }
         guard approved else { return }
         approvedOrigins.insert(target)
@@ -2369,12 +2470,17 @@ public actor AgentToolDispatcher {
         }
     }
 
+    /// Where the text of a file an agent opened comes from, as the ledger keeps it.
+    private static let thisMac = "this-mac"
+
     private struct CarriedText {
         let site: String
         let excerpt: String
 
         func reason(to target: String) -> String {
-            "It would send “\(excerpt.prefix(80))” from your signed-in page on \(site) to \(target)."
+            site == AgentToolDispatcher.thisMac
+                ? "It would send “\(excerpt.prefix(80))” from a file on this Mac to \(target)."
+                : "It would send “\(excerpt.prefix(80))” from your signed-in page on \(site) to \(target)."
         }
     }
 
@@ -2389,7 +2495,36 @@ public actor AgentToolDispatcher {
         return nil
     }
 
+    /// The page `raw` names: an address of the web, with or without its scheme, a file on this Mac, or a blank page.
+    static func address(_ raw: String?) -> URL? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.hasPrefix("/") || raw.hasPrefix("~") {
+            let file = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+            return FileManager.default.fileExists(atPath: file.path) ? file : nil
+        }
+        guard let url = URL(string: raw) else { return nil }
+        switch url.scheme?.lowercased() {
+        case "http", "https", "file": return url
+        case "about": return raw == "about:blank" ? url : nil
+        case nil: return raw.contains(".") ? URL(string: "https://" + raw) : nil
+        // `localhost:3000` reads as a scheme.
+        default:
+            return url.host == nil && Int(url.path.isEmpty ? "" : String(url.path.prefix { $0 != "/" })) != nil
+                ? URL(string: "http://" + raw) : nil
+        }
+    }
+
     private func authorizeOpening(_ url: URL, toolName: String, context: AgentPolicyContext) async throws {
+        if url.isFileURL {
+            // What a file on this Mac holds is as private as a signed-in page.
+            try await authorize(
+                AgentApprovalRequest(
+                    toolName: toolName, domain: "", actionSummary: "Open \(url.lastPathComponent) from this Mac",
+                    reversibility: .ohmCanUndo, detail: url.path, kind: .submit),
+                asksAlways: true, context: context)
+            scopeTaintGate.markReadCredentialed()
+            return try await checkStillAllowed(toolName, context: context)
+        }
         try await authorizeOutboundURL(url, toolName: toolName, context: context)
         let pays = AgentPaymentCheck.pays(opening: url)
         if pays || Self.isSensitiveURL(url) {
@@ -2688,11 +2823,8 @@ public actor AgentToolDispatcher {
         rawURL: String?, background: Bool, returnSnapshot: Bool, returnRead: Bool = false,
         bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws -> String {
-        guard let rawURL, let url = URL(string: rawURL) else {
-            throw AgentDispatchError.invalidArguments("Invalid or missing 'url'")
-        }
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            throw AgentDispatchError.invalidArguments("browser_open requires an http or https URL")
+        guard let url = Self.address(rawURL) else {
+            throw AgentDispatchError.invalidArguments("browser_open needs a web address or a file's path")
         }
         let targetOrigin = Self.canonicalOrigin(for: url) ?? url.absoluteString.lowercased()
         try await authorizeOpening(url, toolName: "browser_open", context: context)
@@ -2743,78 +2875,73 @@ public actor AgentToolDispatcher {
     ) async throws -> String? {
         let text = args["text"] as? String
         guard rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "upload" else { return text }
-        var fileName = (args["fileName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        var mimeType = (args["mimeType"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        var content = text ?? "Sample document"
-        var bytes = (args["contentBase64"] as? String).flatMap {
-            Data(base64Encoded: $0, options: .ignoreUnknownCharacters)
+        guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
+        let jail = ArtifactJail(rootDirectory: artifactsDirectory)
+        var files: [URL] = []
+        for raw in (args["paths"] as? [String] ?? []) + [args["path"] as? String].compactMap({ $0 }) where !raw.isEmpty
+        {
+            let file =
+                (try? jail.resolveURL(for: raw, createRootIfNeeded: false))
+                .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+                ?? URL(fileURLWithPath: (raw as NSString).expandingTildeInPath).resolvingSymlinksInPath()
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+                throw AgentDispatchError.invalidArguments("No file at '\(raw)'")
+            }
+            files.append(file)
         }
-        if let rawPath = (args["path"] as? String).flatMap({ $0.isEmpty ? nil : $0 }) {
+        let own = files.filter { !$0.path.hasPrefix(jail.canonicalRootPath + "/") }
+        if !own.isEmpty {
             let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
             let domain = URL(string: tabURL)?.host ?? ""
-            let targetOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
-            guard !context.isPrivateSpace else { throw AgentDispatchError.privateSpaceReadBlocked }
-            let jail = ArtifactJail(rootDirectory: artifactsDirectory)
-            let fileURL =
-                (try? jail.resolveURL(for: rawPath, createRootIfNeeded: false))
-                .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
-                ?? URL(fileURLWithPath: (rawPath as NSString).expandingTildeInPath).resolvingSymlinksInPath()
-            let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
-            guard size >= 0 else { throw AgentDispatchError.invalidArguments("No file at '\(rawPath)'") }
-            guard size <= Self.maxUploadBytes else {
-                throw AgentDispatchError.invalidArguments("'\(rawPath)' is over \(Self.maxUploadBytes / 1_000_000) MB")
-            }
-            if !fileURL.path.hasPrefix(jail.canonicalRootPath + "/") {
-                let site = domain.isEmpty ? "this page" : domain
-                try await authorize(
-                    AgentApprovalRequest(
-                        toolName: "browser_act", domain: domain,
-                        actionSummary: "Upload \(fileURL.lastPathComponent) to \(site)",
-                        reversibility: .irreversible, tabID: tabID, detail: fileURL.path,
-                        targetOrigin: targetOrigin, kind: .send),
-                    asksAlways: true, context: context)
-            }
-            bytes = try Data(contentsOf: fileURL)
-            fileName = fileName ?? fileURL.lastPathComponent
-            mimeType = mimeType ?? UTType(filenameExtension: fileURL.pathExtension)?.preferredMIMEType
+            try await authorize(
+                AgentApprovalRequest(
+                    toolName: "browser_act", domain: domain,
+                    actionSummary:
+                        "Upload \(own.map(\.lastPathComponent).joined(separator: ", ")) to \(domain.isEmpty ? "this page" : domain)",
+                    reversibility: .irreversible, tabID: tabID, detail: own.map(\.path).joined(separator: "\n"),
+                    targetOrigin: Self.strictCanonicalOrigin(forURLString: tabURL), kind: .send),
+                asksAlways: true, context: context)
         }
-        if let bytes {
-            guard bytes.count <= Self.maxUploadBytes else {
-                throw AgentDispatchError.invalidArguments("The file is over \(Self.maxUploadBytes / 1_000_000) MB")
+        if files.isEmpty {
+            // What the agent wrote itself goes as a file too.
+            let name = (args["fileName"] as? String).flatMap { $0.isEmpty ? nil : ($0 as NSString).lastPathComponent }
+            let bytes = (args["contentBase64"] as? String).flatMap {
+                Data(base64Encoded: $0, options: .ignoreUnknownCharacters)
             }
-            content = "data:\(mimeType ?? "application/octet-stream");base64," + bytes.base64EncodedString()
+            guard let content = bytes ?? text.map({ Data($0.utf8) }) else {
+                throw AgentDispatchError.invalidArguments("upload needs `paths`, or `fileName` with `text`")
+            }
+            let file = try jail.resolveURL(
+                for: "uploads/\(UUID().uuidString)/\(name ?? "document.txt")", createRootIfNeeded: true)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: file, options: .atomic)
+            files = [file]
         }
-        return encodeJSON([
-            "fileName": fileName ?? "document.txt", "content": content,
-            "mimeType": mimeType ?? (bytes == nil ? "text/plain" : "application/octet-stream"),
-        ])
+        return encodeJSON(["paths": files.map(\.path)])
     }
 
     private static let supportedActVerbs: Set<String> = [
-        "click", "type", "press", "select", "hover", "focus", "scroll", "upload",
+        "click", "doubleclick", "rightclick", "drag", "type", "press", "select", "hover", "focus", "scroll", "upload",
     ]
 
     private func performValidatedAction(
         toolName: String, tabID: UUID, ref: String, rawAction: String, text: String?,
-        clearFirstOverride: Bool?, bridge: any OhmBrowserBridge, context: AgentPolicyContext
+        clearFirstOverride: Bool?, place: AgentActPlace = AgentActPlace(), bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
     ) async throws -> AgentActResult {
         let trimmed = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let action = trimmed == "fill" ? "type" : trimmed
         guard Self.supportedActVerbs.contains(action) else {
             throw AgentDispatchError.invalidArguments(
-                "Unsupported action '\(rawAction)'. Expected click, fill, type, press, select, hover, focus, scroll, or upload."
+                "Unsupported action '\(rawAction)'. Expected click, doubleclick, rightclick, drag, fill, type, press, select, hover, focus, scroll, upload, accept or dismiss."
             )
         }
         let keys = action == "press" ? AgentPressedKeys(text) : nil
         if action == "press" {
-            guard let keys else {
+            guard keys != nil else {
                 throw AgentDispatchError.invalidArguments(
                     "press needs `text` with the keys, such as Enter or Shift+Tab. To press a button, use click.")
-            }
-            guard !keys.activatesAnotherControl else {
-                throw AgentDispatchError.invalidArguments(
-                    "Tab moves to another control, so take a snapshot and press Enter or Space on that control's own ref."
-                )
             }
         }
         let clearFirst = clearFirstOverride ?? (trimmed == "fill")
@@ -2824,7 +2951,8 @@ public actor AgentToolDispatcher {
         var matchedRef =
             cachedRefs?.first(where: { $0.raw == ref })
             ?? cachedRefs?.first(where: { Self.refMatches($0, target: ref) })
-        if matchedRef == nil,
+        // What was found at its place has a ref of its own, which another outline would end.
+        if matchedRef == nil, !place.isFound,
             let fresh = try? await bridge.snapshot(
                 tabID: tabID, interactiveOnly: false, showHidden: false, selector: nil, rootRef: nil)
         {
@@ -2836,15 +2964,16 @@ public actor AgentToolDispatcher {
         }
         let expectedGeneration = latestGenerationByTabID[tabID]
         let resolvedRef = matchedRef?.raw ?? ref
-        let mutates = !["hover", "focus", "scroll"].contains(action)
+        let isClick = action == "click" || action == "doubleclick"
+        let mutates = !["hover", "focus", "scroll", "rightclick"].contains(action)
         let actionRoles: Set<String> = ["button", "link", "menuitem", "option", "tab"]
         let buttonName =
             matchedRef.flatMap {
                 $0.isSubmitLike || actionRoles.contains($0.role.lowercased()) ? $0.name : nil
             } ?? ""
-        let targetName = (action == "click" || action == "press") ? (matchedRef?.name ?? "") : buttonName
+        let targetName = (isClick || action == "press") ? (matchedRef?.name ?? "") : buttonName
         let isIrreversible = mutates && Self.grantsAccessOrDeletesAccount(targetName: buttonName)
-        let activates = action == "click" || keys?.activates == true
+        let activates = isClick || keys?.activates == true
         let isSubmit =
             mutates
             && (Self.isSubmitSendOrDelete(
@@ -2852,9 +2981,12 @@ public actor AgentToolDispatcher {
                 isLink: matchedRef?.role.lowercased() == "link")
                 || matchedRef?.isSubmitLike == true
                 // Nothing is known of a control the page doesn't list.
-                || (activates && matchedRef == nil)
+                || (activates && matchedRef == nil) || keys?.activatesAnotherControl == true
                 || (keys?.sends == true && matchedRef.map(Self.sendsOnEnter) == true))
-        let targetOrigin = Self.strictCanonicalOrigin(forURLString: tabURL)
+        // What goes into another site's frame goes to that site.
+        let isForeign = matchedRef.map { $0.frameID >= 100 } == true
+        let targetOrigin =
+            isForeign ? matchedRef?.origin.lowercased() : Self.strictCanonicalOrigin(forURLString: tabURL)
         if mutates {
             // A link opens the address it names, like browser_navigate.
             let link = activates ? matchedRef?.href.flatMap(URL.init(string:)) : nil
@@ -2866,11 +2998,11 @@ public actor AgentToolDispatcher {
             }
             var pays = false
             var amount: String?
-            if ["click", "press", "submit"].contains(action) {
+            if isClick || ["press", "drag", "submit"].contains(action) {
                 let check = await paymentCheck(tabID: tabID, tabURL: tabURL, bridge: bridge)
                 pays =
                     (check ?? AgentPaymentCheck(url: tabURL, title: "", text: "", hasCardFields: false))
-                    .pays(action: action, text: text, control: control)
+                    .pays(action: isClick || action == "drag" ? "click" : action, text: text, control: control)
                     || link.map(AgentPaymentCheck.pays(opening:)) == true
                 amount = pays ? check?.amount : nil
             }
@@ -2880,7 +3012,7 @@ public actor AgentToolDispatcher {
             let carried =
                 action == "upload" || isOwnAddress
                 ? nil : signedInTextCarried(by: [text ?? ""], to: targetOrigin, target: targetOrigin ?? domain)
-            let downloads = action == "click" && Self.downloads(matchedRef)
+            let downloads = isClick && Self.downloads(matchedRef)
             let request = AgentApprovalRequest(
                 toolName: toolName, domain: domain,
                 actionSummary: pays
@@ -2911,7 +3043,7 @@ public actor AgentToolDispatcher {
         try await refuseTakenOut(tabID)
         let result = try await bridge.act(
             tabID: tabID, ref: resolvedRef, action: action, text: text, clearFirst: clearFirst,
-            expectedGeneration: expectedGeneration)
+            expectedGeneration: expectedGeneration, place: place)
         if result.ok { invalidatePendingGrantsOnMutation() }
         return result
     }
@@ -3080,6 +3212,9 @@ public actor AgentToolDispatcher {
         })()
         """
 
+    /// The size of what the page shows at once, in its own pixels.
+    public static let viewportQuery = "JSON.stringify([innerWidth, innerHeight])"
+
     public static func safeEvaluateExpression(for query: String) -> String? {
         switch query {
         case "sign_in_page": signInPageQuery
@@ -3094,6 +3229,7 @@ public actor AgentToolDispatcher {
             "(document.body && document.body.innerText ? document.body.innerText.replace(/\\s+/g, ' ').trim().slice(0, 4000) : '')"
         case "links_count": "String(document.querySelectorAll('a[href]').length)"
         case "payment_page": paymentPageQuery
+        case "viewport": viewportQuery
         default: nil
         }
     }
@@ -3151,21 +3287,6 @@ public actor AgentToolDispatcher {
         if host == "localhost" || host.hasSuffix(".localhost") || host == "::1" { return true }
         let octets = host.split(separator: ".", omittingEmptySubsequences: false)
         return octets.count == 4 && octets.first == "127" && octets.allSatisfy { UInt8($0) != nil }
-    }
-
-    public static func callSignature(name: String, argumentsJSON: String) -> String {
-        let normalized: String = {
-            guard let data = argumentsJSON.data(using: .utf8),
-                let obj = try? JSONSerialization.jsonObject(with: data),
-                JSONSerialization.isValidJSONObject(obj),
-                let sorted = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
-            else {
-                return argumentsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            return String(decoding: sorted, as: UTF8.self)
-        }()
-        let digest = SHA256.hash(data: Data("\(name)|\(normalized)".utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     static func isSensitiveURL(_ url: URL) -> Bool {
@@ -3358,6 +3479,7 @@ public actor AgentToolDispatcher {
     private func recordSignedInText(
         _ text: String, url: String, origin: String?, links: [String], isSensitive: Bool
     ) {
+        if url.hasPrefix("file:") { return signedInText.record(text, from: Self.thisMac) }
         guard let origin else { return }
         let lower = text.lowercased()
         let signedIn =
@@ -3450,7 +3572,7 @@ public actor AgentToolDispatcher {
     }
 
     static func listLimit(_ value: Any?) -> Int {
-        min(max(intArg(value) ?? 50, 1), 500)
+        max(intArg(value) ?? 50, 1)
     }
 
     private func decodeArguments(_ raw: String) throws -> [String: Any] {

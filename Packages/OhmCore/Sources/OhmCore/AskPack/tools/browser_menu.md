@@ -1,0 +1,1 @@
+Everything else Ohm does. `list` its commands (the default), or the person's downloads with their paths, history or saved pages; `query` filters. `do` runs a command by name in `tabID`'s tab, bringing it forward: Reader, translation, zoom, find, pin, save, mute, duplicate, split, reopen a closed tab, block ads, clear a site's cookies, print, inspect, open Settings.

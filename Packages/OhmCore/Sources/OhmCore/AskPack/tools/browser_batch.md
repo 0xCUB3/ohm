@@ -1,1 +1,1 @@
-Run up to 24 sequential `browser_act` steps on one tab in a single call, as visible there as `browser_act`; returns final diff and snapshot.
+Run any number of `browser_act` steps on one tab, in order, in a single call; returns the final diff and snapshot.
