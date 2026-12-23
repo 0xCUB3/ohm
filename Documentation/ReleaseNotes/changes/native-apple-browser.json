@@ -1622,6 +1622,12 @@
       "category": "improved",
       "message": "Pictures of other apps' windows cover passwords and card numbers, for you and for Ask.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-math-on-colored-sidebar",
+      "category": "fixed",
+      "message": "Formulas show in Ask's sidebar when it takes on a page's color.",
+      "platforms": ["mac"]
     }
   ]
 }

@@ -684,6 +684,8 @@ struct OrbitMacShellView: View {
                 }
             }
         }
+        // What comes with a tab is there with it. Sliding in instead has the toolbar make room again and again.
+        .transaction { if arrivingThreadID != nil { $0.disablesAnimations = true } }
     }
 
     // MARK: - Actions - Page selection

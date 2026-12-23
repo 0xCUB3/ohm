@@ -585,7 +585,7 @@ struct BrowserAskDisplayMathBlock: View {
                                 let mathView = Math(line.expr)
                                     .mathTypesettingStyle(.display)
                                     .mathFont(font)
-                                    .foregroundStyle(.primary)
+                                    .mathRenderingMode(.multicolor)
                                     .padding(.vertical, 2)
                                 Group {
                                     if prepared.isBoxed {
@@ -1181,7 +1181,7 @@ struct BrowserAskRichParagraph: View {
                 .fixedSize(horizontal: false, vertical: true)
         } else if runs.count == 1, case .math(let latex, let raw, let url?) = runs[0] {
             Link(destination: url) {
-                mathText(latex: latex, raw: raw).modifier(BrowserAskInlineMathOverlay())
+                mathText(latex: latex, raw: raw).modifier(BrowserAskInlineMathOverlay(color: .accentColor))
             }
             .font(font)
             .fixedSize(horizontal: false, vertical: true)
@@ -1198,7 +1198,7 @@ struct BrowserAskRichParagraph: View {
                     }
                 }
             }
-            .modifier(BrowserAskInlineMathOverlay())
+            .modifier(BrowserAskInlineMathOverlay(color: isMuted ? .secondary : .primary))
             .font(font)
             .foregroundStyle(isMuted ? .secondary : .primary)
             .fixedSize(horizontal: false, vertical: true)
@@ -1515,6 +1515,8 @@ private struct BrowserAskInlineFormula: TextAttribute {
 }
 
 private struct BrowserAskInlineMathOverlay: ViewModifier {
+    let color: Color
+
     private struct Placed: Identifiable {
         let id: Int
         let formula: BrowserAskInlineFormula
@@ -1528,6 +1530,8 @@ private struct BrowserAskInlineMathOverlay: ViewModifier {
                     Math(item.formula.latex)
                         .mathTypesettingStyle(.text)
                         .mathFont(item.formula.font)
+                        // The plain mode draws through a mask, which comes out empty on a sidebar in a page's color.
+                        .mathRenderingMode(.multicolor(base: color))
                         .fixedSize()
                         .position(item.center)
                 }
