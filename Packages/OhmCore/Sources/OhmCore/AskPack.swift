@@ -4,7 +4,7 @@ import OSLog
 import Synchronization
 
 /// Everything in Ask that is text and not compiled logic: its prompts, what
-/// each tool and site playbook says, the page its visuals are drawn in, and
+/// each tool says, the page its visuals are drawn in, and
 /// the models it knows by name.
 ///
 /// The app ships one pack. On a Mac, a newer one in
@@ -289,12 +289,6 @@ public struct AskPack: Sendable {
     /// The tools this pack describes, which are always the shipped pack's.
     public var describedTools: [String] {
         files.keys.filter { $0.hasPrefix("tools/") }.map { String($0.dropFirst("tools/".count).dropLast(".md".count)) }
-    }
-
-    /// A site playbook. Its file starts with one line that sums it up, then an empty one.
-    public func playbook(_ name: String) -> (summary: String, markdown: String) {
-        let parts = text("skills/\(name).md").split(separator: "\n\n", maxSplits: 1)
-        return (String(parts.first ?? ""), String(parts.dropFirst().first ?? ""))
     }
 
     /// Every pack holds what the shipped one holds, so only a name that was never a file is missing.

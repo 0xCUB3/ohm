@@ -2,7 +2,7 @@
 """Build, sign, check and install an Ask pack.
 
 An Ask pack is what Ask says rather than what it does: its prompts, tool
-descriptions, site playbooks, model names and the page visuals are drawn in.
+descriptions, model names and the page visuals are drawn in.
 The app ships the one in Packages/OhmCore/Sources/OhmCore/AskPack, and a newer
 signed one replaces it without an app build (`AskPack.swift` decides).
 

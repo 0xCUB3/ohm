@@ -73,7 +73,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         await server?.stopHosting()
     }
 
-    func beginPairing(grantsPeerSync: Bool = false, access: BrowserDeviceLinkAccess = .askAndTabs) async
+    func beginPairing(grantsPeerSync: Bool = true, access: BrowserDeviceLinkAccess = .askAndTabs) async
         -> BrowserDeviceInvite?
     {
         guard let server else { return nil }

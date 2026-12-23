@@ -128,7 +128,7 @@ public struct ActivePairingCeremony: Sendable, Equatable {
     public init(
         identity: DeviceIdentity,
         routes: [LinkRoute],
-        grantsPeerSync: Bool = false,
+        grantsPeerSync: Bool = true,
         grantedScope: DeviceLinkScope = .approve,
         now: Date = Date(),
         ttl: TimeInterval = defaultTTL

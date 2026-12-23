@@ -758,7 +758,7 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     case read, edit, command, webSearch, codeSearch, fetch, browser, memory, reasoning, agent, mcp, other
 
     private static let ohmToolPrefixes = ["mcp__ohm__", "ohm/", "ohm__"]
-    private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "skills_", "workspace_"]
+    private static let knownOhmFamilies = ["browser_", "vault_", "memory_", "workspace_"]
     private static let agentRuntimePathFragments = [
         "/ohm/ask/providers/",
         "/antigravity-acp/",
@@ -811,7 +811,6 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         }
         if name.hasPrefix("browser_") { return .browser }
         if name.hasPrefix("vault_") || name.hasPrefix("memory_") { return .memory }
-        if name.hasPrefix("skills_") { return .read }
         if name.hasPrefix("workspace_") { return .read }
         return .mcp
     }
