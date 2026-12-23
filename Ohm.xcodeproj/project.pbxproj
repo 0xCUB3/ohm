@@ -2635,6 +2635,7 @@
 		87594AC402FD85F44A491C02 /* BrowserLinkContextCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6844A150F3BEA87872693344 /* BrowserLinkContextCapture.swift */; };
 		87599F501F417D896FBEDDF4 /* BrowserPage+Passkeys.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40BB0B33D34FBD411A755E8B /* BrowserPage+Passkeys.swift */; };
 		876A879291481B77BD27C51E /* CredentialOrigin+Platform.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86A7A90EACA4E57369DDEDA7 /* CredentialOrigin+Platform.swift */; };
+		876AF7BEEEA0EBCE410F7E8A /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 034BB6F3883B321CC57D0E3F /* AVKit.framework */; };
 		876CD5EF1A19FE70285FC603 /* BrowserCloudSyncModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1FD0F27A6BBBA92A7EA57CBC /* BrowserCloudSyncModels.swift */; };
 		877AE61B25CAC2F6CC8260A0 /* SpaceModel+TabLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A329158E49C1AA1CE04077B /* SpaceModel+TabLists.swift */; };
 		878A54991015995F8F206F1A /* AudioSpectrumChanged+ChromiumEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B8F49E2FA8691F43C17C40F /* AudioSpectrumChanged+ChromiumEngine.swift */; };
@@ -2753,6 +2754,7 @@
 		8CCF1E24EAC1B1E8928ACB4D /* OrbitAskMarkdownView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 882A3EE86DAE93D986DD4D36 /* OrbitAskMarkdownView.swift */; };
 		8D037B35F70DD8165FA91EF3 /* SpaceScheme+Starting.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBD832133CEFC64B563613D3 /* SpaceScheme+Starting.swift */; };
 		8D0801918329156E7156118B /* WorkspaceOpened+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B72AB66646913ADA0B68CF3E /* WorkspaceOpened+CoreState.swift */; };
+		8D0BE0421104AFD0F1CA5468 /* AVKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 034BB6F3883B321CC57D0E3F /* AVKit.framework */; };
 		8D0F8F4808482F3F85E11D97 /* OfferedWindowAdopted+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2959EA477E406C39EFD926C4 /* OfferedWindowAdopted+CoreState.swift */; };
 		8D1C954CA6C0B461CA7F91FF /* CredentialLibraryMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB76BE854B5B40E36E7A6D95 /* CredentialLibraryMigration.swift */; };
 		8D2B3C861D6E4940C3C14BC3 /* AskSessionStore+Folders.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7E5EA24A931791408BCF8A6 /* AskSessionStore+Folders.swift */; };
@@ -5051,6 +5053,7 @@
 		026389B8E0774282A2945A8B /* BrowserMediaSessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserMediaSessionStore.swift; sourceTree = "<group>"; };
 		0305BF4FD9D7A3EE9AC67990 /* BrowserCloudAccountCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserCloudAccountCheck.swift; sourceTree = "<group>"; };
 		034699D99AA197DDE903A172 /* BrowserShownTitle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserShownTitle.swift; sourceTree = "<group>"; };
+		034BB6F3883B321CC57D0E3F /* AVKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVKit.framework; path = System/Library/Frameworks/AVKit.framework; sourceTree = SDKROOT; };
 		038EFDFA61769676BA2CCF00 /* LinkDestinationHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkDestinationHost.swift; sourceTree = "<group>"; };
 		03F587722716A995DA94BB6E /* BrowserWebPermissionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserWebPermissionState.swift; sourceTree = "<group>"; };
 		03F8F895ED2D8B6FA9E7ABCC /* PlatformPage+Geolocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "PlatformPage+Geolocation.swift"; sourceTree = "<group>"; };
@@ -6569,6 +6572,7 @@
 				381BFF05B49E125684DB2380 /* OhmDeviceLinkHost in Frameworks */,
 				0F95AAB69F34E9AE57FA2DC4 /* Sparkle in Frameworks */,
 				E0E973785C1AD140922CF9A1 /* AuthenticationServices.framework in Frameworks */,
+				876AF7BEEEA0EBCE410F7E8A /* AVKit.framework in Frameworks */,
 				EDC8B52121D45399C18FB42B /* CloudKit.framework in Frameworks */,
 				78A4406F1D360CC9428503E0 /* CoreLocation.framework in Frameworks */,
 				0E142A83538A323F5A5BE688 /* LocalAuthentication.framework in Frameworks */,
@@ -6662,6 +6666,7 @@
 				FBB4449A005931E36AC81F1E /* OhmDeviceLink in Frameworks */,
 				D6239B4955281811ECEF2AB9 /* SwiftUIMath in Frameworks */,
 				F91F4DB692F246A840161032 /* AuthenticationServices.framework in Frameworks */,
+				8D0BE0421104AFD0F1CA5468 /* AVKit.framework in Frameworks */,
 				C24E7ADCCA8066867E10B333 /* CloudKit.framework in Frameworks */,
 				DCC67FE4E4BC9FB887558D8A /* CoreLocation.framework in Frameworks */,
 				C87B6435C21DB2933DBB65B3 /* LocalAuthentication.framework in Frameworks */,
@@ -10265,6 +10270,7 @@
 			children = (
 				1D5F885B3A579DAA63C6B6CB /* ActivityKit.framework */,
 				DFBB8F2D9911ED61171EEB71 /* AuthenticationServices.framework */,
+				034BB6F3883B321CC57D0E3F /* AVKit.framework */,
 				213DA735C7AE37AE15F5015C /* CloudKit.framework */,
 				0ADF23401B40395999DD95D6 /* CoreLocation.framework */,
 				687C3999987044F7778499CF /* LocalAuthentication.framework */,

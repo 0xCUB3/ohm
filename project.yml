@@ -275,6 +275,7 @@ targets:
       - package: Sparkle
         product: Sparkle
       - sdk: AuthenticationServices.framework
+      - sdk: AVKit.framework
       - sdk: CloudKit.framework
       - sdk: CoreLocation.framework
       - sdk: LocalAuthentication.framework
@@ -387,6 +388,7 @@ targets:
       - target: OhmNoticeExtension
       - target: OhmWidgetExtension
       - sdk: AuthenticationServices.framework
+      - sdk: AVKit.framework
       - sdk: CloudKit.framework
       - sdk: CoreLocation.framework
       - sdk: LocalAuthentication.framework
