@@ -7,6 +7,10 @@ enum BrowserDeviceLinkAccess: String, CaseIterable, Identifiable, Hashable, Send
     /// See and send tabs, run Ask threads, and approve actions on this Mac.
     case askAndTabs
 
+    /// What connecting two devices means for both, said before either one agrees to it.
+    static let linkingGrants = String(
+        localized: "Both sync and get full access to tabs and Ask.")
+
     var id: String { rawValue }
 
     var title: String {
@@ -32,12 +36,12 @@ struct BrowserLinkedDevice: Identifiable, Hashable, Sendable {
     var isMac: Bool
     /// What it may ask this device to do.
     var access: BrowserDeviceLinkAccess
-    /// Whether this device is explicitly granted direct peer browser-state sync.
-    var syncGranted: Bool = false
     var pairedAt: Date
     var lastSeenAt: Date
-    /// Whether the last call to it went through.
+    /// Whether the last call to it went through, or none was made.
     var isReachable: Bool
+    /// Whether a link with it is open now, whichever side opened it.
+    var isConnected = false
 }
 
 /// A device advertising Device Link on the local network.
@@ -84,11 +88,13 @@ protocol BrowserDeviceLinkHosting: AnyObject {
     /// Stops listening and closes every device's link.
     func stop() async
     /// Makes an invite link, good once and for two minutes.
-    func beginPairing(grantsPeerSync: Bool, access: BrowserDeviceLinkAccess) async -> BrowserDeviceInvite?
+    func beginPairing(access: BrowserDeviceLinkAccess) async -> BrowserDeviceInvite?
     /// Ends device `id`'s link at once.
     func revoke(_ id: UUID) async
     /// Applies `access` to device `id`'s open link.
     func setAccess(_ access: BrowserDeviceLinkAccess, for id: UUID) async
-    /// Notifies connected sync peers that this host's browser state changed.
+    /// The devices linked with this Mac right now.
+    var connected: Set<UUID> { get }
+    /// Tells the devices linked right now that something here changed.
     func broadcastSyncChanged() async
 }

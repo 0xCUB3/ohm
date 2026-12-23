@@ -57,6 +57,7 @@ struct OrbitMobileTabCard: View {
             }
             .accessibilityHidden(true)
         }
+        .opacity(isShown && frames?.isShownAway == true ? 0 : 1)
         .scaleEffect(drag == 0 || reduceMotion ? 1 : Self.liftedScale)
         .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: drag == 0)
         .offset(x: drag)

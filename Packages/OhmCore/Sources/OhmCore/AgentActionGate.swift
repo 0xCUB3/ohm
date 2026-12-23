@@ -20,7 +20,6 @@ public struct AgentActionGate: Sendable, Equatable {
     public private(set) var isPayment = false
     public private(set) var carriesSignedInText = false
     public private(set) var isSwitchedOff = false
-    public private(set) var steersLaterChats = false
     public private(set) var opensNewSite = false
     public private(set) var changesSomething = false
     public private(set) var waitsForPerson = false
@@ -35,10 +34,9 @@ public struct AgentActionGate: Sendable, Equatable {
     // gdp: law In Full Access a payment needs an approval unless that question is off: (runs && isPayment && hasFullAccess && !paysWithoutAsking && !asksNothing) implies isApproved
     // gdp: law Signed-in text goes to another site only with an approval, or in Full Access with every question off: (runs && carriesSignedInText) implies (isApproved || (hasFullAccess && asksNothing))
     // gdp: law What another switch turns off needs an approval, or Full Access with every question off: (runs && isSwitchedOff) implies (isApproved || (hasFullAccess && asksNothing))
-    // gdp: law Words later chats follow are set only with an approval, or in Full Access with every question off: (runs && steersLaterChats) implies (isApproved || (hasFullAccess && asksNothing))
     // gdp: law Outside Full Access a new site after a signed-in page needs an approval: (runs && opensNewSite && !hasFullAccess) implies isApproved
     // gdp: law Outside Full Access a change needs an approval: (runs && changesSomething && !hasFullAccess) implies isApproved
-    // gdp: law Full Access waits for nothing else, new sites included: (hasFullAccess && !isPayment && !carriesSignedInText && !isSwitchedOff && !steersLaterChats) implies !waitsForPerson
+    // gdp: law Full Access waits for nothing else, new sites included: (hasFullAccess && !isPayment && !carriesSignedInText && !isSwitchedOff) implies !waitsForPerson
     // gdp: law Full Access with every question off waits for nothing: (hasFullAccess && asksNothing) implies !waitsForPerson
     // gdp: law Read only never has Full Access: isReadOnly implies !hasFullAccess
     // gdp: law Nothing waits in a private Space: isPrivateSpace implies !waitsForPerson
@@ -69,7 +67,7 @@ public struct AgentActionGate: Sendable, Equatable {
     /// Weighs one action. Nothing carries over from the last one.
     public mutating func propose(
         isPrivateSpace: Bool, isReadOnly: Bool, hasFullAccess: Bool, paysWithoutAsking: Bool, asksNothing: Bool,
-        isPayment: Bool, carriesSignedInText: Bool, isSwitchedOff: Bool, steersLaterChats: Bool, opensNewSite: Bool,
+        isPayment: Bool, carriesSignedInText: Bool, isSwitchedOff: Bool, opensNewSite: Bool,
         changesSomething: Bool
     ) {
         self.isPrivateSpace = isPrivateSpace
@@ -80,7 +78,6 @@ public struct AgentActionGate: Sendable, Equatable {
         self.isPayment = isPayment
         self.carriesSignedInText = carriesSignedInText
         self.isSwitchedOff = isSwitchedOff
-        self.steersLaterChats = steersLaterChats
         self.opensNewSite = opensNewSite
         self.changesSomething = changesSomething
         isApproved = false
@@ -90,7 +87,7 @@ public struct AgentActionGate: Sendable, Equatable {
         } else if hasFullAccess && !isReadOnly && asksNothing {
             waitsForPerson = false
             runs = true
-        } else if carriesSignedInText || isSwitchedOff || steersLaterChats || (isPayment && !paysWithoutAsking) {
+        } else if carriesSignedInText || isSwitchedOff || (isPayment && !paysWithoutAsking) {
             waitsForPerson = true
             runs = false
         } else if (isPayment || opensNewSite || changesSomething) && (!hasFullAccess || isReadOnly) {

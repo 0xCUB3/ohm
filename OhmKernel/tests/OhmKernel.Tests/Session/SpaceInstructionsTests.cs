@@ -8,8 +8,8 @@ using Xunit;
 
 namespace OhmKernel.Tests;
 
-/// What a person has every chat in a Space told: who may set it, that it stays
-/// with its Space, and that no device erases it without having read it.
+/// What an earlier version had every chat in a Space told. Nothing uses it now,
+/// and nothing loses it: files keep it and devices go on syncing it.
 public sealed partial class BrowserContractsTests {
     #region Actions - Instructions
 
@@ -39,9 +39,9 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(600, Unix(cleared["instructionsModifiedAt"]), precision: 6);
     }
 
-    /// A Space this device holds keeps its instructions when a record without
-    /// them arrives, and takes them or their clearing from one with a time. A
-    /// file from before instructions opens with none.
+    /// A Space this device holds keeps its instructions through its own edits and
+    /// when a record without them arrives, and takes them or their clearing from
+    /// one with a time, as an older device writes it.
     [Fact]
     public void ASessionKeepsItsInstructionsUntilADeviceWritesOthers() {
         var space = Fixed(3_420);
@@ -58,39 +58,14 @@ public sealed partial class BrowserContractsTests {
         }));
         Assert.Equal("", Held(journal.Materialize(local)).Text);
 
+        var edited = StoredSessionCodec.DecodeSession(local);
+        var renamed = edited with { Spaces = [edited.Spaces[0].Configured(edited.Spaces[0].Settings with { Name = "Renamed" })] };
+        Assert.Equal("Be brief.", Held(StoredSessionCodec.Encode(renamed)).Text);
+
         static (string Text, DateTimeOffset? At) Held(JsonObject session) {
-            var settings = StoredSessionCodec.DecodeSession(session).Spaces[0].Settings;
-            return (settings.Instructions, settings.InstructionsModifiedAt);
+            var written = StoredSessionCodec.DecodeSession(session).Spaces[0].Instructions;
+            return (written?.Text ?? "", written?.ModifiedAt);
         }
-    }
-
-    /// Only an unlocked Space's instructions change, within their limit, and a
-    /// Sub-Space starts with none of its own.
-    [Fact]
-    public void InstructionsChangeOnlyInAnUnlockedSpaceAndStayWithIt() {
-        var (open, locked, made) = (Fixed(3_430), Fixed(3_431), Fixed(3_432));
-        using var device = new TestDevice(SessionOf(SpaceOf(open, Fixed(3_492), "Trip"), Locked(SpaceOf(locked, Fixed(3_493), "Work"))));
-        IReadOnlyList<Change> Write(Guid space, string text) => device.Send(new SetSpaceInstructions(device.Workspace, space, text));
-        Rejection Refused(Guid space, string text) => Assert.Throws<Rejected>(() => Write(space, text)).Rejection;
-        SpaceSettings Settings(Guid space) => device.Authority.Current.Space(space)!.Settings;
-
-        Write(open, "  Two lines.\r\nHere.  ");
-        Assert.Equal("Two lines.\nHere.", Settings(open).Instructions);
-        var writtenAt = Settings(open).InstructionsModifiedAt;
-        Assert.NotNull(writtenAt);
-        Assert.IsType<SpaceLocked>(Refused(locked, "Hello"));
-        Assert.IsType<InstructionsTooLong>(Refused(open, new string('a', SpaceSettings.MaximumInstructions + 1)));
-
-        device.Send(new AddSubSpace(device.Workspace, Guid.NewGuid(), made, open));
-        Assert.Equal(("", (DateTimeOffset?)null), (Settings(made).Instructions, Settings(made).InstructionsModifiedAt));
-
-        Write(open, " ");
-        Assert.Equal("", Settings(open).Instructions);
-        Assert.True(Settings(open).InstructionsModifiedAt > writtenAt);
-
-        using var hidden = new TestDevice(OneSpaceSession(), WorkspaceKind.Private);
-        Assert.IsType<PrivateSpaceHasNoInstructions>(Assert.Throws<Rejected>(() => hidden.Send(
-            new SetSpaceInstructions(hidden.Workspace, hidden.Authority.Current.Spaces[0].Id, "Hello"))).Rejection);
     }
 
     #endregion

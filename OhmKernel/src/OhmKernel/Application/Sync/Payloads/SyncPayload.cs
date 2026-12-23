@@ -22,6 +22,8 @@ internal abstract record SyncPayload {
         /// The envelope's value.
         public const string Value = "value";
         /// A value's fractional position among its siblings.
+        /// The device an open tab is open on.
+        public const string OpenOn = "openOn";
         public const string OrderToken = "orderToken";
         /// When a folder of the open tabs went because an edit left it holding
         /// nothing, which every device shows it again for once a tab sits in it.

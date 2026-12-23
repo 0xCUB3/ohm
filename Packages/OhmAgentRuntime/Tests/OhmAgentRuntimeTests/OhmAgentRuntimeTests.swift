@@ -24,6 +24,7 @@ actor MockBrowserBridge: OhmBrowserBridge {
     var ioDelay: Duration = .zero
     func setSnapshotTree(_ tree: String?) { snapshotTreeOverride = tree }
     func setIODelay(_ delay: Duration) { ioDelay = delay }
+    func setTabs(_ tabs: [AgentTabSummary], active: UUID) { (self.tabs, activeID) = (tabs, active) }
 
     var spaces: [AgentSpaceSummary] = [
         AgentSpaceSummary(id: UUID(), name: "Work", isActive: true, tabCount: 2),

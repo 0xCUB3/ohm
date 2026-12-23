@@ -38,8 +38,8 @@ public sealed partial class BrowserContractsTests {
     }
 
     /// One device moves a Group's last tab out, which marks the Group emptied,
-    /// while another files a second tab into it. The Group stays on both with
-    /// that tab, and the device holding the tab clears the mark.
+    /// while another files a second tab into it. The Group stays with that tab
+    /// on the device holding it, which clears the mark.
     [Fact]
     public void AGroupEmptiedOnOneDeviceWhileAnotherFiledATabInItStaysWithThatTab() {
         var (space, group, held, filed) = (Fixed(1_310), Fixed(1_311), Fixed(1_312), Fixed(1_313));
@@ -55,15 +55,13 @@ public sealed partial class BrowserContractsTests {
         Assert.False(Marked(device.Journal.Value(SyncRecordKind.Folder, group)));
         Assert.Contains(Name(SyncRecordKind.Folder, group), device.Journal.Pending);
         emptying.Merge(Pending(device.Journal));
-        var there = SpaceIn(emptying.Materialize(emptied), space)!;
+        Assert.False(Marked(emptying.Value(SyncRecordKind.Folder, group)));
 
-        foreach (var side in new[] { here, there }) {
-            var kept = StoredSessionCodec.DecodeFolder(Assert.Single(side["folders"]!.AsArray())!);
-            Assert.Equal((group, true), (kept.Id, kept.IsGroup));
-            var tabs = side["tabs"]!.AsArray().ToDictionary(tab => StoredSessionCodec.Identity(tab!["id"]), tab => tab!);
-            Assert.Null(tabs[held]["folderID"]);
-            Assert.Equal(group, StoredSessionCodec.Identity(tabs[filed]["folderID"]));
-        }
+        var kept = StoredSessionCodec.DecodeFolder(Assert.Single(here["folders"]!.AsArray())!);
+        Assert.Equal((group, true), (kept.Id, kept.IsGroup));
+        var tabs = here["tabs"]!.AsArray().ToDictionary(tab => StoredSessionCodec.Identity(tab!["id"]), tab => tab!);
+        Assert.Null(tabs[held]["folderID"]);
+        Assert.Equal(group, StoredSessionCodec.Identity(tabs[filed]["folderID"]));
     }
 
     /// A device that hears of a Group's or a plain folder's mark before the
@@ -260,9 +258,9 @@ public sealed partial class BrowserContractsTests {
 
     /// A device opened after a long gap sweeps its stale open tabs out of a
     /// Group another device shows them in a minute later, before the sweep
-    /// arrives there. A tab shown after a removal stays, so the Group stays on
-    /// both devices with its tabs, and the device that kept them clears the
-    /// mark.
+    /// arrives there. A tab shown after a removal stays, so the Group stays
+    /// with its tabs on the device that uses them, which clears the mark, and
+    /// the other, which has none of them open, leaves it out.
     [Fact]
     public void AStaleDevicesSweepLeavesAGroupWhoseTabsWereShownAfterIt() {
         var (space, group, first, second) = (Fixed(1_345), Fixed(1_346), Fixed(1_347), Fixed(1_348));
@@ -276,10 +274,9 @@ public sealed partial class BrowserContractsTests {
         Assert.Empty(SpaceIn(sweeping.Session, space)!["folders"]!.AsArray());
         Settle(inUse, sweeping);
 
-        foreach (var (side, device) in new[] { ("in use", inUse), ("swept", sweeping) }) {
-            AssertGroupHolds(side, SpaceIn(device.Session, space)!, group, [first, second]);
-            Assert.False(Marked(device.Journal.Value(SyncRecordKind.Folder, group)));
-        }
+        AssertGroupHolds("in use", SpaceIn(inUse.Session, space)!, group, [first, second]);
+        Assert.Empty(SpaceIn(sweeping.Session, space)!["folders"]!.AsArray());
+        foreach (var device in new[] { inUse, sweeping }) Assert.False(Marked(device.Journal.Value(SyncRecordKind.Folder, group)));
     }
 
     /// Moving a Group's last tab out, an edit that otherwise stages once edits
@@ -373,8 +370,8 @@ public sealed partial class BrowserContractsTests {
 
     /// One device empties a plain folder while another renames it, and the
     /// rename wins the folder's record. The folder stays out of sight on both,
-    /// named as renamed, until a device that still showed it files a tab in
-    /// it, which brings it back on both.
+    /// named as renamed. A third device that still showed it files a tab in it,
+    /// which keeps it there without a mark, and out of sight on the others.
     [Fact]
     public void AFolderEmptiedWhileAnotherDeviceRenamesItComesBackWithAFiledTab() {
         var (space, folder, held, loose) = (Fixed(1_470), Fixed(1_471), Fixed(1_472), Fixed(1_473));
@@ -400,12 +397,15 @@ public sealed partial class BrowserContractsTests {
         renaming.Merge(filed);
         Settle(emptying, renaming);
 
+        filing.Merge(renaming.Journal.Records);
+        var shown = SpaceIn(filing.Session, space)!;
+        Assert.Equal("Lisbon", StoredSessionCodec.DecodeFolder(Assert.Single(shown["folders"]!.AsArray())!).Title);
+        Assert.Contains(shown["tabs"]!.AsArray(),
+            tab => StoredSessionCodec.Identity(tab!["id"]) == loose && StoredSessionCodec.Identity(tab["folderID"]) == folder);
+        Assert.False(Marked(filing.Journal.Value(SyncRecordKind.Folder, folder)));
         foreach (var device in new[] { emptying, renaming }) {
-            var shown = SpaceIn(device.Session, space)!;
-            Assert.Equal("Lisbon", StoredSessionCodec.DecodeFolder(Assert.Single(shown["folders"]!.AsArray())!).Title);
-            Assert.Contains(shown["tabs"]!.AsArray(),
-                tab => StoredSessionCodec.Identity(tab!["id"]) == loose && StoredSessionCodec.Identity(tab["folderID"]) == folder);
-            Assert.False(Marked(device.Journal.Value(SyncRecordKind.Folder, folder)));
+            Assert.Empty(SpaceIn(device.Session, space)!["folders"]!.AsArray());
+            Assert.NotNull(device.Journal.Value(SyncRecordKind.Folder, folder));
         }
     }
 
@@ -438,7 +438,8 @@ public sealed partial class BrowserContractsTests {
 
     /// One device closes the last tab it knows of in a Group while another has
     /// filed a second tab there that the first has not received. The Group
-    /// still holds a tab, so both devices keep it with that tab inside.
+    /// still holds a tab, so it stays with it on the device that filed it, and
+    /// is not deleted for the other, which leaves it out.
     [Fact]
     public void AGroupClosedFromAStaleViewStaysWhereAnotherDeviceFiledATabInIt() {
         var (space, group, held, filed) = (Fixed(1_350), Fixed(1_351), Fixed(1_352), Fixed(1_353));
@@ -453,8 +454,9 @@ public sealed partial class BrowserContractsTests {
         Assert.Empty(SpaceIn(closing.Session, space)!["folders"]!.AsArray());
         Settle(filing, closing);
 
-        foreach (var (side, session) in new[] { ("filing", filing.Session), ("closing", closing.Session) })
-            AssertGroupHolds(side, SpaceIn(session, space)!, group, [filed]);
+        AssertGroupHolds("filing", SpaceIn(filing.Session, space)!, group, [filed]);
+        Assert.Empty(SpaceIn(closing.Session, space)!["folders"]!.AsArray());
+        Assert.NotNull(closing.Journal.Value(SyncRecordKind.Folder, group));
     }
     #endregion
 

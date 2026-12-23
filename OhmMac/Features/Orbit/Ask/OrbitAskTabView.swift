@@ -134,6 +134,7 @@ private struct OrbitAskTabContent: View {
     @Environment(BrowserRootModel.self) private var model: BrowserRootModel?
     @State private var isComposerFocused = false
     @State private var focusRequest = 0
+    @State private var showsFolders = false
     @AppStorage("ohm.ask.historyWidth") private var storedHistoryWidth = OrbitAskTabContent.defaultHistoryWidth
     @State private var liveHistoryWidth: Double?
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
@@ -163,7 +164,7 @@ private struct OrbitAskTabContent: View {
     private var thread: BrowserAskThread? { ask.current(in: spaceID) }
 
     private var visualTabs: OrbitAskVisualTabs {
-        OrbitAskVisualTabs(open: model.map { model in { model.openAskVisual($0) } })
+        OrbitAskVisualTabs(open: model.map { model in { model.openFile($0) } })
     }
 
     /// The chat list as wide as the person made it, with room left to read a chat.
@@ -294,6 +295,26 @@ private struct OrbitAskTabContent: View {
         }
     }
 
+    // MARK: - Actions - Links
+
+    /// Opens what a reply links to. A file, named whole or from the chat's folder, opens in Ohm or shows in Finder, and
+    /// never in another app.
+    private func openLink(_ link: URL, from page: BrowserAskReadPage?, in thread: BrowserAskThread) -> Bool {
+        guard link.scheme == nil || link.isFileURL else { return ask.openLink?(link, page) == true }
+        let folder = thread.workspacePath.map { URL(filePath: $0, directoryHint: .isDirectory) }
+        let file = URL(filePath: link.path(percentEncoded: false), relativeTo: folder).absoluteURL
+        guard thread.hostDeviceID == nil, FileManager.default.fileExists(atPath: file.path) else {
+            BrowserNoticeCenter.shared.post(.failure(String(localized: "“\(file.lastPathComponent)” isn’t there.")))
+            return true
+        }
+        if let model, file.opensAsPage {
+            model.openFile(file)
+        } else {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        }
+        return true
+    }
+
     // MARK: - Actions - Composer
 
     private func requestComposerFocus() {
@@ -315,6 +336,7 @@ private struct OrbitAskTabContent: View {
             presentsCommandListBelow: presentsCommandListBelow,
             focusRequest: focusRequest,
             isComposerFocused: $isComposerFocused,
+            showsFolders: $showsFolders,
             onOpenSettings: onOpenSettings,
             onCloseDrawer: onCloseDrawer,
             composerID: { activeThreadID ?? spaceID },
@@ -572,25 +594,14 @@ private struct OrbitAskTabContent: View {
                 }
                 AskChatActionButton(action: .copy, chat: thread, perform: perform)
                 if let model { AskChatSpaceMenu(chat: thread, ask: ask, browser: model.browser) }
-                if let workspacePath = thread.workspacePath {
-                    Divider()
-                    if thread.hostDeviceID == nil {
-                        Button("Change Folder…", systemImage: "folder.badge.plus") {
-                            OrbitAskComposerView.chooseWorkspaceFolder(
-                                for: thread, ask: ask, composerID: { activeThreadID ?? spaceID },
-                                ensureThread: ensureActiveThread)
-                        }
-                        .disabled(thread.isRunning)
-                        Button("Reveal in Finder", systemImage: "arrow.up.forward.square") {
-                            NSWorkspace.shared.activateFileViewerSelecting([
-                                URL(fileURLWithPath: workspacePath, isDirectory: true)
-                            ])
-                        }
+                Divider()
+                Button("Folder…", systemImage: "folder") { showsFolders = true }
+                if thread.hostDeviceID == nil, let workspacePath = thread.workspacePath {
+                    Button("Reveal in Finder", systemImage: "arrow.up.forward.square") {
+                        NSWorkspace.shared.activateFileViewerSelecting([
+                            URL(fileURLWithPath: workspacePath, isDirectory: true)
+                        ])
                     }
-                    Button("Clear Folder", systemImage: "xmark.circle", role: .destructive) {
-                        ask.setWorkspace(nil, for: thread.id)
-                    }
-                    .disabled(thread.isRunning)
                 }
                 Divider()
                 Button("Delete Chat", systemImage: "trash", role: .destructive) { threadPendingDeletion = thread }
@@ -722,7 +733,8 @@ private struct OrbitAskTabContent: View {
                                         )
                                         open(.ask)
                                     }
-                                }
+                                },
+                                onOpenLink: { openLink($0, from: $1, in: thread) }
                             )
                         }
                     }

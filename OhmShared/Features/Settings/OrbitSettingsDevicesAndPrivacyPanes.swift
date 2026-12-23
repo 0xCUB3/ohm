@@ -1,7 +1,7 @@
 import OhmCore
 import SwiftUI
 
-// MARK: - Devices (Device Link)
+// MARK: - Devices
 
 struct OrbitDevicesSettingsPane: View {
     // MARK: - Types
@@ -23,7 +23,7 @@ struct OrbitDevicesSettingsPane: View {
 
     let ohm: OhmIntelligenceHost?
 
-    @Environment(BrowserCloudSyncController.self) private var cloudSync: BrowserCloudSyncController?
+    @Environment(BrowserSync.self) private var sync: BrowserSync?
     @State private var pendingRemoveDevice: BrowserLinkedDevice?
     @State private var pendingCopy: CloudCopyChoice?
     #if os(macOS)
@@ -48,19 +48,19 @@ struct OrbitDevicesSettingsPane: View {
                 presenting: pendingCopy
             ) { choice in
                 Button("Replace", role: .destructive) {
-                    guard let cloudSync else { return }
+                    guard let cloud = sync?.cloud else { return }
                     Task {
                         if choice.usesCloud {
-                            await cloudSync.resolveUsingICloud(matching: choice.token)
+                            await cloud.resolveUsingICloud(matching: choice.token)
                         } else {
-                            await cloudSync.resolveUsingThisDevice(matching: choice.token)
+                            await cloud.resolveUsingThisDevice(matching: choice.token)
                         }
                     }
                 }
             } message: { choice in
                 Text(choice.message)
             }
-            .onChange(of: cloudSync?.reconciliationToken) { _, _ in
+            .onChange(of: sync?.cloud.reconciliationToken) { _, _ in
                 pendingCopy = nil
             }
             .confirmationDialog(
@@ -78,11 +78,13 @@ struct OrbitDevicesSettingsPane: View {
                 Button("Cancel", role: .cancel) { pendingRemoveDevice = nil }
             } message: {
                 if let device = pendingRemoveDevice {
-                    Text("Remove “\(device.name)” from your linked devices? You can pair it again later.")
+                    Text(
+                        "“\(device.name)” stops syncing with this device. Everything on both stays. You can connect it again later."
+                    )
                 }
             }
             .task {
-                await ohm?.activate().deviceLink.refreshTailscaleStatus()
+                ohm?.activate()
             }
             .onDisappear {
                 ohm?.intelligence?.deviceLink.stopLinking()
@@ -93,11 +95,27 @@ struct OrbitDevicesSettingsPane: View {
         private var content: some View {
             VStack(spacing: 0) {
                 OrbitSettingsForm {
-                    if let cloudSync { cloudSyncRows(cloudSync) }
+                    if let sync {
+                        OrbitSettingsRow("Sync") {
+                            Toggle("Sync Spaces, saved tabs and history", isOn: isOn(sync))
+                        }
+                        if let status = sync.state.text {
+                            OrbitSettingsCaption(
+                                Text(verbatim: status), underCheckbox: true, isError: sync.state.isStopped)
+                        }
+                        if sync.state == .needsYou(.chooseCopy) { HStack { copyButtons(sync.cloud) } }
+                        OrbitSettingsCaption(
+                            Text("Private windows, and what’s in a locked Space, stay on this Mac."),
+                            underCheckbox: true)
+                    }
                     if let deviceLink = ohm?.intelligence?.deviceLink {
-                        linkRows(deviceLink)
-                    } else {
-                        OrbitSettingsProgressRow("Starting Device Link…")
+                        if deviceLink.canHost {
+                            OrbitSettingsRow("This Mac") {
+                                Toggle("Let other devices connect", isOn: allowsDevices(deviceLink))
+                            }
+                            .orbitSettingsGroup()
+                        }
+                        OrbitSettingsCaption(failure: deviceLink.problem)
                     }
                 }
                 if let deviceLink = ohm?.intelligence?.deviceLink {
@@ -105,41 +123,6 @@ struct OrbitDevicesSettingsPane: View {
                         .padding([.horizontal, .bottom], OrbitSettingsMetrics.margin)
                 }
             }
-        }
-
-        @ViewBuilder
-        private func cloudSyncRows(_ cloudSync: BrowserCloudSyncController) -> some View {
-            OrbitSettingsRow("iCloud") {
-                Toggle("Sync with iCloud", isOn: syncsWithICloud(cloudSync))
-            }
-            if let standing = cloudSync.standing {
-                OrbitSettingsCaption(
-                    Text(verbatim: standing.text), underCheckbox: true, isError: standing.needsAttention)
-            }
-            if cloudSync.conflict != nil {
-                HStack { copyButtons(cloudSync) }
-            }
-        }
-
-        @ViewBuilder
-        private func linkRows(_ deviceLink: DeviceLinkSessionStore) -> some View {
-            OrbitSettingsRow("This Mac") {
-                VStack(alignment: .leading, spacing: 6) {
-                    if deviceLink.canHost {
-                        Toggle(
-                            "Allow linked devices",
-                            isOn: Binding(
-                                get: { deviceLink.isHosting },
-                                set: { isOn in Task { await deviceLink.setHosting(isOn) } }))
-                    }
-                    Toggle("Sync Spaces and tabs with linked devices", isOn: syncsPeers(deviceLink))
-                }
-            }
-            .orbitSettingsGroup()
-            OrbitSettingsCaption(
-                Text("Includes history. Private and locked Spaces never leave this Mac."), underCheckbox: true)
-            OrbitSettingsCaption(failure: deviceLink.problem)
-            if deviceLink.isPeerSyncEnabled { OrbitSettingsCaption(failure: deviceLink.lastPeerSyncError) }
         }
 
         private func deviceList(_ deviceLink: DeviceLinkSessionStore) -> some View {
@@ -153,21 +136,10 @@ struct OrbitDevicesSettingsPane: View {
                     if deviceLink.canHost, deviceLink.isHosting {
                         Button("Copy Invite Link") { Task { await copyInvite(from: deviceLink) } }
                             .disabled(hasCopiedInvite)
-                            .help("For a device that isn’t nearby but shares your Tailscale network.")
+                            .help("For a device that isn’t nearby.")
                         if hasCopiedInvite {
                             OrbitSettingsCaption(Text("Copied. The link works once, for two minutes."))
                         }
-                    }
-                    Spacer()
-                    if deviceLink.isPeerSyncEnabled, !deviceLink.syncEligibleMacs.isEmpty {
-                        if let summary = deviceLink.lastPeerSyncSummary {
-                            OrbitSettingsCaption(
-                                Text("Last synced \(summary.syncedAt.formatted(date: .abbreviated, time: .shortened))"))
-                        }
-                        Button(deviceLink.isSyncingPeers ? "Syncing…" : "Sync Now") {
-                            Task { _ = await deviceLink.syncNow() }
-                        }
-                        .disabled(deviceLink.isSyncingPeers)
                     }
                 }
             }
@@ -189,19 +161,9 @@ struct OrbitDevicesSettingsPane: View {
         private func linkedRow(_ device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> some View {
             HStack {
                 Label(device.name, systemImage: device.symbol)
-                Text(
-                    device.isReachable
-                        ? String(localized: "Online")
-                        : String(
-                            localized:
-                                "Offline · Last seen \(device.lastSeenAt.formatted(.relative(presentation: .named)))"
-                        )
-                )
-                .foregroundStyle(.secondary)
+                presence(of: device).foregroundStyle(.secondary)
                 Spacer()
-                if deviceLink.isPeerSyncEnabled {
-                    Toggle("Sync", isOn: syncs(device, over: deviceLink))
-                }
+                syncButton
                 if deviceLink.canHost {
                     Picker(
                         "Access",
@@ -225,46 +187,48 @@ struct OrbitDevicesSettingsPane: View {
     #else
         private var content: some View {
             Form {
-                if let cloudSync {
-                    cloudSyncSection(cloudSync)
+                if let sync {
+                    Section {
+                        Toggle("Sync", isOn: isOn(sync))
+                        if sync.state == .needsYou(.chooseCopy) { copyButtons(sync.cloud) }
+                    } footer: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let status = sync.state.text {
+                                if sync.state.isStopped {
+                                    Text(verbatim: status).foregroundStyle(.red)
+                                } else {
+                                    Text(verbatim: status)
+                                }
+                            }
+                            Text(
+                                "Spaces, saved tabs and history stay the same on your devices. Private windows, and what’s in a locked Space, stay on this one."
+                            )
+                        }
+                    }
                 }
-
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     Section {
                         ForEach(deviceLink.paired) { device in
                             HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Label(device.name, systemImage: device.symbol)
-                                    if device.isReachable {
-                                        Text("Online")
-                                            .font(.caption)
-                                            .foregroundStyle(OhmStatusTone.success.color)
-                                    } else {
-                                        Text(
-                                            "Offline · Last seen \(device.lastSeenAt.formatted(.relative(presentation: .named)))"
-                                        )
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                Label {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(verbatim: device.name)
+                                        presence(of: device).font(.caption).foregroundStyle(.secondary)
                                     }
+                                } icon: {
+                                    Image(systemName: device.symbol)
                                 }
                                 Spacer()
-                                if deviceLink.isPeerSyncEnabled {
-                                    Toggle(
-                                        "Sync",
-                                        isOn: syncs(device, over: deviceLink)
-                                    )
-                                    .labelsHidden()
-                                }
-                                Button("Remove", role: .destructive) {
-                                    pendingRemoveDevice = device
-                                }
-                                .buttonStyle(.borderless)
+                                syncButton.buttonStyle(.borderless)
                             }
                             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button("Remove", systemImage: "trash") {
+                                Button("Remove", systemImage: "trash") { pendingRemoveDevice = device }
+                                    .tint(.red)
+                            }
+                            .contextMenu {
+                                Button("Remove", systemImage: "trash", role: .destructive) {
                                     pendingRemoveDevice = device
                                 }
-                                .tint(.red)
                             }
                         }
                         Button("Connect to a Mac", systemImage: "plus", action: deviceLink.startLinking)
@@ -274,51 +238,8 @@ struct OrbitDevicesSettingsPane: View {
                         if let problem = deviceLink.problem {
                             Text(verbatim: problem).foregroundStyle(.red)
                         } else {
-                            Text("Send tabs to a Mac running Ohm, and run Ask on it.")
+                            Text("A Mac you connect to can also run Ask for this device.")
                         }
-                    }
-
-                    Section {
-                        Toggle(
-                            "Sync Spaces & Tabs Over Device Link",
-                            isOn: syncsPeers(deviceLink)
-                        )
-                        if deviceLink.isPeerSyncEnabled {
-                            if let tailscale = deviceLink.tailscaleEndpoint {
-                                LabeledContent("Tailscale Node") {
-                                    Text(tailscale)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            if let summary = deviceLink.lastPeerSyncSummary {
-                                LabeledContent("Last Peer Sync") {
-                                    Text(summary.syncedAt.formatted(date: .abbreviated, time: .shortened))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            if let error = deviceLink.lastPeerSyncError {
-                                Text(error)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                            }
-                            if !deviceLink.syncEligibleMacs.isEmpty {
-                                Button(deviceLink.isSyncingPeers ? "Syncing…" : "Sync Now") {
-                                    Task { _ = await deviceLink.syncNow() }
-                                }
-                                .disabled(deviceLink.isSyncingPeers)
-                            }
-                        }
-                    } header: {
-                        Text("Direct Sync (LAN & Tailscale)")
-                    } footer: {
-                        Text(
-                            "Syncs unlocked Spaces, folders, tabs, archived tabs, and history directly with approved devices over your local network or Tailscale. Private and protected Spaces never leave this device."
-                        )
-                    }
-                } else {
-                    Section("Devices") {
-                        OrbitSettingsProgressRow("Starting Device Link…")
                     }
                 }
             }
@@ -326,50 +247,42 @@ struct OrbitDevicesSettingsPane: View {
         }
     #endif
 
+    // MARK: - Actions - Rows
+
+    private func presence(of device: BrowserLinkedDevice) -> Text {
+        device.isConnected
+            ? Text("Connected") : Text("Last seen \(device.lastSeenAt.formatted(.relative(presentation: .named)))")
+    }
+
+    /// Takes linked devices into sync, for someone who had left them out when
+    /// they had a switch of their own.
+    @ViewBuilder
+    private var syncButton: some View {
+        if let sync, sync.choice == .withoutDevices { Button("Sync", action: sync.includeDevices) }
+    }
+
     // MARK: - Actions - Bindings
 
-    private func syncsWithICloud(_ cloudSync: BrowserCloudSyncController) -> Binding<Bool> {
-        Binding(get: { cloudSync.isEnabled }, set: { cloudSync.isEnabled = $0 })
+    private func isOn(_ sync: BrowserSync) -> Binding<Bool> {
+        Binding(get: { sync.choice.syncs }, set: { sync.setOn($0) })
     }
 
-    private func syncsPeers(_ deviceLink: DeviceLinkSessionStore) -> Binding<Bool> {
-        Binding(
-            get: { deviceLink.isPeerSyncEnabled },
-            set: { isOn in Task { await deviceLink.setPeerSyncEnabled(isOn) } })
-    }
-
-    private func syncs(_ device: BrowserLinkedDevice, over deviceLink: DeviceLinkSessionStore) -> Binding<Bool> {
-        Binding(
-            get: { device.syncGranted },
-            set: { granted in Task { await deviceLink.setSyncGranted(granted, for: device.id) } })
-    }
-
-    // MARK: - Actions - Sections
-
-    #if os(iOS)
-        @ViewBuilder
-        private func cloudSyncSection(_ cloudSync: BrowserCloudSyncController) -> some View {
-            Section {
-                Toggle("Sync with iCloud", isOn: syncsWithICloud(cloudSync))
-
-                if cloudSync.conflict != nil { copyButtons(cloudSync) }
-            } footer: {
-                if let standing = cloudSync.standing {
-                    Text(verbatim: standing.text)
-                        .foregroundStyle(standing.needsAttention ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
-                }
-            }
+    #if os(macOS)
+        private func allowsDevices(_ deviceLink: DeviceLinkSessionStore) -> Binding<Bool> {
+            Binding(get: { deviceLink.isHosting }, set: { isOn in Task { await deviceLink.setHosting(isOn) } })
         }
     #endif
 
+    // MARK: - Actions - Sections
+
     /// The one question iCloud sync asks, after the signed-in account changed.
     @ViewBuilder
-    private func copyButtons(_ cloudSync: BrowserCloudSyncController) -> some View {
+    private func copyButtons(_ cloud: BrowserCloudSyncController) -> some View {
         Button("Keep This Device") {
-            pendingCopy = CloudCopyChoice(usesCloud: false, token: cloudSync.reconciliationToken)
+            pendingCopy = CloudCopyChoice(usesCloud: false, token: cloud.reconciliationToken)
         }
         Button("Use iCloud") {
-            pendingCopy = CloudCopyChoice(usesCloud: true, token: cloudSync.reconciliationToken)
+            pendingCopy = CloudCopyChoice(usesCloud: true, token: cloud.reconciliationToken)
         }
     }
 }

@@ -231,10 +231,11 @@ struct BrowserPresentation: Equatable, Sendable {
                 surface = .browsing(isCollapsed: false)
             case .searching, .finding:
                 if leavesTab { surface = .browsing(isCollapsed: false) }
+            // Settings belongs to no Space, and one may arrive from another device while it's open.
+            case .overview, .sheet(.settings, _):
+                break
             case .asking, .sheet:
                 if leavesSpace || (isAsking && !destination.canAsk) { surface = .browsing(isCollapsed: false) }
-            case .overview:
-                break
             }
         }
         return previous == .finding && surface != .finding ? [.endFind] : []

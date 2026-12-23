@@ -7,6 +7,13 @@ import Synchronization
 public struct JSREPLResult: Sendable, Equatable, Codable {
     public let valueJSON: String
     public let logs: [String]
+    /// The tabs its calls were about, by title and address.
+    public var tabs: [String] = []
+
+    /// What the agent that ran it is told: where it ran, what it printed, and its value on the last line.
+    public var reply: String {
+        ((tabs.isEmpty ? [] : ["# tab: " + tabs.joined(separator: ", ")]) + logs + [valueJSON]).joined(separator: "\n")
+    }
 }
 
 public enum OhmJSREPLError: Error, Sendable, Equatable, CustomStringConvertible {
@@ -178,6 +185,7 @@ public final class REPLEvaluationToken: Sendable {
     private let control = Mutex(ControlState())
     private struct Activity {
         var logs: [String] = []
+        var tabs: [String] = []
         var pending: [(id: Int, label: String)] = []
         var nextID = 0
         var waitingForPerson = 0
@@ -264,6 +272,14 @@ public final class REPLEvaluationToken: Sendable {
         activity.withLock { $0.logs }
     }
 
+    func note(tab: String) {
+        activity.withLock { if !$0.tabs.contains(tab), $0.tabs.count < 8 { $0.tabs.append(tab) } }
+    }
+
+    var tabs: [String] {
+        activity.withLock { $0.tabs }
+    }
+
     /// Runs one tool call under a policy whose approval handler marks the call as waiting for consent.
     func track(_ tool: String, _ body: (AgentPolicyContext) async -> AgentToolResult) async -> AgentToolResult {
         let id = activity.withLock { state in
@@ -322,7 +338,8 @@ public final class REPLEvaluationToken: Sendable {
     }
 
     func failed(_ message: String) -> OhmJSREPLError {
-        .jsException(message, logs: Self.tail(logs))
+        .jsException(
+            message + (message.contains("is not a function") ? "\n" + OhmJSREPL.names : ""), logs: Self.tail(logs))
     }
 
     /// The latest log lines that fit in about 2,000 characters (each capped at 500), led by an omission count.
@@ -358,6 +375,13 @@ public final class OhmJSREPL: @unchecked Sendable {
     /// anyone, however it ends.
     public var borrowedTabs: Set<UUID> { borrowed.withLock { $0 } }
     private var executionLimitDepth = 0
+    /// What a script that called something there isn't is told.
+    fileprivate static let names = """
+        tabs: get(id), list(), open(url, background), active(). A page: locator(css or ref), snapshot(), read(), \
+        evaluate(js), click/fill/press/hover(css or ref), goto, reload, goBack, goForward, url(), title(), screenshot(), \
+        console(), network(), close(). A locator: click, dblclick, fill, type, press, selectOption, hover, focus, scroll, \
+        dragTo, setInputFiles, innerText, textContent. Pages and locators come back at once; await what they do.
+        """
 
     public init(
         dispatcher: AgentToolDispatcher,
@@ -556,7 +580,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                         }
                         let onResolve: @convention(block) (JSValue) -> Void = { resolvedValue in
                             settle({ Self.serializeJSValue(resolvedValue, in: jsCtx) }) {
-                                controller.complete(.success(Self.redactedResult(valueJSON: $0, logs: token.logs)))
+                                controller.complete(.success(Self.redactedResult(valueJSON: $0, of: token)))
                             }
                         }
                         let onReject: @convention(block) (JSValue) -> Void = { errValue in
@@ -587,7 +611,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                             controller.complete(.failure(CancellationError()))
                             return
                         }
-                        controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, logs: token.logs)))
+                        controller.complete(.success(Self.redactedResult(valueJSON: rawJSON, of: token)))
                     }
                 }
             }
@@ -647,6 +671,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                     await self.dispatcher.dispatch(
                         AgentToolCall(name: toolName, argumentsJSON: argsJSON), context: policy)
                 }
+                if let source = result.source { token.note(tab: source) }
                 if result.isError {
                     throw OhmJSREPLError.bridgeFailed(result.contentJSON)
                 }
@@ -889,8 +914,6 @@ public final class OhmJSREPL: @unchecked Sendable {
         ctx.evaluateScript(
             """
             (() => {
-              let currentPageTabID = null;
-
               const tabIDFrom = (pageOrID) => {
                 if (!pageOrID) return undefined;
                 if (typeof pageOrID === 'string') return pageOrID;
@@ -918,8 +941,8 @@ public final class OhmJSREPL: @unchecked Sendable {
               };
 
               // One `browser_act` route for locator, page, and global helpers (`press` text = key names).
-              const act = (tabID, ref, action, extra) => __ohmDispatch('browser_act', {
-                ...(tabID ? { tabID } : {}), ref: String(ref ?? ''), action, ...(extra || {})
+              const act = async (tabID, ref, action, extra) => __ohmDispatch('browser_act', {
+                ...(tabID ? { tabID } : {}), ref: await refAt(tabID, String(ref ?? '')), action, ...(extra || {})
               });
               const text = (value) => ({ text: String(value ?? '') });
               const uploadArgs = (content, opts) => ({
@@ -957,28 +980,48 @@ public final class OhmJSREPL: @unchecked Sendable {
               const treeText = (tree) => {
                 const entries = [''];
                 let quoted = false;
+                // An editor's numbered lines are its text just as it is, and stand for its entry.
+                const code = /\\n *(?:\\d+|\\?)\\| ([^\\n]*)/y;
+                const lines = new Set();
                 for (let i = 0; i < tree.length; i++) {
                   const c = tree[i];
+                  code.lastIndex = i;
+                  const line = quoted ? null : code.exec(tree);
+                  if (line) {
+                    if (!lines.has(entries.length - 1)) entries.pop();
+                    lines.add(entries.push(line[1]) - 1);
+                    i = code.lastIndex - 1;
+                    continue;
+                  }
                   if (c === '\\n' && !quoted) { entries.push(''); continue; }
                   if (c === '\\\\' && quoted) { entries[entries.length - 1] += c + (tree[++i] ?? ''); continue; }
                   if (c === '"') quoted = !quoted;
                   entries[entries.length - 1] += c;
                 }
-                return entries.map(entryText).filter(Boolean).join('\\n');
+                return entries.map((e, i) => lines.has(i) ? e : entryText(e)).filter((e, i) => e || lines.has(i)).join('\\n');
               };
 
               // A `ref`-scoped snapshot holds just that element's subtree, read inside the current generation so every
               // ref on the page keeps naming the same element; its text is the element's text.
+              const at = (ref) => /^(g\\d+-)?(f\\d+-?)?[ep]\\d+$/.test(ref) ? { ref } : { selector: ref };
               const refText = async (tabID, ref) => {
-                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), ref, interactiveOnly: false });
+                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), ...at(ref), interactiveOnly: false });
                 return treeText(String(snap?.tree ?? ''));
+              };
+              // A CSS selector names the first element it matches, whose ref a fresh outline of just that gives.
+              const refAt = async (tabID, ref) => {
+                if (at(ref).ref) return ref;
+                if (!ref.trim()) throw new Error("Name what to act on: a ref from page.snapshot(), such as 'e3', or a CSS selector.");
+                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), selector: ref, interactiveOnly: false });
+                if (!snap?.refs?.length) throw new Error(`"${ref}" matches nothing shown. page.snapshot() lists what is there with refs.`);
+                return snap.refs[0].raw;
               };
 
               const makeLocator = (tabID, ref) => ({
                 ref,
                 click: (opts) => act(tabID, ref, opts?.button === 'right' ? 'rightclick' : 'click'),
                 dblclick: () => act(tabID, ref, 'doubleclick'),
-                dragTo: (target) => act(tabID, ref, 'drag', { toRef: String(target?.ref ?? target) }),
+                dragTo: async (target) => act(tabID, await refAt(tabID, ref), 'drag', { toRef: String(target?.ref ?? target) }),
                 fill: (value) => act(tabID, ref, 'type', text(value)),
                 type: (value) => act(tabID, ref, 'type', text(value)),
                 press: (key) => act(tabID, ref, 'press', requireKey(key)),
@@ -1065,14 +1108,12 @@ public final class OhmJSREPL: @unchecked Sendable {
 
               globalThis.attachBrowserTab = async (targetId) => {
                 const res = await __ohmAttachTab(String(targetId ?? ''));
-                currentPageTabID = res?.id || String(targetId ?? '');
-                return makePage(currentPageTabID);
+                return makePage(res?.id || String(targetId ?? ''));
               };
 
               globalThis.attachActiveBrowserTab = async () => {
                 const res = await __ohmAttachActiveTab();
-                currentPageTabID = res?.id || null;
-                return makePage(currentPageTabID);
+                return makePage(res?.id);
               };
 
               globalThis.getTabByTargetId = async (targetId) => {
@@ -1084,11 +1125,7 @@ public final class OhmJSREPL: @unchecked Sendable {
               };
 
               globalThis.openTab = async (url, background) => {
-                const bg = Boolean(background);
-                const tab = await __ohmDispatch('browser_open', { url: String(url ?? ''), background: bg });
-                if (!bg || !currentPageTabID) {
-                  currentPageTabID = tab?.id || currentPageTabID;
-                }
+                const tab = await __ohmDispatch('browser_open', { url: String(url ?? ''), background: Boolean(background) });
                 return makePage(tab?.id, tab);
               };
 
@@ -1134,6 +1171,9 @@ public final class OhmJSREPL: @unchecked Sendable {
               };
               globalThis.withTab = async (url, fn) => {
                 needsFunction('withTab', fn);
+                // A tab that is open already is only used, and stays open.
+                const open = tabIDFrom(url);
+                if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(open ?? '')) return fn(ownedPage(open));
                 const { id } = await __ohmOpenOwnedTab(String(url ?? ''));
                 try {
                   return await fn(ownedPage(id));
@@ -1225,8 +1265,19 @@ public final class OhmJSREPL: @unchecked Sendable {
                   value, writable: true, configurable: true, enumerable: true
                 })
               });
-              liveGlobal('page', () => makePage(currentPageTabID));
-              liveGlobal('tabs', () => globalThis.listBrowserTabs());
+              // Which tab a page with no ID means is Ohm's to say each time: the person may have moved on since.
+              liveGlobal('page', () => makePage(null));
+              // `await tabs` lists them.
+              liveGlobal('tabs', () => {
+                const list = globalThis.listBrowserTabs;
+                const get = (id) => {
+                  if (!tabIDFrom(id)) throw new Error('tabs.get needs a tab ID. await tabs.list() has each tab with its id.');
+                  return makePage(tabIDFrom(id));
+                };
+                return Object.defineProperty({
+                  list, get, open: globalThis.openTab, active: globalThis.attachActiveBrowserTab
+                }, 'then', { value: (...then) => list().then(...then) });
+              });
             })();
             """)
     }
@@ -1511,7 +1562,7 @@ public final class OhmJSREPL: @unchecked Sendable {
         return value.toString() ?? ""
     }
 
-    private static func redactedResult(valueJSON: String, logs: [String]) -> JSREPLResult {
+    private static func redactedResult(valueJSON: String, of token: REPLEvaluationToken) -> JSREPLResult {
         let safeJSON: String
         if let data = valueJSON.data(using: .utf8),
             let scrubbedData = SecretRedactor.redactStrings(inJSON: data),
@@ -1521,8 +1572,9 @@ public final class OhmJSREPL: @unchecked Sendable {
         } else {
             safeJSON = SecretRedactor.redact(valueJSON)
         }
-        let safeLogs = logs.map { SecretRedactor.redact($0) }
-        return JSREPLResult(valueJSON: safeJSON, logs: safeLogs)
+        let safeLogs = token.logs.map { SecretRedactor.redact($0) }
+        return JSREPLResult(
+            valueJSON: safeJSON, logs: safeLogs, tabs: token.tabs.map { SecretRedactor.redact($0) })
     }
 
     private static func encodeArgs(_ dict: [String: Any]) -> String {

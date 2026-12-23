@@ -261,7 +261,7 @@ extension MobileBrowserRootModel {
         askStore?.stop(chat.id, turn: turn.id)
     }
 
-    func chooseMac(_ id: UUID) {
+    private func chooseMac(_ id: UUID) {
         guard pairedMacs.contains(where: { $0.id == id && $0.isReachable }) else { return }
         if let chat = shownChat {
             guard id != chat.hostDeviceID, !chat.isRunning || chat.lifecycleState == .unreachable else { return }
@@ -273,6 +273,20 @@ extension MobileBrowserRootModel {
         } else {
             send(.chooseMac(id))
         }
+    }
+
+    /// Where the shown chat works, or a new one will.
+    var askFolder: AskFolder { AskFolder(hostID: askMac?.id, path: shownChat?.workspacePath) }
+
+    /// Has the chat work in `folder`, on that folder's Mac, starting the chat when there is none.
+    func chooseFolder(_ folder: AskFolder) {
+        guard let askStore, let mac = folder.hostID else { return }
+        chooseMac(mac)
+        guard askMac?.id == mac else { return }
+        let chat = shownChat
+        let id = chat?.id ?? startChat(in: askStore, on: mac).id
+        askStore.setFolder(folder, for: id)
+        if chat == nil { send(.started(threadID: id)) }
     }
 
     /// Chooses the model the chat runs on, starting the chat when there is
@@ -288,15 +302,10 @@ extension MobileBrowserRootModel {
         if chat == nil { send(.started(threadID: id)) }
     }
 
-    /// Has `mac` let its agents go as far as `dial` says. Letting them do more
-    /// waits for a yes on the Mac itself, which the person has to know to give.
+    /// Has `mac` let its agents go as far as `dial` says.
     func setPermissions(_ dial: TrustDialMode, on mac: BrowserLinkedDevice) {
         guard let askStore, let current = askStore.settingsSnapshot(for: mac.id)?.permissions, current.dial != dial
         else { return }
-        if AskPermissions(dial: dial, editsFiles: current.editsFiles).exceeds(current) {
-            pages.notices.show(
-                BrowserNotice(message: String(localized: "Allow this on \(mac.name)"), systemImage: "desktopcomputer"))
-        }
         let scope = OrbitAskMacScope(ask: askStore, macs: pairedMacs, scope: .linkedMac(mac.id), baseID: mac.id)
         Task {
             if let warning = await scope.send(.init(trustDial: dial)) { pages.notices.show(.failure(warning)) }

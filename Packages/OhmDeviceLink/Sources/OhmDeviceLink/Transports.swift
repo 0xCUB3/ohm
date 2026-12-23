@@ -4,24 +4,23 @@ import OhmCore
 
 // MARK: - Modular Plug-and-Play Transports & Discovery
 
-/// Zero-State-0 Bonjour discovery for `_ohmlink._tcp`.
+/// Zero-State-0 Bonjour discovery of the devices `identity` may link with.
 /// The `NWBrowser` is ONLY allocated when a caller iterates `candidates()` (e.g. while the Pairing Sheet is open)
 /// and is cancelled immediately on stream termination so zero idle UDP/Bonjour sockets remain.
 public final class BonjourLinkDiscovery: LinkDiscovery, @unchecked Sendable {
-    public static let serviceType = "_ohmlink._tcp"
-    private let localDeviceID: UUID
+    private let identity: DeviceIdentity
 
-    public init(localDeviceID: UUID) {
-        self.localDeviceID = localDeviceID
+    public init(identity: DeviceIdentity) {
+        self.identity = identity
     }
 
     public func candidates() -> AsyncStream<[LinkCandidate]> {
-        let ownID = localDeviceID.uuidString
+        let ownID = identity.deviceID.uuidString
         return AsyncStream { continuation in
             let queue = DispatchQueue(label: "app.ohm.devicelink.bonjour", qos: .userInitiated)
             let params = NWParameters()
             params.includePeerToPeer = true
-            let browser = NWBrowser(for: .bonjourWithTXTRecord(type: Self.serviceType, domain: nil), using: params)
+            let browser = NWBrowser(for: .bonjourWithTXTRecord(type: identity.serviceType, domain: nil), using: params)
 
             browser.browseResultsChangedHandler = { results, _ in
                 var list: [LinkCandidate] = []
@@ -169,12 +168,13 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
     private var activeBuffer: BoundedAcceptBuffer?
     private var boundPort: UInt16?
     private var portWaiters: [UUID: CheckedContinuation<UInt16?, Never>] = [:]
-    private let localDeviceID: UUID
+    private let identity: DeviceIdentity
     private let preferredPort: UInt16?
 
-    public init(localDeviceID: UUID, preferredPort: UInt16? = LANLinkTransport.defaultPort) {
-        self.localDeviceID = localDeviceID
-        self.preferredPort = preferredPort
+    /// Listens on `preferredPort`, or on the default one, which an isolated copy leaves to the person's own Ohm.
+    public init(identity: DeviceIdentity, preferredPort: UInt16? = nil) {
+        self.identity = identity
+        self.preferredPort = preferredPort ?? (identity.isIsolated ? nil : Self.defaultPort)
     }
 
     public var listeningPort: UInt16? {
@@ -230,7 +230,7 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
         let endpoint: NWEndpoint
         if route.kind == .bonjourLAN, let serviceName = route.serviceName, !serviceName.isEmpty {
             endpoint = .service(
-                name: serviceName, type: BonjourLinkDiscovery.serviceType, domain: "local.", interface: nil)
+                name: serviceName, type: identity.serviceType, domain: "local.", interface: nil)
         } else {
             let port = NWEndpoint.Port(integerLiteral: UInt16(clamping: route.port ?? Int(Self.defaultPort)))
             endpoint = .hostPort(host: NWEndpoint.Host(route.endpoint), port: port)
@@ -249,7 +249,7 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
     public func listen(serviceName: String, deviceKind: DeviceKind, fingerprintPrefix: String) -> AsyncThrowingStream<
         any LinkPipe, Error
     > {
-        let ownID = localDeviceID.uuidString
+        let ownID = identity.deviceID.uuidString
         let buffer = BoundedAcceptBuffer(capacity: 32)
         let pendingAccepts = PendingAcceptCounter(limit: 32)
         let stream = AsyncThrowingStream<any LinkPipe, Error> {
@@ -297,7 +297,7 @@ public final class LANLinkTransport: LinkListenerTransport, @unchecked Sendable 
             txt["kind"] = deviceKind.rawValue
             txt["fp"] = fingerprintPrefix
             listener.service = NWListener.Service(
-                name: serviceName, type: BonjourLinkDiscovery.serviceType, txtRecord: txt)
+                name: serviceName, type: identity.serviceType, txtRecord: txt)
             listener.newConnectionHandler = { [queue] conn in
                 guard pendingAccepts.tryAcquire() else {
                     conn.cancel()

@@ -42,7 +42,8 @@ final class OhmMacExternalAgentHost {
             let repl = repl ?? OhmJSREPL(dispatcher: dispatcher, artifactsDirectory: artifacts)
             self.repl = repl
             let result = try await repl.evaluate(code, context: policy)
-            if isOneCommand { bridge.keepOwnTabs() }
+            guard isOneCommand else { return result.reply }
+            bridge.keepOwnTabs()
             return (result.logs + [result.valueJSON]).joined(separator: "\n")
         }
 
@@ -440,7 +441,7 @@ final class OhmMacExternalAgentHost {
             agentName: askingAgent,
             summary: request.computer?.agentPrompt
                 ?? [request.actionSummary, request.reason].compactMap(\.self).joined(separator: "\n\n"),
-            text: request.steersLaterChats ? request.detail : nil, site: request.domain,
+            site: request.domain,
             isUndoable: request.proposedAction.tier < .tier2Irreversible)
         let question = Question()
         let isAllowed = await withTaskCancellationHandler {
@@ -461,11 +462,10 @@ final class OhmMacExternalAgentHost {
         return isAllowed
     }
 
-    // MARK: - Actions - Local Device Link & Sync Control
+    // MARK: - Actions - Sync and linked devices
 
-    /// Handles local `0600` control socket commands from the `ohm` CLI so agents can
-    /// enable hosting/sync, generate Tailscale+LAN invites, pair, and trigger sync
-    /// without UI clicks.
+    /// Handles local `0600` control socket commands from the `ohm` CLI, so agents can
+    /// turn sync on or off and link devices without UI clicks.
     private func handleDeviceControl(action: String, rawJSON: String) async -> String {
         guard !isStopped else {
             return OhmJSON.string(["ok": false, "error": OhmMCPProtocol.stoppedByUserMessage])
@@ -474,7 +474,7 @@ final class OhmMacExternalAgentHost {
         return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
     }
 
-    /// Asks before the command line changes Device Link. What lets another device reach this Mac is Ohm's own safety,
+    /// Asks before the command line changes sync or the linked devices. What lets another device reach this Mac is Ohm's own safety,
     /// so it asks in every mode.
     private func confirmDeviceControl(summary: String, isUndoable: Bool = true, opensMac: Bool = false) async -> Bool {
         if !opensMac, OhmAskTrust.saved.dial == .handsFree {
@@ -483,7 +483,7 @@ final class OhmMacExternalAgentHost {
         let action = BrowserAgentAction(
             agentName: String(localized: "Command Line"),
             summary: summary,
-            site: "Device Link",
+            site: String(localized: "Linked Devices"),
             isUndoable: isUndoable
         )
         let question = Question()
@@ -502,7 +502,6 @@ final class OhmMacExternalAgentHost {
             guard let deviceLink = application.intelligence?.deviceLink else {
                 let defaults = UserDefaults.standard
                 let hostingPref = defaults.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey)
-                let peerSyncPref = defaults.bool(forKey: DeviceLinkSessionStore.peerSyncPreferenceKey)
                 return [
                     "ok": true,
                     "source": "ohm-app",
@@ -510,12 +509,12 @@ final class OhmMacExternalAgentHost {
                     "host": Host.current().localizedName ?? "This Mac",
                     "isHosting": false,
                     "hostingConfigured": hostingPref,
-                    "peerSyncEnabled": peerSyncPref,
+                    "sync": application.sync.choice.syncs,
+                    "syncStatus": application.sync.state.text ?? "",
                     "pairedCount": 0,
                     "paired": [],
                 ]
             }
-            await deviceLink.refreshTailscaleStatus()
             let identity = await deviceLink.bridge.identity()
             var reply: [String: Any] = [
                 "ok": true,
@@ -525,7 +524,8 @@ final class OhmMacExternalAgentHost {
                 "deviceID": identity.deviceID.uuidString,
                 "fingerprint": identity.shortFingerprint,
                 "isHosting": deviceLink.isHosting,
-                "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
+                "sync": application.sync.choice.syncs,
+                "syncStatus": application.sync.state.text ?? "",
                 "pairedCount": deviceLink.paired.count,
                 "paired": deviceLink.paired.map { peer -> [String: Any] in
                     var row: [String: Any] = [
@@ -533,8 +533,8 @@ final class OhmMacExternalAgentHost {
                         "name": peer.name,
                         "isMac": peer.isMac,
                         "access": peer.access.rawValue,
-                        "syncGranted": peer.syncGranted,
                         "isReachable": peer.isReachable,
+                        "isConnected": peer.isConnected,
                         "pairedAt": iso.string(from: peer.pairedAt),
                         "lastSeenAt": iso.string(from: peer.lastSeenAt),
                     ]
@@ -545,21 +545,6 @@ final class OhmMacExternalAgentHost {
                 },
             ]
             if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
-            if let dns = deviceLink.tailscaleDNSName { reply["tailscaleDNS"] = dns }
-            if let ip = deviceLink.tailscaleIPv4 { reply["tailscaleIPv4"] = ip }
-            if let last = deviceLink.lastPeerSyncSummary {
-                var lastObj: [String: Any] = [
-                    "peerID": last.peerID.uuidString,
-                    "peerName": last.peerName,
-                    "pulled": last.pulled,
-                    "pushed": last.pushed,
-                    "skippedLocked": last.skippedLocked,
-                    "syncedAt": iso.string(from: last.syncedAt),
-                ]
-                if let routeKind = last.routeKind { lastObj["routeKind"] = routeKind }
-                reply["lastSync"] = lastObj
-            }
-            if let error = deviceLink.lastPeerSyncError { reply["lastSyncError"] = error }
             return reply
         }
 
@@ -580,81 +565,45 @@ final class OhmMacExternalAgentHost {
             }
             let summary =
                 enabled
-                ? String(localized: "Turn on Device Link hosting on this Mac")
-                : String(localized: "Turn off Device Link hosting on this Mac")
+                ? String(localized: "Let other devices connect to this Mac")
+                : String(localized: "Stop letting other devices connect to this Mac")
             guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
             }
             await deviceLink.setHosting(enabled)
-            if let peerSync = params["peerSync"] as? Bool {
-                await deviceLink.setPeerSyncEnabled(peerSync)
-            }
-            var reply: [String: Any] = [
-                "ok": true,
-                "isHosting": deviceLink.isHosting,
-                "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
-            ]
+            var reply: [String: Any] = ["ok": true, "isHosting": deviceLink.isHosting]
             if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
-            if let dns = deviceLink.tailscaleDNSName { reply["tailscaleDNS"] = dns }
-            if let ip = deviceLink.tailscaleIPv4 { reply["tailscaleIPv4"] = ip }
             return reply
 
-        case "sync-enable":
+        case "sync":
             guard let enabled = params["enabled"] as? Bool else {
                 return ["ok": false, "error": "Missing boolean 'enabled'."]
             }
             let summary =
                 enabled
-                ? String(localized: "Turn on Direct Sync over Device Link")
-                : String(localized: "Turn off Direct Sync over Device Link")
-            guard await confirmDeviceControl(summary: summary) else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
-            }
-            await deviceLink.setPeerSyncEnabled(enabled)
-            return [
-                "ok": true,
-                "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
-                "isHosting": deviceLink.isHosting,
-            ]
-
-        case "sync-grant":
-            guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
-                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
-            }
-            guard let enabled = params["enabled"] as? Bool else {
-                return ["ok": false, "error": "Missing boolean 'enabled'."]
-            }
-            let summary =
-                enabled
-                ? String(localized: "Allow “\(peer.name)” to sync unlocked Spaces and tabs")
-                : String(localized: "Stop syncing unlocked Spaces and tabs with “\(peer.name)”")
+                ? String(localized: "Turn on Sync, so Spaces, tabs and history stay the same on your devices")
+                : String(localized: "Turn off Sync on this Mac")
             guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
             }
-            await deviceLink.setSyncGranted(enabled, for: peer.id)
-            return ["ok": true, "device": peer.name, "syncGranted": enabled]
+            application.sync.setOn(enabled)
+            return ["ok": true, "sync": application.sync.choice.syncs, "syncStatus": application.sync.state.text ?? ""]
 
         case "pair":
             if let inviteURL = params["url"] as? String,
                 !inviteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             {
-                let enableSync = params["enableSync"] as? Bool ?? false
                 let hostLabel =
                     URL(string: inviteURL.trimmingCharacters(in: .whitespacesAndNewlines))
-                    .flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) } ?? String(localized: "this Mac")
-                let summary =
-                    enableSync
-                    ? String(localized: "Pair with “\(hostLabel)” and enable Direct Sync")
-                    : String(localized: "Pair with “\(hostLabel)” over Device Link")
+                    .flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) } ?? String(localized: "another Mac")
+                let summary = String(
+                    localized: "Connect to “\(hostLabel)”, sync, and give each full access to the other’s tabs and Ask")
                 guard await confirmDeviceControl(summary: summary, isUndoable: false, opensMac: true) else {
                     return ["ok": false, "error": "Cancelled in Ohm."]
                 }
-                if enableSync && !deviceLink.isPeerSyncEnabled {
-                    await deviceLink.setPeerSyncEnabled(true)
-                }
                 let device: BrowserLinkedDevice
                 do {
-                    device = try await deviceLink.link(using: inviteURL, grantSync: enableSync)
+                    device = try await deviceLink.link(using: inviteURL)
                 } catch {
                     return ["ok": false, "error": error.localizedDescription]
                 }
@@ -663,26 +612,17 @@ final class OhmMacExternalAgentHost {
                     "name": device.name,
                     "isMac": device.isMac,
                     "access": device.access.rawValue,
-                    "syncGranted": device.syncGranted,
                     "isReachable": device.isReachable,
                 ]
                 if let route = deviceLink.bridge.activeRouteKind(for: device.id) {
                     deviceObj["activeRoute"] = route.rawValue
                 }
-                return [
-                    "ok": true,
-                    "device": deviceObj,
-                    "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
-                ]
+                return ["ok": true, "device": deviceObj]
             }
-            let grantsPeerSync = params["enableSync"] as? Bool == true
             let access: BrowserDeviceLinkAccess =
                 (params["access"] as? String) == BrowserDeviceLinkAccess.tabsOnly.rawValue
                 ? .tabsOnly : .askAndTabs
-            let summary =
-                grantsPeerSync
-                ? String(localized: "Create a pairing invite that grants Direct Sync")
-                : String(localized: "Create a Device Link pairing invite")
+            let summary = String(localized: "Make a link that connects another device to this Mac")
             guard await confirmDeviceControl(summary: summary, opensMac: true) else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
             }
@@ -692,79 +632,25 @@ final class OhmMacExternalAgentHost {
                 } else {
                     return [
                         "ok": false,
-                        "error": "Hosting is off. Run `ohm sync host --on` (or `ohm devices host --on`) first.",
+                        "error": "This Mac isn’t letting other devices connect. Run `ohm devices host --on` first.",
                     ]
                 }
             }
-            if grantsPeerSync && !deviceLink.isPeerSyncEnabled {
-                await deviceLink.setPeerSyncEnabled(true)
+            guard let invite = await deviceLink.makeInvite(access: access) else {
+                return ["ok": false, "error": "Couldn’t make an invite link."]
             }
-            guard let invite = await deviceLink.makeInvite(grantsPeerSync: grantsPeerSync, access: access) else {
-                return ["ok": false, "error": "Could not create a pairing invite."]
-            }
-            await deviceLink.refreshTailscaleStatus()
             var reply: [String: Any] = [
                 "ok": true,
                 "url": invite.url.absoluteString,
                 "expiresAt": iso.string(from: invite.expiresAt),
-                "peerSyncEnabled": deviceLink.isPeerSyncEnabled,
-                "grantsPeerSync": grantsPeerSync,
                 "access": access.rawValue,
             ]
             if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
-            if let dns = deviceLink.tailscaleDNSName { reply["tailscaleDNS"] = dns }
-            if let ip = deviceLink.tailscaleIPv4 { reply["tailscaleIPv4"] = ip }
             return reply
-
-        case "sync-now":
-            if !deviceLink.isPeerSyncEnabled {
-                return [
-                    "ok": false,
-                    "error": "Direct Sync is off. Run `ohm sync enable` first.",
-                ]
-            }
-            var targetID: UUID?
-            if let target = params["device"] as? String, !target.isEmpty {
-                guard let peer = resolvePeer(target) else {
-                    return ["ok": false, "error": "No paired device matching '\(target)'."]
-                }
-                guard peer.syncGranted else {
-                    return [
-                        "ok": false,
-                        "error":
-                            "Direct Sync is not granted for '\(peer.name)'. Run `ohm sync allow \"\(peer.name)\"` first.",
-                    ]
-                }
-                targetID = peer.id
-            }
-            switch await deviceLink.runPeerSync(peerID: targetID) {
-            case .busy:
-                return ["ok": true, "busy": true, "summaries": []]
-            case .completed(let summaries):
-                if summaries.isEmpty, let error = deviceLink.lastPeerSyncError {
-                    return ["ok": false, "error": error]
-                }
-                return [
-                    "ok": true,
-                    "busy": false,
-                    "summaries": summaries.map { s -> [String: Any] in
-                        var obj: [String: Any] = [
-                            "peerID": s.peerID.uuidString,
-                            "peerName": s.peerName,
-                            "pulled": s.pulled,
-                            "pushed": s.pushed,
-                            "skippedLocked": s.skippedLocked,
-                            "syncedAt": iso.string(from: s.syncedAt),
-                        ]
-                        if let routeKind = s.routeKind { obj["routeKind"] = routeKind }
-                        return obj
-                    },
-                ]
-            }
 
         case "access":
             guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
-                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+                return ["ok": false, "error": "No linked device named '\((params["device"] as? String) ?? "")'."]
             }
             guard let rawAccess = params["access"] as? String else {
                 return ["ok": false, "error": "Missing access ('tabs' or 'ask')."]
@@ -777,7 +663,7 @@ final class OhmMacExternalAgentHost {
             }
             guard
                 await confirmDeviceControl(
-                    summary: String(localized: "Change Device Link access for “\(peer.name)”"), opensMac: true)
+                    summary: String(localized: "Change what “\(peer.name)” can do on this Mac"), opensMac: true)
             else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
             }
@@ -786,7 +672,7 @@ final class OhmMacExternalAgentHost {
 
         case "revoke":
             guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
-                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+                return ["ok": false, "error": "No linked device named '\((params["device"] as? String) ?? "")'."]
             }
             guard await confirmDeviceControl(summary: String(localized: "Remove linked device “\(peer.name)”")) else {
                 return ["ok": false, "error": "Cancelled in Ohm."]
@@ -796,7 +682,7 @@ final class OhmMacExternalAgentHost {
 
         case "tabs":
             guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
-                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+                return ["ok": false, "error": "No linked device named '\((params["device"] as? String) ?? "")'."]
             }
             do {
                 let tabs = try await deviceLink.tabs(on: peer.id)
@@ -818,7 +704,7 @@ final class OhmMacExternalAgentHost {
 
         case "open":
             guard let target = params["device"] as? String, let peer = resolvePeer(target) else {
-                return ["ok": false, "error": "No paired device matching '\((params["device"] as? String) ?? "")'."]
+                return ["ok": false, "error": "No linked device named '\((params["device"] as? String) ?? "")'."]
             }
             guard let urlString = params["url"] as? String else {
                 return ["ok": false, "error": "Missing url."]

@@ -65,7 +65,7 @@ struct OhmDaemonMain {
         let identity = await state.loadOrCreateIdentity()
         let server = DeviceLinkHostServer(
             identity: identity,
-            transport: LANLinkTransport(localDeviceID: identity.deviceID),
+            transport: LANLinkTransport(identity: identity),
             lookupPeer: { fingerprint in await state.device(fingerprint: fingerprint) },
             lookupTrustDial: { Self.currentTrustDial() },
             onPeerPaired: { device in await state.remember(device) }
@@ -276,6 +276,10 @@ private actor OhmDaemonState {
     func loadOrCreateIdentity() -> DeviceIdentity {
         let hostName = hostNameOverride ?? Host.current().localizedName ?? "Mac"
         let kind: DeviceKind = hostName.localizedCaseInsensitiveContains("book") ? .macBook : .macDesktop
+        // One an isolated copy of Ohm started is as isolated as that copy.
+        guard ProcessInfo.processInfo.environment["OHM_ISOLATED_SESSION"] != "1" else {
+            return DeviceIdentity(name: "Test Copy", kind: kind, isIsolated: true)
+        }
         return DeviceLinkSharedStorage.loadOrCreateIdentity(
             name: hostName,
             kind: kind,
@@ -1171,7 +1175,7 @@ private struct DaemonLocalControl: Sendable {
     }
 
     private func dialPeer(_ device: LinkedDevice) async throws -> DeviceLinkClient {
-        let lan = LANLinkTransport(localDeviceID: identity.deviceID)
+        let lan = LANLinkTransport(identity: identity)
         let direct = DirectURLLinkTransport()
         let routes =
             device.routes.isEmpty

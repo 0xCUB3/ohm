@@ -1,6 +1,5 @@
 import AppKit
 import OhmAgentRuntime
-import OhmCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -33,8 +32,10 @@ struct OrbitAskComposerView: View {
         var site = ""
         let icon: Icon
         var truncation = Text.TruncationMode.middle
-        /// The words in the chat it quotes, which it leads to and the person may comment on.
+        /// The words in the chat it quotes, which the person may comment on.
         var quote: ChatQuote?
+        /// Opens what the chip chooses.
+        var open: (() -> Void)?
         let remove: (() -> Void)?
 
         var isPage: Bool { if case .tab = icon { true } else { false } }
@@ -53,6 +54,8 @@ struct OrbitAskComposerView: View {
     var presentsCommandListBelow: Bool = false
     let focusRequest: Int
     @Binding var isComposerFocused: Bool
+    /// Whether the folders to choose from are open, on the folder's chip or, without one, the Add Context button.
+    @Binding var showsFolders: Bool
     let onOpenSettings: ((BrowserSettingsDestination?) -> Void)?
     let onCloseDrawer: (() -> Void)?
     /// The chat shown, or the Space while it has a new one, which is what is written goes by.
@@ -197,7 +200,7 @@ struct OrbitAskComposerView: View {
     }
     /// The folder on this Mac the chat works in, or a chat started here will.
     private var folder: String? {
-        guard let thread else { return startingFolder?.path }
+        guard let thread else { return startingFolder }
         guard thread.hostDeviceID == nil, model?.browser.isPrivateBrowsing == false,
             model?.selectedSpaceIsLocked == false
         else { return nil }
@@ -302,6 +305,7 @@ struct OrbitAskComposerView: View {
                     isVisible: isVisible,
                     minHeight: Self.minimumComposerTextHeight,
                     onSubmit: { steer in
+                        if let open = contextChips.first(where: { $0.id == selectedChipID })?.open { return open() }
                         if thread?.isRunning == true, hasNothingToSend { return }
                         var row = showsSuggestions || isCommandQuery ? highlightedRow(in: suggestionRows) : nil
                         // One written out already is sent.
@@ -318,11 +322,9 @@ struct OrbitAskComposerView: View {
                 .frame(minWidth: 0, maxWidth: .infinity)
 
                 HStack(spacing: 8) {
-                    if thread?.hostDeviceID == nil || thread?.workspacePath != nil {
-                        addContextMenu
-                        if thread?.hostDeviceID == nil {
-                            OrbitAskPermissionMenu(ask: ask)
-                        }
+                    addContextMenu.popover(isPresented: folderPopover(onChip: false)) { folderPicker }
+                    if thread?.hostDeviceID == nil {
+                        OrbitAskPermissionMenu(ask: ask)
                     }
                     Spacer(minLength: 4)
                     modelControls
@@ -363,20 +365,6 @@ struct OrbitAskComposerView: View {
                 }
             }
             .zIndex(1)
-
-            if ask.hosts.count > 1 {
-                HStack(spacing: 8) {
-                    OrbitAskHostMenu(
-                        ask: ask,
-                        selectedHostID: thread?.hostDeviceID,
-                        isDisabled: thread?.isRunning == true
-                    ) { hostID in
-                        ask.setHost(hostID, for: ensureActiveThread().id)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: readingWidth)
-            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -446,7 +434,7 @@ struct OrbitAskComposerView: View {
 
     private static func folderPanel(startingAt path: String?) -> NSOpenPanel {
         let panel = NSOpenPanel()
-        panel.title = String(localized: "Choose Project Folder")
+        panel.title = String(localized: "Choose a Folder")
         panel.prompt = String(localized: "Select Folder")
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -470,31 +458,8 @@ struct OrbitAskComposerView: View {
         }
     }
 
-    static func chooseWorkspaceFolder(
-        for thread: BrowserAskThread?,
-        ask: AskSessionStore,
-        composerID: @escaping () -> UUID?,
-        ensureThread: @escaping () -> BrowserAskThread
-    ) {
-        let isOriginCurrent = originCheck(ask: ask, composerID: composerID)
-        present(folderPanel(startingAt: thread?.workspacePath)) { urls in
-            guard let selectedPath = urls.first?.path else { return }
-            Task {
-                guard isOriginCurrent(),
-                    let approved = await OhmWorkspaceService().approveUserSelectedFolder(selectedPath),
-                    isOriginCurrent()
-                else { return }
-                let target = thread ?? ensureThread()
-                guard target.hostDeviceID == nil || thread != nil else { return }
-                ask.setWorkspace(approved, for: target.id)
-            }
-        }
-    }
-
-    /// Whether the chat a panel opened for is still the one shown, on the same Mac.
-    private static func originCheck(
-        ask: AskSessionStore, composerID: @escaping () -> UUID?
-    ) -> () -> Bool {
+    /// Whether the chat a choice was made for is still the one shown, on the same Mac.
+    private func originCheck() -> () -> Bool {
         let origin = composerID()
         let host = origin.flatMap(ask.thread)?.hostDeviceID
         return { composerID() == origin && origin.flatMap(ask.thread)?.hostDeviceID == host }
@@ -522,21 +487,13 @@ struct OrbitAskComposerView: View {
             Group {
                 if isLocal {
                     Button("Attach Files…", systemImage: "paperclip", action: chooseAttachments)
-                    Button(
-                        thread?.workspaceName == nil ? "Choose Project Folder…" : "Change Project Folder…",
-                        systemImage: "folder.badge.plus"
-                    ) {
-                        Self.chooseWorkspaceFolder(
-                            for: thread, ask: ask, composerID: composerID, ensureThread: ensureActiveThread)
-                    }
-                    .disabled(thread?.isRunning == true)
-                    if let path = thread?.workspacePath {
+                    folderButton
+                    if let path = folder {
                         Button("Reveal Folder in Finder", systemImage: "arrow.up.forward.square") {
                             NSWorkspace.shared.activateFileViewerSelecting([
                                 URL(fileURLWithPath: path, isDirectory: true)
                             ])
                         }
-                        clearFolderButton
                     }
                     if let shownWebTab {
                         let isAttached = (attached?.tabID ?? pageTab?.id) == shownWebTab.id
@@ -560,8 +517,8 @@ struct OrbitAskComposerView: View {
                             .labelStyle(.titleAndIcon)
                         }
                     }
-                } else if thread?.workspacePath != nil {
-                    clearFolderButton
+                } else {
+                    folderButton
                 }
             }
             .labelStyle(.titleAndIcon)
@@ -576,15 +533,49 @@ struct OrbitAskComposerView: View {
         .help("Attach files, folder, or current page")
     }
 
-    private var clearFolderButton: some View {
-        Button("Clear Project Folder", systemImage: "xmark.circle", role: .destructive) {
-            if let id = thread?.id { ask.setWorkspace(nil, for: id) }
-        }
-        .disabled(thread?.isRunning == true)
+    private var folderButton: some View {
+        Button("Folder…", systemImage: "folder") { showsFolders = true }
     }
 
-    /// The folder of the Space a chat started here joins.
-    private var startingFolder: SpaceFolder? {
+    /// Where the chat works, or one started here will.
+    private var askFolder: AskFolder {
+        AskFolder(hostID: thread?.hostDeviceID, path: thread == nil ? startingFolder : thread?.workspacePath)
+    }
+
+    private func folderPopover(onChip: Bool) -> Binding<Bool> {
+        let hasChip = contextChips.contains { $0.id == "folder" }
+        return Binding(get: { showsFolders && hasChip == onChip }, set: { showsFolders = $0 })
+    }
+
+    private var folderPicker: some View {
+        OrbitAskFolderPicker(
+            ask: ask, selected: askFolder, isRunning: thread?.isRunning == true, onSelect: choose,
+            find: { query in
+                await WorkspaceFolderSearch.folders(matching: query).map { .init(path: $0.path, isUsable: $0.isUsable) }
+            },
+            onChooseOther: {
+                Self.pickLocalFolder(startingAt: folder) { choose(AskFolder(path: $0)) }
+            })
+    }
+
+    /// Has the chat work in `chosen`. The person's own choice lets agents work there.
+    private func choose(_ chosen: AskFolder) {
+        guard chosen.hostID == nil, let path = chosen.path else {
+            return ask.setFolder(chosen, for: ensureActiveThread().id)
+        }
+        let isOriginCurrent = originCheck()
+        Task {
+            guard let approved = await OhmWorkspaceService().approveUserSelectedFolder(path) else {
+                BrowserNoticeCenter.shared.post(
+                    .failure(String(localized: "Agents can’t work in “\(chosen.name)”. Choose a folder inside it.")))
+                return
+            }
+            if isOriginCurrent() { ask.setFolder(AskFolder(path: approved), for: ensureActiveThread().id) }
+        }
+    }
+
+    /// The folder a chat started here works in.
+    private var startingFolder: String? {
         guard let browser = model?.browser, !browser.isPrivateBrowsing, model?.selectedSpaceIsLocked == false else {
             return nil
         }
@@ -595,15 +586,19 @@ struct OrbitAskComposerView: View {
     private var contextChips: [ContextChip] {
         let id = composerID()
         var chips: [ContextChip] = []
-        let folder = thread == nil ? startingFolder : thread?.workspacePath.map { SpaceFolder(path: $0) }
-        if let folder {
-            let isThere = folder.isThere
+        let folder = askFolder
+        let mac = ask.hosts.count > 1 ? host : nil
+        let open = { showsFolders = true }
+        if let path = folder.path {
+            let isThere = folder.hostID != nil || AskSessionStore.isFolder(path)
             chips.append(
                 ContextChip(
                     id: "folder", title: isThere ? folder.name : String(localized: "\(folder.name) (Missing)"),
-                    icon: .symbol(isThere ? "folder" : "folder.badge.questionmark"),
-                    remove: thread?.isRunning == true
-                        ? nil : { ask.setWorkspace(nil, for: (thread ?? ensureActiveThread()).id) }))
+                    site: mac?.name ?? "", icon: .symbol(isThere ? "folder" : "folder.badge.questionmark"),
+                    open: open,
+                    remove: { ask.setFolder(AskFolder(hostID: folder.hostID), for: ensureActiveThread().id) }))
+        } else if let mac {
+            chips.append(ContextChip(id: "folder", title: mac.name, icon: .symbol(mac.symbol), open: open, remove: nil))
         }
         if let pageTab {
             chips.append(ContextChip(page: pageTab, title: pageTab.displayTitle, remove: removePage))
@@ -629,7 +624,8 @@ struct OrbitAskComposerView: View {
             chips.append(
                 ContextChip(
                     id: quote.id.uuidString, title: quote.label, icon: .symbol("text.quote"), truncation: .tail,
-                    quote: quote, remove: { ask.setQuotes(quotes.filter { $0.id != quote.id }, for: id) }))
+                    quote: quote, open: { quoting.go(to: quote) },
+                    remove: { ask.setQuotes(quotes.filter { $0.id != quote.id }, for: id) }))
         }
         for file in attachments {
             chips.append(
@@ -655,27 +651,35 @@ struct OrbitAskComposerView: View {
 
     private func chipView(_ chip: ContextChip) -> some View {
         let isSelected = chip.id == selectedChipID
-        return HStack(spacing: 4) {
-            HStack(spacing: 4) {
-                switch chip.icon {
-                case .symbol(let name): Image(systemName: name)
-                case .tab(let tab):
-                    if let favicons = model?.browser.core.state.favicons {
-                        OrbitTabFaviconView(tab: tab, favicons: favicons, size: 14, cornerRadius: 3)
-                    }
+        let content = HStack(spacing: 4) {
+            switch chip.icon {
+            case .symbol(let name): Image(systemName: name)
+            case .tab(let tab):
+                if let favicons = model?.browser.core.state.favicons {
+                    OrbitTabFaviconView(tab: tab, favicons: favicons, size: 14, cornerRadius: 3)
                 }
-                Text(verbatim: chip.title)
-                    .truncationMode(chip.truncation)
-                    .foregroundStyle(chip.site.isEmpty && !isSelected ? .secondary : .primary)
-                if !chip.site.isEmpty { Text(verbatim: chip.site).layoutPriority(1) }
             }
-            .lineLimit(1)
-            .frame(maxWidth: chip.site.isEmpty ? 180 : 240)
-            .fixedSize(horizontal: false, vertical: true)
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
-            .contentShape(Rectangle())
-            .onTapGesture { if let quote = chip.quote { quoting.go(to: quote) } }
+            Text(verbatim: chip.title)
+                .truncationMode(chip.truncation)
+                .foregroundStyle(chip.site.isEmpty && !isSelected ? .secondary : .primary)
+            if !chip.site.isEmpty { Text(verbatim: chip.site).layoutPriority(1) }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: chip.site.isEmpty ? 180 : 240)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(.rect)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        return HStack(spacing: 4) {
+            if let open = chip.open {
+                Button(action: open) { content }
+                    .buttonStyle(.plain)
+                    .popover(
+                        isPresented: chip.id == "folder" ? folderPopover(onChip: true) : .constant(false)
+                    ) { folderPicker }
+            } else {
+                content
+            }
             if let quote = chip.quote {
                 Button {
                     quoting.edit(quote)
@@ -735,7 +739,7 @@ struct OrbitAskComposerView: View {
 
     private func chooseAttachments() {
         let originID = composerID()
-        let isOriginCurrent = Self.originCheck(ask: ask, composerID: composerID)
+        let isOriginCurrent = originCheck()
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -961,9 +965,7 @@ struct OrbitAskComposerView: View {
             let written = mention.replaced(with: words, in: draftText)
             caret = written.caret
             ask.setDraft(written.text, for: composerID())
-        case .chooseFolder:
-            Self.chooseWorkspaceFolder(
-                for: thread, ask: ask, composerID: composerID, ensureThread: ensureActiveThread)
+        case .chooseFolder: showsFolders = true
         }
     }
 
