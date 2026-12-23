@@ -9,26 +9,52 @@ them the same in every Space, and it produces what each engine enforces.
 
 ## Lists
 
-`FilterList` in the core is the catalog: EasyList, EasyPrivacy, uBlock Origin's
-own lists, regional lists, and opt-in lists for annoyances and cookie notices,
-some of them AdGuard's builds for uBlock Origin. Each list says which levels
-turn it on: every level that blocks, Strict alone (AdGuard Base and the
-annoyance lists), or the levels that block for readers of its language. The
-person's own choices override the level. The choices are device preferences and
-do not sync.
+`FilterList` in the core is the catalog, after wBlock's: uBlock Origin's own
+lists, EasyList's, AdGuard's builds for uBlock Origin, Brave's first-party
+filters, malware lists, regional lists and hosts files, each in a category
+(`FilterListGroup`). A list is recommended or not, and is of a kind
+(`ContentBlockKind`): ads, trackers, malware and scams, cookie notices, mobile
+app banners, pop-ups, social widgets, chat widgets, AI features and other
+annoyances. A list starts on when it is recommended and its kind starts on, or
+when it is recommended for a language the device's reader prefers. What starts
+on is what uBlock Origin and Brave turn on themselves: Brave starts with the
+cookie notices and the app banners, uBlock Origin with the rest.
 
-The person can also add up to 30 lists by address (`AddCustomFilterList`), turn
-each on or off and remove it, and keep their own filters, in the lists' syntax
-and up to 512 KB, as My Filters (`SetCustomFilters`). Both are device
-preferences, kept by the device store, and apply beside the catalog's lists. A
-list the person added takes its title from its `! Title:` header.
+The person's choices, not the lists' states, are what the device keeps, and
+only while they differ from how a list starts (`SetFilterList`). A kind's switch
+(`SetFilterKind`) turns its recommended lists on alone, or all of them off, and
+shows nothing the lists do not say. `FilterLists.IsCustomized` says any list
+differs, and `ResetFilterLists` forgets every choice about them. They are device
+preferences and do not sync. `OhmKernel/proofs/content-blocking` proves these
+rules.
+
+A list applies everywhere, everywhere except on some sites, or on some sites
+alone (`FilterListScope`, `SetFilterListScope`). A scope narrows each of the
+list's rules as its text is prepared for a compile, and is part of that
+compile's key, so both engines apply it alike.
+
+The person can also add up to 30 lists by address or subscription link
+(`AddCustomFilterList`), which turns on the catalog's own where it has the
+list, or as text (`AddFilterListText`), name and categorize them
+(`DescribeCustomFilterList`), turn each on or off and remove it, and keep their
+own filters, in the lists' syntax and up to 512 KB, as My Filters
+(`SetCustomFilters`). `CheckFilters` names the lines Ohm can't use and why. Both
+are device preferences, kept by the device store, and apply beside the
+catalog's lists. A list the person added takes its title from its `! Title:`
+header until they name it. A hosts file's lines block the hosts they name.
+`ExportFilterBackup` and `ImportFilterBackup` carry every choice in one file.
+
+How a list stands is one value, `FilterListHealth`: waiting for its first copy,
+current, failing or too large. How often lists update is another,
+`FilterUpdateSchedule`; a list can also stay as it is (`SetFilterListUpdates`).
+Neither holds back a list the device lacks.
 
 Ohm never ships a copy of a list. The platform downloads what the core says is
 due (`DueFilterDownloads`) from the list's maintainers, with the validators of
 the copy it holds, and hands the result back (`FilterDownloadFetched`,
 `FilterDownloadNotModified`, `FilterDownloadFailed`). It downloads over https
-alone, redirects included, reads each list as it arrives and stops one that
-grows past 15 MB (`FilterDownloadTooLarge`); the core refuses a list over that
+alone, redirects included, puts the parts a list includes from its own server
+in their places, and stops one that grows past 15 MB (`FilterDownloadTooLarge`); the core refuses a list over that
 size or 300,000 rules, keeps the copy it held, and Settings says so under the
 list. It asks a minute after the app starts, every hour, and whenever the lists
 change, so a list the person adds or turns on arrives at once. While a list is
@@ -78,21 +104,16 @@ Origin's lists notice the stall and load the video again another way, so each
 one starts late. Ohm's baseline asks for every video that other way from the
 start, as YouTube's own previews do.
 
-## Level and sites
+## Blocking and sites
 
-Blocking holds for every Space alike. `ContentBlockingLevel` decides how much
-Ohm blocks: Off blocks nothing, Balanced turns on the lists that block ads and
-trackers without breaking sites, and Strict adds AdGuard Base and the annoyance
-lists. Choosing a level that blocks (`SetContentBlockingLevel`) sets every
-catalog list to what it turns on and forgets the person's own choices, from Off
-as from another level; Off blocks nothing and leaves the lists as they are.
-`FilterLists.IsCustomized` says the person turned a list against the level, and
-choosing the level again restores it. The device store keeps the level. A device
-that never chose one starts Off only if every persistent Space had blocking off,
-from when each Space chose for itself, and Balanced otherwise; that first answer
-is kept, and announced when the persistent session opens. Spaces still carry
-their old `ContentBlockingPolicy`, so older builds read their sessions, but it
-no longer decides anything.
+Blocking holds for every Space alike and is on or off (`SetContentBlocking`).
+Off blocks nothing and leaves the lists as they are. A device that never chose
+starts off only if every persistent Space had blocking off, from when each
+Space chose for itself; that first answer is kept, and announced when the
+persistent session opens. Spaces still carry their old `ContentBlockingPolicy`,
+so older builds read their sessions, but it no longer decides anything. A store
+an earlier build kept at its Strict level reads as the lists that level turned
+on.
 
 A page's actions turn blocking off, or on again, for the site it shows, in every
 Space (`SetSiteContentBlocking`). The device store keeps a site turned off from
@@ -103,9 +124,10 @@ from any Space. `ContentBlockingApplies` answers whether a page blocks on a
 site, whichever Space it is in, one the core does not know included, as while
 sync replaces a Space.
 
-Settings has a page of its own for all of it: the level, the catalog's lists by
-group with Update Now, the lists the person added and the field that adds one,
-My Filters, and the sites with blocking off.
+Settings has a page of its own for all of it: the switch for blocking and one
+for each kind, then, one step in, every list by category with what there is to
+know about it, My Filters, and the sites with blocking off, with how often the
+lists update, Update Now and the backup.
 
 ## WebKit
 
@@ -120,7 +142,7 @@ it once and keeps it across launches; the core answers the source of one the
 store lacks (`ContentRuleListSource`), and the lists Ohm compiled earlier are
 removed when no set names them. The set before the current one is kept, its
 converted rules in the core and its compiled lists in the store for the rest of
-the launch, so switching back, as between Balanced and Strict, applies at once.
+the launch, so switching back, as when a list is turned off and on again, applies at once.
 WebKit's store compiles on the main thread and parses a whole list first, so a
 set it has never seen still costs that parse once.
 
