@@ -84,7 +84,8 @@ struct OrbitFilterListAdder: View {
         .autocorrectionDisabled()
         .onChange(of: source) { error = nil }
         .onChange(of: address) { error = nil }
-        .fileImporter(isPresented: $choosesFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+        .fileImporter(isPresented: $choosesFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) {
+            result in
             do {
                 for file in try result.get() where try !add(contentsOf: file) { break }
             } catch {

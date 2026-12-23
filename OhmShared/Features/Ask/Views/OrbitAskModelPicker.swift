@@ -219,7 +219,10 @@ struct OrbitAskModelPicker: View {
             .keyboardShortcut(index < 9 ? KeyboardShortcut(KeyEquivalent(Character("\(index + 1)"))) : nil)
             .accessibilityAddTraits(choice.id == selectedID ? .isSelected : [])
 
-            Button(isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: isFavorite ? "star.fill" : "star") {
+            Button(
+                isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                systemImage: isFavorite ? "star.fill" : "star"
+            ) {
                 favoriteIDs = (isFavorite ? favorites.filter { $0 != choice.id } : favorites + [choice.id])
                     .joined(separator: "\n")
             }

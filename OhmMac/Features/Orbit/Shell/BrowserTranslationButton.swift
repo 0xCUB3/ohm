@@ -49,7 +49,7 @@ struct BrowserTranslationButton: View {
         } else {
             Image(systemName: "translate")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(translation.phase == .translated ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                .foregroundStyle(translation.phase == .translated ? AnyShapeStyle(.tint) : AnyShapeStyle(.foreground))
         }
     }
 
