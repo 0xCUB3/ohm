@@ -68,7 +68,9 @@ extension BrowserStore {
         }
 
         // Passwords and passkeys outlive their Space, whoever deleted it. Only those behind a lock go with it.
-        if let heirID = deletion.successorID ?? heir(of: id) {
+        let heirID = deletion.successorID ?? heir(of: id)
+        family.spaceWent?(id, heirID)
+        if let heirID {
             try await credentialVault.copyAll(from: id, to: heirID)
             let kept = Set(try await credentialVault.descriptors(in: heirID).map(\.id))
             let logins = try await credentialVault.descriptors(in: id).map(\.id)

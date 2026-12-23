@@ -44,6 +44,9 @@ final class BrowserMacApplication {
             made.ask.spaceIDForTab = { [weak self] tabID in
                 self?.browser.core.state.spaceID(forTab: tabID)
             }
+            made.ask.homeSpaceID = { [weak self] spaceID in
+                self.flatMap { spaceID.flatMap($0.browser.spaceModel)?.id ?? $0.browser.workspaceModel?.defaultSpaceID }
+            }
             if let self {
                 made.deviceLink.attachPeerSync(core: self.browser.core, spaceAccess: self.spaceAccess)
             }
@@ -273,6 +276,9 @@ final class BrowserMacApplication {
         windowLayouts.adoptLegacyRecords(into: core)
         browser.sweepAtLaunch()
         self.browser = browser
+        defer {
+            browser.family.spaceWent = { [weak self] in self?.ohm.activate().ask.spaceWent($0, to: $1) }
+        }
         mediaSessions.silences = { [weak browser] tabID in
             browser?.core.state.workspaces.values.contains { workspace in
                 workspace.spaces.models.contains { $0.tabs.model(tabID)?.placement == .agent }

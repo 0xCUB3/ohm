@@ -717,36 +717,12 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
         !isArchived && lifecycleState.surfacesInShellStatus
     }
 
-    /// Every Space referenced by this thread and whether any bound/attached
-    /// tab or source lacks a persisted `spaceID` and could not be resolved
-    /// through `spaceIDForTab` (for example after that tab was closed).
-    func spaceOwnership(
-        spaceIDForTab: (UUID) -> UUID? = { _ in nil }
-    ) -> (spaceIDs: Set<UUID>, hasUnresolvedReference: Bool) {
-        var ids = Set<UUID>()
-        var hasUnresolvedReference = false
-        if let spaceID { ids.insert(spaceID) }
-        if let boundTabID {
-            if let boundSpaceID = spaceIDForTab(boundTabID) {
-                ids.insert(boundSpaceID)
-            } else if spaceID == nil {
-                hasUnresolvedReference = true
-            }
-        }
-        for turn in turns {
-            if let turnSpaceID = turn.spaceID { ids.insert(turnSpaceID) }
-            if let page = turn.attachedPage?.spaceOwnership(spaceIDForTab: spaceIDForTab) {
-                ids.formUnion(page.spaceIDs)
-                hasUnresolvedReference = hasUnresolvedReference || page.hasUnresolvedReference
-            }
-        }
-        return (ids, hasUnresolvedReference)
-    }
-
-    /// Every Space referenced by this thread: its owning Space, each turn's
-    /// Space, and any bound or attached tab resolved through `spaceIDForTab`.
-    func referencedSpaceIDs(spaceIDForTab: (UUID) -> UUID? = { _ in nil }) -> Set<UUID> {
-        spaceOwnership(spaceIDForTab: spaceIDForTab).spaceIDs
+    /// Every Space the chat lives in, was asked in or holds a page or tab of, which keep it out of sight while any is
+    /// locked. Nil stands for a page whose Space isn't known, such as after its tab closed.
+    func touchedSpaceIDs(spaceIDForTab: (UUID) -> UUID? = { _ in nil }) -> Set<UUID?> {
+        var spaceIDs = Set(([spaceID, boundTabID.flatMap(spaceIDForTab)] + turns.map(\.spaceID)).filter { $0 != nil })
+        for turn in turns { turn.attachedPage.map { spaceIDs.formUnion($0.spaceIDs(spaceIDForTab: spaceIDForTab)) } }
+        return spaceIDs
     }
 
     /// Compact relative timestamp matching the sidebar cadence ("now", "2m", "3h", "4d").
@@ -927,15 +903,15 @@ struct BrowserAskPageContext: Hashable, Sendable, Codable {
         SHA256.hash(data: Data(address.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Every Space the page and the tabs with it are in, and whether one has neither a Space of its own nor a tab
-    /// `spaceIDForTab` knows (for example after that tab was closed).
-    func spaceOwnership(spaceIDForTab: (UUID) -> UUID?) -> (spaceIDs: Set<UUID>, hasUnresolvedReference: Bool) {
+    /// Every Space the page and the tabs with it are in. Nil stands for one that has neither a Space of its own nor a
+    /// tab `spaceIDForTab` knows, such as after that tab closed.
+    func spaceIDs(spaceIDForTab: (UUID) -> UUID?) -> Set<UUID?> {
         let places = (sources ?? []).map { (tabID: $0.id, spaceID: $0.spaceID) } + (tabID.map { [($0, spaceID)] } ?? [])
-        let resolved = places.map { (spaceIDForTab($0.tabID), $0.spaceID) }
-        return (
-            Set(resolved.flatMap { [$0, $1].compactMap(\.self) } + [spaceID].compactMap(\.self)),
-            resolved.contains { $0 == nil && $1 == nil }
-        )
+        let found = places.flatMap { place in
+            let known = [spaceIDForTab(place.tabID), place.spaceID].filter { $0 != nil }
+            return known.isEmpty ? [nil] : known
+        }
+        return Set(found + [spaceID].filter { $0 != nil })
     }
 
     /// Tabs the person attached, which the agent reads itself.

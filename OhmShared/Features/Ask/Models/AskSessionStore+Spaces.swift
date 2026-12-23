@@ -1,0 +1,102 @@
+import Foundation
+
+/// Which chats a Space has, and the one it shows. A chat lives in one Space: its pages open there, and it follows that
+/// Space's memory. A chat on screen is always one of the Space on screen, since what shows is
+/// asked for by Space.
+extension AskSessionStore {
+    // MARK: - Types
+
+    /// What a Space shows in its sidebar or its Ask tab.
+    enum Shown: Equatable {
+        case chat(UUID)
+        case new
+    }
+
+    // MARK: - Actions - Visibility
+
+    /// The Space `chat` lives in: its own while that is there, or else the default one, so none is ever lost.
+    func spaceID(of chat: BrowserAskThread) -> UUID? {
+        homeSpaceID.map { $0(chat.spaceID) } ?? chat.spaceID
+    }
+
+    /// Whether `chat` may show at all. One that lives in a locked Space or holds a page of one may not.
+    func isVisible(_ chat: BrowserAskThread) -> Bool {
+        let lookup = spaceIDForTab ?? { _ in nil }
+        return areUnlocked(chat.touchedSpaceIDs(spaceIDForTab: lookup).union([spaceID(of: chat)]))
+    }
+
+    func visibleThread(_ id: UUID) -> BrowserAskThread? {
+        thread(id).flatMap { isVisible($0) ? $0 : nil }
+    }
+
+    /// Every chat of every Space that isn't locked.
+    var visibleThreads: [BrowserAskThread] { threads.filter { !$0.isArchived && isVisible($0) } }
+
+    /// The chats of Space `spaceID` that anything was said in, most recent first.
+    func chats(in spaceID: UUID) -> [BrowserAskThread] {
+        visibleThreads.filter { !$0.turns.isEmpty && self.spaceID(of: $0) == spaceID }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// Whether none of `spaceIDs` is locked. Nil stands for no Space in particular.
+    func areUnlocked(_ spaceIDs: Set<UUID?>) -> Bool {
+        let spaceIDs = spaceIDs.compactMap(\.self)
+        guard let isSpaceLocked else { return spaceIDs.isEmpty }
+        return !spaceIDs.contains(where: isSpaceLocked)
+    }
+
+    // MARK: - Actions - Showing
+
+    /// The chat Space `spaceID` shows: the one chosen there, or else its last one that isn't settled. Nil is a new one.
+    func current(in spaceID: UUID?) -> BrowserAskThread? {
+        guard let spaceID, areUnlocked([spaceID]), shown[spaceID] != .new else { return nil }
+        if case .chat(let id) = shown[spaceID], let chat = visibleThread(id), self.spaceID(of: chat) == spaceID {
+            return chat
+        }
+        return visibleThreads.first { !$0.isSettled && self.spaceID(of: $0) == spaceID }
+    }
+
+    /// Makes chat `id` the one its Space shows.
+    func show(_ id: UUID) {
+        guard let chat = visibleThread(id), let spaceID = spaceID(of: chat) else { return }
+        shown[spaceID] = .chat(id)
+        markRead(id)
+    }
+
+    func showNew(in spaceID: UUID?) {
+        if let spaceID { shown[spaceID] = .new }
+    }
+
+    /// Holds what Space `spaceID` shows still, whichever of its chats goes on meanwhile.
+    func settleOnCurrent(in spaceID: UUID?) {
+        guard let spaceID, areUnlocked([spaceID]) else { return }
+        let current = current(in: spaceID).map { Shown.chat($0.id) } ?? .new
+        if shown[spaceID] != current { shown[spaceID] = current }
+    }
+
+    // MARK: - Actions - Moving
+
+    /// Moves chat `id` to Space `spaceID`, where it goes on from its next message. A running one stays until it is done.
+    func move(_ id: UUID, to spaceID: UUID) {
+        guard let chat = visibleThread(id), !chat.isRunning, areUnlocked([spaceID]) else { return }
+        place(id, in: spaceID)
+        tellMac(of: id) { $0.spaceID = spaceID }
+    }
+
+    /// Hands the chats of Space `spaceID`, which goes, to `heirID`, as its passwords are. One that asked for the
+    /// device's owner has no heir and takes them with it.
+    func spaceWent(_ spaceID: UUID, to heirID: UUID?) {
+        for chat in threads where chat.spaceID == spaceID {
+            if let heirID { place(chat.id, in: heirID) } else { deleteThread(chat.id) }
+        }
+        shown[spaceID] = nil
+        composers[spaceID] = nil
+    }
+}
+
+extension BrowserStore {
+    /// The Space `chat` lives in, when that isn't the one this window shows.
+    func otherSpace(of chat: BrowserAskThread, in ask: AskSessionStore) -> SpaceModel? {
+        ask.spaceID(of: chat).flatMap { $0 == shownSpace?.id ? nil : spaceModel($0) }
+    }
+}

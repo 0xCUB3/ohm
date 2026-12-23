@@ -33,7 +33,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.setAttachedPage(passage, for: nil)
         XCTAssertTrue(store.threads.isEmpty)
 
-        let thread = store.startThread(select: false, adoptsUnsavedComposer: true)
+        let thread = store.startThread(in: nil, select: false, adoptsUnsavedComposer: true)
         store.send("Is this accurate?", in: thread.id, page: store.attachedPage(for: thread.id))
 
         XCTAssertNil(store.attachedPage(for: thread.id))
@@ -48,9 +48,10 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testABranchGoesOnFromOneReplyAndLeavesItsChatAlone() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
-        let first = store.startThread()
+        store.isSpaceLocked = { _ in false }
         let spaceID = UUID()
-        store.bindThread(first.id, toTab: UUID(), spaceID: spaceID)
+        let first = store.startThread(in: spaceID)
+        store.bindThread(first.id, toTab: UUID())
         for prompt in ["One", "Two"] {
             store.send(prompt, in: first.id)
             await backend.waitForRun()
@@ -62,7 +63,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         store.branch(first.id, after: before.turns[0].id)
 
-        let branch = try XCTUnwrap(store.selectedThreadID.flatMap(store.thread))
+        let branch = try XCTUnwrap(store.current(in: spaceID))
         XCTAssertNotEqual(branch.id, first.id)
         XCTAssertEqual(branch.turns.map(\.prompt), ["One"])
         XCTAssertNotEqual(branch.turns[0].id, before.turns[0].id)
@@ -110,9 +111,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore(local: backend)
         let tabID = UUID()
         store.setOmitsPage(true, for: nil)
-        let thread = store.startThread(select: false, adoptsUnsavedComposer: true)
+        let thread = store.startThread(in: nil, select: false, adoptsUnsavedComposer: true)
         XCTAssertFalse(store.omitsPage(for: nil), "The next chat starts with the page again.")
-        store.bindThread(thread.id, toTab: tabID, spaceID: nil)
+        store.bindThread(thread.id, toTab: tabID)
         store.send("Hello", in: thread.id)
         await backend.waitForRun()
         XCTAssertNil(backend.requests.last?.page)
@@ -137,7 +138,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             link: nil, title: "First", tabID: first,
             sources: [.init(id: first, address: address, title: "First")])
         store.setOmitsPage(true, tabID: first, address: address, for: nil)
-        let id = store.startThread(select: false, adoptsUnsavedComposer: true).id
+        let id = store.startThread(in: nil, select: false, adoptsUnsavedComposer: true).id
         XCTAssertEqual(store.takenOut(of: nil), .init(), "The next chat starts with every page.")
         XCTAssertEqual(store.takenOut(of: id).tabIDs, [first])
         store.send("Hello", in: id)
@@ -151,7 +152,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let reopened = makeStore(local: backend)
         reopened.setOmitsPage(false, tabID: second, address: "https://example.com/second", for: id)
         XCTAssertEqual(reopened.takenOut(of: id).tabIDs, [first])
-        reopened.bindThread(id, toTab: first, spaceID: nil)
+        reopened.bindThread(id, toTab: first)
         reopened.send("Go on", in: id, page: page)
         await backend.waitForRun()
         XCTAssertNil(backend.requests.last?.boundTabID)
@@ -189,7 +190,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let second = BrowserAskPageContext.Source(
             id: UUID(), address: "https://b.example/", title: "Two", spaceID: first.spaceID)
         store.setAttachedTabs([first.id, second.id], for: nil)
-        let thread = store.startThread(select: false, adoptsUnsavedComposer: true)
+        let thread = store.startThread(in: nil, select: false, adoptsUnsavedComposer: true)
         XCTAssertEqual(store.attachedTabs(for: thread.id), [first.id, second.id])
         var page = BrowserAskPageContext(link: nil, title: "")
         page.sources = [first, second]
@@ -212,7 +213,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testATurnCutShortByAQuitGoesOnOnlyWhenAskedAndFromItsFinishedSteps() async throws {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend)
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         let page = BrowserAskPageContext(link: nil, title: "Fares")
         store.send("Compare the fares", in: thread.id, page: page)
         await backend.waitForRun()
@@ -282,7 +283,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend, reconnectDelays: [.zero, .zero, .zero])
         await store.refreshProviders()
-        let id = store.startThread().id
+        let id = store.startThread(in: nil).id
         store.send("Compare the fares", in: id)
         func failRun() async {
             await backend.waitForRun()
@@ -556,8 +557,7 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         let store = makeStore()
 
-        let noLockedSpaces = AskScope(isSpaceLocked: { _ in false })
-        let initial = store.triageBuckets(workingShelfEnabled: true, within: noLockedSpaces)
+        let initial = store.triageBuckets(in: nil, workingShelfEnabled: true)
         XCTAssertEqual(initial.pinned.map(\.id), [pinnedThread.id])
         XCTAssertEqual(initial.active.map(\.id), [activeThread.id])
         XCTAssertEqual(initial.settled.map(\.id), [settledThread.id])
@@ -565,14 +565,14 @@ final class BrowserAskArchiveTests: XCTestCase {
         // Settling moves an active thread into the Settled shelf.
         XCTAssertTrue(store.settleThread(activeThread.id))
         XCTAssertTrue(store.thread(activeThread.id)?.isSettled == true)
-        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true, within: noLockedSpaces).active.count, 0)
-        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true, within: noLockedSpaces).settled.count, 2)
+        XCTAssertEqual(store.triageBuckets(in: nil, workingShelfEnabled: true).active.count, 0)
+        XCTAssertEqual(store.triageBuckets(in: nil, workingShelfEnabled: true).settled.count, 2)
 
         // Marking unread wakes a settled thread back into Active; selecting clears unread.
         store.markUnread(activeThread.id)
         XCTAssertTrue(store.thread(activeThread.id)?.hasUnread == true)
         XCTAssertFalse(store.thread(activeThread.id)?.isSettled == true)
-        store.selectThread(activeThread.id, within: noLockedSpaces)
+        store.markRead(activeThread.id)
         XCTAssertFalse(store.thread(activeThread.id)?.hasUnread == true)
 
         // Un-settling brings a settled thread back to Active.
@@ -580,17 +580,17 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(store.thread(settledThread.id)?.isSettled == true)
 
         // Unified shell status excludes settled, read active, and empty draft threads.
-        let emptyDraft = store.startThread(select: false)
+        let emptyDraft = store.startThread(in: nil, select: false)
         XCTAssertEqual(emptyDraft.lifecycleState, .draft)
         XCTAssertFalse(emptyDraft.surfacesInShellStatus)
 
         store.markUnread(activeThread.id)
         XCTAssertEqual(store.thread(activeThread.id)?.lifecycleState, .unreadDone)
-        XCTAssertEqual(store.shellStatusThreads(within: noLockedSpaces).map(\.id), [activeThread.id])
+        XCTAssertEqual(store.shellStatusThreads().map(\.id), [activeThread.id])
 
         XCTAssertTrue(store.settleThread(activeThread.id))
         XCTAssertEqual(store.thread(activeThread.id)?.lifecycleState, .settled)
-        XCTAssertTrue(store.shellStatusThreads(within: noLockedSpaces).isEmpty)
+        XCTAssertTrue(store.shellStatusThreads().isEmpty)
     }
 
     func testSettlingTheOpenChatOpensTheNextAndDropsABlankOne() async throws {
@@ -602,9 +602,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         archive.write([pinned, first, last])
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend)
-        let scope = AskScope(isSpaceLocked: { _ in false })
         func next(_ id: UUID) -> UUID? {
-            store.triageBuckets(workingShelfEnabled: true, within: scope).next(after: id)?.id
+            store.triageBuckets(in: nil, workingShelfEnabled: true).next(after: id)?.id
         }
 
         XCTAssertEqual(next(first.id), last.id)
@@ -615,19 +614,19 @@ final class BrowserAskArchiveTests: XCTestCase {
         // Undo puts a chat back as it was, pinned too.
         XCTAssertTrue(store.settleThread(pinned.id))
         store.undoSettle(of: pinned)
-        XCTAssertEqual(store.triageBuckets(workingShelfEnabled: true, within: scope).pinned.map(\.id), [pinned.id])
+        XCTAssertEqual(store.triageBuckets(in: nil, workingShelfEnabled: true).pinned.map(\.id), [pinned.id])
 
         // An unsent draft is kept in Settled. A blank chat has nothing to keep.
-        let drafted = store.startThread()
+        let drafted = store.startThread(in: nil)
         store.setDraft("Unsent", for: drafted.id)
-        let blank = store.startThread()
+        let blank = store.startThread(in: nil)
         for chat in [drafted, blank] { XCTAssertTrue(store.settleThread(chat.id)) }
         XCTAssertEqual(store.thread(drafted.id)?.isSettled, true)
         XCTAssertNil(store.thread(blank.id))
 
         // One that is running says why it stays.
         await store.refreshProviders()
-        let running = store.startThread()
+        let running = store.startThread(in: nil)
         store.send("Go", in: running.id)
         await backend.waitForRun()
         XCTAssertFalse(store.settleThread(running.id))
@@ -663,49 +662,38 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore()
 
         var lockedSpaces: Set<UUID> = [lockedSpaceID]
-        let scope = AskScope(isSpaceLocked: { lockedSpaces.contains($0) })
+        store.isSpaceLocked = { lockedSpaces.contains($0) }
 
         XCTAssertEqual(
-            Set(store.visibleThreads(within: scope).map(\.id)),
+            Set(store.visibleThreads.map(\.id)),
             [openThread.id, globalThread.id])
-        // A Space's own chats leave out other Spaces' and unscoped ones, and a chat with a tab in another Space.
-        XCTAssertEqual(store.chats(in: openSpaceID, within: scope).map(\.id), [openThread.id])
-        XCTAssertTrue(store.chats(in: lockedSpaceID, within: scope).isEmpty)
+        XCTAssertEqual(store.chats(in: openSpaceID).map(\.id), [openThread.id])
+        XCTAssertTrue(store.chats(in: lockedSpaceID).isEmpty)
+        XCTAssertNil(store.visibleThread(lockedThread.id))
+        XCTAssertTrue(store.shellStatusThreads().isEmpty)
         XCTAssertEqual(
-            store.chats(in: lockedSpaceID, within: AskScope(isSpaceLocked: { _ in false })).map(\.id), [lockedThread.id]
-        )
-        XCTAssertTrue(
-            store.chats(
-                in: lockedSpaceID, within: AskScope(isSpaceLocked: { _ in false }, spaceIDForTab: { _ in openSpaceID })
-            )
-            .isEmpty)
-        XCTAssertNil(store.visibleThread(id: lockedThread.id, within: scope))
-        XCTAssertNil(store.thread(boundToTab: lockedTabID, within: scope))
-        XCTAssertTrue(store.shellStatusThreads(within: scope).isEmpty)
-        XCTAssertEqual(
-            Set(store.triageBuckets(workingShelfEnabled: true, within: scope).active.map(\.id)),
-            [openThread.id, globalThread.id])
+            Set(store.triageBuckets(in: openSpaceID, workingShelfEnabled: true).active.map(\.id)),
+            [openThread.id])
 
         // Locked threads cannot be selected or marked read while locked.
-        store.selectThread(lockedThread.id, within: scope)
-        XCTAssertNil(store.selectedThreadID)
+        store.show(lockedThread.id)
+        XCTAssertNil(store.current(in: lockedSpaceID))
         XCTAssertTrue(store.thread(lockedThread.id)?.hasUnread == true)
 
         // Unlocking reveals the thread again everywhere (including unread shell status).
         lockedSpaces.remove(lockedSpaceID)
-        XCTAssertEqual(store.visibleThread(id: lockedThread.id, within: scope)?.id, lockedThread.id)
-        XCTAssertEqual(store.thread(boundToTab: lockedTabID, within: scope)?.id, lockedThread.id)
-        XCTAssertEqual(store.shellStatusThreads(within: scope).map(\.id), [lockedThread.id])
+        XCTAssertEqual(store.visibleThread(lockedThread.id)?.id, lockedThread.id)
+        XCTAssertEqual(store.shellStatusThreads().map(\.id), [lockedThread.id])
         XCTAssertTrue(
-            store.triageBuckets(workingShelfEnabled: true, within: scope).active.contains {
+            store.triageBuckets(in: lockedSpaceID, workingShelfEnabled: true).active.contains {
                 $0.id == lockedThread.id
             })
 
         // Selecting while unlocked succeeds; relocking hides the selected thread immediately.
-        store.selectThread(lockedThread.id, within: scope)
-        XCTAssertEqual(store.selectedThreadID, lockedThread.id)
+        store.show(lockedThread.id)
+        XCTAssertEqual(store.current(in: lockedSpaceID)?.id, lockedThread.id)
         lockedSpaces.insert(lockedSpaceID)
-        XCTAssertNil(store.visibleThread(id: lockedThread.id, within: scope))
+        XCTAssertNil(store.visibleThread(lockedThread.id))
     }
 
     func testLockedSpaceVisibilityChecksTurnSpaceAndBoundAndAttachedTabs() throws {
@@ -770,39 +758,117 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore()
 
         let lockedSpaces: Set<UUID> = [lockedSpaceID]
-        let scope = AskScope(isSpaceLocked: lockedSpaces.contains, spaceIDForTab: spaceIDForTab)
+        store.isSpaceLocked = lockedSpaces.contains
+        store.spaceIDForTab = spaceIDForTab
         for hidden in [
             unscopedWithLockedTurn, unscopedWithLockedBoundTab, unscopedWithLockedAttachedPage,
             unscopedWithLockedSource,
         ] {
-            XCTAssertFalse(store.isThreadVisible(hidden, within: scope))
-            XCTAssertNil(store.visibleThread(id: hidden.id, within: scope))
+            XCTAssertFalse(store.isVisible(hidden))
+            XCTAssertNil(store.visibleThread(hidden.id))
         }
 
         XCTAssertEqual(
-            store.visibleThreads(within: scope).map(\.id),
+            store.visibleThreads.map(\.id),
             [trulyGlobal.id])
         XCTAssertEqual(
-            store.triageBuckets(
-                workingShelfEnabled: true, within: scope
-            ).active.map(\.id),
+            store.triageBuckets(in: nil, workingShelfEnabled: true).active.map(\.id),
             [trulyGlobal.id])
-        XCTAssertNil(
-            store.thread(boundToTab: lockedBoundTabID, within: scope))
+    }
+
+    /// Whatever the person does, a chat lives in one Space that is there, a Space shows only its own chats, and nothing
+    /// of a locked one shows.
+    func testAChatLivesInOneSpaceAndOnlyShowsThere() {
+        var random = SystemRandomNumberGenerator()
+        let store = makeStore()
+        var spaces = (0..<4).map { _ in UUID() }
+        var locked: Set<UUID> = []
+        let home = spaces[0]
+        store.isSpaceLocked = { locked.contains($0) }
+        store.homeSpaceID = { $0.flatMap { spaces.contains($0) ? $0 : nil } ?? home }
+        let done = BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)
+        for step in 0..<3_000 {
+            let space = spaces.randomElement(using: &random)!
+            let chat = store.threads.randomElement(using: &random)
+            switch Int.random(in: 0..<9, using: &random) {
+            case 0 where store.threads.count < 12:
+                var turn = BrowserAskTurn(id: UUID(), prompt: "Read", reply: "Done", state: .done)
+                turn.attachedPage = BrowserAskPageContext(link: nil, title: "Page", spaceID: spaces.randomElement()!)
+                let id = store.startThread(in: Bool.random() ? space : nil).id
+                store.threads[store.threads.firstIndex { $0.id == id }!].turns = [Bool.random() ? turn : done]
+            case 1: chat.map { store.show($0.id) }
+            case 2: store.showNew(in: space)
+            case 3: chat.map { store.move($0.id, to: space) }
+            case 4: chat.map { if $0.isSettled { store.unsettleThread($0.id) } else { store.settleThread($0.id) } }
+            case 5: if locked.remove(space) == nil, space != home { locked.insert(space) }
+            case 6: store.settleOnCurrent(in: space)
+            case 7 where step % 20 == 0 && space != home && spaces.count > 2:
+                let count = store.threads.count
+                store.spaceWent(space, to: home)
+                XCTAssertEqual(store.threads.count, count)
+                spaces.removeAll { $0 == space }
+                locked.remove(space)
+            default: break
+            }
+            for space in spaces {
+                let shelves = store.triageBuckets(in: space, workingShelfEnabled: true)
+                let own = shelves.pinned + shelves.active + shelves.working + shelves.settled
+                let shown = own + [store.current(in: space)].compactMap(\.self)
+                XCTAssertTrue(shown.allSatisfy { store.spaceID(of: $0) == space })
+                XCTAssertFalse(shelves.elsewhere.contains { store.spaceID(of: $0) == space })
+                XCTAssertTrue(
+                    (shown + shelves.elsewhere).allSatisfy {
+                        $0.touchedSpaceIDs().union([store.spaceID(of: $0)]).isDisjoint(with: locked.map(Optional.some))
+                    })
+            }
+            XCTAssertTrue(store.threads.allSatisfy { spaces.contains(store.spaceID(of: $0)!) })
+        }
+    }
+
+    /// Search finds every Space's chats. Without one, other Spaces' show only while they need attention, and a Space
+    /// with a lock takes its chats with it.
+    func testOtherSpacesChatsShowWhenTheyNeedAttentionOrAreSearchedFor() {
+        let (here, there) = (UUID(), UUID())
+        let done = BrowserAskTurn(id: UUID(), prompt: "Hi", reply: "Hello", state: .done)
+        var asking = done
+        asking.approval = BrowserAskApproval(id: UUID(), summary: "Send", site: "a.example", toolName: "click")
+        let own = BrowserAskThread(id: UUID(), title: "Trip", turns: [done], spaceID: here)
+        let quiet = BrowserAskThread(id: UUID(), title: "Trip notes", turns: [done], spaceID: there)
+        let waiting = BrowserAskThread(id: UUID(), title: "Order", turns: [asking], spaceID: there)
+        // From before chats had a Space: the one it was last used in.
+        var used = done
+        used.spaceID = here
+        let old = BrowserAskThread(id: UUID(), title: "Old", turns: [done, used])
+        archive.write([own, quiet, waiting, old])
+        let store = makeStore()
+        store.isSpaceLocked = { _ in false }
+
+        let shelves = store.triageBuckets(in: here, workingShelfEnabled: true)
+        XCTAssertEqual(Set(shelves.active.map(\.id)), [own.id, old.id])
+        XCTAssertEqual(shelves.elsewhere.map(\.id), [waiting.id])
+        let found = store.triageBuckets(in: here, workingShelfEnabled: true, query: "trip")
+        XCTAssertEqual(Set(found.active.map(\.id)), [own.id, quiet.id])
+        XCTAssertTrue(found.elsewhere.isEmpty)
+
+        store.move(quiet.id, to: here)
+        XCTAssertEqual(store.chats(in: there).map(\.id), [waiting.id])
+        store.spaceWent(there, to: nil)
+        XCTAssertEqual(Set(store.threads.map(\.id)), [own.id, quiet.id, old.id])
     }
 
     func testAChatLeftBlankGoesAwayUnlessItHoldsSomething() {
         let store = makeStore(local: Self.makeReadyEventStreamBackend())
-        let drawer = UUID()
-        let blank = store.startThread()
-        let drafted = store.startThread()
+        store.isSpaceLocked = { _ in false }
+        let (space, drawer) = (UUID(), UUID())
+        let blank = store.startThread(in: space)
+        let drafted = store.startThread(in: space)
         store.setDraft("Unsent", for: drafted.id)
-        let shownElsewhere = store.startThread()
+        let shownElsewhere = store.startThread(in: space)
         store.setViewedThread(shownElsewhere.id, forSurface: UUID())
 
         for thread in [blank, drafted, shownElsewhere] { store.discardIfBlank(thread.id, leaving: drawer) }
         XCTAssertEqual(Set(store.threads.map(\.id)), [drafted.id, shownElsewhere.id])
-        XCTAssertEqual(store.selectedThreadID, shownElsewhere.id)
+        XCTAssertEqual(store.current(in: space)?.id, shownElsewhere.id)
     }
 
     func testQueuedSteerPreservesOtherMessagesAndDraft() async throws {
@@ -810,7 +876,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("First", in: thread.id)
         await backend.waitForRun()
         let page = BrowserAskPageContext(link: nil, title: "Page")
@@ -836,7 +902,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         XCTAssertTrue(store.enqueue("First", in: thread.id))
         await backend.waitForRun()
         XCTAssertTrue(store.queuedFollowUps(in: thread.id).isEmpty)
@@ -874,7 +940,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend)
         await store.refreshProviders()
-        let id = store.startThread().id
+        let id = store.startThread(in: nil).id
         func finishTurn(with event: BrowserAskEvent) async throws {
             let turnID = try XCTUnwrap(store.thread(id)?.turns.last?.id)
             await backend.waitForRun()
@@ -926,7 +992,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore(local: backend)
         await store.refreshProviders()
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Turn 1", in: thread.id)
         let turn1ID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         await backend.waitForRun()
@@ -969,8 +1035,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.spaceIDForTab = { $0 == lockedTabID ? lockedSpaceID : nil }
 
         // Thread's Space becomes locked before turn completes.
-        let spaceThread = store.startThread()
-        store.bindThread(spaceThread.id, toTab: nil, spaceID: lockedSpaceID)
+        let spaceThread = store.startThread(in: lockedSpaceID)
         store.send("Before lock", in: spaceThread.id)
         let firstTurnID = try XCTUnwrap(store.thread(spaceThread.id)?.turns.last?.id)
         await backend.waitForRun()
@@ -983,7 +1048,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.queuedFollowUps(in: spaceThread.id).count, 1)
 
         // Queued page's Space becomes locked before turn completes.
-        let globalThread = store.startThread()
+        let globalThread = store.startThread(in: nil)
         store.send("Before page lock", in: globalThread.id)
         let secondTurnID = try XCTUnwrap(store.thread(globalThread.id)?.turns.last?.id)
         await backend.waitForRun()
@@ -1004,7 +1069,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.queuedFollowUps(in: globalThread.id).count, 1)
 
         // Queued page's tab (resolved via spaceIDForTab) and source Space are also blocked.
-        let tabThread = store.startThread()
+        let tabThread = store.startThread(in: nil)
         store.send("Before tab lock", in: tabThread.id)
         let thirdTurnID = try XCTUnwrap(store.thread(tabThread.id)?.turns.last?.id)
         await backend.waitForRun()
@@ -1032,7 +1097,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let store = makeStore(local: backend)
         let page = BrowserAskPageContext(link: nil, title: "Page")
         let file = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/a.txt"))
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("First", in: thread.id)
         await backend.waitForRun()
         for prompt in ["A", "B"] { XCTAssertTrue(store.enqueue(prompt, in: thread.id)) }
@@ -1071,8 +1136,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         store.isSpaceLocked = { $0 == lockedSpaceID }
         store.spaceIDForTab = { $0 == lockedTabID ? lockedSpaceID : nil }
 
-        let thread = store.startThread()
-        store.bindThread(thread.id, toTab: nil, spaceID: openSpaceID)
+        let thread = store.startThread(in: openSpaceID)
         store.setDraft("Keep this draft", for: thread.id)
 
         // Attaching a locked page Space fails closed without mutating bindings, turns, queue, or draft.
@@ -1082,8 +1146,7 @@ final class BrowserAskArchiveTests: XCTestCase {
                 prompt: "Read vault",
                 in: thread.id,
                 page: lockedPage,
-                boundTabID: lockedTabID,
-                spaceID: lockedSpaceID
+                boundTabID: lockedTabID
             )
         )
         XCTAssertEqual(store.thread(thread.id)?.spaceID, openSpaceID)
@@ -1093,8 +1156,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.draft(for: thread.id), "Keep this draft")
 
         // Locking the thread's own Space also refuses submission.
-        let lockedThread = store.startThread()
-        store.bindThread(lockedThread.id, toTab: nil, spaceID: lockedSpaceID)
+        let lockedThread = store.startThread(in: lockedSpaceID)
         store.setDraft("Vault draft", for: lockedThread.id)
         XCTAssertFalse(store.submit(prompt: "Secret prompt", in: lockedThread.id))
         XCTAssertTrue(store.thread(lockedThread.id)?.turns.isEmpty == true)
@@ -1105,7 +1167,9 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = Self.makeReadyEventStreamBackend()
         let store = makeStore(local: backend)
 
-        let existingThread = store.startThread(select: true)
+        store.isSpaceLocked = { _ in false }
+        let space = UUID()
+        let existingThread = store.startThread(in: space)
         let pageSpaceID = UUID()
         let sourceSpaceID = UUID()
         let pageTabID = UUID()
@@ -1128,32 +1192,32 @@ final class BrowserAskArchiveTests: XCTestCase {
             ]
         )
         let stagedAttachment = BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/staged.txt"))
-        store.setDraft("Ask about this tab", for: nil)
-        store.setAttachedPage(stagedPage, for: nil)
-        store.setAttachments([stagedAttachment], for: nil)
+        store.setDraft("Ask about this tab", for: space)
+        store.setAttachedPage(stagedPage, for: space)
+        store.setAttachments([stagedAttachment], for: space)
 
         // Locking the page's Space hides it from the unsaved composer slot immediately and reports it locked.
         lockedSpaces.insert(pageSpaceID)
-        XCTAssertNil(store.attachedPage(for: nil))
-        XCTAssertTrue(store.hasLockedAttachedPage(for: nil))
+        XCTAssertNil(store.attachedPage(for: space))
+        XCTAssertTrue(store.hasLockedAttachedPage(for: space))
         lockedSpaces.remove(pageSpaceID)
-        XCTAssertEqual(store.attachedPage(for: nil), stagedPage)
-        XCTAssertFalse(store.hasLockedAttachedPage(for: nil))
+        XCTAssertEqual(store.attachedPage(for: space), stagedPage)
+        XCTAssertFalse(store.hasLockedAttachedPage(for: space))
 
         // Background task creation (Command Palette / Selection Dot) must not steal unsaved composer state.
-        let backgroundTask = store.startTask(prompt: "Quick lookup", select: false)
-        XCTAssertEqual(store.selectedThreadID, existingThread.id)
-        XCTAssertEqual(store.draft(for: nil), "Ask about this tab")
-        XCTAssertEqual(store.attachedPage(for: nil), stagedPage)
-        XCTAssertEqual(store.attachments(for: nil), [stagedAttachment])
+        let backgroundTask = store.startTask(prompt: "Quick lookup", spaceID: space, select: false)
+        XCTAssertEqual(store.current(in: space)?.id, existingThread.id)
+        XCTAssertEqual(store.draft(for: space), "Ask about this tab")
+        XCTAssertEqual(store.attachedPage(for: space), stagedPage)
+        XCTAssertEqual(store.attachments(for: space), [stagedAttachment])
         XCTAssertNotEqual(backgroundTask.id, existingThread.id)
 
         // Explicit composer adoption from Ask Side (select: false) moves the unsaved state onto the new thread.
-        let drawerThread = store.startThread(select: false, adoptsUnsavedComposer: true)
-        XCTAssertEqual(store.selectedThreadID, existingThread.id)
-        XCTAssertEqual(store.draft(for: nil), "")
-        XCTAssertNil(store.attachedPage(for: nil))
-        XCTAssertTrue(store.attachments(for: nil).isEmpty)
+        let drawerThread = store.startThread(in: space, select: false, adoptsUnsavedComposer: true)
+        XCTAssertEqual(store.current(in: space)?.id, existingThread.id)
+        XCTAssertEqual(store.draft(for: space), "")
+        XCTAssertNil(store.attachedPage(for: space))
+        XCTAssertTrue(store.attachments(for: space).isEmpty)
         XCTAssertEqual(store.draft(for: drawerThread.id), "Ask about this tab")
         XCTAssertEqual(store.attachedPage(for: drawerThread.id), stagedPage)
         XCTAssertEqual(store.attachments(for: drawerThread.id), [stagedAttachment])
@@ -1274,7 +1338,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             ]))
         await store.refreshProviders()
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Hello", in: thread.id)
         let turn = try XCTUnwrap(store.thread(thread.id)?.turns.last)
         XCTAssertEqual(turn.providerID, "codex")
@@ -1389,7 +1453,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Run work", in: thread.id)
         await backend.waitForRun()
         let opened = UUID()
@@ -1409,7 +1473,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Run work", in: thread.id)
         let firstTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         await backend.waitForRun()
@@ -1526,7 +1590,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Check the page", in: thread.id)
         let turnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         await backend.waitForRun()
@@ -1561,7 +1625,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         }
 
         // Stop flushes buffered text and reasoning synchronously before marking `.stopped`.
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Stream then stop", in: thread.id)
         let stopTurnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         await backend.waitForRun()
@@ -1617,7 +1681,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = StubEventStreamBackend()
         let store = makeStore(remote: backend)
 
-        let thread = store.startThread(on: UUID())
+        let thread = store.startThread(in: nil, on: UUID())
         store.send("Submit", in: thread.id)
         await backend.waitForRun()
         backend.emit(.approval(approval))
@@ -1738,7 +1802,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Submit", in: thread.id)
         await backend.waitForRun()
         backend.emit(.approval(approval))
@@ -1759,7 +1823,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let approval = BrowserAskApproval(id: UUID(), summary: "Submit form", site: "example.com", toolName: "act")
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Submit", in: thread.id)
         await backend.waitForRun()
         backend.emit(.approval(approval))
@@ -1868,58 +1932,11 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertTrue(emittedTurnIDs.allSatisfy { $0 == clientTurnID })
     }
 
-    /// A new chat works in its Space's folder, however it was started, unless the person chose another or none. A chat
-    /// that has begun keeps what it has, and an untouched one still counts as blank.
-    func testANewChatStartsInItsSpacesFolder() throws {
-        let folders = BrowserSpaceFolders(archive: OhmLocalArchive(url: dir.appending(path: "folders.json")))
-        let store = makeStore(local: StubEventStreamBackend(), folders: folders)
-        store.isSpaceLocked = { _ in false }
-        store.spaceIDForTab = { _ in nil }
-        let (space, other) = (UUID(), UUID())
-        folders[space] = SpaceFolder(path: "/tmp/gone-trip", note: "Tracker.md")
-        func started(in spaceID: UUID?) -> UUID {
-            let id = store.startThread(select: false, adoptsUnsavedComposer: false).id
-            store.bindThread(id, toTab: nil, spaceID: spaceID)
-            return id
-        }
-
-        let chat = started(in: space)
-        XCTAssertEqual(store.thread(chat)?.workspacePath, "/tmp/gone-trip")
-        store.setWorkspace(nil, for: chat)
-        XCTAssertTrue(store.submit(prompt: "Hello", in: chat, spaceID: space))
-        XCTAssertNil(store.thread(chat)?.workspacePath)
-
-        let blank = started(in: space)
-        store.bindThread(blank, toTab: nil, spaceID: other)
-        XCTAssertNil(store.thread(blank)?.workspacePath)
-        store.bindThread(blank, toTab: nil, spaceID: space)
-        store.discardIfBlank(blank, leaving: UUID())
-        XCTAssertNil(store.thread(blank))
-
-        // From a paired device, which names the Space alone; the Mac's folder is gone, and the chat goes on.
-        func host(_ id: UUID?, path: String?) -> BrowserAskThread? {
-            store.hostTurn(
-                sessionID: id, prompt: "Hi", steer: false, workspacePath: path, clearWorkspace: false, page: nil,
-                spaceID: space)
-        }
-        let hosted = try XCTUnwrap(host(nil, path: nil))
-        XCTAssertEqual(hosted.spaceID, space)
-        XCTAssertEqual(hosted.workspacePath, "/tmp/gone-trip")
-        XCTAssertEqual(host(hosted.id, path: "/tmp/gone-trip")?.turns.count, 2)
-        XCTAssertNil(host(nil, path: "/tmp/gone-trip"))
-
-        folders[space] = SpaceFolder(path: "/tmp/elsewhere")
-        XCTAssertEqual(store.thread(hosted.id)?.workspacePath, "/tmp/gone-trip")
-        XCTAssertEqual(
-            BrowserSpaceFolders(archive: OhmLocalArchive(url: dir.appending(path: "folders.json")))[space]?.path,
-            "/tmp/elsewhere")
-    }
-
     func testDeleteThreadForgetsBackendAndClearsPerThreadState() {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
 
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.setDraft("Unsent prompt", for: thread.id)
         store.setAttachedPage(BrowserAskPageContext(link: nil, title: "Example"), for: thread.id)
         store.setAttachments([BrowserAskAttachment(fileURL: URL(fileURLWithPath: "/tmp/note.txt"))], for: thread.id)
@@ -2107,13 +2124,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         }
 
         XCTAssertTrue(
-            persistedClosedLockedAttachmentThread.referencedSpaceIDs().contains(fixture.lockedSpaceID))
+            persistedClosedLockedAttachmentThread.touchedSpaceIDs().contains(fixture.lockedSpaceID))
         XCTAssertTrue(
-            persistedClosedLockedSourceThread.referencedSpaceIDs().contains(fixture.lockedSpaceID))
+            persistedClosedLockedSourceThread.touchedSpaceIDs().contains(fixture.lockedSpaceID))
         XCTAssertTrue(
-            unresolvedClosedAttachmentThread.spaceOwnership().hasUnresolvedReference)
+            unresolvedClosedAttachmentThread.touchedSpaceIDs().contains(nil))
         XCTAssertTrue(
-            unresolvedClosedSourceThread.spaceOwnership().hasUnresolvedReference)
+            unresolvedClosedSourceThread.touchedSpaceIDs().contains(nil))
 
         let lockedSpace = try XCTUnwrap(fixture.browser.spaceModel(fixture.lockedSpaceID))
         let unlocked = await fixture.spaceAccess.unlock(lockedSpace)
@@ -2240,7 +2257,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.defaultProviderID, "antigravity")
 
         let remoteHostID = UUID()
-        let remoteThread = store.startThread(on: remoteHostID)
+        let remoteThread = store.startThread(in: nil, on: remoteHostID)
         store.setModel(providerID: "codex", modelID: "gpt-5.4", effortID: "high", for: remoteThread.id)
         XCTAssertEqual(store.defaultProviderID, "antigravity")
         XCTAssertEqual(store.defaultSelection(for: remoteHostID).providerID, "codex")
@@ -2275,7 +2292,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         }
 
         backend.nextTitle = "**Repotting a Fig**\nmore"
-        let named = store.startThread()
+        let named = store.startThread(in: nil)
         await finishTurn("How do I repot a fig?", in: named.id)
         await backend.answerTitle()
         while store.thread(named.id)?.title != "Repotting a Fig" { await Task.yield() }
@@ -2283,7 +2300,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(backend.titleRequests.map(\.prompt), ["How do I repot a fig?"])
         XCTAssertEqual(archive.read()?.first?.title, "Repotting a Fig")
 
-        let typed = store.startThread()
+        let typed = store.startThread(in: nil)
         await finishTurn("Plan a trip", in: typed.id)
         XCTAssertEqual(backend.titleRequests.count, 2)
         XCTAssertEqual(store.thread(typed.id)?.title, "Plan a trip")
@@ -2292,14 +2309,13 @@ final class BrowserAskArchiveTests: XCTestCase {
         for _ in 0..<50 { await Task.yield() }
         XCTAssertEqual(store.thread(typed.id)?.title, "Kyoto")
 
-        let early = store.startThread()
+        let early = store.startThread(in: nil)
         store.renameThread(early.id, to: "Mine")
         await finishTurn("Something else", in: early.id)
         XCTAssertEqual(store.thread(early.id)?.title, "Mine")
 
         let spaceID = UUID()
-        let locked = store.startThread()
-        store.bindThread(locked.id, toTab: nil, spaceID: spaceID)
+        let locked = store.startThread(in: spaceID)
         lockedSpaces = [spaceID]
         await finishTurn("Secret plan", in: locked.id)
         XCTAssertEqual(backend.titleRequests.count, 2)

@@ -1676,6 +1676,24 @@
       "category": "fixed",
       "message": "A chat keeps its latest answer in view when you resize it.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-chats-by-space",
+      "category": "improved",
+      "message": "A chat now lives in one Space. Switching Spaces swaps the Ask sidebar to that Space's chat along with its tabs, and each Space remembers its own.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-other-spaces",
+      "category": "new",
+      "message": "The chat list shows this Space's chats first, then other Spaces' chats that are running or need an answer. Search covers every Space, and opening a chat takes you to its Space and page.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-move-to-space",
+      "category": "new",
+      "message": "Move a chat to another Space from its menu. A deleted Space's chats go to your default Space.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

@@ -120,8 +120,7 @@ extension OhmOhmBrowserBridge {
         }
         if let chat = changes.chat {
             let ask = application.ohm.activate().ask
-            let id = ask.startThread(workspacePath: chat.folder, select: false).id
-            ask.bindThread(id, toTab: nil, spaceID: spaceID)
+            let id = ask.startThread(in: spaceID, workspacePath: chat.folder, select: false).id
             if let message = chat.message { ask.send(message, in: id) }
             undo.add { ask.deleteThread(id) }
             report.chat = SpaceSetupReport.Item(id: id.uuidString, status: "started")

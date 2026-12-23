@@ -20,10 +20,9 @@ final class OrbitAgentBeadsController {
     @ObservationIgnored var onOpenInDrawer: ((UUID) -> Void)?
     @ObservationIgnored var onOpenInTab: ((UUID) -> Void)?
     var lastAutoPoppedApprovalID: UUID?
-    var scope = AskScope(isSpaceLocked: { _ in false })
 
     func statusThreads(in ask: AskSessionStore?, currentSpaceID: UUID?) -> [BrowserAskThread] {
-        ask?.shellStatusThreads(in: currentSpaceID, within: scope) ?? []
+        ask?.shellStatusThreads(in: currentSpaceID) ?? []
     }
 
     func handlePillTap(threads: [BrowserAskThread]) {
