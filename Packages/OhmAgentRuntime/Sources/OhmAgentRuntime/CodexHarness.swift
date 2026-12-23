@@ -1449,7 +1449,9 @@ public actor CodexHarness: WarmSessionHarness {
             .filter { $0.visibility ?? "list" == "list" && $0.inputs?.contains("text") != false }
             .map { model in
                 // Codex writes "GPT-6.1-Sol" beside "GPT-6.1 Terra".
-                let name = (model.displayName ?? model.slug).replacing(/(\d)-([A-Z])/) { "\($0.output.1) \($0.output.2)" }
+                let name = (model.displayName ?? model.slug).replacing(/(\d)-([A-Z])/) {
+                    "\($0.output.1) \($0.output.2)"
+                }
                 return HarnessListedModel(
                     id: model.slug, name: name, summary: model.description ?? "",
                     efforts: model.efforts?.map(\.effort) ?? [], defaultEffort: model.defaultEffort,
