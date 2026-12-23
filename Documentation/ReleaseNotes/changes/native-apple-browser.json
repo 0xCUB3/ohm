@@ -1512,6 +1512,18 @@
       "category": "improved",
       "message": "Never ask in Full Access also covers agents that use the ohm command.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "agent-hooks-and-commands-end-on-time",
+      "category": "fixed",
+      "message": "Codex and other agents no longer wait up to 30 seconds before each step when they have hooks, and finished commands no longer show as running.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-model-name-one-line",
+      "category": "fixed",
+      "message": "The model's name stays on one line when Ask's sidebar is narrow.",
+      "platforms": ["mac"]
     }
   ]
 }
