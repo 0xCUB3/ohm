@@ -41,6 +41,11 @@ extension CoreState {
         workspaces[workspaceID]?.spaces.model(spaceID)
     }
 
+    /// The Space `id` names in any open workspace, or nil once it is gone.
+    func space(_ id: UUID) -> SpaceModel? {
+        workspaces.values.lazy.compactMap { $0.spaces.model(id) }.first
+    }
+
     /// Resolves the Space ID that currently owns `tabID`.
     func spaceID(forTab tabID: UUID) -> UUID? {
         for workspace in workspaces.values {

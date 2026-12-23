@@ -35,6 +35,17 @@ public sealed record SessionState(
 
     #endregion
 
+    #region Actions - Disposable seed
+
+    /// This session, no longer disposable once it holds anything of the
+    /// person's: a page, a folder, an archived tab or a visit. Sync replaces a
+    /// disposable session whole, so a used one never stays one.
+    internal SessionState KeptOnceUsed => DisposableSeedMarker is null || Spaces.All(space =>
+        space is { Folders: [], ArchivedTabs: [], History: [] } && space.Tabs.All(tab => tab.IsStartPage))
+        ? this : this with { DisposableSeedMarker = null };
+
+    #endregion
+
     #region Actions - Spaces
 
     /// The Spaces of the session that are not going away.

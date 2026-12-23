@@ -1165,6 +1165,17 @@
       "category": "improved",
       "message": "iCloud sync is one switch, with one line that says how it stands and what to do when it needs you.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-keeps-a-used-space",
+      "category": "fixed",
+      "message": "Syncing with another device never replaces a Space you've used. What each device holds is kept."
+    },
+    {
+      "id": "ask-sends-in-every-chat",
+      "category": "fixed",
+      "message": "A chat whose Space or page is gone sends again, and a chat that can't send says why.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

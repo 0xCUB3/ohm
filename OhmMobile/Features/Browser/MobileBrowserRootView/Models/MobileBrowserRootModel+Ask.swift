@@ -46,7 +46,7 @@ extension MobileBrowserRootModel {
     private var askIsReady: Bool {
         guard let askStore, askMac?.isReachable == true else { return false }
         guard let chat = shownChat else { return true }
-        return askStore.sendBlocker(in: chat) == nil && !askStore.hasLockedAttachedPage(for: chat.id)
+        return askStore.sendBlocker(in: chat) == nil
     }
 
     /// The page an Ask prompt carries: the shown one, or beside an Ask tab in

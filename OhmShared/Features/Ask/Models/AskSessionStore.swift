@@ -589,6 +589,9 @@ final class AskSessionStore {
     /// Retry both wait on it.
     func sendBlocker(in thread: BrowserAskThread?) -> String? {
         if let blocker = blocker(in: thread) { return blocker.guidance ?? blocker.title }
+        if hasLockedAttachedPage(for: thread?.id) || thread.map({ !hasAuthorizedSpaces(for: $0, page: nil) }) == true {
+            return String(localized: "Unlock the Space this chat uses to go on.")
+        }
         guard let host = host(of: thread) else { return String(localized: "Pair a Mac to use Ask on this device.") }
         return host.isReachable ? nil : String(localized: "\(host.name) is offline.")
     }
@@ -1371,7 +1374,7 @@ final class AskSessionStore {
 
     /// Returns whether a prompt targeting `thread`, `page`, `boundTabID`, and `spaceID`
     /// is authorized under the installed Space-lock hooks. Fails closed when any
-    /// referenced Space is locked or unresolved.
+    /// Space is locked, or the page's or tab's is unknown.
     func canSubmit(
         in thread: BrowserAskThread,
         page: BrowserAskPageContext? = nil,
@@ -1459,8 +1462,7 @@ final class AskSessionStore {
 
     /// Returns whether a queued follow-up may auto-dispatch when the active turn completes.
     func canAutoDispatchQueued(_ queued: QueuedAskFollowUp, in thread: BrowserAskThread) -> Bool {
-        guard sendBlocker(in: thread) == nil else { return false }
-        return hasAuthorizedSpaces(for: thread, page: queued.page)
+        sendBlocker(in: thread) == nil && hasAuthorizedSpaces(for: thread, page: queued.page)
     }
 
     private func hasAuthorizedSpaces(
@@ -1470,9 +1472,8 @@ final class AskSessionStore {
         spaceID: UUID? = nil
     ) -> Bool {
         let tabLookup = spaceIDForTab ?? { _ in nil }
-        let ownership = thread.spaceOwnership(spaceIDForTab: tabLookup)
-        guard !ownership.hasUnresolvedReference else { return false }
-        var spaceIDs = ownership.spaceIDs
+        // A tab the chat used that has closed keeps nothing back: the chat itself is in reach.
+        var spaceIDs = thread.referencedSpaceIDs(spaceIDForTab: tabLookup)
         if let spaceID { spaceIDs.insert(spaceID) }
         if let boundTabID {
             if let resolved = tabLookup(boundTabID) {

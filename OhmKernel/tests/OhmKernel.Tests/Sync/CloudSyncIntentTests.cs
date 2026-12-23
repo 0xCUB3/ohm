@@ -239,7 +239,7 @@ public sealed partial class BrowserContractsTests {
     [Fact]
     public void ASeedTakesTheCloudOnceAndIsLeftAloneAfterwards() {
         using var directory = new StorageDirectory();
-        var fixture = SavedSession();
+        var fixture = UntouchedSession();
         Assert.NotNull(fixture.Document["session"]!["disposableSeedMarker"]);
         using var stored = StoredSyncing(directory, fixture.Document, keepsSeed: true);
         var cloud = Guid.NewGuid();
@@ -251,6 +251,29 @@ public sealed partial class BrowserContractsTests {
         Assert.Null(replaced.DisposableSeedMarker);
         Assert.Equal(cloud, Assert.Single(replaced.Spaces).Id);
         Assert.Same(replaced, stored.Session.Current);
+    }
+
+    /// A session still marked as a first launch's seed that a person has used
+    /// is theirs: neither the cloud nor a paired device replaces it, and what
+    /// another device holds joins it.
+    [Fact]
+    public void AUsedSessionStillMarkedAsASeedKeepsWhatItHoldsWhenAnotherDeviceSyncs() {
+        using var directory = new StorageDirectory();
+        var fixture = SavedSession();
+        Assert.NotNull(fixture.Document["session"]!["disposableSeedMarker"]);
+        using var stored = StoredSyncing(directory, fixture.Document, keepsSeed: true);
+        var kept = stored.Session.Current;
+        var (arrived, theirs) = (Guid.NewGuid(), Guid.NewGuid());
+        SyncRecord[] records = [CloudSpace(arrived, Guid.NewGuid(), 5), CloudTab(theirs, arrived, 5)];
+
+        stored.App.Send(new ReplaceSeedWithCloudRecords(records));
+        Assert.Same(kept, stored.Session.Current);
+        stored.App.Send(new MergePeerSyncRecords(records));
+
+        var merged = stored.Session.Current;
+        Assert.Contains(merged.KnownSpace(fixture.Space).Tabs, tab => tab.Id == fixture.Tab);
+        Assert.Equal(kept.Spaces[0].History, merged.KnownSpace(fixture.Space).History);
+        Assert.Contains(merged.KnownSpace(arrived).Tabs, tab => tab.Id == theirs);
     }
 
     /// Turning Ohm Passwords on or off for a Space puts that choice, and when
@@ -345,7 +368,7 @@ public sealed partial class BrowserContractsTests {
     [Fact]
     public void ADisposableSeedUploadsNothingOfTheJournalItCarried() {
         using var directory = new StorageDirectory();
-        var fixture = SavedSession();
+        var fixture = UntouchedSession();
         var carried = SyncTabRecord(Guid.NewGuid(), fixture.Space, 9, Guid.NewGuid());
         using var stored = StoredSyncing(directory, fixture.Document, keepsSeed: true, journal: JournalDocument(carried));
         var reference = new SyncRecordReference(SyncRecordKind.Tab, Guid.Parse(carried["id"]!["value"]!.GetValue<string>()));

@@ -76,12 +76,8 @@ private final class BrowserMobileApplication {
             let intelligence = OhmIntelligence(local: { _, _ in nil }, hosting: { _, _ in nil })
             intelligence.ask.isSpaceLocked = { [weak core, weak spaceAccess] spaceID in
                 guard let core, let spaceAccess else { return true }
-                for workspace in core.state.workspaces.values {
-                    if let space = workspace.spaces.model(spaceID) {
-                        return spaceAccess.isLocked(space)
-                    }
-                }
-                return true
+                // A Space that is gone locks nothing, so its chats go on.
+                return core.state.space(spaceID).map(spaceAccess.isLocked) ?? false
             }
             intelligence.ask.spaceIDForTab = { [weak core] tabID in
                 core?.state.spaceID(forTab: tabID)

@@ -32,8 +32,10 @@ final class BrowserMacApplication {
         return OhmIntelligenceHost { [weak self] in
             let made = base.activate()
             made.ask.isSpaceLocked = { [weak self] spaceID in
-                guard let self, let space = self.browser.spaceModel(spaceID) else { return true }
-                return self.spaceAccess.isLocked(space)
+                guard let self else { return true }
+                // A Space that is gone locks nothing, so its chats go on; a private window's stays out of reach.
+                return self.browser.spaceModel(spaceID).map(self.spaceAccess.isLocked)
+                    ?? (self.browser.core.state.space(spaceID) != nil)
             }
             made.ask.onThreadOver = { [weak self] threadID in
                 self?.browser.closeAgentTabs(of: threadID, keepingShown: true)

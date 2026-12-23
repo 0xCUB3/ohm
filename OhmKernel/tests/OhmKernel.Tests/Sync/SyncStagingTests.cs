@@ -51,15 +51,23 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
-    public void ADisposableSeedSessionNeverStages() {
-        var fixture = SavedSession(); var session = fixture.Document["session"]!;
-        Assert.NotNull(session["disposableSeedMarker"]);
-        var (owner, sync) = Syncing(session);
+    public void ADisposableSeedStagesNothingUntilItIsUsedAndThenAllOfIt() {
+        var fixture = UntouchedSession(); var session = fixture.Document["session"]!;
+        using var device = new TestDevice(session);
+        var (owner, sync) = (device.Authority, Syncing(device.Authority));
+        JsonArray Records() => JsonNode.Parse(sync.Snapshot.Read())!["records"]!.AsArray();
 
-        Rename(owner, session, fixture.Tab, "Seeded edit");
+        device.Send(new SetSpaceIdentity(device.Workspace, fixture.Space, "Seeded edit", "book", SpaceAccent.Teal));
         sync.Flush();
+        Assert.NotNull(owner.Current.DisposableSeedMarker);
+        Assert.Empty(Records());
 
-        Assert.Empty(JsonNode.Parse(sync.Snapshot.Read())!["records"]!.AsArray());
+        device.Send(new OpenTab(device.Workspace, device.Showing(session), fixture.Space, Guid.NewGuid(), new TabContent("https://used.example/", null, "Used"),
+            TabPlacement.Current, AfterTabId: null, Shows: false));
+        sync.Flush();
+        Assert.Null(owner.Current.DisposableSeedMarker);
+        Assert.Contains(Records(), record => record!["id"]!["kind"]!.GetValue<string>() == "space");
+        Assert.Contains(Records(), record => record!["id"]!["kind"]!.GetValue<string>() == "tab");
     }
 
     [Fact]

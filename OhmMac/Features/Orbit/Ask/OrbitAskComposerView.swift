@@ -202,6 +202,11 @@ struct OrbitAskComposerView: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: readingWidth, alignment: .leading)
+            } else if ask.blocker(in: thread) == nil, let reason = ask.sendBlocker(in: thread) {
+                Text(verbatim: reason)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: readingWidth, alignment: .leading)
             }
 
             if let thread {
@@ -950,7 +955,7 @@ struct OrbitAskComposerView: View {
     }
 
     private var canSubmitAsk: Bool {
-        !isCommandQuery && (!trimmedPrompt.isEmpty || !attachments.isEmpty)
+        !isCommandQuery && (!trimmedPrompt.isEmpty || !attachments.isEmpty) && pendingImportCount == 0
             && ask.sendBlocker(in: thread) == nil
     }
 
@@ -982,11 +987,18 @@ struct OrbitAskComposerView: View {
             isSpaceLocked: model.selectedSpaceIsLocked)
     }
 
+    /// The Space chat `thread` becomes part of with this prompt: its page's while it has none, and the shown one
+    /// once its own is gone.
+    private func spaceToJoin(_ thread: BrowserAskThread, with page: BrowserAskPageContext?) -> UUID? {
+        guard let own = thread.spaceID else { return page?.spaceID }
+        guard let browser = model?.browser, !browser.isPrivateBrowsing, browser.core.state.space(own) == nil else {
+            return nil
+        }
+        return page?.spaceID ?? browser.shownSpace?.id
+    }
+
     private func submitAsk(steer: Bool = false) {
-        guard canSubmitAsk,
-            pendingImportCount == 0,
-            !ask.hasLockedAttachedPage(for: thread?.id)
-        else { return }
+        guard canSubmitAsk else { return }
         let pendingID = thread?.id
         let typedPrompt = trimmedPrompt
         let files = attachments
@@ -1006,7 +1018,7 @@ struct OrbitAskComposerView: View {
         let boundTabID = isFullTab || active.isRunning || page?.selection != nil ? nil : page?.tabID
         if ask.submit(
             prompt: prompt, steer: steer, in: active.id, page: page, attachments: files, boundTabID: boundTabID,
-            spaceID: active.spaceID == nil ? page?.spaceID : nil)
+            spaceID: spaceToJoin(active, with: page))
         {
             ask.setDraft("", for: active.id)
             ask.setAttachments([], for: pendingID)
@@ -1116,10 +1128,12 @@ private struct OrbitAskModelMenu<Title: View>: View {
     @ViewBuilder
     private func models(of provider: BrowserAskProvider) -> some View {
         if provider.models.count > Self.longListCount {
-            let vendors = Dictionary(grouping: provider.models.filter { !$0.isDefault }) { model in
-                model.id.split(separator: "/", maxSplits: 1).first.map(String.init) ?? provider.title
+            // Only IDs such as `anthropic/opus` name a vendor.
+            let isListed = { (model: BrowserAskModel) in model.isDefault || !model.id.contains("/") }
+            let vendors = Dictionary(grouping: provider.models.filter { !isListed($0) }) { model in
+                String(model.id.prefix { $0 != "/" })
             }
-            picker(provider, models: provider.models.filter(\.isDefault))
+            picker(provider, models: provider.models.filter(isListed))
             ForEach(vendors.keys.sorted(), id: \.self) { vendor in
                 Menu(vendor, systemImage: "folder") {
                     picker(

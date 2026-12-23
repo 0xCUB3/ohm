@@ -218,6 +218,22 @@ public sealed partial class BrowserContractsTests {
             }
         }, space, tab);
     }
+
+    /// `SavedSession` as a first launch leaves it: its Space holds one Start
+    /// Page and nothing of the person's.
+    private static (JsonObject Document, Guid Space, Guid Tab) UntouchedSession() {
+        var fixture = SavedSession();
+        var space = fixture.Document["session"]!["spaces"]![0]!;
+        space["tabs"] = new JsonArray(new JsonObject {
+            ["id"] = SwiftId(fixture.Tab),
+            ["title"] = "New Tab",
+            ["symbol"] = "globe",
+            ["placement"] = "current",
+            ["lastActivatedAt"] = 800000000.25
+        });
+        space["folders"] = new JsonArray(); space["history"] = new JsonArray();
+        return fixture;
+    }
 }
 
 /// Compares what two windows show, the Space and the tab in each Space,

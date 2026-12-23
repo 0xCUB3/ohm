@@ -64,6 +64,8 @@ public sealed class StoredFormatTests {
     public void ASessionSwiftWroteIsWrittenBackUnchanged(string fixture) {
         var session = Fixture(fixture);
         var written = Written(Load(session));
+        // Both hold a person's pages, so neither is written back as disposable.
+        session.AsObject().Remove("disposableSeedMarker");
         var differences = StoredJson.Differences(session, written, StoredJson.Comparison.Exact);
         Assert.True(differences.Count == 0, string.Join(Environment.NewLine, differences));
     }
