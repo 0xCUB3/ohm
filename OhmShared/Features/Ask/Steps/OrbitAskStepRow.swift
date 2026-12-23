@@ -186,13 +186,16 @@ struct OrbitAskLineCounts: View {
 struct OrbitAskThoughtView: View {
     // MARK: - Variables
 
+    let id: String
     let text: String
     let toggle: (() -> Void) -> Void
 
     @ScaledMetric(relativeTo: .subheadline) private var size = OrbitAskStepMetrics.thoughtSize
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskSource) private var source
-    @State private var isOpen = false
+    @Environment(\.orbitAskPlaces) private var places
+
+    private var isOpen: Bool { places?.isOpen(id, of: source?.turnID) == true }
 
     // MARK: - Body
 
@@ -203,7 +206,7 @@ struct OrbitAskThoughtView: View {
                 label: isOpen ? String(localized: "Thought") : OrbitAskWorkSummary.thoughtLine(from: text),
                 isOpen: isOpen
             ) {
-                toggle { isOpen.toggle() }
+                toggle { places?.toggle(id, of: source?.turnID) }
             }
             if isOpen {
                 OrbitAskMarkdownView(text: text, fontSize: size, isMuted: true)
@@ -213,7 +216,9 @@ struct OrbitAskThoughtView: View {
             }
         }
         .onChange(of: quoting?.leads(to: source) == true, initial: true) {
-            if $1, let quote = quoting?.goal?.quote, Self.has(quote, in: text) { isOpen = true }
+            if $1, let quote = quoting?.goal?.quote, Self.has(quote, in: text) {
+                places?.setOpen(id, of: source?.turnID)
+            }
         }
     }
 
@@ -235,10 +240,11 @@ struct OrbitAskStepView: View {
     let toggle: (() -> Void) -> Void
 
     @Environment(\.orbitAskQuoting) private var quoting
-    @State private var isOpen = false
+    @Environment(\.orbitAskPlaces) private var places
     /// What a step from before Ohm was last opened did, once its file was read.
     @State private var read: AgentStepWork?
 
+    private var isOpen: Bool { places?.isOpen(step.id, of: turn.id) == true }
     private var work: AgentStepWork? { step.work ?? read }
     /// The picture it looked at, where the file is.
     private var picture: String? { actions.revealPath == nil ? nil : step.picture }
@@ -294,6 +300,10 @@ struct OrbitAskStepView: View {
                     .environment(\.orbitAskSource, OrbitAskSource(.step(step.id), of: turn))
             }
         }
+        .task {
+            // Opened before the turn went out of sight.
+            if isOpen, work == nil { read = await actions.work(step) }
+        }
         .onChange(of: quoting?.goal, initial: true) { _, goal in
             if let goal = goal?.quote, goal.turnID == turn.id, goal.place == .step(step.id), !isOpen { press?() }
         }
@@ -307,7 +317,7 @@ struct OrbitAskStepView: View {
                 Task {
                     // Read first, so it opens at its full height.
                     if !isOpen, work == nil { read = await actions.work(step) }
-                    toggle { isOpen.toggle() }
+                    toggle { places?.toggle(step.id, of: turn.id) }
                 }
             }
         }

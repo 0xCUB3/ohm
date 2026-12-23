@@ -143,6 +143,7 @@ private struct OrbitAskTabContent: View {
     @State private var approvalPicture: NSImage?
     @State private var finder = OrbitAskFinder()
     @State private var quoting = OrbitAskQuoting()
+    @State private var places = OrbitAskTurnPlaces()
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var threadPendingDeletion: BrowserAskThread?
@@ -689,70 +690,69 @@ private struct OrbitAskTabContent: View {
                 scrollToBottomTrigger: scrollToBottomTrigger,
                 finder: finder,
                 quoting: quoting,
-                turnIDs: thread.turns.map(\.id)
-            ) { first in
-                VStack(alignment: .leading, spacing: 16) {
-                    ForEach(Array(thread.turns.enumerated().dropFirst(first)), id: \.element.id) { index, turn in
-                        VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
-                            if index > 0,
-                                let handoff = OrbitAskHandoffRow.transition(
-                                    from: thread.turns[index - 1],
-                                    to: turn,
-                                    fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
-                                    ask: ask
-                                )
-                            {
-                                handoff
-                            }
-                            OrbitAskTurnView(
-                                turn: turn,
-                                thread: thread,
-                                ask: ask,
-                                found: finder.found(in: turn),
-                                isCompact: isDrawer,
-                                bodyFontSize: bodySize,
-                                onEditAndResend: { prompt in
-                                    ask.setDraft(prompt, for: thread.id)
-                                    requestComposerFocus()
-                                },
-                                onRevealPath: { path in
-                                    guard path.hasPrefix("/") else { return }
-                                    let url = URL(fileURLWithPath: path)
-                                    if FileManager.default.fileExists(atPath: url.path) {
-                                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                                    }
-                                },
-                                onRevealMemoryPath: { relativePath in
-                                    let root = MemoryVault.defaultRootDirectory
-                                    let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\0") else {
-                                        return
-                                    }
-                                    let url = root.appending(path: trimmed).standardizedFileURL
-                                    guard (try? MemoryVault.assertNoSymlinks(under: root, to: url)) != nil else {
-                                        return
-                                    }
-                                    if FileManager.default.fileExists(atPath: url.path) {
-                                        NSWorkspace.shared.activateFileViewerSelecting([url])
-                                    }
-                                },
-                                onForgetMemory: turn.spaceID.map { spaceID in
-                                    { blockID in
-                                        forgetMemoryNote(blockID: blockID, spaceID: spaceID)
-                                    }
-                                },
-                                onOpenSettings: onOpenSettings.map { open in
-                                    {
-                                        OrbitSettingsWindowController.shared.focusProvider(
-                                            turn.providerID ?? thread.providerID ?? ask.defaultProviderID
-                                        )
-                                        open(.ask)
-                                    }
-                                },
-                                onOpenLink: { openLink($0, from: $1, in: thread) }
+                places: places
+            ) {
+                OrbitAskTurns(turns: thread.turns, places: places, spacing: 16) { index, turn in
+                    VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
+                        if index > 0,
+                            let handoff = OrbitAskHandoffRow.transition(
+                                from: thread.turns[index - 1],
+                                to: turn,
+                                fallbackProviderID: thread.providerID ?? ask.defaultProviderID,
+                                ask: ask
                             )
+                        {
+                            handoff
                         }
+                        OrbitAskTurnView(
+                            turn: turn,
+                            thread: thread,
+                            ask: ask,
+                            found: finder.found(in: turn),
+                            isCompact: isDrawer,
+                            bodyFontSize: bodySize,
+                            onEditAndResend: { prompt in
+                                ask.setDraft(prompt, for: thread.id)
+                                requestComposerFocus()
+                            },
+                            onRevealPath: { path in
+                                guard path.hasPrefix("/") else { return }
+                                let url = URL(fileURLWithPath: path)
+                                if FileManager.default.fileExists(atPath: url.path) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                }
+                            },
+                            onRevealMemoryPath: { relativePath in
+                                let root = MemoryVault.defaultRootDirectory
+                                let trimmed = relativePath.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.contains("\0") else {
+                                    return
+                                }
+                                let url = root.appending(path: trimmed).standardizedFileURL
+                                guard (try? MemoryVault.assertNoSymlinks(under: root, to: url)) != nil else {
+                                    return
+                                }
+                                if FileManager.default.fileExists(atPath: url.path) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                                }
+                            },
+                            onForgetMemory: turn.spaceID.map { spaceID in
+                                { blockID in
+                                    forgetMemoryNote(blockID: blockID, spaceID: spaceID)
+                                }
+                            },
+                            onOpenSettings: onOpenSettings.map { open in
+                                {
+                                    OrbitSettingsWindowController.shared.focusProvider(
+                                        turn.providerID ?? thread.providerID ?? ask.defaultProviderID
+                                    )
+                                    open(.ask)
+                                }
+                            },
+                            onOpenLink: { openLink($0, from: $1, in: thread) }
+                        )
                     }
+                } footer: {
                     OrbitAskHandoffRow.pendingTransition(for: thread, ask: ask)
                 }
                 .frame(width: max(0, contentWidth - 2 * OrbitTokens.inset), alignment: .leading)

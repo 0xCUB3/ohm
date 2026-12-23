@@ -1886,6 +1886,12 @@
       "category": "fixed",
       "message": "The Ask sidebar keeps its own color beside a page with a colored header.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-long-chats-open-at-once",
+      "category": "fixed",
+      "message": "Long chats in Ask open at once and scroll smoothly, however long they are.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

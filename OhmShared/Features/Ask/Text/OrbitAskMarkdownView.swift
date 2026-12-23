@@ -146,7 +146,9 @@ private struct OrbitAskDetailsView: View {
     @Environment(\.orbitAskHoldPlace) private var holdPlace
     @Environment(\.orbitAskQuoting) private var quoting
     @Environment(\.orbitAskSource) private var source
-    @State private var isOpen = false
+    @Environment(\.orbitAskPlaces) private var places
+
+    private var isOpen: Bool { places?.isOpen(summary, of: source?.turnID) == true }
 
     // MARK: - Body
 
@@ -154,7 +156,7 @@ private struct OrbitAskDetailsView: View {
         VStack(alignment: .leading, spacing: metrics.paragraphSpacing) {
             Button {
                 holdPlace()
-                withAnimation(.smooth(duration: 0.22)) { isOpen.toggle() }
+                withAnimation(.smooth(duration: 0.22)) { places?.toggle(summary, of: source?.turnID) }
             } label: {
                 HStack(spacing: 6) {
                     OrbitAskChevron(isOpen: isOpen)
@@ -170,7 +172,9 @@ private struct OrbitAskDetailsView: View {
             }
         }
         .onChange(of: quoting?.leads(to: source) == true, initial: true) {
-            if $1, let quote = quoting?.goal?.quote, OrbitAskThoughtView.has(quote, in: content) { isOpen = true }
+            if $1, let quote = quoting?.goal?.quote, OrbitAskThoughtView.has(quote, in: content) {
+                places?.setOpen(summary, of: source?.turnID)
+            }
         }
     }
 }
