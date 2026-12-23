@@ -1706,6 +1706,12 @@
       "category": "improved",
       "message": "Walkthroughs in Ask have one small control to step through them.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-exec-works-in-its-folder",
+      "category": "fixed",
+      "message": "ohm exec --cwd works in that folder, with its AGENTS.md or CLAUDE.md.",
+      "platforms": ["mac"]
     }
   ]
 }
