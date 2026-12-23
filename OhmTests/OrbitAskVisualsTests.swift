@@ -225,6 +225,39 @@ final class OrbitAskVisualsTests: XCTestCase {
         XCTAssertEqual(server.connections, 0)
     }
 
+    func testAShaderDrawsWithItsInputsAndSaysWhatDoesNotCompile() async throws {
+        let page = document()
+        func shader(_ color: String) -> OrbitAskVisualDrawing {
+            drawing(
+                """
+                <input type="range" name="glow" min="0" max="1" step="any" value="1">
+                <script type="text/glsl" data-average>
+                uniform float glow;
+                void mainImage(out vec4 color, in vec2 at) { color = vec4(\(color)); }
+                </script>
+                """)
+        }
+        _ = try await page.draw(shader("glow, 0., random() * 0., 1."))
+        // Its picture is only there in the frame that draws it.
+        let pixel = try await run(
+            page,
+            """
+            const canvas = document.querySelector("canvas"), copy = new OffscreenCanvas(1, 1).getContext("2d");
+            const field = document.querySelector("input");
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            await new Promise(requestAnimationFrame);
+            copy.drawImage(canvas, 0, 0, 1, 1);
+            return [...copy.getImageData(0, 0, 1, 1).data].join();
+            """)
+        XCTAssertEqual(pixel as? String, "255,0,0,255")
+        do {
+            _ = try await page.draw(shader("missing"))
+            XCTFail("The shader should not compile")
+        } catch OrbitAskVisualFailure.program(let reason) {
+            XCTAssertTrue(reason.contains("0:3: 'missing'"), reason)
+        }
+    }
+
     func testLateMessagesFromThePreviousDrawingCannotChangeTheNextOne() async throws {
         let page = document()
         _ = try await page.draw(drawing("<p>First</p>"))

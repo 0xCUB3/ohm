@@ -2072,6 +2072,18 @@
       "category": "fixed",
       "message": "Reading a reply aloud no longer says the marks of a quote in it.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-draws-on-the-gpu",
+      "category": "new",
+      "message": "Ask’s visuals can trace rays and draw 3D scenes on the GPU, which you turn by dragging.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "tab-close-button-has-room",
+      "category": "fixed",
+      "message": "A tab’s close button no longer touches its icon.",
+      "platforms": ["mac"]
     }
   ]
 }
