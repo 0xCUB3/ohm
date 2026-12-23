@@ -750,10 +750,10 @@ final class OhmDeviceLinkBridge {
         return false
     }
 
+    /// Lets go of a link that ended. The device is offline only once a new one can't be made.
     private func drop(_ id: UUID, _ link: Link) async {
         if links[id]?.session === link.session { links[id] = nil }
         reachable.remove(id)
-        unreachable.insert(id)
         onChange?()
         await link.session.close()
     }
@@ -766,11 +766,7 @@ final class OhmDeviceLinkBridge {
         if !isPeerRevoked {
             links.removeValue(forKey: id)
         }
-        let removedReachable = reachable.remove(id) != nil
-        let insertedUnreachable = unreachable.insert(id).inserted
-        if removedReachable || insertedUnreachable {
-            onChange?()
-        }
+        if reachable.remove(id) != nil { onChange?() }
     }
 
     private func seen(_ id: UUID) {

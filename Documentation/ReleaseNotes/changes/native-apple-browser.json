@@ -1910,6 +1910,18 @@
       "category": "new",
       "message": "When Ohm can't verify a site's certificate, Visit Website lets you go on, as in Safari.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-folder-menu",
+      "category": "improved",
+      "message": "Choose where a chat works from a plain menu of recent folders under each Mac, on Mac, iPhone and iPad.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "linked-devices-offline-only-when-away",
+      "category": "fixed",
+      "message": "A linked Mac is called offline only when Ohm can't reach it again, not each time its connection starts over.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

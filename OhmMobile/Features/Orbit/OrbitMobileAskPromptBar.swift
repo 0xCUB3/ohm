@@ -98,7 +98,6 @@ struct OrbitMobilePromptOptions: View {
     let model: MobileBrowserRootModel
 
     @State private var showsModels = false
-    @State private var showsFolders = false
     @State private var editedFolder: AskFolder?
 
     private var ask: AskSessionStore? { model.askStore }
@@ -179,8 +178,14 @@ struct OrbitMobilePromptOptions: View {
         let folder = model.askFolder
         let mac = model.askMac
         let macSymbol = mac?.isReachable == false ? "wifi.slash" : mac?.symbol ?? "desktopcomputer"
-        return Button {
-            showsFolders = true
+        return Menu {
+            OrbitAskFolderChoices(
+                ask: ask, selected: folder,
+                isRunning: isRunning && model.shownChat?.lifecycleState != .unreachable, onSelect: model.chooseFolder)
+            if folder.path != nil {
+                Divider()
+                Button("Folder Settings…", systemImage: "gearshape") { editedFolder = folder }
+            }
         } label: {
             Label {
                 HStack(spacing: 6) {
@@ -190,18 +195,6 @@ struct OrbitMobilePromptOptions: View {
                 }
             } icon: {
                 Image(systemName: folder.path == nil || mac?.isReachable == false ? macSymbol : "folder")
-            }
-        }
-        .popover(isPresented: $showsFolders) {
-            OrbitAskFolderPicker(
-                ask: ask, selected: folder,
-                isRunning: isRunning && model.shownChat?.lifecycleState != .unreachable, onSelect: model.chooseFolder
-            )
-            .presentationCompactAdaptation(.popover)
-        }
-        .contextMenu {
-            if folder.path != nil {
-                Button("Folder Settings…", systemImage: "gearshape") { editedFolder = folder }
             }
         }
         .sheet(item: $editedFolder) { OrbitAskFolderSettings($0, ask: ask) }
