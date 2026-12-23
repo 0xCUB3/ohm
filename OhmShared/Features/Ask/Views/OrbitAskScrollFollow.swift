@@ -1,6 +1,3 @@
-#if os(macOS)
-    import AppKit
-#endif
 import SwiftUI
 
 /// Whether a chat keeps its latest line in view.
