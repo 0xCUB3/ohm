@@ -4,9 +4,7 @@ import WebKit
 @MainActor
 enum BrowserVisitedLinkStyler {
     nonisolated private static let maximumVisitedURLCount = 5_000
-    private static let contentWorld = WKContentWorld.world(
-        name: "com.pauldavis.ohm.visited-links"
-    )
+    private static let contentWorld = WKContentWorld.ohm
 
     nonisolated static func supports(_ pageURL: URL) -> Bool {
         pageURL.webScheme != nil && pageURL.host() != nil

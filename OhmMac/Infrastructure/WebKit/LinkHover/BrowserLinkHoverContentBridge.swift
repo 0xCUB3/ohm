@@ -3,7 +3,7 @@ import WebKit
 @MainActor
 enum BrowserLinkHoverContentBridge {
     static let name = "ohmLinkHover"
-    static let world = WKContentWorld.world(name: "com.pauldavis.ohm.link-hover")
+    static let world = WKContentWorld.ohm
 
     static func install(in controller: WKUserContentController) {
         // A popup shares this controller. Route by the sending web view rather

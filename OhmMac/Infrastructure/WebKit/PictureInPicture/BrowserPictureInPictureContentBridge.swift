@@ -5,7 +5,7 @@ import WebKit
 @MainActor
 final class BrowserPictureInPictureContentBridge: NSObject, WKScriptMessageHandler {
     static let shared = BrowserPictureInPictureContentBridge()
-    static let contentWorld = WKContentWorld.world(name: "OhmPictureInPicture")
+    static let contentWorld = WKContentWorld.ohm
     private let installedControllers = NSHashTable<WKUserContentController>.weakObjects()
     private let pages = NSMapTable<WKWebView, BrowserPictureInPicturePageController>.weakToWeakObjects()
 

@@ -145,7 +145,7 @@ extension BrowserPage {
         session.receive(scriptMessage)
     }
 
-    private static let noteWorld = WKContentWorld.world(name: "com.pauldavis.ohm.note")
+    private static let noteWorld = WKContentWorld.ohm
 
     /// Installs the note bridge in every main document `controller` serves. A popup shares its opener's controller, so
     /// each message goes to the page that owns the web view it came from.

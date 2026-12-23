@@ -4,7 +4,7 @@ import WebKit
 // MARK: - Actions - WebKit
 
 extension BrowserCredentialContentBridge {
-    static let contentWorld = WKContentWorld.world(name: "com.pauldavis.ohm.credentials")
+    static let contentWorld = WKContentWorld.ohm
 
     static func install(
         in userContentController: WKUserContentController,
