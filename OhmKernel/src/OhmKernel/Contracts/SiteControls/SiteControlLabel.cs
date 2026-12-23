@@ -109,6 +109,8 @@ public sealed class SiteControlLabel {
     public static readonly SiteControlLabel ReplaceWith = new(name: "replaceWith", text: "Replace With");
 
     public static readonly SiteControlLabel Custom = new(name: "custom", text: "Custom");
+    /// The filter lists as Ohm starts with them.
+    public static readonly SiteControlLabel Recommended = new(name: "recommended", text: "Recommended");
     public static readonly SiteControlLabel HiddenByYou = new(name: "hiddenByYou", text: "Hidden by you");
     public static readonly SiteControlLabel BlockedOn = new(name: "blockedOn", text: "Blocked on %@");
     public static readonly SiteControlLabel AllowedOn = new(name: "allowedOn", text: "Allowed on %@");
@@ -125,7 +127,7 @@ public sealed class SiteControlLabel {
         EditActions, ResetActions, SavedOnDevice, ShowAllDownloads, DownloadsInProgress, NewDownloads, InSpace, OpenThisPageIn,
         OpenInAnotherSpace, Zoom, PageZoom, Back, SelectSlot, InSlot, PutInSlot, RemoveAction, BlockingLevel, BlockingInSpace, ClearsSignIn,
         Actions, Edit, EditTopActions, EditActionsHint, SpaceChip, MoveLeft, MoveRight, RemoveFromActions, ReplaceWith,
-        Custom, HiddenByYou, BlockedOn, AllowedOn, Allowed, Blocked, Done
+        Custom, Recommended, HiddenByYou, BlockedOn, AllowedOn, Allowed, Blocked, Done
     ];
 
     #endregion

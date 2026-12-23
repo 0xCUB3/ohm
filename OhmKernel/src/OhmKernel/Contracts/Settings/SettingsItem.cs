@@ -262,19 +262,18 @@ public sealed class SettingsItem {
 
     // Ad Blocking
 
-    /// How much Ohm blocks on every page in every Space: Off, Balanced or Strict.
-    public static readonly SettingsItem ContentBlockingLevel = new(name: "contentBlockingLevel", title: "Blocking",
-        accessibilityIdentifier: "ad-blocking-level");
+    /// Whether Ohm blocks on every page in every Space.
+    public static readonly SettingsItem ContentBlocking = new(name: "contentBlocking", title: "Ad Blocker",
+        accessibilityIdentifier: "ad-blocking");
 
-    /// Built-in filter lists that block ads, trackers, badware and breakages.
-    public static readonly SettingsItem AdsAndTrackersFilterLists = new(name: "adsAndTrackersFilterLists",
-        title: "Ads and Trackers");
+    /// A switch for each kind of thing the filter lists keep off a page.
+    public static readonly SettingsItem FilterKinds = new(name: "filterKinds", title: "Blocks");
 
-    /// Built-in regional filter lists by language.
-    public static readonly SettingsItem RegionalFilterLists = new(name: "regionalFilterLists", title: "Regional");
+    /// The built-in filter lists by group.
+    public static readonly SettingsItem FilterLists = new(name: "filterLists", title: "Filter Lists");
 
-    /// Built-in filter lists that hide cookie notices and other annoyances.
-    public static readonly SettingsItem AnnoyancesFilterLists = new(name: "annoyancesFilterLists", title: "Annoyances");
+    /// How often the filter lists update.
+    public static readonly SettingsItem FilterSchedule = new(name: "filterSchedule", title: "Update Lists");
 
     /// When the filter lists were last brought up to date, and the button that updates them now.
     public static readonly SettingsItem FilterListUpdates = new(name: "filterListUpdates", title: "Updated",
@@ -581,8 +580,8 @@ public sealed class SettingsItem {
         SpaceToSearchProviders, ResultsLayout, ShowsTopHit, PrefersOpenTabs, ShowsMatchReasons, PaletteSections, ResetPaletteSectionOrder,
         ShowsSettingsPages, ShowsScopeFilters, ShowsCalculator, ShowsPasteAndGo, PrefersSitesOverSearch, CompletesInline, LearnsChoices,
         ClearLearnedChoices, SearchProviders,
-        ContentBlockingLevel, AdsAndTrackersFilterLists, RegionalFilterLists, AnnoyancesFilterLists,
-        FilterListUpdates, CustomFilterLists, CustomFilters, BlockingSites, Shortcuts, BackgroundTabActivity, AllowsHighFrameRate,
+        ContentBlocking, FilterKinds, FilterLists, FilterSchedule, FilterListUpdates,
+        CustomFilterLists, CustomFilters, BlockingSites, Shortcuts, BackgroundTabActivity, AllowsHighFrameRate,
         EngineFeatureFlags, LookAndFeelPreview, AddressBarPlacement, SpaceIconDisplay, SidebarOnRight, FollowsSpaceAccent,
         AppearanceMode, AnimatesSpacePages, SidebarRevealDelay, SidebarSlideLength, RevealsSidebarInFullScreen,
         RevealsSidebarOnSpaceShortcut, DefaultPageZoom, CornerRadius, TabSize, SidebarSpacing, PinLayout, UsesWebsitePinColor,

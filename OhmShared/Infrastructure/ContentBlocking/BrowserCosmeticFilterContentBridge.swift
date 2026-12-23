@@ -12,6 +12,8 @@ enum BrowserCosmeticFilterContentBridge {
 
     /// Applies an answer, `answer`, in the document that asked.
     static let applyBody = "globalThis.__ohmCosmetics?.apply(answer); return true;"
+    /// Has the document ask again, once the core has a new filter.
+    static let refreshBody = "globalThis.__ohmCosmetics?.refresh(); return true;"
     /// Starts the element picker in the top document with `options`: the
     /// colour its highlight takes and whether it starts from what the person
     /// last right-clicked. Answers whether it started.

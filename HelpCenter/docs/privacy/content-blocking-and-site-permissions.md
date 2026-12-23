@@ -2,7 +2,7 @@
 title: Content blocking and site permissions
 description: Block ads and trackers everywhere, and control camera, microphone, pop-ups, downloads, and external apps per Space.
 slug: /content-blocking-and-site-permissions
-keywords: [ad blocking, content blocking, ads, trackers, filter lists, strict, block element, permissions, camera, microphone, pop-ups, downloads]
+keywords: [ad blocking, content blocking, ads, trackers, filter lists, cookie notices, my filters, block element, permissions, camera, microphone, pop-ups, downloads]
 ---
 
 # Content blocking and site permissions
@@ -13,13 +13,15 @@ Privacy decisions belong to the current Space. A permission granted to a work ac
 
 Ohm blocks ads and trackers with the filter lists that ad blockers use: EasyList, EasyPrivacy and uBlock Origin's lists, plus a regional list for your language. It applies on iPhone, iPad and Mac, to Chromium and WebKit pages alike. Blocked ads leave no empty boxes behind, and floating video players are hidden. Like uBlock Origin, Ohm also runs the small fixes the lists include for sites that work around ad blockers. The lists download from their maintainers and stay up to date on their own.
 
-Open **Settings → Ad Blocker** and choose how much Ohm blocks:
+Open **Settings → Ad Blocker** to choose what goes. **Block** has ads, trackers, and malware and scams. **Hide** has cookie notices, mobile app banners, pop-ups, social and chat widgets, AI features and other annoyances. Ohm starts with everything under Block, the cookie notices and the app banners, much as Brave and uBlock Origin do. If you had turned blocking off in every Space, it starts off.
 
-- **Off** blocks nothing.
-- **Balanced** blocks ads and trackers while keeping sites working. This is where Ohm starts, unless you had turned blocking off in every Space, when it starts at Off.
-- **Strict** also hides cookie notices and other annoyances, and adds AdGuard's ad list. A few sites may not work.
+Each of these is a set of filter lists, and you can choose the lists yourself:
 
-Each level chooses its own filter lists. **Update Filter Lists** downloads them again. To add a list of your own, enter its address; on Mac, choose **Manage Custom Lists…** first. It stays up to date like the built-in ones. Ad blocking settings stay on the device and don't sync.
+- **Filter Lists** shows every list by category, with regional ones for more than 30 languages. Search for a name or a language, turn a list on or off, and see how many rules it has, when it last updated and where it comes from. **Applies to** keeps a list to some websites, or off them. A switch marked Custom has lists of your choosing behind it, and **Restore Defaults** goes back to Ohm's.
+- **Add List** takes one address or several, pasted text, or files. A list from an address stays up to date like the built-in ones. You can name it and choose its category.
+- **My Filters** is a plain editor for rules of your own, in the syntax uBlock Origin uses. It says which lines Ohm can't use and why, and can import and export them.
+
+**Update Lists** says how often Ohm looks for new versions, and **Update Now** looks at once. **Export** and **Import** carry all of it to another device in one file. Ad blocking settings stay on the device and don't sync.
 
 To hide something the lists miss, choose **Hide Elements** from the shield in the Mac's toolbar, from the **Page** menu or by right-clicking the page, or from the page menu in the address bar on iPhone and iPad. Click or tap what you want to hide, and it goes at once. Press and drag away from it to take in something bigger. Undo brings the last one back, and **Done** keeps the rest hidden. To bring something back later, open the shield on Mac, or **Ad Blocker** in the page menu on iPhone and iPad, and choose **Show** beside it, or choose **Show Hidden Elements** from the Page menu for all of it.
 

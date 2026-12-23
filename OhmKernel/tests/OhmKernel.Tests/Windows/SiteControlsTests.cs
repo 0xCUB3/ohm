@@ -255,8 +255,8 @@ public sealed partial class BrowserContractsTests {
         var blocks = host.App.Send(new SetPageBlocking(Target: target, Blocks: false));
         Refreshes<SiteContentBlockingChanged>(blocks);
         Assert.False(Assert.IsType<SiteBlockingReading>(host.Read().Blocking).Switch.IsOn);
-        var level = host.App.Send(new SetContentBlockingLevel(Level: ContentBlockingLevel.Off));
-        Refreshes<FilterListsChanged>(level);
+        var off = host.App.Send(new SetContentBlocking(IsOn: false));
+        Refreshes<FilterListsChanged>(off);
         Assert.Null(host.Read().Blocking);
 
         var reported = host.Navigate("https://news.example/next");

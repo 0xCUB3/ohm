@@ -46,8 +46,8 @@ public sealed record SiteControls(Guid WindowId, Guid PageId, bool HasCertificat
     /// Uses the content blocking ledger to decide whether the toggle applies and its current setting.
     private static SiteBlockingReading? Blocking(OhmApp app, Page page, SiteControlTarget target) {
         if (target.Origin is not { } origin || !page.Engine.Supports(EngineCapability.ContentBlocking)
-            || !app.Device.Blocks(page.SpaceId, origin: null)) return null;
-        bool blocks = app.Device.Blocks(page.SpaceId, origin);
+            || !app.Device.Blocks(origin: null)) return null;
+        bool blocks = app.Device.Blocks(origin);
         return new(
             Title: new SiteControlLabelText(Label: SiteControlLabel.Blocking),
             AccessibilityTitle: new SiteControlNamedText(Label: blocks ? SiteControlLabel.TurnOffBlocking : SiteControlLabel.TurnOnBlocking,

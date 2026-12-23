@@ -9,7 +9,7 @@ public sealed record SetPageBlocking(SiteControlTarget Target, bool Blocks) : Si
     /// Uses the existing device-wide blocking ledger.
     internal override void Apply(OhmApp app, Page page, ChangeFeed changes) {
         if (Target.Origin is not { IsValid: true } origin || !page.Engine.Supports(EngineCapability.ContentBlocking)
-            || !app.Device.Blocks(page.SpaceId, origin: null))
+            || !app.Device.Blocks(origin: null))
             throw new Rejected(new UnknownPage(page.Id));
         app.Device.SetBlocking(page.SpaceId, origin, Blocks, changes);
     }

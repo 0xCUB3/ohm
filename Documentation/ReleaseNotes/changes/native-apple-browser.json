@@ -1542,6 +1542,50 @@
       "category": "fixed",
       "message": "Formulas within a sentence in Ask are as sharp as the text around them.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-from-the-first-page",
+      "category": "fixed",
+      "message": "Promoted posts on Reddit and ads on similar sites stay hidden from the first page, even when a filter list is slow or its server is down, and pages already open catch up without reloading.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-restyling-filters",
+      "category": "fixed",
+      "message": "Filters that restyle a page now work, so pages such as CNN keep no blank space where an ad was."
+    },
+    {
+      "id": "ad-block-toggle-reloads-chromium",
+      "category": "fixed",
+      "message": "Turning the Ad Blocker off or on takes effect at once on the Chromium page in front of you.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ad-block-choose-what-goes",
+      "category": "new",
+      "message": "Choose what the Ad Blocker blocks and hides, from ads, trackers and malware to cookie notices, app banners, pop-ups, social and chat widgets, and AI features."
+    },
+    {
+      "id": "ad-block-filter-list-browser",
+      "category": "new",
+      "message": "Turn any filter list on or off, find regional ones by language, see what each does and when it last updated, and choose the websites it applies on."
+    },
+    {
+      "id": "ad-block-my-filters",
+      "category": "new",
+      "message": "Write filters of your own in an editor that says which lines Ohm can’t use and why, and import or export them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-updates-and-backup",
+      "category": "new",
+      "message": "Choose how often filter lists update, and carry your Ad Blocker settings to another device in one file.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-hides-notices-by-default",
+      "category": "improved",
+      "message": "The Ad Blocker now starts with cookie notices and app banners hidden and known malware addresses blocked."
     }
   ]
 }

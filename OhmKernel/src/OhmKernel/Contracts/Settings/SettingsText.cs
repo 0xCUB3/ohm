@@ -87,13 +87,9 @@ public sealed record SettingsProviderSpaceTriggerText(SearchProviderSpaceTrigger
 [LocalizedSource(nameof(SearchProviderSpaceTrigger.Example))]
 public sealed record SettingsProviderSpaceTriggerExampleText(SearchProviderSpaceTrigger Trigger) : SettingsText;
 
-/// How much Ohm blocks, `ContentBlockingLevel.Title`.
-[LocalizedSource(nameof(ContentBlockingLevel.Title))]
-public sealed record SettingsContentBlockingLevelText(ContentBlockingLevel Level) : SettingsText;
-
-/// What a blocking level does, `ContentBlockingLevel.Summary`.
-[LocalizedSource(nameof(ContentBlockingLevel.Summary))]
-public sealed record SettingsContentBlockingLevelSummaryText(ContentBlockingLevel Level) : SettingsText;
+/// How often the filter lists update, `FilterUpdateSchedule.Title`.
+[LocalizedSource(nameof(FilterUpdateSchedule.Title))]
+public sealed record SettingsFilterUpdateScheduleText(FilterUpdateSchedule Schedule) : SettingsText;
 
 /// What a background tab keeps doing, `BackgroundPageActivity.Title`.
 public sealed record SettingsBackgroundPageActivityText(BackgroundPageActivity Activity) : SettingsText;

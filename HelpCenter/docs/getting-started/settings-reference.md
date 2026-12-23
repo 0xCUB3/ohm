@@ -33,7 +33,7 @@ Choose a Space, then clear its browsing data, manage its website data, or change
 
 ### Ad Blocker
 
-Choose how much Ohm blocks, update the filter lists, add lists of your own, and manage the sites where blocking is paused. See [Content blocking](../privacy/content-blocking-and-site-permissions.md#content-blocking).
+Choose what Ohm blocks and hides, turn single filter lists on or off, add lists and rules of your own, choose how often the lists update, and manage the sites where blocking is paused. See [Content blocking](../privacy/content-blocking-and-site-permissions.md#content-blocking).
 
 ### Spaces
 
