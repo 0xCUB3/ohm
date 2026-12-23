@@ -28,6 +28,7 @@ final class OhmIntelligence {
             local: local(bridge, vault), remote: OhmRemoteAskBackend(bridge: bridge), deviceLink: deviceLink)
         let memory = MemorySessionStore(backend: vault)
         memory.onForget = { [weak ask] in ask?.concealMemory($0) }
+        deviceLink.onRevoke = { [weak ask] in ask?.forgetChats(of: $0) }
         askStore = ask
         self.ask = ask
         self.memory = memory
@@ -358,6 +359,11 @@ final class OhmIntelligenceHost {
         let made = make()
         intelligence = made
         return made
+    }
+
+    /// Makes Ohm's intelligence at launch on a device linked with another, whose chats it shows.
+    func activateIfLinked() {
+        if OhmDeviceLinkBridge.hasDevices { activate() }
     }
 
     /// Makes Ohm's intelligence at launch only when the person left Device

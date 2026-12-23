@@ -62,9 +62,13 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Static Variables
 
+    private static var archive: OhmLocalArchive<[LinkedDevice]> { .init("DeviceLink", "paired.json") }
+    /// Whether this device was ever linked with another, found without loading anything.
+    static var hasDevices: Bool { FileManager.default.fileExists(atPath: archive.url.path) }
     private static let connectTimeout: Duration = .seconds(6)
     /// A device that took the connection answers at once, unless its Ohm is held up.
     private static let handshakeTimeout: Duration = .seconds(4)
+    private static let presenceInterval: Duration = .seconds(15)
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
 
     // MARK: - Variables
@@ -72,7 +76,7 @@ final class OhmDeviceLinkBridge {
     /// Called after the paired devices change.
     var onChange: (() -> Void)?
 
-    private let archive = OhmLocalArchive<[LinkedDevice]>("DeviceLink", "paired.json")
+    private let archive = OhmDeviceLinkBridge.archive
     private lazy var devices: [LinkedDevice] = (try? loadDevicesUnlocked()) ?? []
     private(set) var lastError: Error?
     private var reachable: Set<UUID> = []
@@ -596,6 +600,34 @@ final class OhmDeviceLinkBridge {
         return await DeviceLinkClient(session: link.session).subscribeAgentFrames(sessionID: sessionID)
     }
 
+    /// Yields when paired Mac `id` has other chats to list, until it goes away. A Mac that slept or left the network
+    /// says nothing, so it is asked now and then whether it is still there.
+    func subscribeChatsChanged(on id: UUID) async -> AsyncStream<Void>? {
+        reloadDevices()
+        guard let device = devices.first(where: { $0.id == id }), let link = try? await connect(device) else {
+            return nil
+        }
+        let changes = await DeviceLinkClient(session: link.session).subscribeChatsChanged()
+        return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let watch = Task { @MainActor [weak self] in
+                while await link.session.answersPing(within: Self.handshakeTimeout) {
+                    self?.seen(id)
+                    do { try await Task.sleep(for: Self.presenceInterval) } catch { return }
+                }
+                await self?.drop(id, link)
+            }
+            let relay = Task {
+                for await _ in changes { continuation.yield() }
+                watch.cancel()
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in
+                watch.cancel()
+                relay.cancel()
+            }
+        }
+    }
+
     /// Closes every link, as the app quits.
     func closeAll() async {
         closeEpoch &+= 1
@@ -874,8 +906,10 @@ final class OhmDeviceLinkBridge {
     func identity() async -> DeviceIdentity {
         if let cachedIdentity { return cachedIdentity }
         // An isolated launch is a device of its own, and leaves the Keychain alone.
-        if BrowserLaunchEnvironment.current.requiresIsolation {
-            let isolated = DeviceIdentity(name: ProductIdentity.name, kind: .macDesktop)
+        let launch = BrowserLaunchEnvironment.current
+        if launch.requiresIsolation {
+            let isolated = DeviceIdentity(
+                name: launch.persistentIsolationID ?? ProductIdentity.name, kind: .macDesktop)
             cachedIdentity = isolated
             return isolated
         }

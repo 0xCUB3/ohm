@@ -82,7 +82,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             id: thread.id.uuidString,
             title: title.isEmpty ? String(localized: "New Chat") : title,
             hostName: host.flatMap { $0.isLocal ? nil : $0.name },
-            hostSymbol: host.flatMap { $0.isLocal ? nil : $0.symbol },
+            hostSymbol: host.flatMap { $0.isLocal ? nil : $0.isReachable ? $0.symbol : "wifi.slash" },
             providerID: providerID,
             providerSymbol: providerSymbol,
             agents: Array(agents.suffix(3)),
@@ -172,20 +172,33 @@ struct OrbitAskRowDetails: View {
     let snapshot: OrbitAskSidebarRowSnapshot
     let showHost: Bool
 
+    private var host: (name: String, symbol: String)? {
+        guard showHost, let name = snapshot.hostName, let symbol = snapshot.hostSymbol else { return nil }
+        return (name, symbol)
+    }
+
     // MARK: - Body
 
     var body: some View {
         HStack(spacing: 5) {
+            #if os(iOS)
+                if let host {
+                    Image(systemName: host.symbol).imageScale(.small)
+                    Text(verbatim: host.name).lineLimit(1).padding(.trailing, 5)
+                }
+            #endif
             if let context = snapshot.contextLabel, !context.isEmpty {
                 Image(systemName: snapshot.hasWorkspace ? "folder" : "globe").imageScale(.small)
                 Text(verbatim: context).lineLimit(1).truncationMode(.middle)
-            } else {
+            } else if host == nil {
                 Text("No page").foregroundStyle(.tertiary)
             }
             Spacer(minLength: 6)
-            if showHost, let symbol = snapshot.hostSymbol, let name = snapshot.hostName {
-                Image(systemName: symbol).imageScale(.small).help(name).accessibilityLabel(name)
-            }
+            #if os(macOS)
+                if let host {
+                    Image(systemName: host.symbol).imageScale(.small).help(host.name).accessibilityLabel(host.name)
+                }
+            #endif
             HStack(spacing: -3) {
                 ForEach(snapshot.agents) { agent in
                     OrbitProviderIcon(
