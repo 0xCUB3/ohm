@@ -3186,7 +3186,8 @@ struct AppPreferences: Equatable, Sendable {
         redocksVideoOnFocus: true,
         offersTabTidying: false,
         floatsMutedVideo: false,
-        hidesNowPlaying: false
+        hidesNowPlaying: false,
+        closesWindowWithLastTab: true
     )
 
     var startup: StartupBehavior
@@ -3212,6 +3213,7 @@ struct AppPreferences: Equatable, Sendable {
     var offersTabTidying: Bool
     var floatsMutedVideo: Bool
     var hidesNowPlaying: Bool
+    var closesWindowWithLastTab: Bool
 }
 
 struct AppPreferencesChanged: CoreChange, Equatable, Sendable {
@@ -12842,6 +12844,7 @@ struct AppPreferenceSwitch: Hashable, Sendable {
     static let completesInline = AppPreferenceSwitch(tag: 20, name: "completesInline")
     static let learnsPaletteChoices = AppPreferenceSwitch(tag: 21, name: "learnsPaletteChoices")
     static let showsNowPlaying = AppPreferenceSwitch(tag: 22, name: "showsNowPlaying")
+    static let closesWindowWithLastTab = AppPreferenceSwitch(tag: 23, name: "closesWindowWithLastTab")
 
     static let all: [AppPreferenceSwitch] = [
         offersTranslation,
@@ -12866,7 +12869,8 @@ struct AppPreferenceSwitch: Hashable, Sendable {
         prefersSitesOverSearch,
         completesInline,
         learnsPaletteChoices,
-        showsNowPlaying
+        showsNowPlaying,
+        closesWindowWithLastTab
     ]
 
     static func named(_ name: String?) -> AppPreferenceSwitch? {

@@ -2102,6 +2102,24 @@
       "category": "fixed",
       "message": "Ohm no longer quits when you go from a long chat to a shorter one.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "links-open-without-a-window",
+      "category": "fixed",
+      "message": "A link from another app opens when Ohm runs with no window open.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "last-tab-closes-the-window",
+      "category": "new",
+      "message": "Closing a window’s last tab closes the window, which Settings > Tabs can turn off.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ready-to-type-when-ohm-opens",
+      "category": "improved",
+      "message": "The address field is ready to type in when Ohm opens on the Start Page.",
+      "platforms": ["mac"]
     }
   ]
 }

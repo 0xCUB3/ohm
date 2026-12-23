@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0x5c, 0x63, 0xe4, 0xc7, 0xc9, 0x52, 0x5c, 0x7b, 0x9d, 0xdd, 0x58, 0xeb, 0xcb, 0xd2, 0x9c, 0xfa, 0xa2, 0xd7, 0xbd, 0x65, 0xd9, 0x01, 0xdb, 0x60, 0xdf, 0x2a, 0x08, 0x43, 0x37, 0x66, 0xfc, 0x15
+        0x18, 0xe3, 0x9f, 0x6c, 0xc5, 0x17, 0x16, 0xd0, 0x30, 0x55, 0x44, 0x1a, 0x81, 0x00, 0xbb, 0x68, 0x68, 0x5e, 0x4b, 0xff, 0x0e, 0x4d, 0x5d, 0xee, 0x79, 0x70, 0x76, 0xb0, 0x5b, 0x44, 0x79, 0x98
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -3308,7 +3308,8 @@ extension AppPreferences {
         let offersTabTidying = try reader.readBool()
         let floatsMutedVideo = try reader.readBool()
         let hidesNowPlaying = try reader.readBool()
-        self.init(startup: startup, offersTranslation: offersTranslation, automaticallyTranslates: automaticallyTranslates, translationRules: translationRules, checksSpelling: checksSpelling, automaticallyEntersPictureInPicture: automaticallyEntersPictureInPicture, pinnedTabClose: pinnedTabClose, savedTabClose: savedTabClose, savedTabFaviconReturnsToSavedURL: savedTabFaviconReturnsToSavedURL, unloadedSavedTabsStay: unloadedSavedTabsStay, splitFocusFollowsMouse: splitFocusFollowsMouse, automaticallyShowsDeveloperToolbar: automaticallyShowsDeveloperToolbar, showsRecentTabs: showsRecentTabs, newTabPosition: newTabPosition, newTabsJoinFolder: newTabsJoinFolder, confirmsQuit: confirmsQuit, palette: palette, floatsVideoOnAppSwitch: floatsVideoOnAppSwitch, floatsVideoOnDesktopSwitch: floatsVideoOnDesktopSwitch, redocksVideoOnFocus: redocksVideoOnFocus, offersTabTidying: offersTabTidying, floatsMutedVideo: floatsMutedVideo, hidesNowPlaying: hidesNowPlaying)
+        let closesWindowWithLastTab = try reader.readBool()
+        self.init(startup: startup, offersTranslation: offersTranslation, automaticallyTranslates: automaticallyTranslates, translationRules: translationRules, checksSpelling: checksSpelling, automaticallyEntersPictureInPicture: automaticallyEntersPictureInPicture, pinnedTabClose: pinnedTabClose, savedTabClose: savedTabClose, savedTabFaviconReturnsToSavedURL: savedTabFaviconReturnsToSavedURL, unloadedSavedTabsStay: unloadedSavedTabsStay, splitFocusFollowsMouse: splitFocusFollowsMouse, automaticallyShowsDeveloperToolbar: automaticallyShowsDeveloperToolbar, showsRecentTabs: showsRecentTabs, newTabPosition: newTabPosition, newTabsJoinFolder: newTabsJoinFolder, confirmsQuit: confirmsQuit, palette: palette, floatsVideoOnAppSwitch: floatsVideoOnAppSwitch, floatsVideoOnDesktopSwitch: floatsVideoOnDesktopSwitch, redocksVideoOnFocus: redocksVideoOnFocus, offersTabTidying: offersTabTidying, floatsMutedVideo: floatsMutedVideo, hidesNowPlaying: hidesNowPlaying, closesWindowWithLastTab: closesWindowWithLastTab)
     }
 
     func encode(into writer: inout WireWriter) {
@@ -3338,6 +3339,7 @@ extension AppPreferences {
         writer.writeBool(offersTabTidying)
         writer.writeBool(floatsMutedVideo)
         writer.writeBool(hidesNowPlaying)
+        writer.writeBool(closesWindowWithLastTab)
     }
 }
 

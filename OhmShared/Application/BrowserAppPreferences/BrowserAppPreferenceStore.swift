@@ -44,6 +44,12 @@ final class BrowserAppPreferenceStore {
         set { set { $0.floatsMutedVideo = newValue } }
     }
 
+    /// Whether a window closes with its last open tab.
+    var closesWindowWithLastTab: Bool {
+        get { preferences.closesWindowWithLastTab }
+        set { set { $0.closesWindowWithLastTab = newValue } }
+    }
+
     var redocksVideoOnFocus: Bool {
         get { preferences.redocksVideoOnFocus }
         set { set { $0.redocksVideoOnFocus = newValue } }
