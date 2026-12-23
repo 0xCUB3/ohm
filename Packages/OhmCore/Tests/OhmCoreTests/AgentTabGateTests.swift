@@ -10,8 +10,7 @@ struct AgentTabGateTests {
 
         init(_ gate: AgentTabGate) {
             bits = [
-                gate.isOwn, gate.isGranted, gate.personAskedToSee, gate.isTakenOut, gate.readByAgent,
-                gate.usedByAgent, gate.shownByAgent,
+                gate.isOwn, gate.isGranted, gate.isTakenOut, gate.readByAgent, gate.usedByAgent, gate.shownByAgent,
             ]
         }
     }
@@ -25,7 +24,7 @@ struct AgentTabGateTests {
         while let gate = next.popLast() {
             #expect(!gate.usedByAgent || gate.isOwn || gate.isGranted)
             #expect(!(gate.readByAgent || gate.usedByAgent) || !gate.isTakenOut)
-            #expect(!gate.shownByAgent || gate.personAskedToSee)
+            #expect(!gate.shownByAgent || (gate.isOwn || gate.isGranted) && !gate.isTakenOut)
 
             var after: [AgentTabGate] = []
             let calls: [(String, (inout AgentTabGate) -> Bool, (AgentTabGate) -> Bool)] = [
@@ -43,17 +42,16 @@ struct AgentTabGateTests {
                 }
                 after.append(changed)
             }
-            for mask in 0..<16 {
+            for mask in 0..<8 {
                 var changed = gate
                 changed.look(
-                    isOwn: mask & 1 != 0, isGranted: mask & 2 != 0, personAskedToSee: mask & 4 != 0,
-                    isTakenOut: mask & 8 != 0)
+                    isOwn: mask & 1 != 0, isGranted: mask & 2 != 0, isTakenOut: mask & 4 != 0)
                 after.append(changed)
             }
             for gate in after where found.updateValue(gate, forKey: State(gate)) == nil { next.append(gate) }
         }
         // Every look is reached, and each call is both allowed and refused somewhere, so the walk tests something.
-        #expect(Set(found.keys.map { Array($0.bits.prefix(4)) }).count == 16)
+        #expect(Set(found.keys.map { Array($0.bits.prefix(3)) }).count == 8)
         #expect(allowed == ["read", "use", "show"] && refused == allowed)
     }
 }

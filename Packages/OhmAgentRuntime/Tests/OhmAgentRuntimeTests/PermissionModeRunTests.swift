@@ -61,6 +61,8 @@ private actor RefundRunBridge: OhmBrowserBridge {
     var onAct: (@Sendable () async -> Void)?
     func afterEachStep(_ run: @escaping @Sendable () async -> Void) { onAct = run }
 
+    private(set) var focused: [UUID] = []
+
     func ask(_ request: AgentApprovalRequest) { asked.append(request) }
     func own(_ owns: Bool) { isAgentTab = owns }
     func show(_ url: String) { self.url = url }
@@ -72,8 +74,8 @@ private actor RefundRunBridge: OhmBrowserBridge {
     }
     func closeTab(id: UUID) async -> Bool { true }
     func focusTab(id: UUID) async -> Bool {
-        Issue.record("An agent's own work never focuses a tab")
-        return false
+        focused.append(id)
+        return true
     }
     func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { true }
     func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
@@ -344,14 +346,13 @@ struct PermissionModeRunTests {
         #expect(await !run.go("https://play.google.com/?m=sam.doe@mail.example").isError)
     }
 
-    @Test("The agent uses its own tabs and granted ones, and shows a tab only when asked to")
+    @Test("The agent never takes the person's tab without naming it, and shows any tab it may use")
     func tabs() async {
         let run = await Run(.handsFree)
         await run.dispatcher.resetScopeForNewRun(personWords: "find me a flight", personRequest: "find me a flight")
         let result = await run.go("https://flights.example/")
         #expect(result.isError && result.contentJSON.contains("user's own tab"))
         #expect(await run.bridge.url == RefundRunBridge.support)
-        #expect(await run.call("browser_focus", ["tabID": run.bridge.tabID.uuidString]).isError)
         // Nor does a saved sign-in go into it, or the page move.
         for name in ["vault_fill", "vault_totp", "vault_passkey", "vault_new_password", "browser_show"] {
             let result = await run.call(name, ["to": "top", "credentialID": UUID().uuidString])
@@ -367,6 +368,12 @@ struct PermissionModeRunTests {
         #expect(await !run.go("https://flights.example/").isError)
         await run.bridge.own(false)
         #expect(await run.go("https://flights.example/2").isError)
+
+        // With Full Access, naming the tab is enough to show it and to use it from then on.
+        let tab = await run.bridge.tabID
+        #expect(await !run.call("browser_focus", ["tabID": tab.uuidString]).isError)
+        #expect(await run.bridge.focused == [tab])
+        #expect(await !run.go("https://flights.example/3").isError)
 
         let asking = await Run(.ask, answers: true)
         await asking.dispatcher.resetScopeForNewRun(personWords: "find me a flight", personRequest: "find me a flight")

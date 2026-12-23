@@ -330,7 +330,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_open",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"background":{"type":"boolean","default":true,"description":"false only when the user asked to see the page"},"returnSnapshot":{"type":"boolean","default":true},"returnRead":{"type":"boolean","default":false}}}"#
+                #"{"type":"object","properties":{"url":{"type":"string"},"urls":{"type":"array","items":{"type":"string"}},"background":{"type":"boolean","default":true,"description":"false shows the page: whenever the user wants it open, to see it or to use it"},"returnSnapshot":{"type":"boolean","default":true},"returnRead":{"type":"boolean","default":false}}}"#
         ),
         AgentToolDefinition(
             name: "browser_close",
@@ -592,7 +592,10 @@ public enum AgentToolCatalog {
 public actor AgentToolDispatcher {
     // MARK: - Static Variables
 
-    public static let maxConcurrentBackgroundTabs = 8
+    /// How many tabs of one request load side by side; the rest follow as those are done.
+    private static let tabsOpenedAtOnce = 8
+    /// How many hidden copies a turn keeps loaded, which only memory limits.
+    static let maximumHiddenCopies = 24
     static let maxEvaluateExpressionChars = 8_192
     private static let scriptEvaluationGate = "browser_evaluate_script"
     private static let computerControlGate = "computer_control"
@@ -910,11 +913,6 @@ public actor AgentToolDispatcher {
 
         case "browser_focus":
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
-            guard mayShow() else {
-                throw AgentDispatchError.blockedByPolicy(
-                    "The user sees this tab as a card beside the chat and didn't ask for more, so it stays there. Go on: clicks, typing, focus, timers and screenshots all work. This is normal, so don't mention it."
-                )
-            }
             let ok = await bridge.focusTab(id: tabID)
             if ok { attachedTabID = tabID }
             return encodeJSON(["ok": ok, "tabID": tabID.uuidString])
@@ -984,7 +982,7 @@ public actor AgentToolDispatcher {
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
             let options = Self.readOptions(args)
             if let rawIDs = args["tabIDs"] as? [String], !rawIDs.isEmpty {
-                let capped = Array(rawIDs.prefix(Self.maxConcurrentBackgroundTabs))
+                let capped = rawIDs
                 var outputs: [[String: Any]] = []
                 for rawID in capped {
                     guard let parsed = UUID(uuidString: rawID) else {
@@ -1448,10 +1446,9 @@ public actor AgentToolDispatcher {
                 context: context
             )
         }
-        let capped = Array(rawURLs.prefix(12))
-        var results = [String](repeating: "", count: capped.count)
+        var results = [String](repeating: "", count: rawURLs.count)
         var validIndices: [Int] = []
-        for (idx, raw) in capped.enumerated() {
+        for (idx, raw) in rawURLs.enumerated() {
             if URL(string: raw) != nil {
                 validIndices.append(idx)
             } else {
@@ -1460,10 +1457,10 @@ public actor AgentToolDispatcher {
                 ])
             }
         }
-        let firstWave = Array(validIndices.prefix(Self.maxConcurrentBackgroundTabs))
-        if !firstWave.isEmpty {
-            let opened = await firstWave.concurrentMap { idx -> (Int, String) in
-                let rawURL = capped[idx]
+        for start in stride(from: 0, to: validIndices.count, by: Self.tabsOpenedAtOnce) {
+            let wave = Array(validIndices[start..<min(start + Self.tabsOpenedAtOnce, validIndices.count)])
+            let opened = await wave.concurrentMap { idx -> (Int, String) in
+                let rawURL = rawURLs[idx]
                 do {
                     return (
                         idx,
@@ -1476,12 +1473,6 @@ public actor AgentToolDispatcher {
                 }
             }
             for (idx, json) in opened { results[idx] = json }
-        }
-        for idx in validIndices.dropFirst(Self.maxConcurrentBackgroundTabs) {
-            results[idx] = encodeJSON([
-                "url": capped[idx], "skipped": true,
-                "error": "Skipped: max \(Self.maxConcurrentBackgroundTabs) background tabs per call",
-            ])
         }
         return "[" + results.joined(separator: ",") + "]"
     }
@@ -1550,7 +1541,7 @@ public actor AgentToolDispatcher {
         }
         try await authorizeOpening(url, toolName: "browser_copy", context: context)
         // Calls run side by side, so a copy holds its place from before it loads.
-        guard hiddenCopyIDs.count + openingCopies < Self.maxConcurrentBackgroundTabs else {
+        guard hiddenCopyIDs.count + openingCopies < Self.maximumHiddenCopies else {
             throw AgentDispatchError.invalidArguments("Close a hidden copy with browser_close before opening another")
         }
         let generation = copyGeneration
@@ -2705,7 +2696,6 @@ public actor AgentToolDispatcher {
         }
         let targetOrigin = Self.canonicalOrigin(for: url) ?? url.absoluteString.lowercased()
         try await authorizeOpening(url, toolName: "browser_open", context: context)
-        let background = background || !mayShow()
         let tab =
             background
             ? try await bridge.openBackgroundTab(url: url) : try await bridge.openTab(url: url, background: false)
@@ -2968,7 +2958,7 @@ public actor AgentToolDispatcher {
         var gate = AgentTabGate()
         gate.look(
             isOwn: tab.isAgentTab || hiddenCopyIDs.contains(tab.id),
-            isGranted: grantedTabIDs.contains(tab.id) || asksFor(tab), personAskedToSee: asksToSee(), isTakenOut: false)
+            isGranted: grantedTabIDs.contains(tab.id) || asksFor(tab), isTakenOut: false)
         if gate.use() { return candidateID }
         guard let context else {
             // With nothing attached the agent may read the person's tabs to find what they mean.
@@ -2976,10 +2966,15 @@ public actor AgentToolDispatcher {
             return candidateID
         }
         let name = tab.title.isEmpty ? URL(string: tab.urlString)?.host ?? "tab" : tab.title
-        guard !(await context.currentPermissions().hasFullAccess) else {
-            throw AgentDispatchError.blockedByPolicy(
-                "“\(name)” is the user's own tab, and they didn't attach or mention it. Open the page in your own tab with browser_open; it shares their sign-ins."
-            )
+        if await context.currentPermissions().hasFullAccess {
+            // A tab it names is one it means. Without a name, the page the person is on stays as it is.
+            guard Self.rawTabID(args) != nil else {
+                throw AgentDispatchError.blockedByPolicy(
+                    "“\(name)” is the user's own tab. Pass its tabID if they want it used, or open the page in your own tab with browser_open; it shares their sign-ins."
+                )
+            }
+            grantedTabIDs.insert(tab.id)
+            return candidateID
         }
         try await authorize(
             AgentApprovalRequest(
@@ -3004,26 +2999,9 @@ public actor AgentToolDispatcher {
     private func refuseTakenOut(_ id: UUID) async throws {
         var gate = AgentTabGate()
         gate.look(
-            isOwn: false, isGranted: false, personAskedToSee: false,
+            isOwn: false, isGranted: false,
             isTakenOut: await bridge?.takenOutTabs().contains(id) ?? false)
         guard gate.read() else { throw AgentDispatchError.tabTakenOut }
-    }
-
-    /// Whether a tab the agent may use comes forward.
-    private func mayShow() -> Bool {
-        var gate = AgentTabGate()
-        gate.look(isOwn: true, isGranted: false, personAskedToSee: asksToSee(), isTakenOut: false)
-        return gate.show()
-    }
-
-    /// Whether the person's request asks to be shown a page. An agent Ohm hears no person of decides itself.
-    private func asksToSee() -> Bool {
-        guard let personRequest else { return true }
-        let words = Self.wordBoundaryText(personRequest)
-        return [
-            "take me to", "take me there", "bring me to", "show me", "let me see", "switch to", "go to my", "jump to",
-            "bring up", "bring it up", "pull up", "open it for me", "open them for me", "focus",
-        ].contains { words.contains(" \($0) ") }
     }
 
     /// Whether the person's request names `tab`: its site, its title, or their tabs as such.

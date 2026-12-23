@@ -1,1 +1,1 @@
-Show a tab to the user, only when they asked to see it. Every other tool works in a background tab just as in a shown one, so never call this for your own work.
+Bring a tab to the front whenever the person would want to see it: they asked for it, or it's where they take over. Every other tool works in a background tab just as in a shown one, so your own work doesn't need this.

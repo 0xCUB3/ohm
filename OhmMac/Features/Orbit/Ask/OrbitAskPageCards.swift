@@ -19,7 +19,7 @@ struct OrbitAskPageCards: View {
     // MARK: - Static Variables
 
     static let hiddenKey = "ohm.ask.pagesHidden"
-    static let width: CGFloat = 290
+    static let width: CGFloat = 208
 
     /// The tabs `thread` opened and the person's it works in, newest first, without a locked Space's.
     static func pages(
@@ -44,7 +44,7 @@ struct OrbitAskPageCards: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 ForEach(pages) { page in
                     OrbitAskPageCard(
                         model: model, thread: thread, page: page, isWorking: thread.isRunning && page.id == workingID
@@ -59,7 +59,7 @@ struct OrbitAskPageCards: View {
                         .accessibilityIdentifier("orbit-ask-close-agent-tabs")
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 12)
             .padding(.vertical, 12)
             .animation(.spring(duration: 0.35, bounce: 0.15), value: pages.map(\.id))
         }
@@ -71,7 +71,7 @@ struct OrbitAskPageCards: View {
 private struct OrbitAskPageCard: View {
     // MARK: - Static Variables
 
-    private static let size = CGSize(width: OrbitAskPageCards.width - 32, height: 161)
+    private static let size = CGSize(width: OrbitAskPageCards.width - 24, height: 115)
     private static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
 
     // MARK: - Variables
@@ -96,7 +96,7 @@ private struct OrbitAskPageCard: View {
                     picture: $picture, model: model, entry: (page.tab, page.space), isLive: isWorking,
                     finishedSteps: isWorking ? thread.runningTurn?.steps.count { $0.isFinished } ?? 0 : 0
                 )
-                .frame(width: Self.size.width, height: Self.size.height, alignment: .top)
+                .frame(width: Self.size.width, height: Self.size.height)
                 .background(.background)
                 .clipShape(Self.shape)
                 .overlay { Self.shape.strokeBorder(.primary.opacity(isHovered ? 0.2 : 0.1), lineWidth: 0.5) }
@@ -161,13 +161,16 @@ struct OrbitAskPagePicture: View {
     /// What a step did shows as soon as it is done, not at the next look.
     var finishedSteps = 0
 
-    private var ratio: CGFloat { picture.map { $0.size.width / max(1, $0.size.height) } ?? 1.6 }
     private var isLoading: Bool { page()?.live.isLoading == true }
 
     var body: some View {
         ZStack {
             if let picture {
-                Image(nsImage: picture).resizable().transition(.opacity)
+                // It fills its place from the top, whatever shape the page's window has.
+                Color.clear.overlay(alignment: .top) {
+                    Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill)
+                }
+                .transition(.opacity)
             } else {
                 OrbitTabFaviconView(
                     tab: entry.tab, favicons: model.browser.core.state.favicons, size: 28, cornerRadius: 6
@@ -176,8 +179,6 @@ struct OrbitAskPagePicture: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .aspectRatio(ratio, contentMode: .fit)
-        .fixedSize(horizontal: false, vertical: true)
         .task(id: isLive) {
             repeat {
                 await look()

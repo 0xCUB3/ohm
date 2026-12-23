@@ -453,7 +453,7 @@ private struct OrbitAskTabContent: View {
                     OrbitAskPagePicture(
                         picture: $approvalPicture, model: model, entry: page, isLive: true, width: 1200
                     )
-                    .frame(maxWidth: height * 1.6, maxHeight: height, alignment: .top)
+                    .frame(maxWidth: height * 1.6, maxHeight: height)
                     .clipShape(.rect(cornerRadius: 8))
                     .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.separator, lineWidth: 0.5) }
                     .frame(maxWidth: .infinity)

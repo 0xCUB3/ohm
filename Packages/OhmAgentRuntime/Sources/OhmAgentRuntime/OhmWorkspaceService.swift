@@ -270,7 +270,7 @@ public actor OhmWorkspaceService {
     public static let maxReadBytes = 512 * 1024
     public static let maxRunOutputBytes = 64 * 1024
     public static let defaultRunTimeout: Double = 30
-    public static let maxRunTimeout: Double = 120
+    public static let maxRunTimeout: Double = 3_600
     static let sandboxExecutable = "/usr/bin/sandbox-exec"
     static let maxCandidates = 8
     static let maxScanDepth = 3

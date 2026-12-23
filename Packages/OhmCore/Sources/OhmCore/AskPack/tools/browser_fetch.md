@@ -1,1 +1,1 @@
-Fast parallel headless HTTP/PDF fetch for up to 10 public URLs (0 tabs, optional `grep`).
+Fast parallel headless HTTP/PDF fetch for any number of public URLs (0 tabs, optional `grep`).

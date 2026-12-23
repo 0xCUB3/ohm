@@ -287,7 +287,7 @@ public enum BrowserFetchService {
         grep: String? = nil,
         allowedOrigins: Set<String>? = nil
     ) async -> [FetchedPage] {
-        let capped = Array(urls.prefix(10))
+        let capped = urls
         guard !capped.isEmpty else { return [] }
         let normalizedOrigins = normalizeAllowedOrigins(allowedOrigins)
         let limit = min(maxBatchConcurrency, capped.count)
@@ -1515,8 +1515,7 @@ public enum BrowserFetchService {
         grep: String? = nil,
         maxChars: Int = 6_000
     ) async -> [SearchResponse] {
-        let capped = Array(queries.prefix(5))
-        return await capped.concurrentMap { q in
+        await queries.concurrentMap { q in
             await searchOne(query: q, limit: limit, fetchTop: fetchTop, grep: grep, maxChars: maxChars)
         }
     }

@@ -4,7 +4,7 @@ import Foundation
 extension BrowserComputerAction {
     // MARK: - Static Variables
 
-    static let maximumSteps = 20
+    static let maximumSteps = 200
 
     // MARK: - Actions - Steps
 

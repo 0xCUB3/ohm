@@ -244,7 +244,7 @@ struct ReadAndActToolTests {
         let bridge = PersonsTabBridge()
         let dispatcher = AgentToolDispatcher(bridge: bridge)
         await withTaskGroup(of: Void.self) { group in
-            for index in 0..<14 {
+            for index in 0..<30 {
                 group.addTask {
                     _ = await run(
                         "browser_copy", ["url": "https://a.test/\(index)", "returnSnapshot": false], on: bridge,
@@ -252,7 +252,7 @@ struct ReadAndActToolTests {
                 }
             }
         }
-        #expect(await bridge.copies.count == AgentToolDispatcher.maxConcurrentBackgroundTabs)
+        #expect(await bridge.copies.count == AgentToolDispatcher.maximumHiddenCopies)
         await dispatcher.closeHiddenCopies()
         #expect(await bridge.copies.isEmpty)
         async let late = run("browser_copy", ["url": "https://a.test/late"], on: bridge, dispatcher: dispatcher)

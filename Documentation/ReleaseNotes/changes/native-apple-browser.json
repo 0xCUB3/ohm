@@ -1236,6 +1236,12 @@
       "category": "improved",
       "message": "The pages a chat works in are small live cards beside it, newest first. Click one to go to the tab, or close it there.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-pages",
+      "category": "improved",
+      "message": "Ask opens a page in front of you whenever that's what you want, however you ask, and a task has no cap on tabs, searches or fetched pages.",
+      "platforms": ["mac"]
     }
   ]
 }

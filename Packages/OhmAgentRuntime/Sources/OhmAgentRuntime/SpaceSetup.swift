@@ -75,7 +75,7 @@ public struct SpaceSetup: Sendable, Equatable, Decodable {
 
     // MARK: - Static Variables
 
-    private static let maximumPages = 40
+    private static let maximumPages = 400
     /// What fits in the one question the person answers, which leaves nothing out.
     static let maximumQuestion = 2_000
 
