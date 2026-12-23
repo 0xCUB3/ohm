@@ -37,9 +37,9 @@ final class BrowserToolbarState {
     var canShowAsk = false
     var activeDrawerThreadID: UUID?
     /// Where the page is in the window, which the toolbar reads from the window's own splits.
-    var page: ClosedRange<CGFloat> = 0...0
-
-    private var pageWidth: CGFloat { page.upperBound - page.lowerBound }
+    var page: ClosedRange<CGFloat> = 0...0 { didSet { pageWidth = page.upperBound - page.lowerBound } }
+    /// The toolbar fits the address field to this in the layout it changes in, and has nothing else to do for it.
+    @ObservationIgnored private var pageWidth: CGFloat = 0
 
     var isLocked: Bool { model.selectedSpaceIsLocked }
     var extensions: WebKitExtensionActions { WebKitExtensionActions(model: model) }
@@ -59,8 +59,8 @@ final class BrowserToolbarState {
     /// nothing out as tabs come and go.
     var locationWidths: ClosedRange<CGFloat> {
         let field = Self.fieldWidth(besidePageOf: pageWidth, besideSidebar: showsSidebar)
-        let tabs = OrbitTopbarView(model: model, compact: true)
-        return field...(layout.inline && tabs.supportsInlineEditing ? max(field, pageWidth) : field)
+        let isInline = layout.inline && OrbitTopbarView(model: model, compact: true).supportsInlineEditing
+        return field...(isInline ? max(field, pageWidth) : field)
     }
 
     // MARK: - Initializers
@@ -249,9 +249,8 @@ struct BrowserToolbarLocation: View {
 
     var body: some View {
         let editor = state.isEditing ? state.actions?.editor() : nil
-        let tabs = OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
-        if state.layout.inline && tabs.supportsInlineEditing {
-            tabs
+        if state.layout.inline, OrbitTopbarView(model: state.model, compact: true).supportsInlineEditing {
+            OrbitTopbarView(model: state.model, compact: true, editor: editor, page: state.page)
         } else {
             ZStack {
                 if let editor { editor } else { BrowserLocationButton(model: state.model) }

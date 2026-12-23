@@ -28,6 +28,14 @@ extension BrowserPage {
         webKitView.takeSnapshot(with: configuration) { image, _ in MainActor.assumeIsolated { completion(image) } }
     }
 
+    /// Runs `completion` once the page has drawn what it was last laid out for. An engine that can't tell runs it now.
+    func whenDrawn(_ completion: @escaping @MainActor () -> Void) {
+        guard let webKitView else { return completion() }
+        webKitView.callAsyncJavaScript(
+            "await new Promise(drawn => requestAnimationFrame(() => setTimeout(drawn)))", in: nil, in: .defaultClient
+        ) { _ in completion() }
+    }
+
     /// Runs `script` in the agents' world of every document the page starts from now on. An engine that takes no such
     /// script leaves its caller to run it once a document is there.
     func runAtDocumentStart(_ script: String) {

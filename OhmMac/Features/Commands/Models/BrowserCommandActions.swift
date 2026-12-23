@@ -261,13 +261,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     // MARK: - Chrome
 
-    func toggleSidebar() {
-        if chrome.columnVisibility == .detailOnly {
-            chrome.showSidebar()
-        } else {
-            chrome.hideSidebar()
-        }
-    }
+    func toggleSidebar() { chrome.toggleSidebar() }
 
     func openLocation() {
         chrome.openLocation(browser.shownTab?.url ?? "")
