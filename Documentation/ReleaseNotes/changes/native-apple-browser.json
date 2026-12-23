@@ -2138,6 +2138,12 @@
       "category": "fixed",
       "message": "Swiping up to your tabs on iPhone keeps up with your finger however many are open, and each tab's close button is there as soon as the tab is.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "ad-blocker-panel-leads-with-its-switch",
+      "category": "improved",
+      "message": "The Ad Blocker’s panel leads with the switch for the site, and names what it blocked right there.",
+      "platforms": ["mac"]
     }
   ]
 }
