@@ -804,6 +804,12 @@ public actor OhmWorkspaceService {
         return components
     }
 
+    /// Whether `path` is a credential file or in a credential folder.
+    static func holdsSecrets(_ path: String) -> Bool {
+        let names = path.lowercased().split(separator: "/").map(String.init)
+        return !secretNames.isDisjoint(with: names) || names.last.map(isSensitiveSecretFile) == true
+    }
+
     private static func isSensitiveSecretFile(_ loweredName: String) -> Bool {
         loweredName == ".env" || loweredName.hasPrefix(".env.") || loweredName == "id_rsa"
             || loweredName == "id_ed25519" || loweredName == "id_ecdsa" || loweredName.hasSuffix(".pem")

@@ -103,6 +103,8 @@ struct WarmSessionState<Session: WarmAgentSession> {
     var idleReapTask: Task<Void, Never>?
     /// The agent's own session for each of Ohm's that a later run can go on with.
     var savedSessionIDs: [UUID: String] = [:]
+    /// What the agent's session for each of Ohm's was last told of its folder.
+    var toldFolders: [UUID: String] = [:]
     var reuseCount = 0
     var spawnCount = 0
 
@@ -219,6 +221,17 @@ extension WarmSessionHarness {
     func resumeID(for request: HarnessRequest) -> String? {
         if let explicit = request.explicitResumeID { return explicit }
         return request.persistSession ? warm.savedSessionIDs[request.sessionID] : nil
+    }
+
+    /// Notes that the agent has `request`'s instructions, its folder's among them. One whose turn was cut short may not.
+    func noteTold(_ request: HarnessRequest, ifHeard isHeard: Bool = true) {
+        warm.toldFolders[request.sessionID] = isHeard ? request.folderBrief : nil
+    }
+
+    /// `request` as the agent is to hear it: with its folder's brief too when its session was never told it, or not as it
+    /// reads now, which an agent that keeps the instructions a session began with would otherwise miss.
+    func telling(_ request: HarnessRequest) -> HarnessRequest {
+        warm.toldFolders[request.sessionID] == request.folderBrief ? request : request.tellingFolder()
     }
 
     func forgetSession(_ id: UUID) { warm.savedSessionIDs.removeValue(forKey: id) }

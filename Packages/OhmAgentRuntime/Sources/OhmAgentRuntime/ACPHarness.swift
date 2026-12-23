@@ -252,6 +252,9 @@ public actor ACPHarness: WarmSessionHarness {
                         continuation.yield(.modelResolved(resolvedModelID))
                     }
 
+                    // A fresh session's first message has all its instructions, and one it loaded only those of its time.
+                    if !session.hasInstructions { await self.noteTold(request) }
+                    let request = await self.telling(request)
                     var promptText =
                         if session.hasInstructions {
                             request.userMessageForPersistentTurn
@@ -270,8 +273,7 @@ public actor ACPHarness: WarmSessionHarness {
                     if let command = request.commandParts {
                         // A command has to come first.
                         let instructions = session.hasInstructions ? nil : request.staticResolvedSystemInstructions
-                        let note = session.hasInstructions ? nil : request.folderNote()
-                        parts = [command.words, instructions, note, command.context].compactMap(\.self)
+                        parts = [command.words, instructions, command.context].compactMap(\.self)
                     }
                     var updates = SessionUpdates()
                     var work = AgentWorkReader()
@@ -285,6 +287,7 @@ public actor ACPHarness: WarmSessionHarness {
                         }
                     }
                     let wasInterrupted = liveTurn.wasInterrupted
+                    await self.noteTold(request, ifHeard: !wasInterrupted)
                     if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {
                         updates.finalText = resultText
                         continuation.yield(.textDelta(resultText))
@@ -300,6 +303,7 @@ public actor ACPHarness: WarmSessionHarness {
                         keepWarm = await self.park(session, evenIfCancelled: wasInterrupted)
                     }
                 } catch {
+                    await self.noteTold(request, ifHeard: false)
                     if !Task.isCancelled {
                         // Reap first so the stderr pipe hits EOF and the tail is complete.
                         SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
@@ -634,8 +638,7 @@ public actor ACPHarness: WarmSessionHarness {
 
     static func combinedPrompt(for request: HarnessRequest) -> String {
         [
-            request.resolvedSystemInstructions?.trimmingCharacters(in: .whitespacesAndNewlines), request.folderNote(),
-            request.prompt,
+            request.resolvedSystemInstructions?.trimmingCharacters(in: .whitespacesAndNewlines), request.prompt,
         ].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "\n\n")
     }
 

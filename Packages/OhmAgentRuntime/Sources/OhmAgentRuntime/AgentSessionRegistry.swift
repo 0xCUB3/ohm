@@ -837,6 +837,9 @@ public enum OhmCLIArgParser {
                 guard i + 1 < args.count else {
                     throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
                 }
+                guard !args[i + 1].isEmpty else {
+                    throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
+                }
                 opts.workingDirectoryPath = args[i + 1]
                 i += 2
             case "--space":
@@ -858,9 +861,10 @@ public enum OhmCLIArgParser {
         }
         // Whoever names a folder says yes to working in it, and nobody is there to ask later. What the agent does on the
         // web is asked as ever.
+        if usesCurrentFolder, opts.workingDirectoryPath == nil { opts.workingDirectoryPath = "." }
         opts.permissionMode = HarnessPermissionMode(
             AgentPermissions(mode: opts.trustDialMode, editsFreely: true).folder(
-                usesCurrentFolder || opts.workingDirectoryPath?.isEmpty == false, isPrivateSpace: opts.isPrivate))
+                opts.workingDirectoryPath != nil, isPrivateSpace: opts.isPrivate))
         opts.prompt = promptParts.joined(separator: " ")
         return opts
     }
