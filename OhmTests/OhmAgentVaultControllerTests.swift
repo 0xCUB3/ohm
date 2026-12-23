@@ -579,7 +579,6 @@ final class OhmAgentVaultControllerTests: XCTestCase {
     /// from it, and what they used last first. Only Ask may ask for one they chose nothing for.
     func testAnAgentFindsOnlyTheSitesOwnSignInsItMayUse() async throws {
         let controller = OhmAgentVaultController(isolated: true, defaults: try preferences())
-        controller.isInFullAccess = { false }
         let browser = BrowserStore(
             seed: SessionState.Seed.preview, credentialVault: KeychainCredentialVault.inMemory())
         let spaceID = browser.selectedSpaceID
@@ -590,17 +589,17 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         let ada = try await save("ada", at: "https://login.shop.example")
         _ = try await save("ada", at: "https://shop.example.evil.test")
         let page = try XCTUnwrap(URL(string: "https://www.shop.example/"))
-        func found(named account: String? = nil, isAsk: Bool = true) async throws -> [UUID] {
-            try await controller.signIns(toSiteOf: page, named: account, isAsk: isAsk, browser: browser).map(\.id)
+        func found(named account: String? = nil, asker: VaultAsker = .ask) async throws -> [UUID] {
+            try await controller.signIns(toSiteOf: page, named: account, asker: asker, browser: browser).map(\.id)
         }
 
         let asks = try await found()
         XCTAssertEqual(asks, [ada.id])
-        XCTAssertTrue(controller.asksFirst(for: .login(ada)))
-        let others = try await found(isAsk: false)
+        XCTAssertTrue(controller.asksFirst(for: .login(ada), asker: .ask))
+        let others = try await found(asker: .agent)
         XCTAssertEqual(others, [], "Another agent can't ask.")
         controller.allow(ada.id)
-        XCTAssertFalse(controller.asksFirst(for: .login(ada)))
+        XCTAssertFalse(controller.asksFirst(for: .login(ada), asker: .ask))
 
         let bob = try await save("bob", at: "https://shop.example")
         do {

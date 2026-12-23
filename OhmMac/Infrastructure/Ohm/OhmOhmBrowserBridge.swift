@@ -58,6 +58,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     var homeSpaceID: UUID?
     /// Whether this is Ask's own bridge, the only one Full Access lets sign in by itself.
     var isAsk: Bool { agentClient == nil }
+    /// Who uses the vault here. Full Access counts only while this Mac is in it and the chat's folder doesn't hold it
+    /// back.
+    var vaultAsker: VaultAsker {
+        guard isAsk else { return .agent }
+        return application.vault.isInFullAccess() && trust(of: agentID).dial == .handsFree ? .fullAccess : .ask
+    }
     /// The refs and outline of each tab's latest snapshot observed by this bridge.
     private var refs: [UUID: [PageRef]] = [:]
     private var trees: [UUID: String] = [:]
@@ -511,7 +517,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         // The person may have left Full Access, or chosen Never, since this was allowed.
         guard
             application.vault.stillAllows(
-                credentialID, under: policy, isAsk: isAsk, kept: kept)
+                credentialID, under: policy, asker: vaultAsker, kept: kept)
         else {
             throw OhmVaultError.deniedByPolicy(.never)
         }
@@ -557,7 +563,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await rejectIfCustomScriptRan(on: target, origin: target.origin, credentialID: id, action: action)
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: spaceID, origin: target.origin, actionDescription: asking,
-            actor: agentClient ?? agentName, action: action, isAsk: isAsk)
+            actor: agentClient ?? agentName, action: action, asker: vaultAsker)
         try await verifyVaultTargetAfterApproval(target, credentialID: id, action: action, under: policy)
 
         let secret = secret()
@@ -620,7 +626,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         try await application.vault.enforceAgentPolicy(
             credentialID: id, in: target.space.id, origin: target.origin,
             actionDescription: String(localized: "Allow \(agentName) to sign in to \(target.origin)"),
-            actor: agentClient ?? agentName, action: .useAccount, isAsk: isAsk)
+            actor: agentClient ?? agentName, action: .useAccount, asker: vaultAsker)
         _ = try committedVaultTarget(tabID: target.ownerID)
         await audit(.useAccount, .allowed, credentialID: id, in: target.space.id, origin: target.origin)
     }
@@ -639,7 +645,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             var isVerified: Bool { verified.load(ordering: .acquiring) }
         }
         let kept = record.metadata.agentPolicy
-        let policy = await application.vault.agentPolicy(for: id, isAsk: isAsk, kept: kept)
+        let policy = await application.vault.agentPolicy(for: id, asker: vaultAsker, kept: kept)
         let didVerifyUser = VerificationFlag()
         let context = VirtualAuthenticatorContext(
             spaceID: space.id,
@@ -682,7 +688,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 origin: expectedOrigin,
                 preAuthorized: true,
                 preAuthorizedUserVerified: didVerifyUser.isVerified,
-                isAsk: isAsk,
+                asker: vaultAsker,
                 under: policy
             )
         else {
@@ -705,11 +711,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             throw OhmVaultError.fillFailed("No visible new password field found on the active page.")
         }
         // Outside Full Access the person was asked for this, the password it replaces included.
-        if !application.vault.isInFullAccess() { application.vault.allow(id) }
+        let wasAsked = trust(of: agentID).dial != .handsFree
+        if wasAsked { application.vault.allow(id) }
         let policy = try await application.vault.enforceAgentPolicy(
             credentialID: id, in: space.id, origin: expectedOrigin,
             actionDescription: String(localized: "Allow \(agentName) to save a new password for \(expectedOrigin)"),
-            actor: agentClient ?? agentName, action: .savePassword, isAsk: isAsk)
+            actor: agentClient ?? agentName, action: .savePassword, asker: vaultAsker)
         guard
             let password = try browser.core.query(StrongPassword(requirements: .none, style: .grouped)).drawPassword()
         else { throw OhmVaultError.fillFailed("No password could be made.") }
@@ -722,7 +729,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             })
         {
             username = current.account
-            if !application.vault.isInFullAccess() { application.vault.allow(current.id) }
+            if wasAsked { application.vault.allow(current.id) }
             _ = try await fillLogin(current.id, into: target)
         }
         let saved = try await browser.saveCredential(
@@ -789,6 +796,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     func keptPages(in space: SpaceModel) -> [String] {
         (space.shownPins + space.tabs.models.filter { $0.placement == .saved })
             .compactMap { $0.nativeView == nil ? $0.savedURL ?? $0.url : nil }.map(SpaceSetup.path(of:))
+    }
+
+    /// What agents may do on their own in chat `id`.
+    func trust(of id: UUID) -> OhmAskTrust {
+        var trust = OhmAskTrust.saved
+        if let ask = application.ohm.intelligence?.ask { trust.dial = ask.dial(of: id) }
+        return trust
     }
 
     /// Metadata for an unlocked, non-private web tab without loading or reading its page.

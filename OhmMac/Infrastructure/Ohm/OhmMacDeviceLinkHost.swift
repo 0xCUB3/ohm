@@ -222,6 +222,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
                 onChangeChat: { [weak self] id, change in await self?.change(id, change) ?? false },
+                onChangeFolder: { [weak self] path, settings in await self?.changeFolder(path, settings) ?? false },
                 onViewChat: { [weak self] id, peer in await self?.view(id, on: peer.peerID) },
                 onFetchProviderSettings: { [weak self] forceRefresh in
                     let snapshot = await Task.detached(priority: .userInitiated) {
@@ -473,7 +474,26 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             }
             return summary(thread)
         }
-        return RemoteChatList(chats, isComplete: true, spaceIDs: spaceIDs.sorted { $0.uuidString < $1.uuidString })
+        var list = RemoteChatList(
+            chats, isComplete: true, spaceIDs: spaceIDs.sorted { $0.uuidString < $1.uuidString })
+        list.folders = Set(chats.compactMap(\.workspacePath)).sorted().compactMap { path in
+            ask().map { ask in
+                let known = ask.entry(of: AskFolder(path: path))
+                return ChatFolder(
+                    path: path, repository: known.repository, icon: known.icon, rules: known.rules,
+                    settings: known.settings)
+            }
+        }
+        return list
+    }
+
+    /// Keeps `settings` for a folder this Mac's shown chats work in, and for no other.
+    private func changeFolder(_ path: String, _ settings: ChatFolderSettings) -> Bool {
+        guard let ask = ask(), ask.threads.contains(where: { $0.workspacePath == path && isShareableThread($0) }) else {
+            return false
+        }
+        ask.keep(settings, for: path)
+        return true
     }
 
     private func change(_ id: UUID, _ change: ChatChange) -> Bool {

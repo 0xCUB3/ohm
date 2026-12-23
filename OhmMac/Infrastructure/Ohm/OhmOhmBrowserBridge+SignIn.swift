@@ -61,7 +61,7 @@ extension OhmOhmBrowserBridge {
     }
 
     func savedSignIns(at url: URL, named account: String?) async throws -> [SavedSignIn] {
-        try await application.vault.signIns(toSiteOf: url, named: account, isAsk: isAsk, browser: browser)
+        try await application.vault.signIns(toSiteOf: url, named: account, asker: vaultAsker, browser: browser)
     }
 }
 
@@ -110,7 +110,7 @@ private final class TabSignIn: AgentSignInPage {
         try await bridge.savedSignIns(at: url, named: account)
     }
 
-    func asksFirst(for way: SavedSignIn) -> Bool { bridge.application.vault.asksFirst(for: way) }
+    func asksFirst(for way: SavedSignIn) -> Bool { bridge.application.vault.asksFirst(for: way, asker: bridge.vaultAsker) }
 
     func offers(_ way: SavedSignIn, on look: AgentSignIn.Look) async -> Bool {
         guard way.fits(look.url) else { return false }

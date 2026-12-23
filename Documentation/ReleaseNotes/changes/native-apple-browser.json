@@ -1862,6 +1862,18 @@
       "category": "new",
       "message": "Choose the folder a chat works in, and which Mac it's on, from your iPhone or iPad.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "ask-chats-by-folder",
+      "category": "new",
+      "message": "Show one folder's chats, or group the list by folder, from the buttons beside Search. The same repository on two Macs is one group.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-folder-settings",
+      "category": "new",
+      "message": "Give a folder its own name, icon, agent and permissions for its chats. Right-click the folder above the message field, or use its heading in the chat list.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

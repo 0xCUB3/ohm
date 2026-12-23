@@ -17,6 +17,8 @@ struct AskMacModels: Codable, Sendable {
     var spaceIDs: [UUID]?
     /// The folders its chats use and when each last was, for a device that doesn't have those chats itself.
     var folders: [String: Date]?
+    /// What the Mac says of those folders and what the person chose for each.
+    var entries: [ChatFolder]?
 }
 
 /// How far an answer to a paired Mac got. One that arrived is forgotten.
@@ -147,6 +149,10 @@ final class AskSessionStore {
     var shownMacID = UserDefaults.standard.string(forKey: "ohm.ask.shownMac").flatMap(UUID.init(uuidString:)) {
         didSet { UserDefaults.standard.set(shownMacID?.uuidString, forKey: "ohm.ask.shownMac") }
     }
+    /// The one folder whose chats the list shows, by its group's key, where a Space has it. Kept for next launch.
+    var shownFolder = UserDefaults.standard.string(forKey: "ohm.ask.shownFolder") {
+        didSet { UserDefaults.standard.set(shownFolder, forKey: "ohm.ask.shownFolder") }
+    }
     /// Told once the person chose another mode for Ask, which is saved by then.
     @ObservationIgnored var trustDialChanged: (() -> Void)?
 
@@ -196,6 +202,13 @@ final class AskSessionStore {
     @ObservationIgnored private let works: AskStepWorkArchive
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
     @ObservationIgnored let lastFolders: AskLastFolders
+    /// What this Mac's folders say of themselves and what the person chose for each, by path. Only the choices are kept.
+    var folders: [String: ChatFolder] = [:]
+    /// Where each path chats use really leads, looked up once.
+    @ObservationIgnored var resolvedPaths: [String: String] = [:]
+    /// Reads what a folder of this Mac says of itself. Nil on a device that runs no agents.
+    @ObservationIgnored var readFolder: ((String) async -> ChatFolder)?
+    @ObservationIgnored let folderArchive: OhmLocalArchive<[String: ChatFolderSettings]>
     /// The title being written for each thread. A title lands only while its entry is here.
     @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
@@ -254,6 +267,7 @@ final class AskSessionStore {
         macArchive = OhmLocalArchive(
             url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
         works = AskStepWorkArchive(folder: archive.url.deletingLastPathComponent().appending(path: "Work"))
+        folderArchive = OhmLocalArchive(url: archive.url.deletingLastPathComponent().appending(path: "folders.json"))
         self.reconnectDelays = reconnectDelays
         _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
         // A turn that was running when Ohm last quit didn't finish. Also scrub
@@ -302,6 +316,9 @@ final class AskSessionStore {
         threads.removeAll(where: isBlank)
         if threads.count != count { scrubbedLegacyExcerpts = true }
         macModels = macArchive.read() ?? [:]
+        folders = (folderArchive.read() ?? [:]).reduce(into: [:]) {
+            $0[$1.key] = ChatFolder(path: $1.key, settings: $1.value)
+        }
         if scrubbedLegacyExcerpts { save() }
         for thread in threads where thread.lifecycleState == .unreachable { rejoin(thread.id) }
         local?.listenForOffers { [weak self] id, offer in
@@ -458,6 +475,13 @@ final class AskSessionStore {
         let list = providers(for: hostDeviceID)
         let chosen = list.first(where: \.isReady) ?? list.first
         return (chosen?.id, chosen?.defaultModel?.id, chosen?.defaultModel?.defaultEffortID)
+    }
+
+    /// What a chat started in `folder` runs on: what the person chose for the folder, or else its Mac's last.
+    func defaultSelection(for folder: AskFolder) -> (providerID: String?, modelID: String?, effortID: String?) {
+        let settings = entry(of: folder).settings
+        guard settings.providerID != nil else { return defaultSelection(for: folder.hostID) }
+        return (settings.providerID, settings.modelID, settings.effortID)
     }
 
     /// Loads the installed agents, models, and effort levels offered by paired Mac `hostID`, joining a refresh
@@ -701,11 +725,12 @@ final class AskSessionStore {
             threadID = UUID()
         }
         let resolvedHostID = runsLocally ? hostDeviceID : hostDeviceID ?? deviceLink.pairedMacs.first?.id
-        let defaults = defaultSelection(for: resolvedHostID)
+        let workspacePath = workspacePath ?? (resolvedHostID == nil ? startingFolder(in: spaceID) : nil)
+        let defaults = defaultSelection(for: AskFolder(hostID: resolvedHostID, path: workspacePath))
         var thread = BrowserAskThread(
             id: threadID, title: String(localized: "New Chat"),
             hostDeviceID: resolvedHostID,
-            workspacePath: workspacePath ?? (resolvedHostID == nil ? startingFolder(in: spaceID) : nil),
+            workspacePath: workspacePath,
             providerID: defaults.providerID, modelID: defaults.modelID,
             effortID: defaults.effortID, spaceID: spaceID, awaitsTitle: true)
         if shouldAdopt, let composer = composers.removeValue(forKey: spaceID) {
@@ -953,10 +978,14 @@ final class AskSessionStore {
             }
         }
 
+        let own = Set(folderChoices(in: spaceID).map(\.id))
+        let shownFolder = trimmed.isEmpty ? shownFolder.flatMap { own.contains($0) ? $0 : nil } : nil
         var buckets = TriageBuckets()
         for thread in visible {
             if trimmed.isEmpty, self.spaceID(of: thread) != spaceID {
                 if [.needsInput, .working].contains(thread.lifecycleState) { buckets.elsewhere.append(thread) }
+            } else if let shownFolder, folderKey(of: thread) != shownFolder {
+                continue
             } else if thread.isSettled {
                 buckets.settled.append(thread)
             } else if thread.isPinned {
@@ -1180,7 +1209,11 @@ final class AskSessionStore {
     func setWorkspace(_ path: String?, for id: UUID) {
         let path = path?.isEmpty == false ? path : nil
         if path == nil { clearedWorkspaces.insert(id) } else { clearedWorkspaces.remove(id) }
-        update(id) { $0.workspacePath = path }
+        update(id) {
+            // A linked device sends back the folder it was told of, which chooses nothing.
+            if $0.workspacePath != path { $0.isFolderAgents = false }
+            $0.workspacePath = path
+        }
     }
 
     /// Starts a task immediately from the unified Search/Ask bar or sidebar
@@ -1279,8 +1312,17 @@ final class AskSessionStore {
             isSteered: replaced != nil, attachments: attachments)
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
         // A chat that goes on without a folder leaves the last one for new chats.
-        if thread.hostDeviceID == nil, thread.workspacePath != nil || thread.turns.isEmpty || clearsWorkspace {
+        if thread.hostDeviceID == nil, !thread.isFolderAgents,
+            thread.workspacePath != nil || thread.turns.isEmpty || clearsWorkspace
+        {
             lastFolders[thread.spaceID] = thread.workspacePath
+        }
+        // A folder taken off the list is back once a chat starts there.
+        if thread.hostDeviceID == nil, thread.turns.isEmpty, let path = thread.workspacePath,
+            case var settings = entry(of: AskFolder(path: path)).settings, settings.isRemoved == true
+        {
+            settings.isRemoved = nil
+            keep(settings, for: path)
         }
         update(id) {
             if $0.turns.isEmpty, $0.awaitsTitle { $0.title = ChatTitle.local(for: prompt) }
@@ -1964,7 +2006,7 @@ final class AskSessionStore {
             isVisible(thread)
         else { return }
         let request = ChatTitleRequest(
-            sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.reply,
+            sessionID: thread.remoteSessionID, prompt: turn.displayPrompt, reply: turn.plainReply,
             providerID: turn.providerID)
         let backend = backend(for: thread.hostDeviceID)
         titleTasks[id] = Task { [weak self] in
@@ -2128,7 +2170,10 @@ final class AskSessionStore {
         case .workspacePathSynced(let path):
             update(id, touch: false) { $0.workspacePath = path }
         case .workspaceBound(let path, let created):
-            update(id, touch: false) { $0.workspacePath = path }
+            update(id, touch: false) {
+                if $0.workspacePath != path { $0.isFolderAgents = true }
+                $0.workspacePath = path
+            }
             let abbreviated = Self.abbreviateHome(path)
             let summary =
                 created

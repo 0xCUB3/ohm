@@ -111,6 +111,7 @@ extension OhmOhmBrowserBridge {
         if let chat = changes.chat {
             let ask = application.ohm.activate().ask
             let id = ask.startThread(in: spaceID, workspacePath: chat.folder, select: false).id
+            ask.update(id) { $0.isFolderAgents = chat.folder != nil }
             if let message = chat.message { ask.send(message, in: id) }
             undo.add { ask.deleteThread(id) }
             report.chat = SpaceSetupReport.Item(id: id.uuidString, status: "started")

@@ -12,7 +12,11 @@ struct OrbitAskThreadSidebar: View {
     let onUndoSettle: () -> Void
     let perform: (AskChatAction, BrowserAskThread) -> Void
     let browser: BrowserStore?
-    let onNewThread: (() -> Void)?
+    /// Starts a chat, in a folder when given.
+    let onNewThread: (AskFolder?) -> Void
+    let onEditFolder: (AskFolder) -> Void
+    /// Whether the list has its own button for a new chat.
+    let showsNewThread: Bool
     let onExitSearch: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var renamingFieldFocused: Bool
@@ -29,6 +33,9 @@ struct OrbitAskThreadSidebar: View {
     @AppStorage("orbit.ask.otherSpacesExpanded") private var elsewhereExpanded = true
     @AppStorage("orbit.ask.settledShelfExpanded") private var settledExpanded = false
 
+    @AppStorage(OrbitAskFolderFilter.groupsKey) private var groupsByFolder = false
+    private let closedFolders = OrbitAskClosedFolders()
+
     private var showHost: Bool { ask.hosts.count > 1 }
 
     // MARK: - Body
@@ -36,12 +43,17 @@ struct OrbitAskThreadSidebar: View {
     var body: some View {
         let currentBuckets = ask.triageBuckets(
             in: browser?.shownSpace?.id, workingShelfEnabled: workingShelfEnabled, query: searchText)
+        let folders = ask.folderChoices(in: browser?.shownSpace?.id)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 OrbitSettingsSearchField(
                     text: $searchText, accessibilityLabel: String(localized: "Search Chats"), onExit: onExitSearch)
-                if let onNewThread {
-                    Button("New Chat", systemImage: "square.and.pencil", action: onNewThread)
+                if !folders.isEmpty {
+                    OrbitAskFolderFilter(ask: ask, choices: folders).menuStyle(.button).buttonStyle(.borderless)
+                        .fixedSize()
+                }
+                if showsNewThread {
+                    Button("New Chat", systemImage: "square.and.pencil") { onNewThread(nil) }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
                         .help("New Chat")
@@ -65,8 +77,14 @@ struct OrbitAskThreadSidebar: View {
             } else {
                 threadList {
                     threadSection("Pinned", isExpanded: $pinnedExpanded, items: currentBuckets.pinned)
-                    threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
-                    threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
+                    if groupsByFolder, !folders.isEmpty {
+                        ForEach(ask.folderGroups(of: currentBuckets.active + currentBuckets.working)) {
+                            folderSection($0)
+                        }
+                    } else {
+                        threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
+                        threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
+                    }
                     threadSection("Other Spaces", isExpanded: $elsewhereExpanded, items: currentBuckets.elsewhere)
                 }
             }
@@ -78,6 +96,7 @@ struct OrbitAskThreadSidebar: View {
         .animation(reduceMotion ? nil : .default, value: settledExpanded)
         .animation(reduceMotion ? nil : .default, value: isUndoOffered)
         .onChange(of: currentBuckets.ids) { rowsAreMoving = true }
+        .task { await ask.readFolders() }
         .task(id: currentBuckets.ids) {
             try? await Task.sleep(for: .milliseconds(300))
             if !Task.isCancelled { rowsAreMoving = false }
@@ -142,8 +161,19 @@ struct OrbitAskThreadSidebar: View {
         }
     }
 
+    private func folderSection(_ group: AskFolderGroup) -> some View {
+        let isExpanded = closedFolders.isExpanded(group.id)
+        return Section(isExpanded: isExpanded) {
+            ForEach(group.chats) { threadRow($0, group: group).tag($0.id) }
+        } header: {
+            OrbitAskFolderHeader(
+                ask: ask, group: group, isExpanded: isExpanded.wrappedValue, onNewChat: { onNewThread($0) },
+                onEdit: onEditFolder)
+        }
+    }
+
     @ViewBuilder
-    private func threadRow(_ item: BrowserAskThread) -> some View {
+    private func threadRow(_ item: BrowserAskThread, group: AskFolderGroup? = nil) -> some View {
         if renamingThreadID == item.id {
             TextField("Chat title", text: $renameDraft)
                 .focused($renamingFieldFocused)
@@ -157,7 +187,7 @@ struct OrbitAskThreadSidebar: View {
             let isHovered = item.id == hoveredThreadID && !rowsAreMoving
             OrbitAskSidebarRowContent(
                 snapshot: OrbitAskSidebarRowSnapshot.from(
-                    thread: item, ask: ask, space: browser?.otherSpace(of: item, in: ask)),
+                    thread: item, ask: ask, space: browser?.otherSpace(of: item, in: ask), group: group),
                 showHost: showHost,
                 isSelected: item.id == selectedThreadID,
                 hidesRelativeTime: isHovered

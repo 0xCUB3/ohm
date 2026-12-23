@@ -115,7 +115,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     /// Tracks which turn currently owns each thread so canceled turns and
     /// delayed stops can never displace or halt a newer replacement turn.
     private let turns = OhmThreadTurnRegistry()
-    private lazy var approvals = OhmAskApprovalRouter { [weak self] threadID, turnID in
+    private lazy var approvals = OhmAskApprovalRouter(trust: browser.trust) { [weak self] threadID, turnID in
         self?.turns.isActive(threadID: threadID, turnID: turnID) == true
     }
 
@@ -399,7 +399,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard let refreshedOrigin = recheckOrigin() else { return }
         let spawnDirectoryPath = HarnessRequest.resolvedSpawnDirectory(
             workingDirectory: validatedWorkspace,
-            permissionMode: Self.unrestricted(fullAccess) ? .fullAccess : .guardMode,
+            permissionMode: fullAccess && browser.trust(of: threadID).dial != .look ? .fullAccess : .guardMode,
             isPrivateSpace: refreshedOrigin.access.isPrivateSpace,
             hasMCPSocket: !mcpSocketPath.isEmpty
         ).path
@@ -414,7 +414,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         markTransportUsed(threadID)
         hibernateIdleTransports(excluding: [threadID])
         guard recheckOrigin() != nil else { return }
-        let trustDialMode: TrustDialMode = OhmAskTrust.saved.dial == .look ? .look : .ask
+        let trustDialMode: TrustDialMode = browser.trust(of: threadID).dial == .look ? .look : .ask
         // Keep `approvalHandler` presence identical to `run(...)` so Codex's WarmKey.approvalPolicy matches.
         let prewarmHandler: (@Sendable (AgentApprovalRequest) async -> Bool)? =
             trustDialMode == .look ? nil : { @Sendable _ in false }
@@ -551,7 +551,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         let spawnDirectoryPath = HarnessRequest.resolvedSpawnDirectory(
             workingDirectory: validatedWorkspace,
-            permissionMode: Self.unrestricted(request.fullAccess) ? .fullAccess : .guardMode,
+            permissionMode: request.fullAccess && policy.trustDialMode != .look ? .fullAccess : .guardMode,
             isPrivateSpace: origin.access.isPrivateSpace,
             hasMCPSocket: !mcpSocketPath.isEmpty
         ).path
@@ -816,7 +816,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
             workingDirectory: workingDirectory,
             policyContext: policy,
-            permissionMode: Self.unrestricted(fullAccess) ? .fullAccess : .guardMode,
+            permissionMode: fullAccess && policy.trustDialMode != .look ? .fullAccess : .guardMode,
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: resumeSessionID,
@@ -826,11 +826,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
             pack: pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
-    }
-
-    /// Whether an agent runs with its own tools for files and commands, which Read only never lets it.
-    private static func unrestricted(_ grantsFullAccess: Bool) -> Bool {
-        grantsFullAccess && OhmAskTrust.saved.dial != .look
     }
 
     /// The turn's prompt, followed by the files attached to it: each one's
@@ -1263,12 +1258,17 @@ final class OhmAskApprovalRouter {
     // MARK: - Variables
 
     private let isRunning: (_ threadID: UUID, _ turnID: UUID) -> Bool
+    private let trust: @MainActor (_ threadID: UUID) -> OhmAskTrust
     private var pending: [UUID: Pending] = [:]
     private var pendingWorkspace: [UUID: PendingWorkspace] = [:]
 
     // MARK: - Initializers
 
-    init(isRunning: @escaping (_ threadID: UUID, _ turnID: UUID) -> Bool) {
+    init(
+        trust: @escaping @MainActor (_ threadID: UUID) -> OhmAskTrust,
+        isRunning: @escaping (_ threadID: UUID, _ turnID: UUID) -> Bool
+    ) {
+        self.trust = trust
         self.isRunning = isRunning
     }
 
@@ -1285,7 +1285,7 @@ final class OhmAskApprovalRouter {
     ) -> AgentPolicyContext {
         AgentPolicyContext(
             isPrivateSpace: access.isPrivateSpace,
-            trustDialMode: OhmAskTrust.saved.dial == .look ? .look : .ask,
+            trustDialMode: trust(threadID).dial == .look ? .look : .ask,
             computerUseEnabled: OhmMacComputer.isEnabled,
             memoryAccess: access,
             approvalHandler: { [weak self] request in
@@ -1301,7 +1301,7 @@ final class OhmAskApprovalRouter {
                     events.yield(.workspaceBound(path: event.path, created: event.created))
                 }
             },
-            permissions: { await OhmAskTrust.saved.permissions },
+            permissions: { [trust] in await trust(threadID).permissions },
             onUnaskedPayment: { request in
                 events.yield(.paidUnasked(summary: request.actionSummary, site: request.domain))
             },
@@ -1356,7 +1356,7 @@ final class OhmAskApprovalRouter {
         events: AsyncStream<BrowserAskEvent>.Continuation
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
-        switch OhmAskTrust.saved.decision(on: request) {
+        switch trust(threadID).decision(on: request) {
         case .allow: return true
         case .block: return false
         case .ask: break
@@ -1390,7 +1390,7 @@ final class OhmAskApprovalRouter {
             return WorkspaceApprovalDecision(allowed: false)
         }
         // Full Access works in the folder the agent found once the person let agents edit files and run commands.
-        let permissions = OhmAskTrust.saved.permissions
+        let permissions = trust(threadID).permissions
         if permissions.hasFullAccess && permissions.runsCommands || permissions.asksNothing,
             request.kind == .confirmCandidate
         {

@@ -7,6 +7,16 @@ import OhmPageProbe
     import CoreGraphics
 #endif
 
+/// Who asks to use a saved sign-in the person chose nothing for.
+enum VaultAsker: Sendable {
+    /// Any agent but Ask, which may not.
+    case agent
+    /// Ask, which asks the person each time.
+    case ask
+    /// Ask in Full Access, which the device's owner approves once.
+    case fullAccess
+}
+
 /// Coordinates Ohm Vault's agentic credentials: Keychain-backed passkeys, per-Space and
 /// per-credential `VaultAgentPolicy`, local secret-free audit log, ephemeral read-back
 /// redaction tracking, imports and exports, and local WebAuthn virtual authenticator requests.
@@ -27,8 +37,8 @@ final class OhmAgentVaultController {
         let origin: String
         let preAuthorized: Bool
         let preAuthorizedUserVerified: Bool
-        /// Whether Ask asked, for whom Full Access can stand in for a choice the person never made.
-        let isAsk: Bool
+        /// Who asked, for whom Full Access can stand in for a choice the person never made.
+        let asker: VaultAsker
         /// The policy it was let through under.
         let policy: VaultAgentPolicy
         let expiresAt: Date
@@ -174,10 +184,10 @@ final class OhmAgentVaultController {
     /// The policy an agent's use of a login or passkey follows now. Where the person chose none, Ask in Full
     /// Access may use it while the device is unlocked, once its owner approved that, and in Ask one the person
     /// said yes to; anyone else may not.
-    func agentPolicy(for id: UUID, isAsk: Bool, kept: VaultAgentPolicy? = nil) async -> VaultAgentPolicy {
+    func agentPolicy(for id: UUID, asker: VaultAsker, kept: VaultAgentPolicy? = nil) async -> VaultAgentPolicy {
         if let choice = policyChoice(for: id, kept: kept) { return choice }
-        if isAsk, isAllowed(id), isDeviceUnlocked() { return .whileUnlocked }
-        guard isAsk, await fullAccess.ensure() else { return .never }
+        if asker != .agent, isAllowed(id), isDeviceUnlocked() { return .whileUnlocked }
+        guard asker == .fullAccess, await fullAccess.ensure() else { return .never }
         // The person may have chosen while the owner was asked.
         return policyChoice(for: id, kept: kept) ?? .whileUnlocked
     }
@@ -186,12 +196,22 @@ final class OhmAgentVaultController {
     /// be used. One the person set to Ask meanwhile needs an approval that `allowed`, the policy it was let
     /// through under, may not have asked for.
     func stillAllows(
-        _ id: UUID, under allowed: VaultAgentPolicy, isAsk: Bool, kept: VaultAgentPolicy? = nil
+        _ id: UUID, under allowed: VaultAgentPolicy, asker: VaultAsker, kept: VaultAgentPolicy? = nil
     ) -> Bool {
         if let choice = policyChoice(for: id, kept: kept) {
             return choice != .never && (choice != .ask || allowed == .ask)
         }
-        return isAsk && (fullAccess.stands || isAllowed(id)) && isDeviceUnlocked()
+        return standsIn(for: asker, using: id)
+    }
+
+    /// Whether Full Access, or the person's yes to one sign-in, stands in for a choice they never made about `id`.
+    private func standsIn(for asker: VaultAsker, using id: UUID) -> Bool {
+        guard isDeviceUnlocked() else { return false }
+        return switch asker {
+        case .agent: false
+        case .ask: isAllowed(id)
+        case .fullAccess: fullAccess.stands || isAllowed(id)
+        }
     }
 
     func ownPolicy(of id: UUID) -> VaultAgentPolicy? {
@@ -326,7 +346,7 @@ final class OhmAgentVaultController {
         origin: String,
         preAuthorized: Bool = true,
         preAuthorizedUserVerified: Bool = false,
-        isAsk: Bool = false,
+        asker: VaultAsker = .agent,
         under policy: VaultAgentPolicy = .ask
     ) -> Bool {
         guard let canonicalOrigin = Self.canonicalOriginString(from: origin),
@@ -340,7 +360,7 @@ final class OhmAgentVaultController {
             origin: canonicalOrigin,
             preAuthorized: preAuthorized,
             preAuthorizedUserVerified: preAuthorizedUserVerified,
-            isAsk: isAsk,
+            asker: asker,
             policy: policy,
             expiresAt: Date().addingTimeInterval(Self.armedPasskeyTTL)
         )
@@ -391,10 +411,10 @@ final class OhmAgentVaultController {
         actionDescription: String,
         actor: String,
         action: VaultAuditEntry.Action,
-        isAsk: Bool = false,
+        asker: VaultAsker = .agent,
         askApproval: (@MainActor () async -> Bool)? = nil
     ) async throws -> VaultAgentPolicy {
-        let policy = await agentPolicy(for: credentialID, isAsk: isAsk)
+        let policy = await agentPolicy(for: credentialID, asker: asker)
         func deny(_ detail: String) async {
             await recordDenial(
                 of: action, in: spaceID, at: origin, credentialID: credentialID, actor: actor, detail: detail)
@@ -440,7 +460,7 @@ final class OhmAgentVaultController {
     /// The saved ways in to the site of `page` an agent may use or ask for: those of the account named, of the only
     /// one, or of the one used last, and of these the last used first.
     func signIns(
-        toSiteOf page: URL, named account: String?, isAsk: Bool, browser: BrowserStore
+        toSiteOf page: URL, named account: String?, asker: VaultAsker, browser: BrowserStore
     ) async throws -> [SavedSignIn] {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         let logins = try await browser.credentialVault.descriptors().compactMap { login -> SavedSignIn? in
@@ -449,7 +469,7 @@ final class OhmAgentVaultController {
         let usable = ((try await passkeyStore.passkeys()).map(SavedSignIn.passkey) + logins).filter {
             guard $0.signsIn(toSiteOf: page) else { return false }
             // Only Ask can ask for what the person chose nothing for.
-            return policyChoice(for: $0.id, kept: $0.keptPolicy).map { $0 != .never } ?? isAsk
+            return policyChoice(for: $0.id, kept: $0.keptPolicy).map { $0 != .never } ?? (asker != .agent)
         }
         guard !usable.isEmpty else { return [] }
         let first = try await choice(of: usable, named: account)
@@ -475,8 +495,8 @@ final class OhmAgentVaultController {
 
     /// Whether Ask has to ask the person before it signs in with `signIn`: outside Full Access, where they chose
     /// nothing for it.
-    func asksFirst(for signIn: SavedSignIn) -> Bool {
-        policyChoice(for: signIn.id, kept: signIn.keptPolicy) == nil && !isInFullAccess() && !isAllowed(signIn.id)
+    func asksFirst(for signIn: SavedSignIn, asker: VaultAsker) -> Bool {
+        asker == .ask && policyChoice(for: signIn.id, kept: signIn.keptPolicy) == nil && !isAllowed(signIn.id)
     }
 
     /// The person said yes to one sign-in with `id`, which stands for as long as one takes.
@@ -589,7 +609,7 @@ final class OhmAgentVaultController {
             // since, or a login they set to Never or Ask, signs nothing on the strength of it.
             if let armed, let passkey = candidates.first(where: { $0.id == armed.credentialID }),
                 !stillAllows(
-                    passkey.id, under: armed.policy, isAsk: armed.isAsk, kept: passkey.agentPolicy)
+                    passkey.id, under: armed.policy, asker: armed.asker, kept: passkey.agentPolicy)
             {
                 overrides[passkey.id] = .never
             } else if let armed, armed.policy == .whileUnlocked {
@@ -627,7 +647,7 @@ final class OhmAgentVaultController {
                     // page hears that they were verified only while it stands.
                     preAuthorizedUserVerified: armed.map {
                         $0.preAuthorizedUserVerified
-                            || ($0.isAsk && (fullAccess.stands || isAllowed($0.credentialID)) && isDeviceUnlocked())
+                            || standsIn(for: $0.asker, using: $0.credentialID)
                     } ?? false,
                     userVerification: userVerification,
                     context: context

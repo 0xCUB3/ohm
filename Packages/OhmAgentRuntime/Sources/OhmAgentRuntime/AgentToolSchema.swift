@@ -2756,11 +2756,14 @@ public actor AgentToolDispatcher {
                 answer["signedIn"] = true
                 return encodeJSON(answer)
             case .asksFirst(let id, let way, let site):
-                try await authorize(
+                // A folder in Full Access says nothing about saved sign-ins while this Mac isn't in it.
+                let isAllowed = try await authorize(
                     AgentApprovalRequest(
                         toolName: "browser_sign_in", domain: site, actionSummary: way.request(to: site),
-                        reversibility: .siteCanUndo, tabID: tabID, targetOrigin: "https://\(site)", kind: .fill),
+                        reversibility: .siteCanUndo, tabID: tabID, targetOrigin: "https://\(site)", kind: .fill,
+                        isSwitchedOff: await context.currentPermissions().hasFullAccess),
                     asksAlways: true, context: context)
+                guard isAllowed else { throw OhmVaultError.deniedByPolicy(.never) }
                 turn = .allowed(id)
             case .needsPerson(let need) where asked.insert(need).inserted:
                 try await wait(for: need, tabID: tabID, site: url, bridge: bridge, context: context)
