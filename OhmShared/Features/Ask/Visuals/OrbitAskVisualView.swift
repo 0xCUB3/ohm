@@ -26,7 +26,7 @@ struct OrbitAskVisualView: View {
     /// start once the entire answer has been checked.
     private var preview: OrbitAskVisualBlock? {
         guard block.kind == .html, host.isStreaming,
-            !block.isComplete || block.source.contains("text/ohm")
+            !block.source.contains("data-steps"), !block.isComplete || block.needsPreflight
         else { return nil }
         let text = block.source.prefix(
             upTo: block.source.range(of: "<script", options: .caseInsensitive)?.lowerBound ?? block.source.endIndex)
@@ -50,33 +50,44 @@ struct OrbitAskVisualView: View {
 
     var body: some View {
         let chart = chart
+        let preview = preview
         let failure = failureText(chart: chart)
-        Group {
+        ZStack(alignment: .topLeading) {
             if let failure {
                 failureRow(failure)
             } else if let chart {
                 OrbitAskChartView(spec: chart, theme: theme)
                     .transition(.opacity)
                     .modifier(controls(chart: chart))
-            } else if let preview {
-                drawn(preview)
-                    .frame(minHeight: reservedHeight, alignment: .top)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            } else if block.kind == .chart || !block.isComplete
-                || (host.isStreaming && block.source.contains("text/ohm"))
+            } else if preview == nil
+                && (block.kind == .chart || !block.isComplete
+                    || (host.isStreaming && block.needsPreflight))
             {
                 OrbitAskVisualBuildingView(block: block)
                     .frame(height: reservedHeight)
                     .transition(.opacity)
             } else {
-                drawn(block).modifier(controls(chart: nil))
+                // The same native surface stays attached as each preview
+                // becomes interactive. A fading copy could take its page back.
+                drawn(preview ?? block)
+                    .frame(minHeight: preview == nil ? nil : reservedHeight, alignment: .top)
+                    .modifier(controls(chart: nil))
+                    .allowsHitTesting(preview == nil)
+                    .accessibilityHidden(preview != nil)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // A streaming preview becoming interactive keeps the same viewport.
         .onDisappear { model.moved(isNear: false, width: 0) }
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+        .onGeometryChange(for: Placement.self) { proxy in
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            // Close enough to the screen that it is ready by the time it gets there.
+            let reach = proxy.bounds(of: .scrollView)?.insetBy(dx: 0, dy: -240)
+            return Placement(isNear: reach?.intersects(bounds) ?? true, width: proxy.size.width)
+        } action: { placement in
+            width = placement.width
+            model.moved(isNear: placement.isNear, width: placement.width)
+        }
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: block.isComplete)
         .sheet(item: $sheet) { page in
             OrbitAskVisualSheet(
@@ -113,14 +124,6 @@ struct OrbitAskVisualView: View {
         // The model moves the height itself, outside the fade's animation.
         .frame(height: model.height ?? reservedHeight, alignment: .top)
         .clipped()
-        .onGeometryChange(for: Placement.self) { proxy in
-            let bounds = CGRect(origin: .zero, size: proxy.size)
-            // Close enough to the screen that it is ready by the time it gets there.
-            let reach = proxy.bounds(of: .scrollView)?.insetBy(dx: 0, dy: -240)
-            return Placement(isNear: reach?.intersects(bounds) ?? true, width: proxy.size.width)
-        } action: { placement in
-            model.moved(isNear: placement.isNear, width: placement.width)
-        }
         .onChange(of: DrawingKey(block: shown, theme: theme, turnID: host.turnID), initial: true) {
             model.glides = !reduceMotion
             model.onState = shown == block ? host.remember : nil

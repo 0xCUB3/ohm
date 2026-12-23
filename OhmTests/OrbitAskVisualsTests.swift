@@ -112,6 +112,21 @@ final class OrbitAskVisualsTests: XCTestCase {
         for source in Self.reachingOut(to: site) {
             _ = try? await page.draw(drawing(source + "<p>Shown</p>"))
         }
+        // A raw worker in WebKit's isolated client can bypass the page CSP.
+        // Check the content rules independently of the program's API restrictions.
+        let blocked = try await run(
+            page,
+            """
+            const source = 'fetch("\(site)/raw").then(()=>postMessage(false),()=>postMessage(true))';
+            const url = URL.createObjectURL(new Blob([source], {type:"text/javascript"}));
+            const worker = new Worker(url);
+            URL.revokeObjectURL(url);
+            return await new Promise(resolve => {
+              worker.onmessage = e => { worker.terminate(); resolve(e.data); };
+              worker.onerror = () => resolve(false);
+            });
+            """)
+        XCTAssertEqual(blocked as? Bool, true)
         // The same markup in a tab, where the file's own policy holds it.
         let tab = try await openedInTab(Self.reachingOut(to: site).joined() + "<p>Shown</p>")
         try await Task.sleep(for: .seconds(1.5))
@@ -169,7 +184,7 @@ final class OrbitAskVisualsTests: XCTestCase {
             state.count ??= 0;
             if (event.type === "click") state.count += values.gain;
             if (event.type === "start") {
-              fetch("http://127.0.0.1:\(server.port)/probe").catch(() => {});
+              if (typeof fetch !== "undefined") fetch("http://127.0.0.1:\(server.port)/probe").catch(() => {});
               try { indexedDB.open("ask"); state.db = "open" } catch { state.db = "blocked" }
             }
             const ctx = canvas.getContext("2d");
@@ -197,6 +212,16 @@ final class OrbitAskVisualsTests: XCTestCase {
         let again = try await run(page, output)
         XCTAssertEqual(again as? String, "null|undefined|undefined|undefined|blocked|7")
         XCTAssertTrue(requests.isEmpty)
+        // Confirm the saved file actually executes in its opaque iframe.
+        let tab = try await openedInTab(
+            """
+            <div data-output></div><script type="text/ohm">
+            import("http://127.0.0.1:\(server.port)/module.js").catch(() => {});
+            if (origin === "null" && typeof fetch === "undefined" && typeof WebSocket === "undefined") return "Shown";
+            </script>
+            """)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(tab.isLoading)
         XCTAssertEqual(server.connections, 0)
     }
 
@@ -284,6 +309,22 @@ final class OrbitAskVisualsTests: XCTestCase {
         XCTAssertLessThan(height, 1_000)
     }
 
+    func testFinishingAStreamingVisualKeepsItsPageAttached() async throws {
+        let model = OrbitAskVisualModel()
+        model.set(drawing("<p>Starting</p>"))
+        model.moved(isNear: true, width: 400)
+        try await wait { model.isLive }
+        let page = try XCTUnwrap(model.page)
+        show(page.webView)
+        model.set(drawing("<p>Finished</p>"))
+        try await wait { model.isLive }
+        XCTAssertTrue(page === model.page)
+        XCTAssertNotNil(page.webView.window)
+        let text = try await run(page, "return document.body.innerText.trim()")
+        XCTAssertEqual(text as? String, "Finished")
+        await model.putAway()
+    }
+
     func testAVisualPutAwayComesBackAsThePersonLeftItAndPagesStayFew() async throws {
         let source = "<input type='range' name='a' min='0' max='100' value='10'><output data-value='a*2'></output>"
         let models = (0..<6).map { _ in OrbitAskVisualModel() }
@@ -364,8 +405,15 @@ final class OrbitAskVisualsTests: XCTestCase {
         show(tab)
         tab.loadFileURL(file, allowingReadAccessTo: file)
         try await wait { !tab.isLoading && tab.url != nil }
-        let shown = try await tab.evaluateJavaScript("document.getElementById('ohm-root').innerText") as? String
-        XCTAssertTrue(shown?.contains("Shown") == true)
+        var shown = false
+        for _ in 0..<30 {
+            if try await tab.find("Shown").matchFound {
+                shown = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertTrue(shown)
         return tab
     }
 

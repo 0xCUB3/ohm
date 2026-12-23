@@ -49,14 +49,18 @@ class Cleaner {
   static nodes(source, scripts) {
     // WebKit strips every script, including inert types, when page JavaScript
     // is disabled. Keep only opt-in bodies with a real element in the parsed tree.
-    const programs = [];
+    const programs = new Map();
     if (scripts && source.includes("text/ohm")) {
       source = source.replace(/<script\s+type\s*=\s*(["'])text\/ohm\1\s*>([\s\S]*?)<\/script\s*>/gi,
-        (_, quote, body) => `<template data-program="${programs.push(body) - 1}"></template>`);
+        (_, quote, body) => {
+          const key = crypto.getRandomValues(new Uint32Array(4)).join("-");
+          programs.set(key, body);
+          return `<template data-program="${key}"></template>`;
+        });
     }
     const parsed = new DOMParser().parseFromString(source, "text/html");
-    if (programs.length) for (const node of Safe.all(parsed, "template[data-program]")) {
-      const program = programs[Number(node.dataset.program)];
+    if (programs.size) for (const node of Safe.all(parsed, "template[data-program]")) {
+      const program = programs.get(node.dataset.program);
       if (typeof program === "string") scripts.push(program);
     }
     for (const form of Safe.all(parsed, "form")) {
@@ -716,7 +720,7 @@ class WorldMap {
   static drawing(spec, width) {
     const { world } = this;
     const total = Math.min(Math.max(width, 280), 736), height = total * 0.5;
-    const places = (spec.places ?? []).filter((place) => Number.isFinite(place.lat) && Number.isFinite(place.lon)).slice(0, 200);
+    const places = (spec.places ?? []).filter((place) => Number.isFinite(place.lat) && Number.isFinite(place.lon)).map((place) => ({ ...place }));
     const view = this.#view(places, spec.route), size = total / view.width;
     const project = ([longitude, latitude]) => [(longitude - view.left) * size, (view.top - latitude) * size];
     const svg = Ink.canvas(total, height, spec.title ?? "Map");
@@ -754,14 +758,17 @@ class WorldMap {
       }).join(" "), fill: "none", stroke: "var(--fg)", "stroke-opacity": 0.65, "stroke-width": 1.4, "stroke-dasharray": "4 4",
     }));
     const taken = places.map(({ at: [x, y] }) => [x - 6, y - 6, 12, 12]);
-    for (const place of places) {
+    const priority = places.length < 3 ? places : [places[0], places.at(-1), ...places.slice(1, -1)];
+    for (const place of priority) {
       const [x, y] = place.at, name = String(place.name ?? ""), text = Ink.width(name, "11.5px -apple-system"), flips = x + text + 12 > total;
-      const box = [flips ? x - text - 8 : x + 7, y - 7, text, 14];
-      const clear = name && !taken.some((other) => box[0] < other[0] + other[2] && other[0] < box[0] + box[2] && box[1] < other[1] + other[3] && other[1] < box[1] + box[3]);
+      const left = Math.max(1, Math.min(total - text - 1, x - text / 2));
+      const box = [[flips ? x - text - 8 : x + 8, y - 7], [left, y - 23], [left, y + 9]]
+        .find(([a, b]) => name && a >= 0 && b >= 0 && b + 14 <= height && a + text <= total &&
+          !taken.some(([u, v, w, h]) => a < u + w && u < a + text && b < v + h && v < b + 14));
       svg.append(Ink.node("circle", { cx: x, cy: y, r: 4, fill: "var(--accent)", stroke: "var(--accent-fg)", "stroke-width": 1.2, "data-tip": [name, place.note].filter(Boolean).join("\n") }));
-      if (clear) {
-        taken.push(box);
-        svg.append(Ink.node("text", { x: flips ? x - 8 : x + 8, y: y + 4, class: "label place", "text-anchor": flips ? "end" : "start" }, name));
+      if (box) {
+        taken.push([...box, text, 14]);
+        svg.append(Ink.node("text", { x: box[0], y: box[1] + 11, class: "label place" }, name));
       }
     }
     return svg;
@@ -811,6 +818,104 @@ class WorldMap {
   }
 }
 
+/** A trace keeps the same controls and focus while values move between slots. */
+function walkthrough(root) {
+  const {frames, labels = [], start = 0} = JSON.parse(root.dataset.steps);
+  if (!Array.isArray(frames) || !frames.length || frames.some(f => !Array.isArray(f?.cells))) throw new Error("Expected frames with cells");
+  // Keep a pointer or other annotation below its value on a narrow screen.
+  for (const frame of frames) {
+    frame.labels = [...(frame.labels ?? labels)];
+    frame.cells = frame.cells.map((raw, j) => {
+      if (raw == null || frame.labels[j]) return raw;
+      const [value, label] = String(raw).split(/\s+·\s+(.+)/);
+      if (label) frame.labels[j] = label;
+      return value;
+    });
+  }
+  const node = (tag, text = "", name = "") => Object.assign(document.createElement(tag), { textContent: text, className: name });
+  const position = Object.assign(node("input"), { type: "hidden", value: start });
+  const strip = node("div", "", "sequence"), row = node("div", "", "slots"), note = node("div", "", "change");
+  note.setAttribute("aria-live", "polite");
+  const controls = node("div", "", "stepper"), progress = node("small");
+  const back = node("button", "Back"), next = node("button", "Next"), reset = node("button", "Reset");
+  controls.append(back, next, reset, progress);
+  const buttons = frames.map((frame, i) => {
+    const label = String(frame.step ?? i + 1);
+    const button = node("button", label.replace(/^\d+\s+·\s+/, ""));
+    button.setAttribute("aria-label", label);
+    button.addEventListener("click", () => draw(i));
+    return button;
+  });
+  strip.append(...buttons);
+  root.replaceChildren(position, strip, row, note, controls);
+  root.tabIndex = 0;
+  root.addEventListener("click", () => root.focus({preventScroll:true}));
+  const draw = (index) => {
+    const previous = frames[+position.value];
+    const i = Math.max(0, Math.min(frames.length - 1, Math.trunc(index) || 0)), frame = frames[i];
+    position.value = i;
+    buttons.forEach((button, j) => {
+      button.className = j < i ? "done" : "";
+      button.setAttribute("aria-current", j === i ? "step" : "false");
+    });
+    const old = [...row.children], motion = old.length && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const before = motion ? old.map(cell => cell.offsetLeft) : [];
+    const cells = frame.cells.map((value, j) => {
+      const from = previous?.cells.indexOf(value) ?? -1;
+      const active = [frame.active].flat().includes(j);
+      const cell = node("div", "", value == null ? "empty" : active ? "active" : from < 0 ? "new" : "");
+      cell.append(node("b", value ?? "–"), node("small", frame.labels[j] ?? ""));
+      return cell;
+    });
+    row.replaceChildren(...cells);
+    if (motion) {
+      const duration = { duration: 230, easing: "ease-out" };
+      cells.forEach((cell, j) => {
+        const value = frame.cells[j], from = previous.cells.indexOf(value);
+        if (value == null || (from === j && frame.labels[j] === previous.labels[j])) return;
+        const x = before[from] - cell.offsetLeft;
+        const origin = from < 0 || from === j ? { transform: "translateY(8px)", opacity: 0 } : { transform: `translateX(${x}px)` };
+        cell.firstChild.animate([origin, { transform: "none", opacity: 1 }], duration);
+      });
+      previous.cells.forEach((value, j) => {
+        if (value == null || frame.cells.includes(value) || !cells[j]) return;
+        const ghost = node("b", value, "leaving");
+        ghost.setAttribute("aria-hidden", "true");
+        cells[j].append(ghost);
+        ghost.animate([{opacity: 1}, {transform: "translateY(-1.25em)", opacity: 0}], duration).onfinish = () => ghost.remove();
+      });
+    }
+    note.textContent = frame.note ?? "";
+    progress.textContent = `${i + 1} / ${frames.length}`;
+    back.disabled = reset.disabled = i === 0;
+    next.disabled = i === frames.length - 1;
+  };
+  back.addEventListener("click", () => draw(+position.value - 1));
+  next.addEventListener("click", () => draw(+position.value + 1));
+  reset.addEventListener("click", () => draw(0));
+  root.addEventListener("keydown", e => {
+    if (e.metaKey || e.ctrlKey || e.altKey || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    draw(+position.value + (e.key === "ArrowRight" ? 1 : -1));
+    buttons[+position.value].focus({preventScroll:true});
+  });
+  return () => draw(+position.value);
+}
+
+function ticks(low, high, count = 5) {
+  const rough = (high - low) / count, power = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 5, 10].map((unit) => unit * power).find((unit) => unit >= rough);
+  const ticks = [];
+  if (!(step > 0 && Number.isFinite(step))) return ticks;
+  const start = Math.ceil(low / step) * step;
+  for (let i = 0; i <= count + 1; i++) {
+    const at = start + i * step;
+    if (at > high + step / 1e6) break;
+    ticks.push(Math.abs(at) < step / 1e6 ? 0 : at);
+  }
+  return ticks;
+}
+
 /** A function of x, drawn again whenever a control it reads moves. */
 class Plot {
   #svg;
@@ -858,20 +963,6 @@ class Plot {
     this.#svg.setAttribute("data-tip", [NumberText.of(x), ...values].join("\n"));
   }
 
-  static ticks([low, high], count = 5) {
-    const rough = (high - low) / count, power = 10 ** Math.floor(Math.log10(rough));
-    const step = [1, 2, 5, 10].map((unit) => unit * power).find((unit) => unit >= rough);
-    const ticks = [];
-    if (!(step > 0 && Number.isFinite(step))) return ticks;
-    const start = Math.ceil(low / step) * step;
-    for (let i = 0; i <= count + 1; i++) {
-      const at = start + i * step;
-      if (at > high + step / 1e6) break;
-      ticks.push(Math.abs(at) < step / 1e6 ? 0 : at);
-    }
-    return ticks;
-  }
-
   update(names, width) {
     const height = Math.min(260, Math.max(180, width * 0.5));
     this.#svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -890,18 +981,18 @@ class Plot {
     }
     if (!(high > low)) [low, high] = [low - 1, high + 1];
     if (!this.#range.y) [low, high] = [low - (high - low) * 0.06, high + (high - low) * 0.06];
-    const ticks = Plot.ticks([low, high]), label = (tick) => NumberText.of(tick, Math.abs(high) >= 10000 ? "compact" : "");
-    const inset = Math.max(...ticks.map((tick) => Ink.width(label(tick), "11.5px -apple-system"))) + 8;
+    const marks = ticks(low, high), label = (tick) => NumberText.of(tick, Math.abs(high) >= 10000 ? "compact" : "");
+    const inset = Math.max(0, ...marks.map((tick) => Ink.width(label(tick), "11.5px -apple-system"))) + 8;
     this.#frame = { inset, width, height };
     this.#values = names;
     const place = ([x, y]) => [inset + (x - left) / (right - left) * (width - inset - 8), height - 26 - (y - low) / (high - low) * (height - 36)];
     const parts = [];
-    for (const tick of ticks) {
+    for (const tick of marks) {
       const y = place([0, tick])[1];
       parts.push(Ink.node("path", { d: `M${inset},${y} H${width - 8}`, stroke: "var(--border)", "stroke-width": tick === 0 ? 1.4 : 0.6 }),
         Ink.node("text", { x: inset - 6, y: y + 4, class: "label", "text-anchor": "end" }, label(tick)));
     }
-    for (const tick of Plot.ticks([left, right], Math.min(8, width / 70))) {
+    for (const tick of ticks(left, right, Math.min(8, width / 70))) {
       parts.push(Ink.node("text", { x: place([tick, 0])[0], y: height - 6, class: "label", "text-anchor": "middle" }, NumberText.of(tick)));
     }
     points.forEach((curve, index) => {
@@ -954,7 +1045,16 @@ class Program {
   async start(source) {
     if (self.origin !== "null") throw new Error("Expected isolated drawing");
     const body = `"use strict";
-      for (const name of ["Worker", "SharedWorker"]) Object.defineProperty(self, name, { value: undefined });
+      // An isolated WebKit content world may bypass the page CSP. WebKit's
+      // offline rules are mandatory. Remove network APIs at their definitions
+      // too, including inherited methods, before evaluating any drawing.
+      for (const name of ["Worker", "SharedWorker", "fetch", "XMLHttpRequest", "WebSocket",
+        "WebTransport", "EventSource", "importScripts", "BroadcastChannel", "RTCPeerConnection"]) {
+        for (let owner = self; owner; owner = Object.getPrototypeOf(owner)) {
+          if (Object.hasOwn(owner, name)) Object.defineProperty(owner, name, { value: undefined, configurable: false });
+        }
+      }
+      ${ticks.toString()}
       let state, canvas;
       onmessage = ({data}) => {
         if (data === null) return postMessage(null);
@@ -1120,13 +1220,27 @@ class Visual {
     if (!scripts.length && !this.#root.querySelector("*:not(style)") && !this.#root.textContent.trim()) return { failure: "empty" };
     for (const figure of this.#root.querySelectorAll("[data-map]")) this.#map(figure);
     for (const table of this.#root.querySelectorAll("table")) this.#table(table);
+    for (const strip of this.#root.querySelectorAll("[data-spark]")) {
+      const series = strip.dataset.spark.split(",").map(Number);
+      if (series.length < 2 || !series.every(Number.isFinite)) continue;
+      const low = Math.min(...series), span = Math.max(...series) - low || 1;
+      const points = series.map((v, i) => [3 + i * 114 / (series.length - 1), 25 - (v - low) * 22 / span]);
+      const svg = Ink.canvas(120, 28, strip.getAttribute("aria-label") || series.join(", "));
+      svg.append(Ink.node("polyline", { points: points.join(" "), stroke: "currentColor", "stroke-width": 1.7, fill: "none" }),
+        Ink.node("circle", { cx: 117, cy: points.at(-1)[1], r: 2.8, fill: "currentColor" }));
+      strip.replaceChildren(svg);
+    }
     for (const link of this.#root.querySelectorAll("a[href^='http' i]")) link.setAttribute("title", link.getAttribute("href"));
     this.#tabs();
     this.#bind();
     if (moments) this.#moments();
     // There is no chat to ask in a tab.
     if (!Visual.#chat) for (const button of this.#root.querySelectorAll("[data-ask]")) button.hidden = true;
+    let steps;
+    try { steps = [...this.#root.querySelectorAll("[data-steps]")].map(walkthrough); }
+    catch { return { failure: "program", reason: "data-steps needs JSON frames with cells" }; }
     if (state) this.#restore(state);
+    for (const draw of steps) draw();
     if (scripts.length) {
       let error = null;
       this.#program = new Program(this.#root, theme.values, state?.program, (reason) => { error = reason; });
@@ -1274,7 +1388,9 @@ class Visual {
     try { spec = JSON.parse(figure.getAttribute("data-map")); } catch { return; }
     if (!WorldMap.world || !spec || typeof spec !== "object") return;
     const caption = figure.querySelector("figcaption");
-    figure.replaceChildren(WorldMap.drawing(spec, this.#width), ...(caption ? [caption] : []));
+    const redraw = () => figure.replaceChildren(WorldMap.drawing(spec, figure.clientWidth || this.#width), ...(caption ? [caption] : []));
+    redraw();
+    this.#redraws.push(redraw);
   }
 
   // Actions - Controls

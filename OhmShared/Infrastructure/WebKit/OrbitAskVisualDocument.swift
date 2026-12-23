@@ -175,13 +175,13 @@ final class OrbitAskVisualDocument: NSObject {
     }
 
     /// Takes the visual out, so the page can wait for another.
-    func clear() {
+    func clear(detaching: Bool = true) {
         generation += 1
         onState = nil
         onSize = nil
         onRequest = nil
         onStop = nil
-        webView.removeFromSuperview()
+        if detaching { webView.removeFromSuperview() }
         guard isLoaded else { return }
         webView.evaluateJavaScript("ohmVisual.clear()", in: nil, in: .defaultClient) { _ in }
     }

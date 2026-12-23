@@ -77,7 +77,16 @@ final class OrbitAskVisualModel {
         if !isSame {
             work?.cancel()
             glide?.cancel()
-            if let page { release(page) }
+            if let page {
+                // Returning a preview to the pool and immediately reclaiming it
+                // detaches WebKit without changing the SwiftUI view identity.
+                if isNear && next.block.isComplete {
+                    page.clear(detaching: false)
+                    isLive = false
+                } else {
+                    release(page)
+                }
+            }
             let key = next.key as NSString
             record = Self.records.object(forKey: key)
             if record == nil {
@@ -90,7 +99,7 @@ final class OrbitAskVisualModel {
             isDrawing = record?.isDrawing ?? false
             phase = height == nil ? .waiting : .ready
             showPicture()
-            drawIfNear()
+            drawIfNear(replacing: true)
         } else if isRestyled {
             if isLive { page?.apply(next.theme) } else { showPicture() }
         }
@@ -130,10 +139,11 @@ final class OrbitAskVisualModel {
         drawIfNear()
     }
 
-    private func drawIfNear() {
-        guard isNear, width >= Self.narrowest, page == nil, let drawing, drawing.block.isComplete, phase.allowsDrawing
+    private func drawIfNear(replacing: Bool = false) {
+        guard isNear, width >= Self.narrowest, replacing || page == nil, let drawing, drawing.block.isComplete,
+            phase.allowsDrawing
         else { return }
-        let page = OrbitAskVisualPool.shared.page(for: self)
+        let page = page ?? OrbitAskVisualPool.shared.page(for: self)
         self.page = page
         page.onSize = { [weak self] size in
             // Until the visual shows, its placeholder keeps the room it has.

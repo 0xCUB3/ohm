@@ -8,11 +8,11 @@ extension OhmMacAskBackend {
     /// Check the new reply once, never when reopening a saved chat. Only the
     /// same agent, in a fresh text-only session, can repair its own drawing.
     func checkingVisuals(in text: String, harness: DiscoveredHarness, model: String?) async -> String {
-        guard text.contains("text/ohm"), harness.harnessKind == .codex || harness.harnessKind == .claudeCode else {
+        guard text.contains("ohm-visual"), harness.harnessKind == .codex || harness.harnessKind == .claudeCode else {
             return text
         }
         for case .visual(let block) in OrbitAskRichBlockParser.parse(text)
-        where block.isComplete && block.kind == .html && block.source.contains("text/ohm") {
+        where block.isComplete && block.needsPreflight {
             guard !Task.isCancelled, let error = await issue(in: block), !Task.isCancelled else { continue }
             let request = HarnessRequest(
                 prompt: "Drawing error: \(error)\nSource:\n\(block.source)",
