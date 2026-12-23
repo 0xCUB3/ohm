@@ -55,6 +55,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     let isRunning: Bool
     var bottomInset: CGFloat = 12
     var scrollToBottomTrigger: Int = 0
+    var finder: OrbitAskFinder?
     @ViewBuilder let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -103,6 +104,22 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 }
             }
             .onChange(of: scrollIdentity) { goToLatest(proxy, animated: false) }
+            .onChange(of: finder?.place) { left, place in
+                guard let place else { return }
+                self.place = .above
+                // Its turn has to be there before the text brings the place itself into view.
+                if place.turnID != left?.turnID { proxy.scrollTo(place.turnID, anchor: .top) }
+            }
+            .overlay(alignment: .topTrailing) {
+                if let finder, finder.isShown {
+                    OrbitAskFindBar(finder: finder)
+                        .padding(8)
+                        .transition(
+                            .opacity.combined(
+                                with: .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .topTrailing)))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: finder?.isShown)
             .onChange(of: scrollToBottomTrigger) { goToLatest(proxy, animated: !reduceMotion) }
             .overlay(alignment: .bottomTrailing) {
                 if !isFollowing {
@@ -117,6 +134,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isFollowing)
+            .environment(\.orbitAskHoldPlace, OrbitAskHoldPlace { if isFollowing { place = .above } })
         }
     }
 
@@ -162,4 +180,16 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
         let scroll = { proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom) }
         if animated { withAnimation(.easeOut(duration: 0.2), scroll) } else { scroll() }
     }
+}
+
+/// Keeps the chat where it is while something in it opens, rather than at its end.
+struct OrbitAskHoldPlace {
+    var hold: @MainActor () -> Void = {}
+
+    @MainActor
+    func callAsFunction() { hold() }
+}
+
+extension EnvironmentValues {
+    @Entry var orbitAskHoldPlace = OrbitAskHoldPlace()
 }

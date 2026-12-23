@@ -893,6 +893,15 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
         return nil
     }
 
+    /// `command` without the shell an agent hands it to, such as `/bin/zsh -lc '…'`.
+    static func innerCommand(_ command: String) -> String {
+        let tokens = shellTokens(from: command)
+        guard tokens.count == 3, ["sh", "bash", "zsh"].contains((tokens[0] as NSString).lastPathComponent),
+            tokens[1].hasPrefix("-"), tokens[1].hasSuffix("c")
+        else { return command }
+        return tokens[2]
+    }
+
     /// The `intent` an agent gave a tool call, found wherever it hands its arguments over, cut to one short line.
     static func intent(in call: [String: Any]?) -> String? {
         guard let call else { return nil }
@@ -1034,6 +1043,10 @@ public enum HarnessEvent: Sendable, Equatable {
     case toolCallDetail(callID: String, kind: HarnessToolKind, target: String?, count: Int?, intent: String? = nil)
     /// `failure` is what a failed call told the agent, as `failureText` cuts it.
     case toolCallFinished(name: String, callID: String, isError: Bool, failure: String? = nil)
+    /// What a call ran, changed or found, as far as its agent has said, for the person to open.
+    case toolCallWork(callID: String, AgentStepWork)
+    /// What a running command printed since the last of these.
+    case toolCallOutput(callID: String, String)
     case approvalRequired(AgentApprovalRequest)
     /// What the agent counts for its session so far, which `ohm exec --json` prints.
     case usage(inputTokens: Int, outputTokens: Int, costMicros: Int64)

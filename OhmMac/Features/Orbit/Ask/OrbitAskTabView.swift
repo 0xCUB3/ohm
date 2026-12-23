@@ -144,6 +144,7 @@ private struct OrbitAskTabContent: View {
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
     @AppStorage(OrbitAskPageCards.hiddenKey) private var hidesPages = false
     @State private var approvalPicture: NSImage?
+    @State private var finder = OrbitAskFinder()
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var threadPendingDeletion: BrowserAskThread?
@@ -658,7 +659,8 @@ private struct OrbitAskTabContent: View {
                 scrollIdentity: thread.id,
                 isRunning: thread.isRunning,
                 bottomInset: isDrawer ? 12 : 16,
-                scrollToBottomTrigger: scrollToBottomTrigger
+                scrollToBottomTrigger: scrollToBottomTrigger,
+                finder: finder
             ) {
                 LazyVStack(alignment: .leading, spacing: 16) {
                     ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
@@ -677,10 +679,15 @@ private struct OrbitAskTabContent: View {
                                 turn: turn,
                                 thread: thread,
                                 ask: ask,
+                                found: finder.found(in: turn),
                                 isCompact: isDrawer,
                                 bodyFontSize: bodySize,
                                 onEditAndResend: { prompt in
                                     ask.setDraft(prompt, for: thread.id)
+                                    requestComposerFocus()
+                                },
+                                onQuote: { words in
+                                    ask.quote(words, in: thread.id)
                                     requestComposerFocus()
                                 },
                                 onRevealPath: { path in
@@ -727,6 +734,8 @@ private struct OrbitAskTabContent: View {
                 .padding(.vertical, isDrawer ? OrbitTokens.inset : 22)
                 .frame(maxWidth: .infinity, alignment: .center)
             }
+            .modifier(
+                OrbitAskFinding(finder: finder, turns: thread.turns, isEnabled: !isDrawer || isComposerFocused))
         } else {
             // The composer's own placeholder already says what to do.
             Group {

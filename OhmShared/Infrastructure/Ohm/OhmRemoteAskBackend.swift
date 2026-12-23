@@ -139,6 +139,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                                 kind: kind.flatMap(BrowserAskStepKind.init(rawValue:)), intent: intent))
                     case .toolCallFinished(let id, let isError):
                         continuation.yield(.stepFinished(id: id, isError: isError))
+                    case .toolCallWork(let id, let work): continuation.yield(.stepWork(id: id, work))
+                    case .toolCallOutput(let id, let chunk): continuation.yield(.stepOutput(id: id, chunk))
                     case .approvalRequired(let approval):
                         liveApprovalEpoch += 1
                         liveApprovalSeenEpoch[approval.id] = liveApprovalEpoch

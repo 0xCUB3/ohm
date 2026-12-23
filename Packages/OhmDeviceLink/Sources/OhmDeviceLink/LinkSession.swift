@@ -911,6 +911,10 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
     case toolCallStarted(id: String, toolName: String)
     case toolCallDetail(id: String, detail: String, kind: String? = nil, intent: String? = nil)
     case toolCallFinished(id: String, isError: Bool)
+    /// What a call ran, changed or found, as far as its agent has said.
+    case toolCallWork(id: String, AgentStepWork)
+    /// What a running command printed since the last of these.
+    case toolCallOutput(id: String, String)
     case approvalRequired(RemoteChatApproval)
     case completed(finalText: String?)
     case failed(message: String)

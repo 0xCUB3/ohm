@@ -1313,6 +1313,11 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(OrbitAskWorkSummary.describe(steps: [named])?.text, "Filling in the address")
         XCTAssertEqual(OrbitAskWorkSummary.liveStepSummary(for: named), "Filling in the address")
 
+        // Chats saved while one thought's title ran into the next still tell them apart.
+        XCTAssertEqual(
+            OrbitAskWorkSummary.thoughtBlocks(from: "**Sizing the diagram****Tuning the scale**"),
+            ["**Sizing the diagram**", "**Tuning the scale**"])
+
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "thread"), .other)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "extract"), .other)
         XCTAssertEqual(OrbitAskWorkSummary.category(for: "truncate"), .other)
@@ -1403,6 +1408,53 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(String(decoding: archived, as: UTF8.self).contains(opened.uuidString))
         store.deleteThread(thread.id)
         XCTAssertNil(store.previewTabIDs[thread.id])
+    }
+
+    func testWhatAStepRanIsKeptBesideTheChatsAndGoesWithTheLastOneThatShowsIt() async throws {
+        let backend = StubEventStreamBackend()
+        let store = makeStore(local: backend)
+        let thread = store.startThread()
+        store.send("Run it", in: thread.id)
+        await backend.waitForRun()
+        backend.emit(.stepStarted(id: "1", toolName: "Bash"))
+        backend.emit(.stepWork(id: "1", AgentStepWork(command: "make all\necho done")))
+        backend.emit(.stepDetail(id: "1", detail: "make", kind: .command))
+        backend.emit(.stepOutput(id: "1", "first line\n"))
+        backend.emit(.stepOutput(id: "1", "last line\n"))
+        backend.emit(.stepFinished(id: "1", isError: false))
+        backend.emit(.completed("Done"))
+        backend.finishStream()
+        await waitUntil { store.thread(thread.id)?.turns.last?.state == .done }
+        let turnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
+        store.branch(thread.id, after: turnID)
+        let branchID = try XCTUnwrap(store.selectedThreadID)
+        archive.flush()
+        XCTAssertFalse(String(decoding: try Data(contentsOf: archive.url), as: UTF8.self).contains("last line"))
+
+        let reopened = makeStore(local: backend)
+        let step = try XCTUnwrap(reopened.thread(thread.id)?.turns.last?.steps.first)
+        XCTAssertNil(step.work)
+        XCTAssertTrue(step.hasWork)
+        XCTAssertEqual(step.detail, "make all", "The row names the command, not only its program.")
+        var work: AgentStepWork?
+        for _ in 0..<50 where work == nil {
+            work = await reopened.work(of: step)
+            if work == nil { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        XCTAssertEqual(work, AgentStepWork(command: "make all\necho done", output: "first line\nlast line\n"))
+
+        // A chat branched from it shows the same steps, so they stay until both are gone.
+        reopened.deleteThread(thread.id)
+        try await Task.sleep(for: .milliseconds(100))
+        let kept = await reopened.work(of: step)
+        XCTAssertNotNil(kept)
+        reopened.deleteThread(branchID)
+        var left = kept
+        for _ in 0..<50 where left != nil {
+            try await Task.sleep(for: .milliseconds(20))
+            left = await reopened.work(of: step)
+        }
+        XCTAssertNil(left)
     }
 
     func testStepStartedIsIdempotentAndTerminalEventsSettleUnfinishedSteps() async throws {

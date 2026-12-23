@@ -262,12 +262,15 @@ public actor ACPHarness: WarmSessionHarness {
                         promptText = "## User Request\n\(promptText)"
                     }
                     var updates = SessionUpdates()
+                    var work = AgentWorkReader()
                     let result = try await self.call(
                         "session/prompt",
                         ["sessionId": session.sessionID, "prompt": [["type": "text", "text": promptText]]],
                         on: &session.connection, in: turn
                     ) { notification in
-                        for event in updates.events(from: notification) { continuation.yield(event) }
+                        for event in updates.events(from: notification) + work.acp(notification) {
+                            continuation.yield(event)
+                        }
                     }
                     let wasInterrupted = liveTurn.wasInterrupted
                     if updates.finalText.isEmpty, let resultText = result["text"] as? String, !resultText.isEmpty {

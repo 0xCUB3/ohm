@@ -76,7 +76,8 @@ struct OrbitMobileAskConversation: View {
             scrollIdentity: chat.id,
             isRunning: chat.isRunning,
             bottomInset: 12,
-            scrollToBottomTrigger: chat.turns.count
+            scrollToBottomTrigger: chat.turns.count,
+            finder: model.askFinder
         ) {
             LazyVStack(alignment: .leading, spacing: 20) {
                 ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
@@ -94,9 +95,11 @@ struct OrbitMobileAskConversation: View {
                             turn: turn,
                             thread: chat,
                             ask: ask,
+                            found: model.askFinder.found(in: turn),
                             isCompact: horizontalSizeClass != .regular,
                             bodyFontSize: bodySize,
                             onEditAndResend: { model.send(.typedPrompt($0)) },
+                            onQuote: { ask.quote($0, in: chat.id) },
                             onOpenSettings: { model.openSettings(section: .devices) },
                             onOpenLink: { model.openLink($0, from: $1) }
                         )
@@ -111,6 +114,7 @@ struct OrbitMobileAskConversation: View {
             .frame(maxWidth: .infinity)
         }
         .scrollDismissesKeyboard(.interactively)
+        .modifier(OrbitAskFinding(finder: model.askFinder, turns: chat.turns))
     }
 }
 
@@ -140,6 +144,8 @@ struct OrbitMobileAskToolbar: ToolbarContent {
                 Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)
             } else if let chat = model.shownChat {
                 Menu {
+                    Button("Find in Chat", systemImage: "magnifyingglass") { model.askFinder.isShown = true }
+                        .labelStyle(.titleAndIcon)
                     OrbitMobileAskChatMenu(model: model, chat: chat, offersTakeOver: true)
                 } label: {
                     Label("More", systemImage: "ellipsis")

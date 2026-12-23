@@ -309,6 +309,8 @@ public actor CodexHarness: WarmSessionHarness {
 
         await recordSpawn(pid: pid)
         var finalText = ""
+        var work = AgentWorkReader()
+        var hasThought = false
         var threadID: String?
         var rawTail = ""
         var sawFailure = false
@@ -329,9 +331,15 @@ public actor CodexHarness: WarmSessionHarness {
                     return false
                 }
                 if let id = Self.threadID(from: obj) { threadID = id }
-                for event in Self.events(from: obj, finalText: &finalText) {
+                for event in Self.events(from: obj, finalText: &finalText) + work.codexExec(obj) {
                     if case .failed = event { sawFailure = true }
-                    continuation.yield(event)
+                    if case .reasoningDelta(let thought) = event {
+                        // Each thought is a paragraph of its own.
+                        continuation.yield(.reasoningDelta(hasThought ? "\n\n" + thought : thought))
+                        hasThought = true
+                    } else {
+                        continuation.yield(event)
+                    }
                 }
                 return (obj["type"] as? String) == "turn.completed"
             })
@@ -874,6 +882,7 @@ public actor CodexHarness: WarmSessionHarness {
         if let emittedModel, !emittedModel.isEmpty { continuation.yield(.modelResolved(emittedModel)) }
 
         var turnState = AppServerTurnState()
+        var work = AgentWorkReader()
         var usage: HarnessEvent?
         var sawFailure = false
         var sawTurnCompleted = false
@@ -952,8 +961,9 @@ public actor CodexHarness: WarmSessionHarness {
                     continuation.yield(.modelResolved(model))
                 }
             case "item/started", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
-                "item/agentMessage/delta", "item/completed":
-                for event in turnState.processNotification(method: method, params: params) {
+                "item/agentMessage/delta", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated":
+                for event in turnState.processNotification(method: method, params: params) + work.codex(method, params)
+                {
                     continuation.yield(event)
                 }
             case "thread/tokenUsage/updated":
@@ -1067,8 +1077,9 @@ public actor CodexHarness: WarmSessionHarness {
             case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
                 let itemID = (params?["itemId"] as? String) ?? ""
-                if !itemID.isEmpty { streamedReasoningItemIDs.insert(itemID) }
-                var out = delta
+                let isNew = itemID.isEmpty ? false : streamedReasoningItemIDs.insert(itemID).inserted
+                // Each thought is a paragraph of its own, or its title runs into the last one's.
+                var out = isNew && hasEmittedReasoning && !reasoningEndsWithNewline ? "\n\n" + delta : delta
                 if method == "item/reasoning/summaryTextDelta",
                     let summaryIndex = (params?["summaryIndex"] as? Int) ?? (params?["summary_index"] as? Int)
                 {
@@ -1120,7 +1131,9 @@ public actor CodexHarness: WarmSessionHarness {
                             intent: HarnessToolKind.intent(in: item)),
                     ]
                 } else if itemType == "reasoning" {
-                    if !streamedReasoningItemIDs.contains(itemID), let text = CodexHarness.reasoningText(from: item) {
+                    if !streamedReasoningItemIDs.contains(itemID), let thought = CodexHarness.reasoningText(from: item)
+                    {
+                        let text = hasEmittedReasoning && !reasoningEndsWithNewline ? "\n\n" + thought : thought
                         hasEmittedReasoning = true
                         reasoningEndsWithNewline = text.hasSuffix("\n")
                         return [.reasoningDelta(text)]

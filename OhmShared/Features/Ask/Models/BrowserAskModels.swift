@@ -161,6 +161,51 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     /// When a reply preceded this tool, the portion from here to reasoningOffset
     /// is assistant Markdown. Older archives only record the end offset.
     var narrationStart: Int? = nil
+    var startedAt: Date? = nil
+    var finishedAt: Date? = nil
+    /// The lines the step put into files and took out of them, once it changed any.
+    var addedLines: Int? = nil
+    var removedLines: Int? = nil
+    /// How the command it ran ended, once it did.
+    var exitCode: Int? = nil
+    /// The page the step worked in.
+    var page: AgentStepWork.Page? = nil
+    /// Names what the step ran and changed in `AskStepWorkArchive`.
+    var workID: UUID? = nil
+    /// The same while Ohm has it at hand. The chats are saved without it.
+    var work: AgentStepWork? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, toolName, detail, kind, isFinished, isError, wasInterrupted, intent, failure, reasoningOffset,
+            narrationStart, startedAt, finishedAt, addedLines, removedLines, exitCode, page,
+            workID
+    }
+
+    /// Whether the agent is still at it.
+    var isActive: Bool { !isFinished && !isError && wasInterrupted != true }
+    /// Whether there is something to open: what it ran, changed or found, or why it failed.
+    var hasWork: Bool { workID != nil || work.map { !$0.isEmpty } == true || failure != nil || picture != nil }
+    /// The picture the step looked at, in a file.
+    var picture: String? {
+        guard kind == .read, isFinished, !isError, let detail, detail.hasPrefix("/"),
+            UTType(filenameExtension: (detail as NSString).pathExtension)?.conforms(to: .image) == true
+        else { return nil }
+        return detail
+    }
+
+    /// Takes what the agent says of the step now, and shows the command and the changed lines in its row.
+    mutating func add(_ newer: AgentStepWork) {
+        var merged = work ?? AgentStepWork()
+        merged.merge(newer)
+        work = merged
+        page = merged.page
+        exitCode = merged.exitCode
+        if let line = merged.command?.split(whereSeparator: \.isNewline).first { detail = String(line.prefix(200)) }
+        if !merged.changes.isEmpty {
+            addedLines = merged.changes.reduce(0) { $0 + $1.additions }
+            removedLines = merged.changes.reduce(0) { $0 + $1.deletions }
+        }
+    }
 }
 
 extension BrowserAskStep {
@@ -177,6 +222,13 @@ extension BrowserAskStep {
         failure = try values.decodeIfPresent(String.self, forKey: .failure)
         reasoningOffset = try values.decodeIfPresent(Int.self, forKey: .reasoningOffset)
         narrationStart = try values.decodeIfPresent(Int.self, forKey: .narrationStart)
+        startedAt = try values.decodeIfPresent(Date.self, forKey: .startedAt)
+        finishedAt = try values.decodeIfPresent(Date.self, forKey: .finishedAt)
+        addedLines = try values.decodeIfPresent(Int.self, forKey: .addedLines)
+        removedLines = try values.decodeIfPresent(Int.self, forKey: .removedLines)
+        exitCode = try values.decodeIfPresent(Int.self, forKey: .exitCode)
+        page = try values.decodeIfPresent(AgentStepWork.Page.self, forKey: .page)
+        workID = try values.decodeIfPresent(UUID.self, forKey: .workID)
     }
 }
 
@@ -1038,6 +1090,10 @@ enum BrowserAskEvent: Sendable {
     case stepDetail(id: String, detail: String?, kind: BrowserAskStepKind? = nil, intent: String? = nil)
     /// `failure` says why a failed step failed.
     case stepFinished(id: String, isError: Bool, failure: String? = nil)
+    /// What a step ran, changed or found, as far as its agent has said.
+    case stepWork(id: String, AgentStepWork)
+    /// What a running command printed since the last of these.
+    case stepOutput(id: String, String)
     /// A payment went ahead because the person turned on payments without asking.
     case paidUnasked(summary: String, site: String)
     /// A saved sign-in the agent used, by its site and account.

@@ -514,6 +514,13 @@ struct UnifiedGrammarTests {
                 params: ["itemId": "r1", "summaryIndex": 1, "delta": "Second part"]) == [
                     .reasoningDelta("\n\nSecond part")
                 ])
+        // The next thought is a paragraph of its own, or its title runs into this one's words.
+        #expect(
+            state.processNotification(
+                method: "item/reasoning/summaryTextDelta",
+                params: ["itemId": "r2", "summaryIndex": 0, "delta": "**Next**"]) == [
+                    .reasoningDelta("\n\n**Next**")
+                ])
     }
 
     @Test("Canonical Ohm tool names and kinds normalize consistently across Claude, Codex, and ACP")

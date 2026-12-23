@@ -412,6 +412,14 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return .toolCallDetail(id: id, detail: detail ?? "", kind: kind?.rawValue, intent: intent)
         case .previewTabs: return nil
         case .stepFinished(let id, let isError, _): return .toolCallFinished(id: id, isError: isError)
+        case .stepWork(let id, let work):
+            // A tab's ID means nothing to the other device, which finds the page by its address.
+            var shared = work
+            shared.page?.tabID = nil
+            // Past what one frame may carry, the row still says what the step did.
+            guard let size = try? JSONEncoder().encode(shared).count, size <= 1_500_000 else { return nil }
+            return .toolCallWork(id: id, shared)
+        case .stepOutput(let id, let chunk): return .toolCallOutput(id: id, String(chunk.suffix(200_000)))
         case .approval(let approval): return .approvalRequired(Self.approval(approval))
         case .completed(let finalText):
             let wireFinalText = finalText.flatMap { $0.utf8.count > 256_000 ? nil : $0 }

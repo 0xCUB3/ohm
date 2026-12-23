@@ -26,6 +26,7 @@ final class MobileBrowserRootModel {
     private(set) var presentation = BrowserPresentation()
     /// The pages the tab overview pictures.
     let tabPictures = MobileTabPictures()
+    let askFinder = OrbitAskFinder()
     /// Where the app keeps Ohm's intelligence, which nothing here makes until
     /// the person asks something.
     @ObservationIgnored weak var ohm: OhmIntelligenceHost?
