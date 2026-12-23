@@ -418,6 +418,7 @@ enum Change: Sendable {
     case pageUnloaded(PageUnloaded)
     case permissionAsked(PermissionAsked)
     case platformActionRequested(PlatformActionRequested)
+    case platformSettingsArrived(PlatformSettingsArrived)
     case promptSettled(PromptSettled)
     case protectedMediaUnplayable(ProtectedMediaUnplayable)
     case quitWithDownloadsAsked(QuitWithDownloadsAsked)
@@ -657,6 +658,11 @@ enum Change: Sendable {
     /// The `PlatformActionRequested` this change carries, or nil for another member.
     var platformActionRequested: PlatformActionRequested? {
         if case .platformActionRequested(let value) = self { value } else { nil }
+    }
+
+    /// The `PlatformSettingsArrived` this change carries, or nil for another member.
+    var platformSettingsArrived: PlatformSettingsArrived? {
+        if case .platformSettingsArrived(let value) = self { value } else { nil }
     }
 
     /// The `PromptSettled` this change carries, or nil for another member.
@@ -2634,6 +2640,7 @@ extension Change {
         case .pageUnloaded(let change): change.apply(to: state)
         case .permissionAsked(let change): change.apply(to: state)
         case .platformActionRequested(let change): change.apply(to: state)
+        case .platformSettingsArrived(let change): change.apply(to: state)
         case .promptSettled(let change): change.apply(to: state)
         case .protectedMediaUnplayable(let change): change.apply(to: state)
         case .quitWithDownloadsAsked(let change): change.apply(to: state)
@@ -2725,6 +2732,7 @@ extension Change {
         case .pageUnloaded(let change): change.apply(to: core, in: &batch)
         case .permissionAsked(let change): change.apply(to: core, in: &batch)
         case .platformActionRequested(let change): change.apply(to: core, in: &batch)
+        case .platformSettingsArrived(let change): change.apply(to: core, in: &batch)
         case .promptSettled(let change): change.apply(to: core, in: &batch)
         case .protectedMediaUnplayable(let change): change.apply(to: core, in: &batch)
         case .quitWithDownloadsAsked(let change): change.apply(to: core, in: &batch)
@@ -2816,6 +2824,7 @@ extension Change {
         case .pageUnloaded(let change): change.note(in: &receipts)
         case .permissionAsked(let change): change.note(in: &receipts)
         case .platformActionRequested(let change): change.note(in: &receipts)
+        case .platformSettingsArrived(let change): change.note(in: &receipts)
         case .promptSettled(let change): change.note(in: &receipts)
         case .protectedMediaUnplayable(let change): change.note(in: &receipts)
         case .quitWithDownloadsAsked(let change): change.note(in: &receipts)
@@ -2873,6 +2882,7 @@ struct AcknowledgeDownloads: Intent, DownloadIntent, Equatable, Sendable {
 
 struct AcknowledgeUploads: Intent, CloudSyncIntent, Equatable, Sendable {
     let records: [UploadedRecord]
+    let removed: [SyncRecordReference]
 }
 
 struct ActivateMediaSession: PageRequest, Equatable, Sendable {
@@ -6667,6 +6677,10 @@ struct KeepPageLoaded: Intent, SessionIntent, Equatable, Sendable {
     let keeps: Bool
 }
 
+struct KeepPlatformSettings: Intent, Equatable, Sendable {
+    let values: [PlatformSettingValue]
+}
+
 struct KeepTabsLoaded: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let windowID: UUID
@@ -8494,6 +8508,7 @@ struct PendingSaveRevision: Equatable, Sendable {
 
 struct PendingUploadList: Equatable, Sendable {
     let records: [SyncRecordReference]
+    let removals: [SyncRecordReference]
 }
 
 struct PendingUploads: Query, Equatable, Sendable {
@@ -8639,6 +8654,16 @@ struct PlaceSiteControlTopAction: Intent, DevicePreferenceIntent, Equatable, Sen
 struct PlatformActionRequested: CoreChange, Sendable {
     let windowID: UUID?
     let action: PlatformAction
+}
+
+struct PlatformSettingValue: Equatable, Sendable {
+    var setting: PlatformSetting
+    var flag: Bool?
+    var text: String?
+}
+
+struct PlatformSettingsArrived: CoreChange, Equatable, Sendable {
+    let values: [PlatformSettingValue]
 }
 
 struct PopupBlocked: Equatable, Sendable {
@@ -9980,6 +10005,11 @@ struct SetSplitIcon: Intent, SessionIntent, Equatable, Sendable {
     let spaceID: UUID
     let groupID: UUID
     let emoji: String?
+}
+
+struct SetSyncPart: Intent, Equatable, Sendable {
+    let part: SyncPart
+    let syncs: Bool
 }
 
 struct SettingsActionControl: Sendable {
@@ -11456,6 +11486,7 @@ struct SyncJournalManifest: Query, Equatable, Sendable {
 
 struct SyncManifest: Equatable, Sendable {
     let entries: [SyncManifestEntry]
+    let takes: [SyncRecordKind]
 }
 
 struct SyncManifestEntry: Equatable, Sendable {
@@ -11463,6 +11494,15 @@ struct SyncManifestEntry: Equatable, Sendable {
     let spaceID: UUID
     let version: SyncVersion
     let isTombstone: Bool
+}
+
+struct SyncPartList: Equatable, Sendable {
+    let parts: [SyncPart]
+}
+
+struct SyncPartsKeptHere: Query, Equatable, Sendable {
+    typealias Answer = SyncPartList
+
 }
 
 struct SyncRecord: Equatable, Sendable, Identifiable {
@@ -27634,6 +27674,66 @@ struct PinLayout: Hashable, Sendable {
     }
 }
 
+/// The members of the core's `PlatformSetting`. A member's wire tag is its index in `all`.
+struct PlatformSetting: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    private let facts: Facts
+
+    private init(tag: Int, name: String) {
+        self.tag = tag
+        facts = Facts(name: name)
+    }
+
+    static let theme = PlatformSetting(tag: 0, name: "ohm.appearance.mode")
+    static let commandBarMode = PlatformSetting(tag: 1, name: "ohm.commandBar.defaultMode")
+    static let startPageFavorites = PlatformSetting(tag: 2, name: "ohm.emptyPage.showsFavorites")
+    static let startPageDeviceTabs = PlatformSetting(tag: 3, name: "ohm.emptyPage.showsDeviceTabs")
+    static let startPageClosedTabs = PlatformSetting(tag: 4, name: "ohm.emptyPage.showsRecentlyClosedTabs")
+    static let startPageChats = PlatformSetting(tag: 5, name: "ohm.emptyPage.showsRecentChats")
+    static let askAttachesPage = PlatformSetting(tag: 6, name: "ohm.ask.attachesPage")
+    static let askChatSwipes = PlatformSetting(tag: 7, name: "ohm.ask.chatSwipes")
+    static let askWorkingShelf = PlatformSetting(tag: 8, name: "ohm.ask.workingShelfEnabled")
+    static let askGroupsByFolder = PlatformSetting(tag: 9, name: "ohm.ask.groupsByFolder")
+    static let askWrapsCode = PlatformSetting(tag: 10, name: "ohm.ask.wrapsCode")
+    static let askFavoriteModels = PlatformSetting(tag: 11, name: "ohm.ask.favoriteModels")
+
+    static let all: [PlatformSetting] = [
+        theme,
+        commandBarMode,
+        startPageFavorites,
+        startPageDeviceTabs,
+        startPageClosedTabs,
+        startPageChats,
+        askAttachesPage,
+        askChatSwipes,
+        askWorkingShelf,
+        askGroupsByFolder,
+        askWrapsCode,
+        askFavoriteModels
+    ]
+
+    static func named(_ name: String?) -> PlatformSetting? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: PlatformSetting, rhs: PlatformSetting) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+
+        init(name: String) {
+            self.name = name
+        }
+    }
+}
+
 /// The members of the core's `PracticeAction`. A member's wire tag is its index in `all`.
 /// Core-only behavior, not emitted: `perform`.
 struct PracticeAction: Hashable, Sendable {
@@ -43491,6 +43591,48 @@ struct SyncDeletionReason: Hashable, Sendable {
     }
 }
 
+/// The members of the core's `SyncPart`. A member's wire tag is its index in `all`.
+struct SyncPart: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    var title: LocalizedStringResource { facts.title }
+    private let facts: Facts
+
+    private init(tag: Int, name: String, title: LocalizedStringResource) {
+        self.tag = tag
+        facts = Facts(name: name, title: title)
+    }
+
+    static let spaces = SyncPart(tag: 0, name: "spaces", title: LocalizedStringResource("Spaces and Tabs"))
+    static let history = SyncPart(tag: 1, name: "history", title: LocalizedStringResource("History"))
+    static let adBlocker = SyncPart(tag: 2, name: "ad-blocker", title: LocalizedStringResource("Ad Blocker"))
+    static let settings = SyncPart(tag: 3, name: "settings", title: LocalizedStringResource("Settings"))
+
+    static let all: [SyncPart] = [spaces, history, adBlocker, settings]
+
+    static func named(_ name: String?) -> SyncPart? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: SyncPart, rhs: SyncPart) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+        let title: LocalizedStringResource
+
+        init(name: String, title: LocalizedStringResource) {
+            self.name = name
+            self.title = title
+        }
+    }
+}
+
 /// The members of the core's `SyncRecordFlaw`. A member's wire tag is its index in `all`.
 struct SyncRecordFlaw: Hashable, Sendable {
     let tag: Int
@@ -43609,15 +43751,24 @@ struct SyncRecordKind: Hashable, Sendable {
     var cloudRecordType: String { facts.cloudRecordType }
     var namesItsSpace: Bool { facts.namesItsSpace }
     var movesBetweenSpaces: Bool { facts.movesBetweenSpaces }
+    var isSetting: Bool { facts.isSetting }
     private let facts: Facts
 
-    private init(tag: Int, name: String, cloudRecordType: String, namesItsSpace: Bool, movesBetweenSpaces: Bool) {
+    private init(
+        tag: Int,
+        name: String,
+        cloudRecordType: String,
+        namesItsSpace: Bool,
+        movesBetweenSpaces: Bool,
+        isSetting: Bool
+    ) {
         self.tag = tag
         facts = Facts(
             name: name,
             cloudRecordType: cloudRecordType,
             namesItsSpace: namesItsSpace,
-            movesBetweenSpaces: movesBetweenSpaces
+            movesBetweenSpaces: movesBetweenSpaces,
+            isSetting: isSetting
         )
     }
 
@@ -43626,38 +43777,67 @@ struct SyncRecordKind: Hashable, Sendable {
         name: "space",
         cloudRecordType: "OhmSpace",
         namesItsSpace: true,
-        movesBetweenSpaces: false
+        movesBetweenSpaces: false,
+        isSetting: false
     )
     static let folder = SyncRecordKind(
         tag: 1,
         name: "folder",
         cloudRecordType: "OhmFolder",
         namesItsSpace: false,
-        movesBetweenSpaces: false
+        movesBetweenSpaces: false,
+        isSetting: false
     )
     static let tab = SyncRecordKind(
         tag: 2,
         name: "tab",
         cloudRecordType: "OhmTab",
         namesItsSpace: false,
-        movesBetweenSpaces: true
+        movesBetweenSpaces: true,
+        isSetting: false
     )
     static let history = SyncRecordKind(
         tag: 3,
         name: "history",
         cloudRecordType: "OhmHistory",
         namesItsSpace: false,
-        movesBetweenSpaces: false
+        movesBetweenSpaces: false,
+        isSetting: false
     )
     static let archive = SyncRecordKind(
         tag: 4,
         name: "archive",
         cloudRecordType: "OhmArchive",
         namesItsSpace: false,
-        movesBetweenSpaces: true
+        movesBetweenSpaces: true,
+        isSetting: false
+    )
+    static let setting = SyncRecordKind(
+        tag: 5,
+        name: "setting",
+        cloudRecordType: "OhmSpace",
+        namesItsSpace: true,
+        movesBetweenSpaces: false,
+        isSetting: true
+    )
+    static let adBlockerSetting = SyncRecordKind(
+        tag: 6,
+        name: "ad-blocker-setting",
+        cloudRecordType: "OhmSpace",
+        namesItsSpace: true,
+        movesBetweenSpaces: false,
+        isSetting: true
+    )
+    static let filterText = SyncRecordKind(
+        tag: 7,
+        name: "filter-text",
+        cloudRecordType: "OhmSpace",
+        namesItsSpace: true,
+        movesBetweenSpaces: false,
+        isSetting: true
     )
 
-    static let all: [SyncRecordKind] = [space, folder, tab, history, archive]
+    static let all: [SyncRecordKind] = [space, folder, tab, history, archive, setting, adBlockerSetting, filterText]
 
     static func named(_ name: String?) -> SyncRecordKind? {
         all.first { $0.name == name }
@@ -43676,12 +43856,14 @@ struct SyncRecordKind: Hashable, Sendable {
         let cloudRecordType: String
         let namesItsSpace: Bool
         let movesBetweenSpaces: Bool
+        let isSetting: Bool
 
-        init(name: String, cloudRecordType: String, namesItsSpace: Bool, movesBetweenSpaces: Bool) {
+        init(name: String, cloudRecordType: String, namesItsSpace: Bool, movesBetweenSpaces: Bool, isSetting: Bool) {
             self.name = name
             self.cloudRecordType = cloudRecordType
             self.namesItsSpace = namesItsSpace
             self.movesBetweenSpaces = movesBetweenSpaces
+            self.isSetting = isSetting
         }
     }
 }

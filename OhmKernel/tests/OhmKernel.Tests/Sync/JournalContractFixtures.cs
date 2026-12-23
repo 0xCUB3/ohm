@@ -234,7 +234,7 @@ public sealed partial class BrowserContractsTests {
         public void MarkUploaded() {
             var journal = Journal;
             stored.App.Send(new AcknowledgeUploads([.. journal.Pending.Select(name =>
-                new UploadedRecord(Reference(name), SyncVersionOf(journal.Version(name))))]));
+                new UploadedRecord(Reference(name), SyncVersionOf(journal.Version(name))))], []));
             stored.App.Drain();
         }
 

@@ -1213,9 +1213,11 @@ public struct DeviceLinkClient: Sendable {
     }
 
     public func fetchSyncManifest(
-        cursor: Int = 0, limit: Int = PeerSyncEngine.defaultManifestPageSize, known: UUID? = nil
+        cursor: Int = 0, limit: Int = PeerSyncEngine.defaultManifestPageSize, known: UUID? = nil,
+        takes: Set<String>? = nil
     ) async throws -> PeerSyncManifestResponse {
-        let data = try JSONEncoder().encode(PeerSyncManifestRequest(cursor: cursor, limit: limit, known: known))
+        let data = try JSONEncoder().encode(
+            PeerSyncManifestRequest(cursor: cursor, limit: limit, known: known, takes: takes))
         let reply = try await session.invoke(
             capability: "sync", method: "manifest", payload: data, timeoutSeconds: 15.0)
         // The first question of an exchange, which only a device whose sync is off turns down.

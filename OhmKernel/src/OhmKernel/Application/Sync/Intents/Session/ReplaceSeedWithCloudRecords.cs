@@ -11,7 +11,7 @@ public sealed record ReplaceSeedWithCloudRecords(IReadOnlyList<SyncRecord> Recor
 
     /// Only a session that is still the disposable seed is replaced.
     internal override IncomingSyncRecords? Apply(NativeSessionAuthority workspace, CloudSyncTurn turn) {
-        var records = new IncomingSyncRecords(Records);
+        var records = new IncomingSyncRecords(turn.Session(Records, SettingsSource.WholeCloud));
         if (workspace.Current.DisposableSeedMarker is not null)
             workspace.Converging(turn.Sync, records, replacing: true, turn.Now, turn.Ids, turn.CommitGate, seedOnly: true);
         return records;

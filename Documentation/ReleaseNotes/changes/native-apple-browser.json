@@ -2140,6 +2140,24 @@
       "platforms": ["ios"]
     },
     {
+      "id": "sync-ad-blocker",
+      "category": "new",
+      "message": "Your Ad Blocker follows you to your other devices: which lists are on, the lists you added, your own filters and the websites you paused.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-settings",
+      "category": "new",
+      "message": "Settings about you follow too, such as your search engine, theme, Start Page, keyboard shortcuts and how tabs behave. What agents may do without asking stays on each device.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "sync-choose-parts",
+      "category": "new",
+      "message": "Choose what syncs on each device: Spaces and Tabs, History, Passwords, Ad Blocker and Settings.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ad-blocker-panel-leads-with-its-switch",
       "category": "improved",
       "message": "The Ad Blocker’s panel leads with the switch for the site, and names what it blocked right there.",

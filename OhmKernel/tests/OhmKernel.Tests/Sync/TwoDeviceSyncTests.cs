@@ -24,24 +24,27 @@ public sealed partial class BrowserContractsTests {
         #region Variables
 
         private readonly StorageDirectory directory = new();
-        private readonly StoredSync stored;
+        private StoredSync stored;
         private readonly TestClock clock;
         /// How much of the cloud's log this device fetched.
         private int fetched;
 
         public Guid Window { get; } = Guid.NewGuid();
         public Guid Workspace => stored.Workspace;
+        public OhmApp App => stored.App;
         public SessionState Session => stored.Session.Current;
         public IReadOnlyList<SyncRecord> Records => stored.App.Query(new RecordsToUpload([.. stored.App.Query(new SyncJournalManifest()).Entries
             .Select(entry => entry.Record)])).Records;
+
+        private IReadOnlyList<SyncRecordKind> Takes => stored.App.Query(new SyncJournalManifest()).Takes;
 
         #endregion
 
         #region Constructors
 
-        public SyncedDevice(JsonObject document, TestClock clock, bool isUnused = false, JsonObject? journal = null) {
+        public SyncedDevice(JsonObject document, TestClock clock, bool isUnused = false, JsonObject? journal = null, DevicePlatform? platform = null) {
             this.clock = clock;
-            stored = StoredSyncing(directory, document, keepsSeed: isUnused, journal: journal, clock: clock);
+            stored = StoredSyncing(directory, document, keepsSeed: isUnused, journal: journal, clock: clock, platform: platform);
             Send(new OpenWindow(Window, Workspace, Saved: false, null, null, [], RestoresTabs: true));
         }
 
@@ -84,7 +87,7 @@ public sealed partial class BrowserContractsTests {
         /// does, and answers how many records either took.
         public int Link(SyncedDevice other) {
             var (mine, theirs) = (Records, other.Records);
-            return Take(Newer(theirs, mine)) + other.Take(Newer(mine, theirs));
+            return Take(Newer(theirs, mine, Takes)) + other.Take(Newer(mine, theirs, other.Takes));
         }
 
         /// Fetches what `cloud` took since this device last did, then uploads
@@ -94,11 +97,13 @@ public sealed partial class BrowserContractsTests {
             if (news.Length > 0) stored.App.Send(new MergeSyncRecords(news));
             stored.App.Drain();
             stored.Sync.Flush();
-            var uploads = stored.App.Query(new RecordsToUpload(stored.App.Query(new PendingUploads()).Records)).Records;
+            var pending = stored.App.Query(new PendingUploads());
+            var uploads = stored.App.Query(new RecordsToUpload(pending.Records)).Records;
             cloud.AddRange(uploads);
             fetched = cloud.Count;
-            if (uploads.Count > 0)
-                stored.App.Send(new AcknowledgeUploads([.. uploads.Select(record => new UploadedRecord(new(record.Kind, record.Id), record.Version))]));
+            if (uploads.Count + pending.Removals.Count > 0)
+                stored.App.Send(new AcknowledgeUploads([.. uploads.Select(record => new UploadedRecord(new(record.Kind, record.Id), record.Version))],
+                    pending.Removals));
             return news.Length + uploads.Count;
         }
 
@@ -109,9 +114,9 @@ public sealed partial class BrowserContractsTests {
             return records.Length;
         }
 
-        private static SyncRecord[] Newer(IReadOnlyList<SyncRecord> theirs, IReadOnlyList<SyncRecord> mine) {
+        private static SyncRecord[] Newer(IReadOnlyList<SyncRecord> theirs, IReadOnlyList<SyncRecord> mine, IReadOnlyList<SyncRecordKind> takes) {
             var held = mine.ToDictionary(record => (record.Kind, record.Id), record => record.Version);
-            return [.. theirs.Where(record => !held.TryGetValue((record.Kind, record.Id), out var version) || record.Version.CompareTo(version) > 0)];
+            return [.. theirs.Where(record => takes.Contains(record.Kind) && (!held.TryGetValue((record.Kind, record.Id), out var version) || record.Version.CompareTo(version) > 0))];
         }
 
         #endregion
@@ -138,6 +143,15 @@ public sealed partial class BrowserContractsTests {
             .. space.Tabs.Where(tab => tab.Placement.IsDurable && !space.ClosedElsewhere.Contains(tab.Id)).Select(tab => $"{tab.Placement.Name} {tab.Id} {tab.Url} {tab.FolderId}"),
             .. space.ArchivedTabs.Select(archived => $"archived {archived.Tab.Id}").Order(StringComparer.Ordinal),
             .. space.History.Select(entry => $"visit {entry.Id}").Order(StringComparer.Ordinal)])));
+
+        /// Quits and opens again on what the device kept.
+        public void Relaunch() {
+            stored.Dispose();
+            var app = new OhmApp(new AppConfiguration(directory.Path, stored.App.Device.Platform), clock, new TestIds());
+            var (workspace, _) = TestWorkspaces.OpenStored(app);
+            stored = new(app, workspace, app.Workspace(workspace), app.StoredSync!);
+            Send(new OpenWindow(Window, Workspace, Saved: false, null, null, [], RestoresTabs: true));
+        }
 
         public void Dispose() {
             stored.Dispose();

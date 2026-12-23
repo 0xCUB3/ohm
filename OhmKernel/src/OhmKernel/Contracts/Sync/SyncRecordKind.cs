@@ -19,7 +19,17 @@ public sealed class SyncRecordKind {
     public static readonly SyncRecordKind Archive = new(name: "archive", cloudRecordType: "OhmArchive", namesItsSpace: false,
         movesBetweenSpaces: true);
 
-    public static IReadOnlyList<SyncRecordKind> All { get; } = [Space, Folder, Tab, History, Archive];
+    /// One setting that belongs to no Space.
+    public static readonly SyncRecordKind Setting = new(name: "setting", cloudRecordType: "OhmSpace", namesItsSpace: true,
+        movesBetweenSpaces: false, isSetting: true);
+    /// One setting of the Ad Blocker.
+    public static readonly SyncRecordKind AdBlockerSetting = new(name: "ad-blocker-setting", cloudRecordType: "OhmSpace", namesItsSpace: true,
+        movesBetweenSpaces: false, isSetting: true);
+    /// A piece of the filters one of those holds, named by what it holds.
+    public static readonly SyncRecordKind FilterText = new(name: "filter-text", cloudRecordType: "OhmSpace", namesItsSpace: true,
+        movesBetweenSpaces: false, isSetting: true);
+
+    public static IReadOnlyList<SyncRecordKind> All { get; } = [Space, Folder, Tab, History, Archive, Setting, AdBlockerSetting, FilterText];
 
     #endregion
 
@@ -39,15 +49,22 @@ public sealed class SyncRecordKind {
     /// Spaces.
     public bool MovesBetweenSpaces { get; }
 
+    /// A record of the kind belongs to no Space, so it is its own. In iCloud
+    /// it travels in a zone of its own, under a record type Ohm already has:
+    /// a build from before settings synced never reads that zone, and refuses
+    /// a whole download that holds a record it cannot name.
+    public bool IsSetting { get; }
+
     #endregion
 
     #region Constructors
 
-    private SyncRecordKind(string name, string cloudRecordType, bool namesItsSpace, bool movesBetweenSpaces) {
+    private SyncRecordKind(string name, string cloudRecordType, bool namesItsSpace, bool movesBetweenSpaces, bool isSetting = false) {
         Name = name;
         CloudRecordType = cloudRecordType;
         NamesItsSpace = namesItsSpace;
         MovesBetweenSpaces = movesBetweenSpaces;
+        IsSetting = isSetting;
     }
 
     #endregion

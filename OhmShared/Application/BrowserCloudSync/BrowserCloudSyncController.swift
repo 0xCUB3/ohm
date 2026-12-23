@@ -250,7 +250,7 @@ final class BrowserCloudSyncController {
         guard !isTransportStateOpen else { return }
         let legacy = try core.query(CloudTransport()).isAdopted ? nil : legacyState?.read()
         let core = core
-        let open = OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.currentSchemaVersion, legacy: legacy)
+        let open = OpenCloudTransport(recordSchema: BrowserCloudRecordCodec.transportVersion, legacy: legacy)
         try await Task.detached(priority: .utility) { _ = try core.transport(open) }.value
         isTransportStateOpen = true
     }

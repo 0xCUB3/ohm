@@ -11,8 +11,9 @@ public sealed record UploadedRecord(SyncRecordReference Record, SyncVersion Vers
 
 /// The records that wait to upload, in the order of their record names. None
 /// while the stored session is the disposable seed a first launch made, which
-/// never syncs.
-public sealed record PendingUploadList(IReadOnlyList<SyncRecordReference> Records);
+/// never syncs. `Removals` are the pieces of text iCloud holds that no setting
+/// names any more.
+public sealed record PendingUploadList(IReadOnlyList<SyncRecordReference> Records, IReadOnlyList<SyncRecordReference> Removals);
 
 /// What the journal holds of the records a transport asked for: `Records`, each
 /// one it holds and sends, in the order asked, and `Gone`, each one it no
@@ -25,8 +26,9 @@ public sealed record UploadBatch(IReadOnlyList<SyncRecord> Records, IReadOnlyLis
 /// The other devices with tabs open, the one used last first.
 public sealed record DeviceTabsList(IReadOnlyList<DeviceTabs> Devices);
 
-/// Every record a device offers a linked one.
-public sealed record SyncManifest(IReadOnlyList<SyncManifestEntry> Entries);
+/// Every record a device offers a linked one, and the kinds it takes, which are
+/// those of the parts the person did not keep off it.
+public sealed record SyncManifest(IReadOnlyList<SyncManifestEntry> Entries, IReadOnlyList<SyncRecordKind> Takes);
 
 #endregion
 

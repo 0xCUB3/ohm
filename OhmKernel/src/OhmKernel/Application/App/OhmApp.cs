@@ -47,6 +47,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     private readonly CloudTransportStore cloudTransport;
     /// What iCloud sync does next on this device.
     private readonly CloudSyncControl cloudSync;
+    private readonly SettingsSync settings;
     /// The time session intents are stamped with.
     private readonly IClock clock;
     /// Where the identities the core gives new records come from.
@@ -109,6 +110,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
             CloseBorrower, clock);
         filters = new(configuration.StorageDirectory, configuration.Platform, configuration.Languages, () => device.FilterChoices,
             Announce, clock, configuration.FilterResourcesUrl);
+        settings = new(this, configuration.StorageDirectory, clock);
         engines.Prefer(device.DefaultEngine);
         pages = new(device, engines, clock, ids, dataDeletions);
         prompts = new(device, pages);
@@ -174,6 +176,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
             var changes = new ChangeFeed();
             apply(changes);
             storedSession?.LeaveClosedTabs();
+            settings.Follow();
             pages.PruneQuickWindowHandoffs(new PageTurn(changes, Issue, closePreparations));
             PublishEngines(changes.Publish);
             // What the folders that show the engines' tab groups hold now.
@@ -302,6 +305,7 @@ public sealed partial class OhmApp : IQueryAnswers, IDisposable {
     /// no engine binding hears from the core again.
     public void Dispose() {
         lock (gate) engines.Clear();
+        settings.Stop();
         storedSync?.Stop();
         storedSession?.Close();
         storage?.Dispose();

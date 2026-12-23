@@ -234,11 +234,21 @@ internal sealed class DevicePart {
         (records, other) => records.Appearance.Equals(other.Appearance),
         (store, records, _) => store.WriteAppearance(records.Appearance));
 
+    /// The settings this device syncs, one document each, of which only the
+    /// ones that changed are rewritten, and the parts of sync it keeps to itself.
+    public static readonly DevicePart SettingsSync = new(
+        [
+            "CREATE TABLE IF NOT EXISTS device_synced_setting (id TEXT PRIMARY KEY, document TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS device_sync_note (kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (kind, value))"
+        ],
+        (records, other) => ReferenceEquals(records.SettingsLedger, other.SettingsLedger) && records.SyncPartsOff.SetEquals(other.SyncPartsOff),
+        (store, records, written) => store.WriteSettingsSync(records, written));
+
     public static IReadOnlyList<DevicePart> All { get; } = [
         Windows, Reopening, SitePermissions, SiteEngines, DefaultEngine, Shortcuts, Links, SetupDraft, SetupCompleted, Adoptions,
         TabGroups, PaletteMemories, SearchCatalog, ReopeningPages, LaunchedRelease, ContentBlocking, FilterUpdates, FilterListScopes,
         BlockingSites, CustomFilterLists, CustomFilters, Pages, Downloads, SyncsWithICloud, SiteControlTopActions, SiteZoom, PrivacyReport,
-        Extensions, Appearance
+        Extensions, Appearance, SettingsSync
     ];
 
     #endregion

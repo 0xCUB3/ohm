@@ -18,7 +18,9 @@ public sealed record SyncJournalManifest : Query<SyncManifest> {
 
     internal override SyncManifest Answer(OhmApp app) {
         var (journal, uploadsNothing) = app.StoredSyncSession().SyncedJournal();
-        return uploadsNothing ? new([]) : journal.Manifest();
+        var off = app.Device.SyncPartsOff;
+        return new([.. (uploadsNothing ? [] : journal.Manifest()).Where(entry => !off.Contains(SyncPart.Of(entry.Record.Kind))),
+            .. app.Settings.Manifest()], [.. SyncRecordKind.All.Where(kind => !off.Contains(SyncPart.Of(kind)))]);
     }
 
     #endregion

@@ -16,7 +16,7 @@ public sealed record MergeSyncRecords(IReadOnlyList<SyncRecord> Records) : Cloud
     #region Actions - Sync
 
     internal override IncomingSyncRecords? Apply(NativeSessionAuthority workspace, CloudSyncTurn turn) {
-        var records = new IncomingSyncRecords(Records);
+        var records = new IncomingSyncRecords(turn.Session(Records, SettingsSource.Cloud));
         if (!records.IsEmpty) workspace.Converging(turn.Sync, records, replacing: false, turn.Now, turn.Ids, turn.CommitGate);
         return records;
     }

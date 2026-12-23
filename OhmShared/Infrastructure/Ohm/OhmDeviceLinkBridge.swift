@@ -287,12 +287,14 @@ final class OhmDeviceLinkBridge {
                 manifest: {
                     try await reading { core in
                         await core.settleSync()
-                        return try core.query(SyncJournalManifest()).entries.map { entry in
-                            PeerSyncManifestEntry(
-                                kind: entry.record.kind.name, id: entry.record.id, spaceID: entry.spaceID,
-                                clock: entry.version.clock, deviceID: entry.version.deviceID,
-                                isTombstone: entry.isTombstone)
-                        }
+                        let manifest = try core.query(SyncJournalManifest())
+                        return PeerSyncManifest(
+                            entries: manifest.entries.map { entry in
+                                PeerSyncManifestEntry(
+                                    kind: entry.record.kind.name, id: entry.record.id, spaceID: entry.spaceID,
+                                    clock: entry.version.clock, deviceID: entry.version.deviceID,
+                                    isTombstone: entry.isTombstone)
+                            }, takes: Set(manifest.takes.map(\.name)))
                     }
                 },
                 records: { keys in
