@@ -155,7 +155,7 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal(before.Tabs.Select(tab => (tab.Id, tab.Placement, tab.FolderId, tab.SplitGroupId, tab.SavedUrl)),
             space.Tabs.Select(tab => (tab.Id, tab.Placement, tab.FolderId, tab.SplitGroupId, tab.SavedUrl)));
         Assert.Contains(space.Tabs, tab => tab.Id == inner.Left);
-        Assert.Empty(space.ArchivedTabs.Where(entry => entry.Reason == ArchiveReason.Deleted));
+        Assert.DoesNotContain(space.ArchivedTabs, entry => entry.Reason == ArchiveReason.Deleted);
     }
 
     [Fact]
