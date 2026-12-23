@@ -1,12 +1,7 @@
-import OhmCore
 import SwiftUI
 
-#if os(macOS)
-    import OhmAgentRuntime
-#endif
-
-/// Makes a Space or edits one: its name and icon, whether it shares another's sign-ins, what its chats are told, and on
-/// a Mac the folder they work in. Nothing changes until the person saves.
+/// Makes a Space or edits one: its name and icon, and whether it shares another's sign-ins. Nothing changes until the
+/// person saves.
 struct SpaceSheet: View {
     // MARK: - Types
 
@@ -28,7 +23,6 @@ struct SpaceSheet: View {
     #else
         private static let symbolHeight: CGFloat = 44
     #endif
-    private static let maximumInstructions = CapacityLimits.current.spaceInstructions
 
     // MARK: - Variables
 
@@ -44,16 +38,9 @@ struct SpaceSheet: View {
     @State private var name: String
     @State private var symbol: String
     @State private var isShared: Bool
-    @State private var instructions: String
-    /// The instructions as they were when the sheet opened: only what the person changed is written, so another device's
-    /// newer words stay.
-    @State private var openedInstructions: String
-    @State private var folder: SpaceFolder?
     @State private var failure: String?
-    @State private var isSaving = false
 
     private var isLocked: Bool { space.map(access.isLocked) ?? false }
-    private var excess: Int { instructions.utf16.count - Self.maximumInstructions }
 
     // MARK: - Initializers
 
@@ -63,7 +50,6 @@ struct SpaceSheet: View {
         var edited: SpaceModel?
         if case .edit(let id) = subject { edited = browser.spaceModel(id) }
         isNew = subject == .new
-        let isReadable = edited.map { !access.isLocked($0) } ?? false
         if let edited {
             let primary = browser.primary(of: edited)
             partner = primary === edited ? nil : primary
@@ -74,10 +60,6 @@ struct SpaceSheet: View {
         _name = State(initialValue: edited?.settings.name ?? "")
         _symbol = State(initialValue: edited?.settings.symbol ?? "")
         _isShared = State(initialValue: partner != nil)
-        let instructions = isReadable ? edited?.settings.instructions ?? "" : ""
-        _instructions = State(initialValue: instructions)
-        _openedInstructions = State(initialValue: instructions)
-        _folder = State(initialValue: isReadable ? BrowserSpaceFolders.shared[edited?.id] : nil)
     }
 
     // MARK: - Body
@@ -105,7 +87,7 @@ struct SpaceSheet: View {
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
             ToolbarItem(placement: .confirmationAction) {
-                Button(isNew ? "Create" : "Save") { save() }.disabled(isLocked || isSaving || excess > 0)
+                Button(isNew ? "Create" : "Save") { save() }.disabled(isLocked)
             }
         }
         // What was typed or read here is the Space's: it goes when the Space locks.
@@ -120,36 +102,12 @@ struct SpaceSheet: View {
         } footer: {
             if let failure { Text(verbatim: failure).foregroundStyle(.red) }
         }
-        if !browser.isPrivateBrowsing {
-            if let partner {
-                Section {
-                    Toggle("Share website sign-ins with \(partner.settings.name)", isOn: $isShared)
-                } footer: {
-                    Text("They also share history and the lock.")
-                }
-            }
+        if let partner {
             Section {
-                TextField(
-                    "Instructions", text: $instructions, prompt: Text("What every chat in this Space should know"),
-                    axis: .vertical
-                )
-                .lineLimit(4...10)
-                .labelsHidden()
-                .accessibilityIdentifier("space-instructions")
-            } header: {
-                Text("Instructions")
+                Toggle("Share website sign-ins with \(partner.settings.name)", isOn: $isShared)
             } footer: {
-                if excess > 0 {
-                    Text("\(excess) characters over the limit").foregroundStyle(.red)
-                } else {
-                    #if os(iOS)
-                        Text("Choose this Space’s folder and note on your Mac.")
-                    #endif
-                }
+                Text("They also share history and the lock.")
             }
-            #if os(macOS)
-                folderSection
-            #endif
         }
     }
 
@@ -187,69 +145,18 @@ struct SpaceSheet: View {
         .accessibilityLabel("Icon")
     }
 
-    #if os(macOS)
-        private var folderSection: some View {
-            Section {
-                LabeledContent("Folder") {
-                    if let folder {
-                        Text(verbatim: folder.name).help(folder.path)
-                        Button("Remove", systemImage: "xmark.circle.fill") { self.folder = nil }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                    }
-                    Button("Choose Folder…", action: chooseFolder)
-                }
-                if let folder, folder.isThere {
-                    let notes = folder.notes()
-                    Picker("Note", selection: Binding(get: { folder.note }, set: { self.folder?.note = $0 })) {
-                        Text("None").tag(String?.none)
-                        ForEach(notes, id: \.self) { Text(verbatim: $0).tag(Optional($0)) }
-                        if !notes.contains(SpaceFolder.newNote) {
-                            Divider()
-                            Text("Create “\(SpaceFolder.newNote)”").tag(Optional(SpaceFolder.newNote))
-                        }
-                    }
-                }
-            } footer: {
-                if let folder, !folder.isThere {
-                    Text("“\(folder.name)” isn’t there anymore.").foregroundStyle(.red)
-                } else {
-                    Text("New chats start in the folder and keep the note current. Both stay on this Mac.")
-                }
-            }
-        }
-    #endif
-
     // MARK: - Actions
 
-    #if os(macOS)
-        private func chooseFolder() {
-            OrbitAskComposerView.pickLocalFolder(startingAt: folder?.path) { path in
-                var chosen = SpaceFolder(path: path, note: folder?.note)
-                if chosen.noteURL == nil { chosen.note = nil }
-                // The only note there is the one to keep.
-                let notes = chosen.notes()
-                if chosen.note == nil, notes.count == 1 { chosen.note = notes[0] }
-                folder = chosen
-            }
-        }
-    #endif
-
     private func save() {
-        isSaving = true
-        Task {
-            defer { isSaving = false }
-            do {
-                try await apply()
-                dismiss()
-            } catch {
-                failure = error.localizedDescription
-            }
+        do {
+            try apply()
+            dismiss()
+        } catch {
+            failure = error.localizedDescription
         }
     }
 
-    private func apply() async throws {
-        let kept = try await keptFolder()
+    private func apply() throws {
         if space == nil {
             let id = UUID()
             try browser.addSpace(id, sharingWith: isShared ? partner?.id : nil)
@@ -269,23 +176,5 @@ struct SpaceSheet: View {
         {
             throw rejection
         }
-        guard !browser.isPrivateBrowsing else { return }
-        if instructions != openedInstructions { try browser.setInstructions(instructions, in: space.id) }
-        BrowserSpaceFolders.shared[space.id] = kept
-    }
-
-    /// The folder as it is kept: one agents may work in, since the person picked it, with the note it was to have made.
-    private func keptFolder() async throws -> SpaceFolder? {
-        #if os(macOS)
-            guard var kept = folder, kept.isThere else { return folder }
-            guard let path = await OhmWorkspaceService().approveUserSelectedFolder(kept.path) else {
-                throw CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: kept.path])
-            }
-            kept = SpaceFolder(path: path, note: kept.note)
-            let title = name.isEmpty ? kept.name : name
-            return kept.note == SpaceFolder.newNote && kept.noteURL == nil ? try kept.makingNote(titled: title) : kept
-        #else
-            return folder
-        #endif
     }
 }

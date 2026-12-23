@@ -11,7 +11,7 @@ Open **Settings → Devices** and turn on **Sync** on each device. Ohm syncs thr
 
 ## What stays the same everywhere
 
-- Spaces and [Sub-Spaces](./sub-spaces.md), with their names, icons, colors, order and instructions
+- Spaces and [Sub-Spaces](./sub-spaces.md), with their names, icons, colors and order
 - Pinned tabs, saved tabs and folders
 - History, and the tabs you closed
 - How each Space browses, such as its search engine and content blocking

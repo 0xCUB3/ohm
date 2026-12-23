@@ -932,7 +932,6 @@ enum Rejection: Equatable, Error, Sendable {
     case groupHoldsOnlyTabs(GroupHoldsOnlyTabs)
     case guideSpaceLocked(GuideSpaceLocked)
     case incompleteSplit(IncompleteSplit)
-    case instructionsTooLong(InstructionsTooLong)
     case invalidAutofillRecord(InvalidAutofillRecord)
     case invalidBlockedPopup(InvalidBlockedPopup)
     case invalidCodeSetup(InvalidCodeSetup)
@@ -1008,7 +1007,6 @@ enum Rejection: Equatable, Error, Sendable {
     case primaryCannotSeparate(PrimaryCannotSeparate)
     case privateSpaceCannotLock(PrivateSpaceCannotLock)
     case privateSpaceCannotShare(PrivateSpaceCannotShare)
-    case privateSpaceHasNoInstructions(PrivateSpaceHasNoInstructions)
     case privateWorkspaceBoundary(PrivateWorkspaceBoundary)
     case profileInUse(ProfileInUse)
     case promptAnswerMismatch(PromptAnswerMismatch)
@@ -1332,11 +1330,6 @@ enum Rejection: Equatable, Error, Sendable {
     /// The `IncompleteSplit` this rejection carries, or nil for another member.
     var incompleteSplit: IncompleteSplit? {
         if case .incompleteSplit(let value) = self { value } else { nil }
-    }
-
-    /// The `InstructionsTooLong` this rejection carries, or nil for another member.
-    var instructionsTooLong: InstructionsTooLong? {
-        if case .instructionsTooLong(let value) = self { value } else { nil }
     }
 
     /// The `InvalidAutofillRecord` this rejection carries, or nil for another member.
@@ -1714,11 +1707,6 @@ enum Rejection: Equatable, Error, Sendable {
         if case .privateSpaceCannotShare(let value) = self { value } else { nil }
     }
 
-    /// The `PrivateSpaceHasNoInstructions` this rejection carries, or nil for another member.
-    var privateSpaceHasNoInstructions: PrivateSpaceHasNoInstructions? {
-        if case .privateSpaceHasNoInstructions(let value) = self { value } else { nil }
-    }
-
     /// The `PrivateWorkspaceBoundary` this rejection carries, or nil for another member.
     var privateWorkspaceBoundary: PrivateWorkspaceBoundary? {
         if case .privateWorkspaceBoundary(let value) = self { value } else { nil }
@@ -2087,7 +2075,6 @@ enum Rejection: Equatable, Error, Sendable {
         case .filterListTextTooLarge(let value): value.message
         case .guideSpaceLocked(let value): value.message
         case .incompleteSplit(let value): value.message
-        case .instructionsTooLong(let value): value.message
         case .invalidImport(let value): value.message
         case .invalidSearchShortcut(let value): value.message
         case .invalidSyncRecords(let value): value.message
@@ -2107,7 +2094,6 @@ enum Rejection: Equatable, Error, Sendable {
         case .primaryCannotSeparate(let value): value.message
         case .privateSpaceCannotLock(let value): value.message
         case .privateSpaceCannotShare(let value): value.message
-        case .privateSpaceHasNoInstructions(let value): value.message
         case .profileInUse(let value): value.message
         case .protectedSpaceExportUnavailable(let value): value.message
         case .saveFailed(let value): value.message
@@ -3698,7 +3684,6 @@ struct CapacityLimits: Equatable, Sendable {
     let syncRecords: Int
     let credentialFileBytes: Int
     let filterListBytes: Int
-    let spaceInstructions: Int
 }
 
 struct CaptureDecision: Query, Equatable, Sendable {
@@ -6479,14 +6464,6 @@ struct InstalledExtensionsChanged: CoreChange, Equatable, Sendable {
     let extensions: [InstalledExtension]
 }
 
-struct InstructionsTooLong: Equatable, Sendable {
-    let limit: Int
-
-    var message: LocalizedStringResource {
-        LocalizedStringResource("Instructions can have up to \(limit) characters.")
-    }
-}
-
 struct InteractionState: Equatable, Sendable {
     let state: Data?
 }
@@ -8762,14 +8739,6 @@ struct PrivateSpaceCannotShare: Equatable, Sendable {
     }
 }
 
-struct PrivateSpaceHasNoInstructions: Equatable, Sendable {
-    let workspaceID: UUID
-
-    var message: LocalizedStringResource {
-        LocalizedStringResource("Private windows can't have instructions.")
-    }
-}
-
 struct PrivateWorkspaceBoundary: Equatable, Sendable {
     let destinationWorkspaceID: UUID
 }
@@ -9957,12 +9926,6 @@ struct SetSpaceIdentity: Intent, SessionIntent, Equatable, Sendable {
     let accent: SpaceAccent
 }
 
-struct SetSpaceInstructions: Intent, SessionIntent, Equatable, Sendable {
-    let workspaceID: UUID
-    let spaceID: UUID
-    let instructions: String
-}
-
 struct SetSpaceRecordRetention: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
@@ -11058,8 +11021,6 @@ struct SpaceSettings: Equatable, Sendable {
     let separatesPinnedTabs: Bool
     let separatesPinnedTabsModifiedAt: Date?
     let protectionModifiedAt: Date?
-    let instructions: String
-    let instructionsModifiedAt: Date?
     let look: SpaceBranding
     let paint: SpacePaint
     let requiresAuthentication: Bool
@@ -11081,8 +11042,6 @@ struct SpaceSettings: Equatable, Sendable {
         var separatesPinnedTabs: Bool
         var separatesPinnedTabsModifiedAt: Date?
         var protectionModifiedAt: Date?
-        var instructions: String
-        var instructionsModifiedAt: Date?
     }
 
     /// The record's fields alone, as a platform sends it back.
@@ -11101,9 +11060,7 @@ struct SpaceSettings: Equatable, Sendable {
             accessPolicyModifiedAt: accessPolicyModifiedAt,
             separatesPinnedTabs: separatesPinnedTabs,
             separatesPinnedTabsModifiedAt: separatesPinnedTabsModifiedAt,
-            protectionModifiedAt: protectionModifiedAt,
-            instructions: instructions,
-            instructionsModifiedAt: instructionsModifiedAt
+            protectionModifiedAt: protectionModifiedAt
         )
     }
 }
@@ -15497,8 +15454,9 @@ struct ContentBridge: Hashable, Sendable {
         handlerName: "ohmFirstPaint",
         mainFrameOnly: true
     )
+    static let note = ContentBridge(tag: 5, name: "note", handlerName: "ohmNote", mainFrameOnly: true)
 
-    static let all: [ContentBridge] = [cosmeticFilter, credentials, readerMode, translation, firstPaint]
+    static let all: [ContentBridge] = [cosmeticFilter, credentials, readerMode, translation, firstPaint, note]
 
     static func named(_ name: String?) -> ContentBridge? {
         all.first { $0.name == name }
@@ -46657,14 +46615,6 @@ final class SpaceSettingsModel: ObservedModel {
         access(keyPath: \.protectionModifiedAt)
         return protectionModifiedAtStorage
     }
-    var instructions: String {
-        access(keyPath: \.instructions)
-        return instructionsStorage
-    }
-    var instructionsModifiedAt: Date? {
-        access(keyPath: \.instructionsModifiedAt)
-        return instructionsModifiedAtStorage
-    }
     var look: SpaceBranding {
         access(keyPath: \.look)
         return lookStorage
@@ -46692,8 +46642,6 @@ final class SpaceSettingsModel: ObservedModel {
     @ObservationIgnored private var separatesPinnedTabsStorage: Bool
     @ObservationIgnored private var separatesPinnedTabsModifiedAtStorage: Date?
     @ObservationIgnored private var protectionModifiedAtStorage: Date?
-    @ObservationIgnored private var instructionsStorage: String
-    @ObservationIgnored private var instructionsModifiedAtStorage: Date?
     @ObservationIgnored private var lookStorage: SpaceBranding
     @ObservationIgnored private var paintStorage: SpacePaint
     @ObservationIgnored private var requiresAuthenticationStorage: Bool
@@ -46714,8 +46662,6 @@ final class SpaceSettingsModel: ObservedModel {
             separatesPinnedTabs: separatesPinnedTabs,
             separatesPinnedTabsModifiedAt: separatesPinnedTabsModifiedAt,
             protectionModifiedAt: protectionModifiedAt,
-            instructions: instructions,
-            instructionsModifiedAt: instructionsModifiedAt,
             look: look,
             paint: paint,
             requiresAuthentication: requiresAuthentication
@@ -46737,8 +46683,6 @@ final class SpaceSettingsModel: ObservedModel {
         separatesPinnedTabsStorage = value.separatesPinnedTabs
         separatesPinnedTabsModifiedAtStorage = value.separatesPinnedTabsModifiedAt
         protectionModifiedAtStorage = value.protectionModifiedAt
-        instructionsStorage = value.instructions
-        instructionsModifiedAtStorage = value.instructionsModifiedAt
         lookStorage = value.look
         paintStorage = value.paint
         requiresAuthenticationStorage = value.requiresAuthentication
@@ -46800,14 +46744,6 @@ final class SpaceSettingsModel: ObservedModel {
         if protectionModifiedAtStorage != value.protectionModifiedAt {
             protectionModifiedAtStorage = value.protectionModifiedAt
             withMutation(keyPath: \.protectionModifiedAt) {}
-        }
-        if instructionsStorage != value.instructions {
-            instructionsStorage = value.instructions
-            withMutation(keyPath: \.instructions) {}
-        }
-        if instructionsModifiedAtStorage != value.instructionsModifiedAt {
-            instructionsModifiedAtStorage = value.instructionsModifiedAt
-            withMutation(keyPath: \.instructionsModifiedAt) {}
         }
         if lookStorage != value.look {
             lookStorage = value.look

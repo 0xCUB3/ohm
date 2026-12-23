@@ -801,15 +801,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         )
     }
 
-    /// What the chat's own Space has every chat told, the pages it keeps, and its folder's note while the chat works
-    /// there. Nothing while the Space is locked or private, or when the chat names none: another Space's words are never
-    /// a guess.
+    /// The pages the chat's own Space keeps, as its agent is told of them. Nothing while the Space is locked or private,
+    /// or when the chat names none: another Space's pages are never a guess.
     func spaceContext(for request: BrowserAskTurnRequest) -> String? {
-        guard let space = spaces().first(where: { $0.id == request.spaceID }) else { return nil }
-        let folder = BrowserSpaceFolders.shared[space.id]
-        return SpaceFolder.agentContext(
-            instructions: space.settings.instructions, folder: folder?.path == request.workspacePath ? folder : nil,
-            pages: keptPages(in: space))
+        spaces().first { $0.id == request.spaceID }.flatMap { OhmContextLayer.keptPages(keptPages(in: $0)) }
     }
 
     /// The pinned and saved pages of `space`, files by their path.

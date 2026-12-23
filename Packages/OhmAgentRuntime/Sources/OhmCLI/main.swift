@@ -70,7 +70,7 @@ struct OhmCLI {
           ohm space [<name|id> [--name <new>] [--symbol <sf-symbol>] [--color indigo|orange|teal|rose]
                     [--pin <url|file>]... [--folder <name>] [--save <url|file>]... [--open <url|file>]...
                     [--chat] [--cwd <folder>] [--message <text>] [--note <text>]
-                    [--instructions <text>] [--project-folder <folder>] [--tracker <file>] [--separate]]
+                    [--separate]]
           ohm snapshot [--tab <id>] [--all] [--selector <css>] [--ref <ref>] [--json]
           ohm act <ref> <click|fill|type|press|select|hover|focus|scroll|upload> [text] [--tab <id>] [--json]
           ohm repl <js-code>
@@ -83,7 +83,7 @@ struct OhmCLI {
           ohm status [--json]
           ohm exec [--model <m>] [--harness auto|claude|codex|acp|pi]
                    [--effort low|medium|high|max] [--timeout <duration>]
-                   [--permission ask|guard|full-access] [--cwd <path>]
+                   [--permission ask|guard|full-access] [--folder <path>]
                    [--space <name|id>] [--json] [--incognito] <prompt>
           ohm computer apps|windows|open|tree|click|type|key|scroll|drag|set|select|menu|read|wait|screenshot|steps
                        [--app <name>] [--bundle-id <id>] [--pid <n>] [--window-id <n>]
@@ -162,8 +162,8 @@ struct OhmCLI {
                 # Ohm CLI Guide (`ohm`)
                 - Shorthand: `ohm https://example.com` opens a URL; `ohm "Summarize this page"` runs `ohm exec`.
                 - `ohm doctor` inspects your login shell, discovery PATH, harnesses (`claude`, `codex`, `agy`, `opencode`, `gemini`), and MCP configs.
-                - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. `--project-folder` is where its new chats work, `--tracker` the Markdown or text file in it that tracks the work, `--separate` keeps a new Space's sign-ins to itself, and `--instructions` what every chat there follows, which the person always reads first. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
-                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`. With `--cwd` it works in that folder, follows its AGENTS.md or CLAUDE.md, and reads, edits and runs commands there.
+                - `ohm space "Interview Prep" --symbol book --pin https://leetcode.com --folder Reading --save notes.pdf --cwd . --note "Check STUDY.md first"` sets up a Space in one step, once the person allows it: its look, pinned (`--pin`), saved (`--save`, in the `--folder` before it) and open tabs of sites or local files, an Ask chat that works in `--cwd` (`--message` starts it), and a memory note for that project, or for the Space without one. `--separate` keeps a new Space's sign-ins to itself. Asked to set something up in Ohm, run this instead of describing the steps. Run it again to check or add to it: nothing doubles, a page already there moves, and the reply gives each ID and what changed. `ohm space` lists Spaces.
+                - `ohm exec` runs tasks through Claude Code, Codex, or ACP harnesses with `--effort`, `--timeout`, `--permission`, and `--space`. With `--folder` (or `--cwd`) it works in that folder, follows its AGENTS.md or CLAUDE.md, and reads, edits and runs commands there.
                 - `ohm session` manages persisted runs: `list`, `resume`, `steer`, `queue`, `stop`, `archive`, `delete --yes`.
                 - `ohm status`, `ohm tabs`, `ohm open <url>`, `ohm snapshot`, `ohm act`, and `ohm screenshot` drive your running Ohm app directly (auto-discovers your local socket and 0600 key).
                 - `ohm repl` executes persistent sandboxed Playwright-style JavaScript against Ohm tabs, memory, and jailed `./artifacts/`.
@@ -279,15 +279,10 @@ struct OhmCLI {
         }
     }
 
-    /// The Space named `space` and what an agent working there is told, as the running app holds it. A Space that is
+    /// The Space named `space` and what an agent working there is told of its pages, as the running app holds it. A Space that is
     /// locked, gone or one of several by that name is refused, never guessed.
     private static func openSpace(_ space: String, from live: OhmSocketClient) throws -> (id: UUID, context: String?) {
-        struct Held: Decodable {
-            let instructions: String?
-            let projectFolder: String?
-            let tracker: String?
-            let keeps: [String]?
-        }
+        struct Held: Decodable { let keeps: [String]? }
         let open = try JSONDecoder().decode(
             [AgentSpaceSummary].self, from: Data(live.callTool("browser_spaces").utf8)
         ).filter { $0.id == UUID(uuidString: space) || $0.name.localizedCaseInsensitiveCompare(space) == .orderedSame }
@@ -300,12 +295,7 @@ struct OhmCLI {
         let held = try JSONDecoder().decode(
             Held.self,
             from: Data(live.callTool("browser_spaces", arguments: ["space": open[0].id.uuidString]).utf8))
-        return (
-            open[0].id,
-            SpaceFolder.agentContext(
-                instructions: held.instructions ?? "",
-                folder: held.projectFolder.map { SpaceFolder(path: $0, note: held.tracker) }, pages: held.keeps ?? [])
-        )
+        return (open[0].id, OhmContextLayer.keptPages(held.keeps ?? []))
     }
 
     private static func handleSnapshot(_ args: [String], target: OhmLiveTarget) {

@@ -13,6 +13,7 @@ struct OrbitAskMadeFilesView: View {
     let turn: BrowserAskTurn
     let workspacePath: String?
 
+    @Environment(\.orbitAskVisualTabs) private var tabs
     @State private var files: [URL] = []
     @State private var previewed: URL?
 
@@ -43,10 +44,10 @@ struct OrbitAskMadeFilesView: View {
 
     // MARK: - Subviews
 
-    /// Opening is left to the preview and to Finder, so a script an agent wrote never runs from here.
+    /// A tab opens what it can show and the preview the rest, so a script an agent wrote never runs from here.
     private func row(_ file: URL) -> some View {
         Button {
-            previewed = file
+            if file.opensAsPage, let open = tabs.open { open(file) } else { previewed = file }
         } label: {
             HStack(spacing: 8) {
                 Image(nsImage: NSWorkspace.shared.icon(forFile: file.path))

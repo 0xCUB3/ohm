@@ -655,6 +655,8 @@ struct OhmCLIErgonomicsTests {
         let opts = try OhmCLIArgParser.parseExec(promptArgs)
         #expect(opts.prompt == "Summarize this")
         #expect(!opts.prompt.contains("s3cr3t"))
+        let placed = try OhmCLIArgParser.parseExec(["--space", "Prep", "--folder", "/tmp/prep", "Quiz me"])
+        #expect(placed.space == "Prep" && placed.workingDirectoryPath == "/tmp/prep" && placed.prompt == "Quiz me")
 
         // The bare command Connect Terminal Tools copies checks status in a terminal and serves MCP for a client.
         let (bareTarget, bareRest) = OhmCLIArgParser.extractLiveTarget(["--socket", "/tmp/ohm.sock", "--nonce", "k"])

@@ -191,8 +191,7 @@ final class AskSessionStore {
     @ObservationIgnored let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
-    /// Where this Mac's new chats in each Space work.
-    @ObservationIgnored private let folders: BrowserSpaceFolders
+    @ObservationIgnored let lastFolders: AskLastFolders
     /// The title being written for each thread. A title lands only while its entry is here.
     @ObservationIgnored private var titleTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var stepsSave: Task<Void, Never>?
@@ -240,14 +239,14 @@ final class AskSessionStore {
     init(
         local: (any BrowserAskBackend)?, remote: any BrowserAskBackend, deviceLink: DeviceLinkSessionStore,
         archive: OhmLocalArchive<[BrowserAskThread]> = OhmLocalArchive("Ask", "threads.json"),
-        folders: BrowserSpaceFolders = .shared,
+        lastFolders: AskLastFolders = .shared,
         reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
     ) {
         self.local = local
         self.remote = remote
         self.deviceLink = deviceLink
         self.archive = archive
-        self.folders = folders
+        self.lastFolders = lastFolders
         macArchive = OhmLocalArchive(
             url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
         self.reconnectDelays = reconnectDelays
@@ -663,7 +662,8 @@ final class AskSessionStore {
         save()
     }
 
-    /// Starts an empty chat in Space `spaceID`, on `hostDeviceID` or this Mac, working in `workspacePath` if any.
+    /// Starts an empty chat in Space `spaceID`, on `hostDeviceID` or this Mac, working in `workspacePath` or, on
+    /// this Mac, else the folder last used there.
     /// `select` makes it the one the Space shows, with what was already written for a new one there.
     @discardableResult
     func startThread(
@@ -686,7 +686,8 @@ final class AskSessionStore {
         var thread = BrowserAskThread(
             id: threadID, title: String(localized: "New Chat"),
             hostDeviceID: resolvedHostID,
-            workspacePath: workspacePath, providerID: defaults.providerID, modelID: defaults.modelID,
+            workspacePath: workspacePath ?? (resolvedHostID == nil ? startingFolder(in: spaceID) : nil),
+            providerID: defaults.providerID, modelID: defaults.modelID,
             effortID: defaults.effortID, spaceID: spaceID, awaitsTitle: true)
         if shouldAdopt, let composer = composers.removeValue(forKey: spaceID) {
             thread.omitsPage = composer.omitsPage
@@ -739,7 +740,7 @@ final class AskSessionStore {
         let providerID = targetThread != nil ? targetThread?.providerID : defaultProviderID
         let modelID = targetThread != nil ? targetThread?.modelID : defaultModelID
         let effortID = targetThread != nil ? targetThread?.effortID : defaultEffortID
-        let workspacePath = targetThread == nil ? folders[spaceID]?.path : targetThread?.workspacePath
+        let workspacePath = targetThread == nil ? startingFolder(in: spaceID) : targetThread?.workspacePath
         let fullAccess = grantsFullAccess
         let page = attachedPage(for: threadID ?? spaceID)
         let boundTabID = targetThread.flatMap(Self.sharedTab)
@@ -1141,7 +1142,7 @@ final class AskSessionStore {
 
     private func isBlank(_ thread: BrowserAskThread) -> Bool {
         thread.turns.isEmpty && !thread.isPinned && thread.remoteSessionID == nil
-            && (thread.workspacePath == nil || thread.workspacePath == folders[thread.spaceID]?.path)
+            && (thread.workspacePath == nil || thread.workspacePath == lastFolders[thread.spaceID])
             && draft(for: thread.id).allSatisfy(\.isWhitespace) && composers[thread.id]?.page == nil
             && attachedTabs(for: thread.id).isEmpty && attachments(for: thread.id).isEmpty
             && thread.queue.isEmpty
@@ -1252,6 +1253,10 @@ final class AskSessionStore {
             modelTitle: turnModelTitle, host: .init(deviceID: thread.hostDeviceID), attachedPage: page,
             isSteered: replaced != nil, attachments: attachments)
         let clearsWorkspace = clearedWorkspaces.remove(id) != nil
+        // A chat that goes on without a folder leaves the last one for new chats.
+        if thread.hostDeviceID == nil, thread.workspacePath != nil || thread.turns.isEmpty || clearsWorkspace {
+            lastFolders[thread.spaceID] = thread.workspacePath
+        }
         update(id) {
             if $0.turns.isEmpty, $0.awaitsTitle { $0.title = ChatTitle.local(for: prompt) }
             $0.turns.append(turn)
@@ -1847,7 +1852,7 @@ final class AskSessionStore {
     }
 
     /// The folder a chat started now in Space `spaceID` works in.
-    func startingFolder(in spaceID: UUID?) -> SpaceFolder? { runsLocally ? folders[spaceID] : nil }
+    func startingFolder(in spaceID: UUID?) -> String? { runsLocally ? lastFolders[spaceID] : nil }
 
     // MARK: - Actions - Hosting
 
@@ -1884,7 +1889,7 @@ final class AskSessionStore {
                 providerID: providerID ?? defaultProviderID,
                 modelID: modelID ?? defaultModelID,
                 effortID: effortID ?? defaultEffortID)
-            thread.workspacePath = workspacePath
+            thread.workspacePath = workspacePath ?? startingFolder(in: spaceID)
             threads.insert(thread, at: 0)
             id = thread.id
         }
@@ -2247,7 +2252,7 @@ final class AskSessionStore {
         return model?.title
     }
 
-    private static func isFolder(_ path: String) -> Bool {
+    static func isFolder(_ path: String) -> Bool {
         var isDirectory: ObjCBool = false
         return path.hasPrefix("/") && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory)
             && isDirectory.boolValue

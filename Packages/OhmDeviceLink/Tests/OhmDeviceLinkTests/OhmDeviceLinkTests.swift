@@ -8,7 +8,9 @@ import Testing
 
 @Suite("OhmDeviceLink Modular Crypto, Privacy Wall, Scopes & RPC")
 struct OhmDeviceLinkTests {
-    @Test("An isolated copy links only with another, though it holds the right invite", arguments: [true, false], [true, false])
+    @Test(
+        "An isolated copy links only with another, though it holds the right invite", arguments: [true, false],
+        [true, false])
     func isolatedCopiesKeepToThemselves(host: Bool, client: Bool) async throws {
         let hostID = DeviceIdentity(name: "Host", kind: .macDesktop, isIsolated: host)
         let clientID = DeviceIdentity(name: "Client", kind: .macDesktop, isIsolated: client)

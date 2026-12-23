@@ -133,7 +133,7 @@ public sealed partial class BrowserContractsTests {
         /// What every device shares, as text two of them compare: the Spaces,
         /// what they keep, and what was closed and visited there.
         public string Shared() => string.Join('\n', Session.StayingSpaces.Select(space => string.Join("\n  ", [
-            $"{space.Id} {space.Settings.Name} {space.Settings.Symbol} {space.Settings.Accent.Name} {space.Settings.Instructions}",
+            $"{space.Id} {space.Settings.Name} {space.Settings.Symbol} {space.Settings.Accent.Name} {space.Instructions?.Text}",
             .. space.Folders.Where(folder => folder.Location.IsDurable).Select(folder => $"folder {folder.Id} {folder.Title} {folder.ParentId}"),
             .. space.Tabs.Where(tab => tab.Placement.IsDurable && !space.ClosedElsewhere.Contains(tab.Id)).Select(tab => $"{tab.Placement.Name} {tab.Id} {tab.Url} {tab.FolderId}"),
             .. space.ArchivedTabs.Select(archived => $"archived {archived.Tab.Id}").Order(StringComparer.Ordinal),

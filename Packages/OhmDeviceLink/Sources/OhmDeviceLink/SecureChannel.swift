@@ -286,7 +286,8 @@ public actor SecureChannel {
                     preSharedSecret
                 }
             pskDigest = pskDigestData(for: resolvedPSK)
-            transcriptHash = computeTranscriptHash(hello1: localBody, hello2: hello2.body, pskDigest: pskDigest, tag: domainTag)
+            transcriptHash = computeTranscriptHash(
+                hello1: localBody, hello2: hello2.body, pskDigest: pskDigest, tag: domainTag)
 
             guard
                 DeviceIdentity.verify(
@@ -326,7 +327,8 @@ public actor SecureChannel {
                     preSharedSecret
                 }
             pskDigest = pskDigestData(for: resolvedPSK)
-            transcriptHash = computeTranscriptHash(hello1: hello1, hello2: localBody, pskDigest: pskDigest, tag: domainTag)
+            transcriptHash = computeTranscriptHash(
+                hello1: hello1, hello2: localBody, pskDigest: pskDigest, tag: domainTag)
 
             let hostSig = try localIdentity.sign(
                 roleSignedPayload(role: hostRole, transcriptHash: transcriptHash, tag: domainTag))
