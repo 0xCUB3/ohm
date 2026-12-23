@@ -714,8 +714,9 @@ struct OhmCLI {
             let lists = reply["lists"] as? [[String: Any]] ?? []
             switch verb {
             case "rules", "rule": print(rules.joined(separator: "\n"))
-            case "lists", "add", "enable", "disable", "remove", "update":
-                for list in lists where verb == "lists" || list["isOn"] as? Bool == true {
+            case "lists", "add", "remove":
+                // What was added is what these two change.
+                for list in lists where verb == "lists" || list["isAdded"] as? Bool == true {
                     let isOn = list["isOn"] as? Bool == true
                     let notes = [list["group"], list["url"], list["note"]].compactMap { $0 as? String }
                     print("\(isOn ? "on " : "off") \(list["name"] as? String ?? "?")\t\(notes.joined(separator: "  "))")
