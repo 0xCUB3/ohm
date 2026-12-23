@@ -101,6 +101,7 @@ struct BrowserBlockingPopover: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch)
+        .controlSize(.small)
         .disabled(action == nil)
         .accessibilityLabel("Block ads and trackers on this site")
     }

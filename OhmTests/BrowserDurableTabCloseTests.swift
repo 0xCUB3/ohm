@@ -48,6 +48,27 @@ final class BrowserDurableTabCloseTests: XCTestCase {
         XCTAssertTrue(closed.archive.contains(tabID: shown.id))
     }
 
+    /// A window goes with the last tab its bar lists: saved and pinned tabs and a Start Page behind them don't keep it.
+    func testOnlyTheLastListedTabClosesItsWindow() throws {
+        let address = try XCTUnwrap(URL(string: "https://example.com"))
+        let page = TabState.Seed(title: "Page", url: address, placement: .current)
+        let ask = TabState.Seed(title: "Ask", url: nil, placement: .current, nativeView: .ask)
+        let pinned = TabState.Seed(title: "Pinned", url: address, placement: .pinned)
+        let saved = TabState.Seed(title: "Saved", url: address, placement: .saved)
+        let space = SpaceState.Seed(
+            name: "Shown", symbol: "circle", accent: .indigo, folders: [],
+            tabs: [page, ask, pinned, saved, .startPage()])
+        let browser = BrowserStore.hostingPages(
+            SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: page.id])
+        var closedWindows = 0
+        browser.closesWithLastTab = { closedWindows += 1 }
+
+        XCTAssertTrue(browser.closeTab(page.id))
+        XCTAssertEqual(closedWindows, 0)
+        XCTAssertTrue(browser.closeTab(ask.id))
+        XCTAssertEqual(closedWindows, 1)
+    }
+
     /// Clear Other Tabs archives the shown Space's open tabs however recently
     /// they were used, but the shown one, keeps its pinned and saved tabs, and
     /// leaves other Spaces alone, even a tab there past its cleanup lifetime.
