@@ -556,6 +556,11 @@ public sealed partial class BrowserContractsTests {
         Assert.DoesNotContain(ShortcutCommand.ShowWebInspector, mobile);
         Assert.DoesNotContain(ShortcutCommand.ToggleDeveloperToolbar, mobile);
 
+        // The Mac shows no developer toolbar, and a new Quick Window there would be a Blank Window.
+        var mac = BindingsOn(DevicePlatform.Desktop);
+        Assert.DoesNotContain(ShortcutCommand.ToggleDeveloperToolbar, mac);
+        Assert.DoesNotContain(ShortcutCommand.NewQuickWindow, mac);
+
         Assert.True(SiteControlAction.SplitWithNextTab.IsOffered(DevicePlatform.Desktop));
         Assert.True(SiteControlAction.SplitWithNextTab.IsOffered(DevicePlatform.Windows));
         Assert.False(SiteControlAction.SplitWithNextTab.IsOffered(DevicePlatform.Mobile));

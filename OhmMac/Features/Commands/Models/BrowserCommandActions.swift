@@ -154,7 +154,7 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
     }
 
     var canZoom: Bool {
-        commandPageSupports(.zoom) && commandPage?.developerViewport == nil
+        commandPageSupports(.zoom)
     }
 
     /// The same question as `supportsPageCapability` for the page the page
@@ -204,10 +204,6 @@ struct BrowserCommandActions: BrowserNumberedSelectionPerformer {
 
     func openPrivateWindow() {
         windows?.openPrivateWindow()
-    }
-
-    func openQuickWindow() {
-        openBlankWindow()
     }
 
     func closeKeyWindow() {

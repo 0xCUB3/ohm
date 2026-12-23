@@ -37,7 +37,6 @@ public sealed partial class BrowserContractsTests {
                 SettingsItem.FloatsVideoOnAppSwitch, SettingsItem.FloatsVideoOnDesktopSwitch, SettingsItem.FloatsMutedVideo,
                 SettingsItem.RedocksVideoOnFocus
             ]),
-            (SettingsSection.Developer, [SettingsItem.AutomaticallyShowsDeveloperToolbar]),
             (SettingsSection.Quitting, [SettingsItem.ConfirmsQuit])
         ], general);
         Assert.Equal(new SettingsFootnoteText(SettingsFootnote.TranslationLanguagesInSystemSettings),

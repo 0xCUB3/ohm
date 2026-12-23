@@ -170,7 +170,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     let translation = BrowserPageTranslation()
     var readerModeState: BrowserReaderModeState { readerModeSession?.state ?? .unavailable }
     var isContentBlockingActive: Bool { engineAdapter.isContentBlockingActive }
-    var developerPanel: InspectorPanel?
     private(set) var isRegionCapturePresented = false
     /// Ohm's view of the page's failure as it showed when the region
     /// capture began, which the capture cuts the region from.
@@ -196,8 +195,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// drives an adopted popup, so nothing else may load it in that window —
     /// loading it here is what breaks `window.opener` and `document.write`.
     @ObservationIgnored var isAwaitingPopupNavigation = false
-
-    var allowsPageZoomChange: Bool { developerViewport == nil }
 
     @ObservationIgnored let dialogPresenter: BrowserDialogPresenter
     /// The app's passkey access, refreshed when a secure page commits.
@@ -275,25 +272,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         credentialSession.state
     }
     @ObservationIgnored let httpAuthenticationSession: BrowserHTTPAuthenticationSession
-
-    // Session-only presentation state belongs to the live page, including in splits.
-    private var developerToolbarVisibilityOverride: Bool?
-    var developerViewport: BrowserDeveloperViewport? {
-        didSet { enginePage.zoom(to: renderedPageZoom) }
-    }
-
-    var renderedPageZoom: CGFloat { developerViewport == nil ? pageZoom : 1 }
-
-    var isDeveloperModeEnabled: Bool {
-        developerToolbarVisibilityOverride ?? (developerViewport != nil || isDeveloperModeAutomatic)
-    }
-
-    /// Whether this page's address turns the developer toolbar on by itself:
-    /// a local development address, while the person keeps that preference on.
-    var isDeveloperModeAutomatic: Bool {
-        BrowserAppPreferenceStore.shared.automaticallyShowsDeveloperToolbar
-            && live.displayURL?.isLocalDevelopmentAddress == true
-    }
 
     /// The tab that owns this page's Media Session, read when the session
     /// reports rather than captured when it is built.
@@ -434,7 +412,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         super.init()
         zoomSession.apply = { [weak self] _ in
             guard let self else { return }
-            self.enginePage.zoom(to: self.renderedPageZoom)
+            self.enginePage.zoom(to: self.pageZoom)
         }
         corePage.engineMoved = { [weak self] in self?.moveToNewEngine() }
         installEngine()
@@ -684,7 +662,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         isSharingTab = false
         sharedTabPageIDs = []
         minimizedInfoBarIDs = []
-        developerPanel = nil
         webContentFailureMessage = nil
         // Whether an extension handles passwords was the old engine's to say;
         // the new one says again if it has such extensions.
@@ -715,11 +692,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     // MARK: - Actions - Find and developer tools
 
-    func setDeveloperToolbarVisible(_ visible: Bool) {
-        developerToolbarVisibilityOverride = visible
-        if !visible { developerViewport = nil }
-    }
-
     func presentFind() {
         findSession.present(hasLoadedPage: live.url != nil)
     }
@@ -727,10 +699,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     @discardableResult
     func showWebInspector() -> Bool {
         guard enginePage.isInspected else { return enginePage.openInspector() }
-        // An inspector the engine refuses to close keeps its panel selected.
-        guard enginePage.closeInspector() else { return false }
-        developerPanel = nil
-        return true
+        return enginePage.closeInspector()
     }
 
     /// Lets the person drag out the part of the page to capture. A page that

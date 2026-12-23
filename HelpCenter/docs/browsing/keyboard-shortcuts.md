@@ -16,7 +16,6 @@ These are the current defaults. On Mac, open **Settings → Shortcuts** to searc
 | New Window | Command-N |
 | New Blank Window (Mac) | Option-Command-N |
 | New Tab | Command-T |
-| New Quick Window (Mac) | Option-Shift-Command-N |
 | New Private Window | Shift-Command-N |
 | Close Current Tab or Window | Command-W |
 | Close Window | Shift-Command-W |
@@ -94,13 +93,10 @@ Tap **Control-Tab** to jump to the tab you used last. On a Mac, hold it to see y
 | Show Archive | Unassigned |
 | Show Downloads | Shift-Command-J |
 | Show Web Inspector | Option-Command-I |
-| Show or Hide Developer Toolbar (Mac) | Shift-Command-I |
 
 ## iPad hardware keyboards
 
 iPad uses Ohm’s shipped defaults for the commands available on that platform. Hold the Command key to inspect commands exposed by the current menu context. Full shortcut rebinding is a Mac feature.
-
-On iPad, **Option-Command-N** remains New Quick Window. New Blank Window is a Mac command.
 
 ## Context-only keys
 
@@ -111,7 +107,7 @@ Some temporary interfaces have their own local actions. In Peek on Mac, **Comman
 Some websites use keys Ohm also uses, such as Command-S in a chat app. On Mac, the menu beside each shortcut in **Settings → Shortcuts** says who gets them while the page has focus:
 
 - **Prefer Ohm**: Ohm runs the command and the website never sees the keys. Opening, closing and switching tabs and windows always work this way. Previous Space, Next Space and Select Space 1–9 start this way.
-- **Use Both**: the website gets the first press. If it keeps the keys, the top of the window says to press them again, and a second press within about two seconds runs Ohm's command. Show or Hide Sidebar, Open Location, Find in Page, Print Page, Show History, Show Downloads, Show Web Inspector, Copy Page Link, Copy Page Link as Markdown, Pin or Unpin Current Tab, Save or Unsave Current Tab, Return to Saved URL, Select Tab 1–9, Focus Next and Previous Split Card, Separate All Tabs, Capture Page and the developer and translation toolbars start this way.
+- **Use Both**: the website gets the first press. If it keeps the keys, the top of the window says to press them again, and a second press within about two seconds runs Ohm's command. Show or Hide Sidebar, Open Location, Find in Page, Print Page, Show History, Show Downloads, Show Web Inspector, Copy Page Link, Copy Page Link as Markdown, Pin or Unpin Current Tab, Save or Unsave Current Tab, Return to Saved URL, Select Tab 1–9, Focus Next and Previous Split Card, Separate All Tabs, Capture Page and Translate Page start this way.
 - **Prefer Website**: the website keeps the keys, and Ohm runs its command only when the website doesn't use them. Every other shortcut starts this way.
 
 If you give a command a text editing shortcut, such as Command-Z for Reopen Last Closed Tab, a text field you're typing in keeps Undo, and the command runs when no field can use the keys.

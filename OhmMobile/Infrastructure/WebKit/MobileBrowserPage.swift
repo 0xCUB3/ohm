@@ -159,7 +159,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// every popup does. Installing the same script message handler twice on it
     /// throws, and removing one would strip it from the opener.
     @ObservationIgnored private let ownsUserContentController: Bool
-    var allowsPageZoomChange: Bool { true }
 
     // MARK: - Initializers
 

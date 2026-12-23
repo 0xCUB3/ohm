@@ -37,7 +37,7 @@ public sealed partial class ShortcutCommand {
             new(DevicePlatform.Mobile, Character("n", Command | Option), YieldsToOverrides: false)
         ],
         searchTerms: "little arc quick lookup",
-        supportedOn: platform => platform.SupportsQuickWindows,
+        supportedOn: platform => platform == DevicePlatform.Windows,
         availableWhen: ShowingSpace, reservedFromPages: true, runsWithoutWindow: true,
         perform: run => run.Request(new OpenQuickWindow(run.ShownSpace?.Id, InitialUrl: null)));
 

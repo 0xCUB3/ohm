@@ -1,8 +1,7 @@
 import AppKit
 
 /// A command the menu bar offers beside Ohm's shortcut commands, which the
-/// shell runs: the application's own, under the application's and the Help
-/// menus, and the few of a page's that no shortcut names.
+/// shell runs, under the application's menu.
 @MainActor
 struct BrowserMacApplicationAction: Hashable {
     // MARK: - Static Variables
@@ -19,12 +18,6 @@ struct BrowserMacApplicationAction: Hashable {
     static let passwords = BrowserMacApplicationAction(name: "passwords", title: "Passwords…", symbol: "key") {
         $0.openPasswords()
     }
-    static let gettingStarted = BrowserMacApplicationAction(
-        name: "getting-started", title: "Getting Started with Ohm", symbol: "graduationcap"
-    ) { $0.openGettingStarted() }
-    static let all: [BrowserMacApplicationAction] = [
-        about, updates, settings, passwords, gettingStarted,
-    ]
 
     // MARK: - Variables
 

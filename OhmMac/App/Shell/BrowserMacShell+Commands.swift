@@ -207,11 +207,4 @@ extension BrowserMacShell {
     func openPasswords() {
         application?.openPasswords()
     }
-
-    /// Opens Getting Started in the browser window the person is using,
-    /// opening one only when none is open.
-    func openGettingStarted() {
-        guard let context = windows?.contextBringingBrowserWindowForward() else { return }
-        application?.openGettingStarted(in: context.windowID)
-    }
 }

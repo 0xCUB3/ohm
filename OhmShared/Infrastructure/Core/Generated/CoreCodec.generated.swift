@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0xb8, 0x66, 0x89, 0xc2, 0x42, 0x17, 0x90, 0x5c, 0xb6, 0x1b, 0x01, 0x7a, 0x18, 0xda, 0x7d, 0xc0, 0xbe, 0x45, 0xa0, 0x5d, 0xd5, 0x26, 0x3f, 0x90, 0xb6, 0x61, 0xd5, 0xed, 0xde, 0x67, 0x37, 0xe4
+        0xac, 0xd2, 0xa2, 0x29, 0x1e, 0x4a, 0x12, 0x16, 0x11, 0x0d, 0x78, 0x62, 0x5e, 0x50, 0x40, 0x39, 0x1b, 0x9a, 0x98, 0x30, 0x12, 0x49, 0x35, 0xdc, 0x72, 0x6f, 0x70, 0xb4, 0x5d, 0xe9, 0x21, 0xf7
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -7845,13 +7845,6 @@ extension DeveloperViewportChoice {
     }
 }
 
-extension DevelopmentAddressVerdict {
-    init(from reader: inout WireReader) throws(WireError) {
-        let isLocal = try reader.readBool()
-        self.init(isLocal: isLocal)
-    }
-}
-
 extension DeviceAppearance {
     init(from reader: inout WireReader) throws(WireError) {
         let mode = try AppearanceMode(from: &reader)
@@ -13245,33 +13238,6 @@ extension LoadPage {
             entryID = nil
         }
         self.init(pageID: pageID, url: url, entryID: entryID)
-    }
-}
-
-extension LocalDevelopmentAddress {
-    func encode(into writer: inout WireWriter) {
-        if let present0 = scheme {
-            writer.writePresence(true)
-            writer.writeString(present0)
-        } else {
-            writer.writePresence(false)
-        }
-        if let present0 = host {
-            writer.writePresence(true)
-            writer.writeString(present0)
-        } else {
-            writer.writePresence(false)
-        }
-    }
-
-    func encodeQuery(into writer: inout WireWriter) {
-        writer.writeTag(98)
-        encode(into: &writer)
-    }
-
-    static func decodeAnswer(from reader: inout WireReader) throws(WireError) -> DevelopmentAddressVerdict {
-        let answer = try DevelopmentAddressVerdict(from: &reader)
-        return answer
     }
 }
 

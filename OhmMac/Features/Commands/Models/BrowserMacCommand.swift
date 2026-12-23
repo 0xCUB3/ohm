@@ -25,8 +25,6 @@ struct BrowserMacCommand {
     static let openFile = BrowserMacCommand(
         .openFile, isAvailable: { $0.supportsEngineCapability(.localFiles) },
         run: { $0.openFile() })
-    static let newQuickWindow = BrowserMacCommand(
-        .newQuickWindow, withoutWindow: .opensQuickWindowBesideKeyQuickWindow, run: { $0.openQuickWindow() })
     static let newPrivateWindow = BrowserMacCommand(
         .newPrivateWindow, withoutWindow: .always { $0.openPrivateWindow() },
         run: { $0.openPrivateWindow() })
@@ -184,15 +182,6 @@ struct BrowserMacCommand {
         },
         title: { $0.shownPage?.translation.actionTitle },
         run: { $0.shownPage?.translation.act() })
-    static let toggleDeveloperToolbar = BrowserMacCommand(
-        .toggleDeveloperToolbar, isAvailable: { $0.pages.hasActivePage },
-        title: {
-            $0.pages.activePage?.isDeveloperModeEnabled == true ? "Hide Developer Toolbar" : "Show Developer Toolbar"
-        },
-        run: { actions in
-            guard let page = actions.pages.activePage else { return }
-            page.setDeveloperToolbarVisible(!page.isDeveloperModeEnabled)
-        })
     static let openNextExtension = BrowserMacCommand(
         .openNextExtension, actsOnPage: true, isAvailable: { $0.canOpenNextExtension },
         withoutWindow: .opensNextExtensionOverKeyPopup, run: { $0.openNextExtension() })
@@ -223,9 +212,9 @@ struct BrowserMacCommand {
             actions.select(selection)
         })
 
-    /// Every command the Mac shell runs, one for each kind the core names.
+    /// Every command the Mac shell runs, one for each kind the core offers here.
     static let all = [
-        newWindow, newBlankWindow, newTab, openLocation, toggleCommandBar, openFile, newQuickWindow, newPrivateWindow,
+        newWindow, newBlankWindow, newTab, openLocation, toggleCommandBar, openFile, newPrivateWindow,
         closeTabOrWindow,
         closeWindow,
         back, forward, reloadPage, stopLoading, reloadFromOrigin, toggleSelectedTabPinned, toggleSelectedTabSaved,
@@ -243,7 +232,7 @@ struct BrowserMacCommand {
         sharePage, exportPDF, saveWebArchive, printPage, capturePage, clearSiteCookies, clearSiteCache,
         toggleSidebar, toggleReaderFocus, collapseAllFolders, showHistory, showArchive, showDownloads,
         showWebInspector,
-        toggleTranslationToolbar, toggleDeveloperToolbar, openNextExtension, toggleAskPanel, openAsk, askAboutPage,
+        toggleTranslationToolbar, openNextExtension, toggleAskPanel, openAsk, askAboutPage,
         selectNumbered,
     ]
 
@@ -343,8 +332,6 @@ struct BrowserMacWindowlessCommand {
     /// Closes the key window when it is one the shell opened.
     static let closesShellWindow = BrowserMacWindowlessCommand(
         isAvailable: { $0.isShellWindowKey }, run: { _ in NSApp.keyWindow?.performClose(nil) })
-    static let opensQuickWindowBesideKeyQuickWindow = BrowserMacWindowlessCommand(
-        isAvailable: { _ in false }, run: { _ in })
     static let opensNextExtensionOverKeyPopup = BrowserMacWindowlessCommand(
         isAvailable: { $0.keyChildParentPageActions?.canOpenNextExtension == true },
         run: { $0.keyChildParentPageActions?.openNextExtension() })

@@ -85,9 +85,7 @@ final class BrowserMacMenuBar: NSObject, NSMenuDelegate, NSMenuItemValidation {
             if menu == .navigate { historySubmenu(in: bar) }
         }
         windowMenu(in: bar)
-        let help = submenu(String(localized: "Help"), in: bar)
-        applicationItem(.gettingStarted, in: help)
-        NSApp.helpMenu = help
+        NSApp.helpMenu = submenu(String(localized: "Help"), in: bar)
         NSApp.mainMenu = bar
         observeReadModel()
     }

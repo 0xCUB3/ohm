@@ -377,7 +377,6 @@ final class OrbitCommandPaletteTests: XCTestCase {
             ShortcutCommand.newWindow,
             ShortcutCommand.newBlankWindow,
             ShortcutCommand.newPrivateWindow,
-            ShortcutCommand.newQuickWindow,
             ShortcutCommand.openPageInPrivateWindow,
         ] {
             XCTAssertFalse(ids.contains("cmd-\(windowCommand.name)"))

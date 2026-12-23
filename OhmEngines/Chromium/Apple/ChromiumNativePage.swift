@@ -264,14 +264,6 @@
             return pages.request(LayoutInspector(pageID: pageID, width: size.width, height: size.height))
         }
 
-        /// The inspector for this page is going away, whatever closed it. The core
-        /// clears its developer-panel selection so the next Console or Elements
-        /// command opens an inspector instead of trying to close a closed one.
-        func developerPanelDidClose() {
-            guard !disposed else { return }
-            observer(BrowserPageDeveloperPanelClosed())
-        }
-
         /// The Chrome Web Store listing this page is showing asked Ohm to install
         /// or remove the extension it is about. The engine has already checked that
         /// the extension is the one the page's own URL names, and the destination is

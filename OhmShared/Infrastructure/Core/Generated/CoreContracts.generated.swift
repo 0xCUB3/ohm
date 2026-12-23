@@ -167,12 +167,6 @@ extension LaunchIsolation {
     }
 }
 
-extension LocalDevelopmentAddress {
-    func isRefreshed(by change: Change) -> Bool {
-        false
-    }
-}
-
 extension MediaSessionOrder {
     func isRefreshed(by change: Change) -> Bool {
         false
@@ -4770,10 +4764,6 @@ struct DeveloperViewportSize: Equatable, Sendable {
     let height: Int
 }
 
-struct DevelopmentAddressVerdict: Equatable, Sendable {
-    let isLocal: Bool
-}
-
 struct DeviceAppearance: Equatable, Sendable {
     static let `default` = DeviceAppearance(
         mode: AppearanceMode.system,
@@ -6810,13 +6800,6 @@ struct LoadPage: Equatable, Sendable {
     let pageID: UUID
     let url: String
     let entryID: UUID?
-}
-
-struct LocalDevelopmentAddress: Query, Equatable, Sendable {
-    typealias Answer = DevelopmentAddressVerdict
-
-    let scheme: String?
-    let host: String?
 }
 
 struct LocalDocumentFacts: Equatable, Sendable {
@@ -17059,7 +17042,7 @@ struct DevicePlatform: Hashable, Sendable {
         supportsMenuSelectionActions: false,
         supportsCompactHeaderActions: false,
         supportsDeveloperTools: true,
-        supportsDeveloperToolbar: true,
+        supportsDeveloperToolbar: false,
         supportsPageCapture: true,
         supportsHardReload: true,
         supportsMultipleEngines: true,
@@ -37399,7 +37382,7 @@ struct SiteControlAction: Hashable, Sendable {
         onWhileTabIs: nil,
         command: ShortcutCommand.toggleDeveloperToolbar,
         requiredCapability: nil,
-        platforms: [DevicePlatform.desktop, DevicePlatform.windows],
+        platforms: [DevicePlatform.windows],
         keepsSiteControlsOpen: true,
         showsOnlyWhenAvailable: false
     )
@@ -46070,6 +46053,7 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperToolbarVisibility {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperToolsMenu {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DeveloperViewportMenu {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DevelopmentAddressVerdict {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DimmedSpace {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DimmedSpaces {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum DimmedSpacesAnswer {}
@@ -46135,6 +46119,7 @@ final class TabStateModel: ObservedModel, Identifiable {
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LinkRouteLabel {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LinkToCopy {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum ListDropTarget {}
+@available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LocalDevelopmentAddress {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LockedSpaceMenu {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LookAndFeelGroup {}
 @available(*, unavailable, message: "Run Scripts/control-plane/generate-contracts.sh.") enum LookChoices {}

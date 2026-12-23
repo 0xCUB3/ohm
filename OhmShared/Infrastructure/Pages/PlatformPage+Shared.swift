@@ -41,22 +41,19 @@ extension BrowserPlatformPage {
     /// Zooms the page in a step, which its site keeps in the page's profile.
     @discardableResult
     func zoomIn() -> Bool {
-        guard allowsPageZoomChange else { return false }
-        return zoomSession.step(.in)
+        zoomSession.step(.in)
     }
 
     /// Zooms the page out a step, which its site keeps in the page's profile.
     @discardableResult
     func zoomOut() -> Bool {
-        guard allowsPageZoomChange else { return false }
-        return zoomSession.step(.out)
+        zoomSession.step(.out)
     }
 
     /// Returns the page and its site to the default zoom and undoes a pinch.
     /// Says whether either changed.
     @discardableResult
     func resetZoom() -> Bool {
-        guard allowsPageZoomChange else { return false }
         // A pinch lives in the engine's view, apart from the page's zoom, so
         // it goes whether or not the zoom was already the default.
         let unpinched = enginePage.resetPageScale()

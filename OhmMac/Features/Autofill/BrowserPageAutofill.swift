@@ -291,7 +291,7 @@ final class BrowserPageAutofill: PageAutofilling {
         func number(_ key: String, in values: [String: Any]) -> CGFloat {
             CGFloat((values[key] as? NSNumber)?.doubleValue ?? 0)
         }
-        let scale = page.renderedPageZoom * max(number("scale", in: whole), 0.1)
+        let scale = page.pageZoom * max(number("scale", in: whole), 0.1)
         box = box.offsetBy(dx: -number("left", in: whole), dy: -number("top", in: whole))
         box = box.applying(CGAffineTransform(scaleX: scale, y: scale))
         box = box.offsetBy(dx: page.contentOrigin.x, dy: page.contentOrigin.y)

@@ -45,19 +45,14 @@ final class BrowserPictureInPicturePresenter {
     private weak var sourcePage: BrowserPage?
     private weak var chromiumAutomaticEntryClient: (any BrowserAutomaticPictureInPictureClient)?
     private var findSourcePage: (NSView) -> BrowserPage? = { _ in nil }
-    private var openSettings: (BrowserPage?, NSWindow?) -> Void = { _, _ in }
     private var restingFrame: NSRect?
 
     private var delegateSelector: Selector { NSSelectorFromString("delegate") }
 
     // MARK: - Actions - App
 
-    static func configure(
-        findSourcePage: @escaping (NSView) -> BrowserPage?,
-        openSettings: @escaping (BrowserPage?, NSWindow?) -> Void
-    ) {
+    static func configure(findSourcePage: @escaping (NSView) -> BrowserPage?) {
         shared.findSourcePage = findSourcePage
-        shared.openSettings = openSettings
     }
 
     static func webKitEntered(from page: BrowserPage) {
@@ -225,10 +220,6 @@ final class BrowserPictureInPicturePresenter {
         window.onRestore = { [weak self, weak window] in
             guard let self, let active, active.window === window else { return }
             if shouldClose(active) { finish(active) }
-        }
-        window.onSettings = { [weak self, weak window, weak inlineWindow] in
-            guard let self, let window, active?.window === window else { return }
-            openSettings(sourcePage, inlineWindow)
         }
         window.onPlayback = { [weak self, weak window] playing in
             guard let self, let active, active.window === window else { return }

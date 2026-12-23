@@ -19,7 +19,7 @@ enum OrbitPaletteBrowserCommands {
     // MARK: - Static Variables
 
     private static let windowCommandKinds: Set<ShortcutCommand.Kinds> = [
-        .newWindow, .newBlankWindow, .newPrivateWindow, .newQuickWindow, .openPageInPrivateWindow,
+        .newWindow, .newBlankWindow, .newPrivateWindow, .openPageInPrivateWindow,
     ]
 
     // MARK: - Actions - Matching

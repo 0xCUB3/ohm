@@ -56,28 +56,6 @@ extension BrowserMacApplication {
         OrbitPasswordsWindowController.shared.show(application: self, spaceID: spaceID)
     }
 
-    func openPictureInPictureSettings(from source: BrowserPage?, in sourceWindow: NSWindow?) {
-        let pools = [privatePages] + windowCoordinator.openWindowPages
-        let sourceWindowID = sourceWindow.flatMap { window in
-            pools.first { $0.presentationWindow === window }?.windowID
-        }
-        let preferredWindowIDs = [source?.host?.windowID, sourceWindowID].compactMap { $0 }
-        let host = (preferredWindowIDs + stackedWindowIDs).lazy.compactMap(hostWindow).first
-        OrbitSettingsWindowController.shared.show(
-            application: self,
-            browser: host?.browser,
-            destination: .general
-        )
-    }
-
-    func openGettingStarted(in window: UUID) {
-        openSettings(
-            .general,
-            for: BrowserSpaceRuntimeAssignment(
-                spaceID: browser.selectedSpaceID ?? UUID(), profileID: browser.shownSpace?.profileID ?? UUID()),
-            in: window)
-    }
-
     func flushPendingPersistenceBeforeQuit() async {
         let pools = [pages] + windowCoordinator.openWindowPages
         for pool in pools { pool.archiveResidentTabStates() }

@@ -44,6 +44,10 @@ public sealed class DockMenuCommand {
 
     #region Actions - Lookup
 
+    /// The commands `platform` supports, in the menu's order.
+    internal static IReadOnlyList<DockMenuCommand> Offered(DevicePlatform platform) =>
+        [.. All.Where(choice => choice.Command.SupportsPlatform(platform))];
+
     public static DockMenuCommand? Named(string? name) => All.FirstOrDefault(command => command.Name == name);
 
     #endregion

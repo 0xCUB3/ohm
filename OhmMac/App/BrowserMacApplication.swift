@@ -341,9 +341,6 @@ final class BrowserMacApplication {
                 return ([privatePages] + pagePoolRegistry.livePools).lazy.flatMap(\.livePages).first { page in
                     view.isDescendant(of: page.nativeView)
                 }
-            },
-            openSettings: { [weak self] page, window in
-                self?.openPictureInPictureSettings(from: page, in: window)
             })
         BrowserPageAutofill.openPasswords = { [weak self] in self?.openPasswords(of: $0.spaceID) }
         OrbitSettingsPlatform.openPasswords = { [weak self] in self?.openPasswords(of: $0) }
