@@ -8,7 +8,7 @@ extension MobileBrowserRootModel {
     /// The mention being written. The caret is at the end of what is typed.
     private var mention: BrowserAskMention? {
         let draft = presentation.draft
-        return BrowserAskMention(in: draft, caret: draft.utf16.count)
+        return BrowserAskMention(in: draft, caret: draft.utf16.count).flatMap { $0.kind == .tabOrFile ? $0 : nil }
     }
 
     /// The tabs the mention being written could mean, best first.

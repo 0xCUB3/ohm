@@ -1966,6 +1966,7 @@ struct HarnessPrewarmAndSteerTests {
         #!/usr/bin/env python3
         import json, sys
         log_path = \(String(reflecting: claudeLog.path))
+        sys.stdin.readline()  # initialize
         line = sys.stdin.readline()
         payload = json.loads(line)
         with open(log_path, "a") as f:

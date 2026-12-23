@@ -114,19 +114,23 @@ extension OrbitPaletteNavigationAction {
 
 // MARK: - Composer Suggestions
 
-/// A command or a tab the message field offers for what is typed in it.
+/// What the message field offers for what is typed in it: a command, a tab, or words to go on with.
 struct OrbitAskSuggestion: Identifiable {
     // MARK: - Types
 
     enum Action {
         case command(OrbitPaletteBrowserCommand)
         case attachTab(UUID)
+        /// Puts words where the one being typed is.
+        case write(String)
     }
 
     // MARK: - Variables
 
     let id: String
     let title: String
+    /// What it is for, beside the title.
+    var detail: String?
     var subtitle: String?
     let symbol: String
     var faviconData: Data?
@@ -209,6 +213,13 @@ struct OrbitAskSuggestionList: View {
                     .font(.system(size: 13))
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .layoutPriority(1)
+                if let detail = row.detail, !detail.isEmpty {
+                    Text(verbatim: detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
                 Spacer(minLength: 8)
                 if let subtitle = row.subtitle, !subtitle.isEmpty {
                     Text(verbatim: subtitle)

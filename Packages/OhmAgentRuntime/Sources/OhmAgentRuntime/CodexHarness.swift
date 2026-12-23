@@ -26,8 +26,9 @@ public struct CodexLeanProfile: Sendable, Equatable {
 /// and supports `stop()` (`killpg` + reap) and warm-session idle hibernation.
 public actor CodexHarness: WarmSessionHarness {
     public nonisolated let kind: HarnessKind = .codex
+    public nonisolated let offers = HarnessOffers()
 
-    struct WarmKey: Equatable, Sendable {
+    struct WarmKey: WarmSessionKey {
         let permissionMode: HarnessPermissionMode
         let approvalPolicy: String
         let workingDirPath: String
@@ -687,10 +688,35 @@ public actor CodexHarness: WarmSessionHarness {
         }
         let model = ((opened.result?["model"] as? String) ?? (thread?["model"] as? String))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if request.effectivePermissionMode == .fullAccess { Self.askForSkills(on: child) }
         return .started(
             WarmSession(
                 key: key, child: child, configDirectory: catalog?.0, readBuffer: buffer, threadID: threadID,
                 resolvedModel: model?.isEmpty == true ? nil : model))
+    }
+
+    /// Codex answers for the folder it runs in.
+    private static func askForSkills(on child: SubprocessLifecycle.PersistentChild) {
+        _ = SubprocessLifecycle.writeJSONLine(
+            ["jsonrpc": "2.0", "id": "ohm-skills", "method": "skills/list", "params": [:]], to: child.inWriteFD)
+    }
+
+    nonisolated func offer(
+        in message: [String: Any], from child: SubprocessLifecycle.PersistentChild
+    ) -> HarnessOffer? {
+        let params = message["params"] as? [String: Any]
+        switch message["method"] as? String {
+        case "skills/changed":
+            Self.askForSkills(on: child)
+            return nil
+        case "thread/prediction/updated":
+            return .suggestion(from: (params?["result"] as? [String: Any])?["text"] as? String)
+        default:
+            guard message["id"] as? String == "ohm-skills",
+                let folders = (message["result"] as? [String: Any])?["data"] as? [[String: Any]]
+            else { return nil }
+            return .commands(from: folders.flatMap { $0["skills"] as? [[String: Any]] ?? [] })
+        }
     }
 
     static let supportedApprovalMethods: Set<String> = [
@@ -884,8 +910,10 @@ public actor CodexHarness: WarmSessionHarness {
         defer { watchdog.cancel() }
 
         let threadID = warm.threadID
+        var turnID: String?
         func noteTurnID(_ raw: String?) {
             guard let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return }
+            turnID = id
             turn.allowInterrupt([
                 "jsonrpc": "2.0", "id": rpcID + 1, "method": "turn/interrupt",
                 "params": ["threadId": threadID, "turnId": id],
@@ -893,7 +921,9 @@ public actor CodexHarness: WarmSessionHarness {
         }
 
         while !Task.isCancelled, let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: clock) {
-            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                !hears(obj, from: warm.child, in: warm.key.permissionMode)
+            else { continue }
 
             if let reqMethod = obj["method"] as? String, let reqID = obj["id"] {
                 let reply: [String: Any]
@@ -995,6 +1025,14 @@ public actor CodexHarness: WarmSessionHarness {
                 ?? warm.child.stderr.annotate("codex app-server exited before turn.completed")
             continuation.yield(.failed(message: message))
             return (true, false, false)
+        }
+        if request.asksForSuggestion, let turnID {
+            // A Codex that can't predict says so, and nothing comes of it.
+            _ = SubprocessLifecycle.writeJSONLine(
+                [
+                    "jsonrpc": "2.0", "id": "ohm-prediction", "method": "thread/prediction/request",
+                    "params": ["threadId": threadID, "sourceTurnId": turnID],
+                ], to: warm.child.inWriteFD)
         }
         continuation.yield(.completed(finalText: turnState.finalText))
         return (true, true, true)
@@ -1376,9 +1414,13 @@ public actor CodexHarness: WarmSessionHarness {
     }
 
     static func appServerTurnStartParams(threadID: String, request: HarnessRequest) -> [String: Any] {
+        // What Codex lists are skills, which it knows by a `$` before the name.
+        let parts =
+            request.commandParts.map { [$0.context, "$" + $0.words.dropFirst()].compactMap(\.self) }
+            ?? [request.userMessageForPersistentTurn]
         var turnParams: [String: Any] = [
             "threadId": threadID,
-            "input": [["type": "text", "text": request.userMessageForPersistentTurn]],
+            "input": parts.map { ["type": "text", "text": $0] },
             "effort": request.reasoningEffort.codexValue,
             "summary": "auto",
         ]
