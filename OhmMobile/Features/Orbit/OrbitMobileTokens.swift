@@ -199,7 +199,8 @@ struct OrbitMobilePageCardView: View {
                     default: OrbitMobileEmptyView(model: model, onTap: onFocusTap ?? model.editAddress)
                     }
                 }
-                .simultaneousGesture(focusTap)
+                // It keeps a list's rows from being tapped, so it is there only for a pane to focus.
+                .simultaneousGesture(focusTap, including: onFocusTap == nil ? .subviews : .all)
             }
         }
         .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))

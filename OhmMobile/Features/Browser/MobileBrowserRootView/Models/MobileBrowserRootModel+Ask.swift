@@ -23,6 +23,15 @@ extension MobileBrowserRootModel {
         presentation.threadID.flatMap { askStore?.thread($0) }.flatMap { offers($0) ? $0 : nil }
     }
 
+    /// Whether the Space on screen can ask a Mac.
+    var canChat: Bool { presentation.conversation != nil && !pairedMacs.isEmpty }
+
+    /// The chat that takes the place of the list: the one on screen, unless only a folder or a model was chosen for
+    /// it so far. One whose turns are still on their way from its Mac counts.
+    var openedChatID: UUID? {
+        shownChat.flatMap { $0.turns.isEmpty && $0.remoteSessionID == nil ? nil : $0.id }
+    }
+
     /// The Mac the next prompt goes to: the chat's own, the one the person chose for a new chat, or the one that suits
     /// this Space.
     var askMac: BrowserLinkedDevice? {
@@ -168,19 +177,13 @@ extension MobileBrowserRootModel {
     }
 
     /// Opens the Ask tab in the shown Space, on the chat picked elsewhere or
-    /// the latest one.
+    /// the list of them.
     func openAskTab() {
         guard !browser.isPrivateBrowsing, !selectedSpaceIsLocked else { return }
         send(.close)
         guard browser.openAsk() != nil else { return }
         pages.select()
         followSelection()
-    }
-
-    /// Settles what an Ask tab shows when it appears with nothing chosen.
-    func resumeChat() {
-        guard presentation.conversation?.topic == .unchosen else { return }
-        if let chat = askStore?.current(in: browser.shownSpace?.id) { openChat(chat) }
     }
 
     /// Does `action` to a chat this Space shows. The one on screen, once settled, makes way for a new chat, or for the

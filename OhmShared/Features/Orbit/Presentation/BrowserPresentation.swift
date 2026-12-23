@@ -20,14 +20,13 @@ struct BrowserPresentation: Equatable, Sendable {
         case asking(isFocused: Bool)
         case finding
         case overview
-        case sheet(Sheet, returnsToAsk: Bool)
+        case sheet(Sheet)
         case locked
     }
 
     enum Sheet: Hashable, Identifiable, Sendable {
         case settings(OrbitSettingsView.SectionID)
         case agents
-        case threads
         case downloads
         case history
         case archive
@@ -129,13 +128,10 @@ struct BrowserPresentation: Equatable, Sendable {
         return nil
     }
 
-    /// Whether Ask covers the page, a sheet over it included.
+    /// Whether Ask covers the page.
     var isAsking: Bool {
-        switch surface {
-        case .asking: true
-        case .sheet(_, let returnsToAsk): returnsToAsk
-        case .browsing, .searching, .finding, .overview, .locked: false
-        }
+        if case .asking = surface { return true }
+        return false
     }
 
     var isComposing: Bool { search != nil || isAsking }
@@ -146,7 +142,7 @@ struct BrowserPresentation: Equatable, Sendable {
     }
 
     var sheet: Sheet? {
-        if case .sheet(let sheet, _) = surface { return sheet }
+        if case .sheet(let sheet) = surface { return sheet }
         return nil
     }
 
@@ -155,9 +151,8 @@ struct BrowserPresentation: Equatable, Sendable {
         case .browsing where isKeyboardShown: .hidden
         case .browsing(let isCollapsed): isCollapsed ? .collapsed : .full
         case .searching, .asking: .field
-        case .sheet(_, let returnsToAsk): returnsToAsk ? .field : .full
         case .finding, .overview: .hidden
-        case .locked: .full
+        case .sheet, .locked: .full
         }
     }
 
@@ -199,14 +194,14 @@ struct BrowserPresentation: Equatable, Sendable {
         case .accepted(let id, let threadID): acceptPrompt(id, in: threadID)
         case .refused(let id): refusePrompt(id)
         case .openThread(let chat): openThread(chat)
-        case .newThread: chooseTopic(.new)
+        case .newThread: changeConversation { conversation, _ in conversation.threadID = nil }
         case .started(let threadID): place.spaceID.map { nameChat(threadID, in: $0) }
         case .chooseMac(let id): changeConversation { conversation, _ in conversation.macID = id }
         case .attachPage(let attaches): changeConversation { conversation, _ in conversation.attachesPage = attaches }
         case .focusChanged(let isFocused): focus(isFocused)
         case .findChanged(let isPresented): showFind(isPresented)
         case .showOverview: return cover(with: .overview)
-        case .present(let sheet): return cover(with: .sheet(sheet, returnsToAsk: sheet == .threads && isAsking))
+        case .present(let sheet): return cover(with: .sheet(sheet))
         case .dismissed(let sheet): dismiss(sheet)
         case .close: return close()
         }
@@ -232,7 +227,7 @@ struct BrowserPresentation: Equatable, Sendable {
             case .searching, .finding:
                 if leavesTab { surface = .browsing(isCollapsed: false) }
             // Settings belongs to no Space, and one may arrive from another device while it's open.
-            case .overview, .sheet(.settings, _):
+            case .overview, .sheet(.settings):
                 break
             case .asking, .sheet:
                 if leavesSpace || (isAsking && !destination.canAsk) { surface = .browsing(isCollapsed: false) }
@@ -264,8 +259,7 @@ struct BrowserPresentation: Equatable, Sendable {
 
     /// Ends `sheet`, unless another one has already replaced it.
     private mutating func dismiss(_ sheet: Sheet) {
-        guard case .sheet(sheet, let returnsToAsk) = surface else { return }
-        surface = returnsToAsk ? .asking(isFocused: false) : .browsing(isCollapsed: false)
+        if surface == .sheet(sheet) { surface = .browsing(isCollapsed: false) }
     }
 
     private mutating func focus(_ isFocused: Bool) {
@@ -382,7 +376,7 @@ struct BrowserPresentation: Equatable, Sendable {
     /// anything typed for it.
     private mutating func nameChat(_ threadID: UUID, in spaceID: UUID) {
         guard var conversation = conversations[spaceID] ?? conversation, conversation.threadID == nil else { return }
-        conversation.topic = .thread(threadID)
+        conversation.threadID = threadID
         giveBack(conversation.opening, to: threadID)
         conversation.opening = ""
         conversations[spaceID] = conversation
@@ -415,12 +409,7 @@ struct BrowserPresentation: Equatable, Sendable {
     /// Shows `chat`, unless it belongs to a Space other than this one.
     private mutating func openThread(_ chat: Chat) {
         guard chat.spaceID == place.spaceID else { return }
-        chooseTopic(.thread(chat.id))
-    }
-
-    private mutating func chooseTopic(_ topic: BrowserConversation.Topic) {
-        changeConversation { conversation, _ in conversation.topic = topic }
-        dismiss(.threads)
+        changeConversation { conversation, _ in conversation.threadID = chat.id }
     }
 
     private func draft(of conversation: BrowserConversation) -> String {

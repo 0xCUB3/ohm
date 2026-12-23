@@ -1928,6 +1928,12 @@
       "category": "fixed",
       "message": "Suggestions in the address field stay in place as you type instead of blinking out with every letter, and web addresses no longer show up as searches.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "iphone-ask-opens-on-your-chats",
+      "category": "improved",
+      "message": "Ask opens on your chats on iPhone and iPad. Tap one to open it, swipe back for the list, or just type to start a new one.",
+      "platforms": ["ios"]
     }
   ]
 }

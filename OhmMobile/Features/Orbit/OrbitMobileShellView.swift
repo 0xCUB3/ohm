@@ -94,8 +94,7 @@ struct OrbitMobileShellView: View {
             .zIndex(30)
 
             Group {
-                if !model.selectedSpaceIsLocked, model.presentation.sheet != .threads, let notice = pages.notices.shown
-                {
+                if !model.selectedSpaceIsLocked, let notice = pages.notices.shown {
                     OrbitMobileNoticeToastView(notice: notice)
                         .padding(.horizontal, 16)
                         .padding(
@@ -137,8 +136,6 @@ struct OrbitMobileShellView: View {
         case .agents:
             OrbitMobileAgentsSheet(model: model)
                 .presentationDetents([.medium, .large])
-        case .threads:
-            OrbitMobileAskChatSheet(model: model)
         case .downloads:
             if let space = browser.shownSpace {
                 MobileDownloadsView(
