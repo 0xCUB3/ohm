@@ -76,6 +76,7 @@ struct BrowserDeviceLinkingView: View {
             }
         } footer: {
             Text("For a Mac that isn’t nearby. Copy the link in Ohm Settings > Devices on that Mac.")
+            Text(BrowserDeviceLinkAccess.linkingGrants)
         }
     }
 }
@@ -100,6 +101,7 @@ private struct BrowserLinkNumberSection: View {
                 .padding(.vertical, 8)
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("device-link-number")
+            Text(BrowserDeviceLinkAccess.linkingGrants)
             Button {
                 hasConfirmed = true
                 confirm()
@@ -113,9 +115,7 @@ private struct BrowserLinkNumberSection: View {
             if hasConfirmed {
                 Text("Now click Connect on “\(mac)”.")
             } else {
-                Text(
-                    "Check that “\(mac)” shows the same number, then connect on both. With Sync on, both keep the same Spaces, saved tabs and history."
-                )
+                Text("Check that “\(mac)” shows the same number, then connect on both.")
             }
         }
     }

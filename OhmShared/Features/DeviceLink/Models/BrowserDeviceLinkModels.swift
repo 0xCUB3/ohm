@@ -7,6 +7,10 @@ enum BrowserDeviceLinkAccess: String, CaseIterable, Identifiable, Hashable, Send
     /// See and send tabs, run Ask threads, and approve actions on this Mac.
     case askAndTabs
 
+    /// What connecting two devices means for both, said before either one agrees to it.
+    static let linkingGrants = String(
+        localized: "Each gets full access to the other’s tabs and Ask, and they sync.")
+
     var id: String { rawValue }
 
     var title: String {

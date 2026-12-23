@@ -595,7 +595,8 @@ final class OhmMacExternalAgentHost {
                 let hostLabel =
                     URL(string: inviteURL.trimmingCharacters(in: .whitespacesAndNewlines))
                     .flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) } ?? String(localized: "another Mac")
-                let summary = String(localized: "Connect to “\(hostLabel)” and sync with it")
+                let summary = String(
+                    localized: "Connect to “\(hostLabel)”, sync, and give each full access to the other’s tabs and Ask")
                 guard await confirmDeviceControl(summary: summary, isUndoable: false, opensMac: true) else {
                     return ["ok": false, "error": "Cancelled in Ohm."]
                 }

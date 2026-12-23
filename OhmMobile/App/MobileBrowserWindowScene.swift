@@ -88,7 +88,8 @@ struct MobileBrowserWindowScene: View {
                 if let url = activity.webpageURL { openExternalURL(url) }
             }
             .alert(
-                String(localized: "Connect to this Mac?"),
+                pendingPairInviteURL.flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) }
+                    .map { String(localized: "Connect to “\($0)”?") } ?? String(localized: "Connect to this Mac?"),
                 isPresented: Binding(
                     get: { pendingPairInviteURL != nil },
                     set: { isPresented in
@@ -105,12 +106,8 @@ struct MobileBrowserWindowScene: View {
                     let deviceLink = ohm.activate().deviceLink
                     deviceLink.link(withInvite: url.absoluteString)
                 }
-            } message: { url in
-                if let hostName = OhmDeviceLinkBridge.inviteHostName(from: url) {
-                    Text("With Sync on, this device and “\(hostName)” keep the same Spaces, saved tabs and history.")
-                } else {
-                    Text("With Sync on, this device and that Mac keep the same Spaces, saved tabs and history.")
-                }
+            } message: { _ in
+                Text(BrowserDeviceLinkAccess.linkingGrants)
             }
             .onReceive(
                 NotificationCenter.default.publisher(

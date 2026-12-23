@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Offers the page a window shows to the person's other devices, where Ohm's
 /// icon then waits in the Dock or the app switcher, as Safari does. Nothing
-/// from a private window or a locked Space is offered.
+/// from a private window, a locked Space or an isolated launch is offered.
 struct BrowserHandoff: ViewModifier {
     // MARK: - Types
 
@@ -21,7 +21,7 @@ struct BrowserHandoff: ViewModifier {
     @State private var activity: NSUserActivity?
 
     private var page: Page? {
-        guard isActive, !browser.isPrivateBrowsing, let space = browser.shownSpace, !access.isLocked(space),
+        guard isActive, !BrowserLaunchEnvironment.current.requiresIsolation, !browser.isPrivateBrowsing, let space = browser.shownSpace, !access.isLocked(space),
             let tab = browser.shownTab, tab.surface == .webPage, let url = tab.url.flatMap(URL.init(string:)),
             url.webScheme != nil, let clean = browser.core.linkToCopy(url, title: tab.title).url
         else { return nil }

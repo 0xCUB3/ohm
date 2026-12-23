@@ -44,7 +44,7 @@ When the signed-in Apple Account changes and iCloud holds different Spaces and t
 
 ## Connect to a Mac
 
-Connecting to a Mac syncs with it without iCloud, and lets it run Ask for this device.
+Connecting to a Mac syncs with it without iCloud. Each device also gets full access to the other’s tabs and Ask, so connect only devices of your own. To limit one later, choose what it can do next to its name in **Settings → Devices**.
 
 1. On the Mac, open **Settings → Devices** and turn on **Let other devices connect**.
 2. On the iPhone, iPad or other Mac, open **Settings → Devices**, choose **Connect to a Mac**, and pick the Mac. Both devices need to be on the same Wi-Fi.
