@@ -16,6 +16,12 @@ final class OrbitAskHeader {
         let actions: @MainActor () -> NSMenu
     }
 
+    /// The chat just settled, as it was before.
+    struct Settled: Equatable {
+        let chat: BrowserAskThread
+        let wasOpen: Bool
+    }
+
     /// A part of the header made again for each conversation, which only the conversation's own view knows.
     struct Part<Content: View>: View {
         let header: OrbitAskHeader
@@ -32,7 +38,7 @@ final class OrbitAskHeader {
     /// The conversation shown, or nil for a new one.
     var threadID: UUID?
     var showsThreadList = false
-    var recentlySettledID: UUID?
+    var recentlySettled: Settled?
     @ObservationIgnored var content: Content?
 
     // MARK: - Mutators
@@ -41,7 +47,7 @@ final class OrbitAskHeader {
     func reset() {
         threadID = nil
         showsThreadList = false
-        recentlySettledID = nil
+        recentlySettled = nil
         content = nil
     }
 }

@@ -122,7 +122,7 @@ struct OrbitAskSidebarRowContent: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 6)
-                if !hidesRelativeTime { OrbitAskRowTime(snapshot: snapshot, isSelected: isSelected) }
+                OrbitAskRowTime(snapshot: snapshot, isSelected: isSelected).opacity(hidesRelativeTime ? 0 : 1)
             }
             if let summary {
                 Text(verbatim: summary).lineLimit(1).truncationMode(.tail)

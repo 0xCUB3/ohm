@@ -7,11 +7,10 @@ struct OrbitAskThreadSidebar: View {
 
     let ask: AskSessionStore
     let selectedThreadID: UUID?
-    let recentlySettledID: UUID?
+    let isUndoOffered: Bool
     let onSelect: (UUID) -> Void
-    let onSettle: (UUID) -> Void
     let onUndoSettle: () -> Void
-    let onRequestDelete: (BrowserAskThread) -> Void
+    let perform: (AskChatAction, BrowserAskThread) -> Void
     let scope: AskScope
     let onNewThread: (() -> Void)?
     let onExitSearch: () -> Void
@@ -19,6 +18,8 @@ struct OrbitAskThreadSidebar: View {
     @FocusState private var renamingFieldFocused: Bool
     @State private var searchText = ""
     @State private var hoveredThreadID: UUID?
+    /// Whether the rows are changing places, when the one that slides under the pointer isn't being pointed at yet.
+    @State private var rowsAreMoving = false
     @State private var renamingThreadID: UUID?
     @State private var renameDraft = ""
     @AppStorage("ohm.ask.workingShelfEnabled") private var workingShelfEnabled = true
@@ -69,23 +70,19 @@ struct OrbitAskThreadSidebar: View {
                     threadSection("Active", isExpanded: $activeExpanded, items: currentBuckets.active)
                     threadSection("Working", isExpanded: $workingExpanded, items: currentBuckets.working)
                 }
-                settledShelf(currentBuckets.settled)
             }
-
-            if recentlySettledID != nil {
-                Divider()
-                HStack {
-                    Text("Settled").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Undo", action: onUndoSettle)
-                }
-                .controlSize(.small)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
+            if isUndoOffered || searchText.isEmpty { settledShelf(currentBuckets.settled) }
         }
-        .animation(reduceMotion ? nil : .default, value: recentlySettledID)
+        // What the person types filters at once. A chat that leaves a shelf goes as the others close the gap.
+        .transaction(value: searchText) { $0.animation = nil }
+        .animation(reduceMotion ? nil : .default, value: currentBuckets.ids)
         .animation(reduceMotion ? nil : .default, value: settledExpanded)
+        .animation(reduceMotion ? nil : .default, value: isUndoOffered)
+        .onChange(of: currentBuckets.ids) { rowsAreMoving = true }
+        .task(id: currentBuckets.ids) {
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { rowsAreMoving = false }
+        }
     }
 
     // MARK: - Actions - Lists
@@ -107,6 +104,7 @@ struct OrbitAskThreadSidebar: View {
                 HStack(spacing: 6) {
                     Text("Settled")
                     Text(items.count, format: .number).monospacedDigit().foregroundStyle(.tertiary)
+                        .contentTransition(.numericText(value: Double(items.count)))
                     Spacer()
                     Image(systemName: "chevron.up")
                         .font(.caption.weight(.semibold))
@@ -121,22 +119,18 @@ struct OrbitAskThreadSidebar: View {
             }
             .buttonStyle(.plain)
             .accessibilityValue(settledExpanded ? Text("Expanded") : Text("Collapsed"))
-            if settledExpanded {
+            .overlay(alignment: .trailing) {
+                if isUndoOffered {
+                    Button("Undo", action: onUndoSettle).controlSize(.small).padding(.trailing, 36)
+                }
+            }
+            if settledExpanded, searchText.isEmpty {
                 threadList { ForEach(items) { threadRow($0).tag($0.id) } }
             }
         }
     }
 
     // MARK: - Actions - Rows
-
-    private func toggleSettle(for item: BrowserAskThread) {
-        guard ask.isThreadVisible(item, within: scope) else { return }
-        if item.isSettled {
-            ask.unsettleThread(item.id)
-        } else {
-            onSettle(item.id)
-        }
-    }
 
     @ViewBuilder
     private func threadSection(
@@ -161,23 +155,23 @@ struct OrbitAskThreadSidebar: View {
                     if was, !focused, renamingThreadID == item.id { commitRename(for: item) }
                 }
         } else {
-            let showsSettle = item.id == hoveredThreadID && (item.canSettle || item.isSettled)
-            HStack(spacing: 6) {
-                OrbitAskSidebarRowContent(
-                    snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
-                    showHost: showHost,
-                    isSelected: item.id == selectedThreadID,
-                    hidesRelativeTime: showsSettle
-                )
-                if showsSettle {
-                    Button(item.isSettled ? "Reopen" : "Settle", systemImage: settleSymbol(for: item)) {
-                        toggleSettle(for: item)
-                    }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(.borderless)
-                    .help(item.isSettled ? "Reopen" : "Settle")
+            let isHovered = item.id == hoveredThreadID && !rowsAreMoving
+            OrbitAskSidebarRowContent(
+                snapshot: OrbitAskSidebarRowSnapshot.from(thread: item, ask: ask),
+                showHost: showHost,
+                isSelected: item.id == selectedThreadID,
+                hidesRelativeTime: isHovered
+            )
+            // Over the time, which keeps its place, so nothing in the row moves under the pointer.
+            .overlay(alignment: .topTrailing) {
+                if isHovered {
+                    AskChatActionButton(action: .settle, chat: item, perform: perform)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(item.lifecycleState.settleBlocker == nil ? .primary : .tertiary)
                 }
             }
+            .animation(.easeOut(duration: 0.15), value: isHovered)
             .frame(minHeight: 38)
             .onHover { hovering in
                 if hovering {
@@ -186,33 +180,22 @@ struct OrbitAskThreadSidebar: View {
                     hoveredThreadID = nil
                 }
             }
+            .askChatSwipes(for: item, perform: perform)
             .contextMenu {
                 Group {
-                    if item.canSettle || item.isSettled {
-                        Button(item.isSettled ? "Reopen" : "Settle", systemImage: settleSymbol(for: item)) {
-                            toggleSettle(for: item)
-                        }
-                    }
-                    Button(item.isPinned ? "Unpin" : "Pin", systemImage: item.isPinned ? "pin.slash" : "pin") {
-                        ask.togglePin(item.id)
-                    }
-                    if item.hasCompletedRun {
-                        Button("Mark Unread", systemImage: "circle.badge") { ask.markUnread(item.id) }
+                    ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
+                        AskChatActionButton(action: action, chat: item, perform: perform)
                     }
                     Divider()
                     Button("Rename", systemImage: "pencil") {
                         renameDraft = item.title
                         renamingThreadID = item.id
                     }
-                    Button("Delete…", systemImage: "trash", role: .destructive) { onRequestDelete(item) }
+                    AskChatActionButton(action: .delete, chat: item, perform: perform)
                 }
                 .labelStyle(.titleAndIcon)
             }
         }
-    }
-
-    private func settleSymbol(for item: BrowserAskThread) -> String {
-        item.isSettled ? "arrow.uturn.backward.circle" : "checkmark.circle"
     }
 
     private func commitRename(for item: BrowserAskThread) {
