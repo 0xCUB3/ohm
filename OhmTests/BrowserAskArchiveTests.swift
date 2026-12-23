@@ -1,4 +1,5 @@
 import OhmCore
+import OhmDeviceLinkHost
 import OhmMemory
 import XCTest
 
@@ -2502,6 +2503,47 @@ final class BrowserAskArchiveTests: XCTestCase {
         for thread in [lockedSpaceThread, lockedTurnThread, lockedBoundThread, lockedAttachedThread] {
             XCTAssertTrue(OhmMacDeviceLinkHost.takesUnlocking(thread, in: fixture.core), thread.title)
         }
+    }
+
+    func testALinkedDeviceGetsOnlyTheFilesThatAChatItMayReadShows() async throws {
+        let fixture = makeDeviceLinkFixture()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func path(_ name: String) -> String { dir.appending(path: name).path(percentEncoded: false) }
+        for name in ["shown.png", "other.png", "secret.txt"] {
+            try Data(name.utf8).write(to: dir.appending(path: name))
+        }
+        try FileManager.default.createSymbolicLink(atPath: path("way.png"), withDestinationPath: path("shown.png"))
+        try FileManager.default.createSymbolicLink(atPath: path("out.png"), withDestinationPath: path("secret.txt"))
+        let reply = "Look:\n\n![](\(path("shown.png")))\n\n![](\(path("out.png")))\n\nNot \(path("other.png"))."
+        func piece(_ name: String, in space: UUID, from start: ChatFilePiece? = nil) -> ChatFilePiece? {
+            let thread = BrowserAskThread(
+                id: UUID(), title: "Pictures",
+                turns: [BrowserAskTurn(id: UUID(), prompt: "Draw", reply: reply, state: .done)], spaceID: space)
+            var request = ChatFileRequest(sessionID: thread.id, path: path(name))
+            if let start { (request.modified, request.offset) = (start.modified, 5) }
+            return LinkedFileReader.piece(
+                for: request,
+                shown: OhmMacDeviceLinkHost.shownFiles(
+                    in: thread, core: fixture.core, spaceAccess: fixture.spaceAccess))
+        }
+
+        let whole = try XCTUnwrap(piece("shown.png", in: fixture.openSpaceID))
+        XCTAssertEqual(whole.data, Data("shown.png".utf8))
+        XCTAssertNotNil(piece("way.png", in: fixture.openSpaceID), "The same file, reached another way.")
+        XCTAssertNil(piece("other.png", in: fixture.openSpaceID), "Named, but not shown.")
+        XCTAssertNil(piece("out.png", in: fixture.openSpaceID), "Shown, but leads to what isn't a picture.")
+        XCTAssertNil(piece("secret.txt", in: fixture.openSpaceID))
+        XCTAssertNil(piece("shown.png", in: fixture.privateSpaceID))
+        XCTAssertNil(piece("shown.png", in: fixture.lockedSpaceID))
+        let locked = try XCTUnwrap(fixture.browser.spaceModel(fixture.lockedSpaceID))
+        _ = await fixture.spaceAccess.unlock(locked)
+        XCTAssertNotNil(piece("shown.png", in: fixture.lockedSpaceID))
+        fixture.spaceAccess.lock(fixture.lockedSpaceID)
+        XCTAssertNil(piece("shown.png", in: fixture.lockedSpaceID, from: whole), "Asked again for every piece.")
+
+        XCTAssertEqual(piece("shown.png", in: fixture.openSpaceID, from: whole)?.data, Data(".png".utf8))
+        try Data("a newer one".utf8).write(to: dir.appending(path: "shown.png"))
+        XCTAssertEqual(piece("shown.png", in: fixture.openSpaceID, from: whole)?.offset, 0, "It starts over.")
     }
 
     func testDeviceLinkHostReceiveSharedTabRejectsNonWebPrivateAndLocked() {
