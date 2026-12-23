@@ -751,7 +751,7 @@ private struct OrbitAskTabContent: View {
             guard let memory = host?.activate().memory else { return }
             memory.access = BrowserMemoryAccess(spaceID: spaceID, isPrivate: false)
             guard let note = await memory.forget(blockID: blockID) else { return }
-            model.chrome.showNotice(
+            BrowserNoticeCenter.shared.post(
                 BrowserNotice(
                     message: String(localized: "Memory Forgotten"), systemImage: "brain",
                     action: BrowserNoticeAction(title: String(localized: "Undo")) {
