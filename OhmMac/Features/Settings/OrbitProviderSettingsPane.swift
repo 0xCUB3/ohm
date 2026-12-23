@@ -346,6 +346,11 @@ struct OrbitProviderSettingsPane: View {
         let supportsInAppAuth =
             isThisMac && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
 
+        if provider.state == .unavailable,
+            let descriptor = HarnessProviderDescriptor.descriptor(forIDOrBinary: provider.baseKindID)
+        {
+            Text(verbatim: descriptor.installHint).foregroundStyle(.secondary).textSelection(.enabled)
+        }
         if supportsInAppAuth {
             providerAuthRows(provider)
         } else if provider.state == .unauthenticated, let command = provider.signInHint {

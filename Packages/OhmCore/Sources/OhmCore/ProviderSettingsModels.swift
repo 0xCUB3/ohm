@@ -366,8 +366,7 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
     }
 
     public var isReadyToRun: Bool {
-        isInstalled && isEnabled && state != .broken
-            && (authStatus == "authenticated" || authStatus == "configured" || authStatus == "unknown")
+        isEnabled && state.isReady
     }
 
     /// Returns a copy with host-local filesystem paths, custom arguments, auth details, and cloud project IDs stripped.

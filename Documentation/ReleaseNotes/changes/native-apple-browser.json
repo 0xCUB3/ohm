@@ -1134,6 +1134,12 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "ask-finds-agents-like-terminal",
+      "category": "improved",
+      "message": "Ask finds the agents Terminal finds, including ones set up with fnm, nvm or mise, lists the models of Kiro, fx and OpenCode, and says when an agent only took too long to answer.",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ask-offers-every-listed-model",
       "category": "fixed",
       "message": "Ask and its settings offer every model your provider lists, new ones included, and drop the ones it no longer has.",

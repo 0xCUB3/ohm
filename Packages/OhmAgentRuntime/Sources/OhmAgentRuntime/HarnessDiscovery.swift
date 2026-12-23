@@ -790,7 +790,8 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 ohmMCPBaseArgs: ohmMCPBaseArgs,
                 authMethodID: resolvedAuthMethod,
                 extraEnvironment: resolvedExtraEnv,
-                strippedEnvironmentKeys: resolvedStrippedEnv
+                strippedEnvironmentKeys: resolvedStrippedEnv,
+                accessOption: HarnessProviderDescriptor.descriptor(forIDOrBinary: effectiveBaseKindID)?.accessOption
             )
         }
     }
@@ -854,6 +855,8 @@ public enum HarnessDiscovery {
 
     private static let cacheTTL: TimeInterval = 30.0
     private static let versionCacheTTL: TimeInterval = 300.0
+    /// How long an agent may take to answer. A first start after an update can take seconds.
+    private static let answerTimeout: TimeInterval = 10.0
     private static let shellRCFiles = [
         ".zshrc",
         ".zprofile",
@@ -984,12 +987,30 @@ public enum HarnessDiscovery {
         if useCache, let hit = pathCache.withLock({ $0[key] }), hit.rcStamp == stamp {
             return hit.entries
         }
-        let raw = try? probe(executable: shell, arguments: ["-lc", "printf '%s' \"$PATH\""], timeoutSeconds: 2.0).output
+        let raw = shellPATH(shell)
         let entries = deduplicated(
             (raw ?? "").split(separator: ":").map(String.init) + assumedPATH(homeDirectory: homeDirectory))
         // A shell too busy to answer says nothing about PATH, so the next scan asks it again.
         if raw != nil { pathCache.withLock { $0[key] = (stamp, entries) } }
         return entries
+    }
+
+    /// The PATH Terminal has. fnm, nvm and mise are set up in files only an interactive shell reads, so it is asked as
+    /// one first. Startup files can print too, so the answer is what stands between two marks.
+    private static func shellPATH(_ shell: String) -> String? {
+        let mark = "__OHM_PATH__"
+        for candidate in deduplicated([shell, "/bin/zsh"]) {
+            for (flags, timeout) in [("-ilc", 5.0), ("-lc", 2.0)] {
+                let answer = try? probe(
+                    executable: candidate, arguments: [flags, "echo \(mark); /usr/bin/printenv PATH; echo \(mark)"],
+                    environment: ProcessInfo.processInfo.environment.merging(["TERM": "dumb"]) { $1 },
+                    timeoutSeconds: timeout)
+                let parts = answer?.output.components(separatedBy: mark) ?? []
+                let path = parts.count > 2 ? parts[parts.count - 2].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                if !path.isEmpty { return path }
+            }
+        }
+        return nil
     }
 
     /// Where agents are usually installed, for when the login shell hasn't said.
@@ -1003,6 +1024,9 @@ public enum HarnessDiscovery {
             "\(home)/.local/bin",
             "\(home)/.bun/bin",
             "\(home)/.cargo/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.asdf/shims",
+            "\(home)/.local/share/mise/shims",
             "/opt/homebrew/bin",
             "/usr/local/bin",
             "/usr/bin",
@@ -1073,20 +1097,19 @@ public enum HarnessDiscovery {
                 var version = known?.version
                 var auth: Answer = (.unknown, nil)
                 var models: [HarnessListedModel]?
-                let launch = probeLaunch(executablePath: item.path, pathEntries: pathEntries)
-                if case .broken(let reason) = launch {
-                    auth = (.broken, reason)
-                } else {
+                switch probeLaunch(item, pathEntries: pathEntries) {
+                case .broken(let reason): auth = (.broken, reason)
+                case .timedOut: auth = (.timedOut, nil)
+                case .runs(let found):
+                    version = found ?? version
                     (auth, models) = ask(item, pathEntries: pathEntries)
-                    if case .timedOut = launch, !auth.status.isAnswer { auth = (.timedOut, nil) }
-                    if case .runs(let found?) = launch { version = found }
-                    // An agent too busy to answer isn't news.
-                    if !auth.status.isAnswer, let known, known.authStatus.isAnswer, known.authStatus != .broken {
-                        auth = (known.authStatus, known.authDetail)
-                    }
                     if item.descriptor.harnessKind == .codex {
                         _ = CodexHarness.supportedFeatures(forExecutable: item.path)
                     }
+                }
+                // An agent too busy to answer isn't news.
+                if !auth.status.isAnswer, let known, known.authStatus.isAnswer, known.authStatus != .broken {
+                    auth = (known.authStatus, known.authDetail)
                 }
                 let harness = DiscoveredHarness(
                     name: item.binary,
@@ -1122,6 +1145,9 @@ public enum HarnessDiscovery {
 
     /// How `item` is signed in and which models it lists now, or nil for models when it didn't say.
     private static func ask(_ item: Located, pathEntries: [String]) -> (auth: Answer, models: [HarnessListedModel]?) {
+        if let commands = AgentCommands.byAgent[item.descriptor.id], commands.models != nil {
+            return ask(item, commands, pathEntries: pathEntries)
+        }
         guard item.descriptor.harnessKind == .pi else {
             return (
                 probeAuth(providerID: item.descriptor.id, executablePath: item.path, pathEntries: pathEntries),
@@ -1133,13 +1159,35 @@ public enum HarnessDiscovery {
             let result = try probe(
                 executable: item.path, arguments: PiHarness.listModelsArguments,
                 environment: environment(pathEntries: pathEntries), input: PiHarness.listModelsInput,
-                timeoutSeconds: 10)
+                timeoutSeconds: answerTimeout)
             guard let listed = PiHarness.listedModels(from: result.output) else {
                 return ((.broken, reason(exitCode: result.exitCode, output: result.output)), nil)
             }
             return ((listed.models.isEmpty ? .unauthenticated : .authenticated, listed.provider), listed.models)
         } catch {
             return (answer(for: error), nil)
+        }
+    }
+
+    private static func ask(
+        _ item: Located, _ commands: AgentCommands, pathEntries: [String]
+    ) -> (auth: Answer, models: [HarnessListedModel]?) {
+        func answer<Value>(to question: AgentCommands.Question<Value>) throws(ProbeFailure) -> Value {
+            let result = try probe(
+                executable: item.path, arguments: question.arguments,
+                environment: environment(pathEntries: pathEntries), timeoutSeconds: answerTimeout)
+            return question.read(result.exitCode, result.output)
+        }
+        do throws(ProbeFailure) {
+            var auth: Answer = (.unknown, nil)
+            if let signIn = commands.signIn { auth = try answer(to: signIn) }
+            guard auth.status != .unauthenticated, let question = commands.models else { return (auth, nil) }
+            let models = try answer(to: question)
+            // An agent that only lists the models it can run is signed in when it has any.
+            if commands.signIn == nil, !models.isEmpty { auth.status = .authenticated }
+            return (auth, models.isEmpty ? nil : models)
+        } catch {
+            return (self.answer(for: error), nil)
         }
     }
 
@@ -1152,7 +1200,7 @@ public enum HarnessDiscovery {
             env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
             let result = try? probe(
                 executable: item.path, arguments: ClaudeCodeHarness.listModelsArguments, environment: env,
-                input: ClaudeCodeHarness.listModelsInput, timeoutSeconds: 2.5)
+                input: ClaudeCodeHarness.listModelsInput, timeoutSeconds: answerTimeout)
             models = result.map { ClaudeCodeHarness.listedModels(from: $0.output) } ?? []
         case .codex: models = CodexHarness.listedModels()
         case .acp, .pi, .foundationModels, .swiftLite: models = []
@@ -1160,20 +1208,29 @@ public enum HarnessDiscovery {
         return models.isEmpty ? nil : models
     }
 
-    /// Whether the program at `executablePath` runs, and its version. One that failed is asked again next time.
-    private static func probeLaunch(executablePath: String, pathEntries: [String]) -> Launch {
+    /// Whether the program Ohm found runs, and its version. One that failed is asked again next time.
+    private static func probeLaunch(_ item: Located, pathEntries: [String]) -> Launch {
         let now = Date()
-        let cacheKey = SubprocessLifecycle.fileStatStamp(executablePath)
+        let cacheKey = SubprocessLifecycle.fileStatStamp(item.path)
         if let cacheKey, let cached = versionCache.withLock({ $0[cacheKey] }), cached.expiresAt > now {
             return .runs(version: cached.version)
         }
         do throws(ProbeFailure) {
+            let environment = environment(pathEntries: pathEntries)
             let result = try probe(
-                executable: executablePath, arguments: ["--version"],
-                environment: environment(pathEntries: pathEntries), timeoutSeconds: 2.0)
+                executable: item.path, arguments: ["--version"], environment: environment,
+                timeoutSeconds: answerTimeout)
             let version = extractVersionString(from: result.output)
             if result.exitCode != 0, version == nil {
                 return .broken(reason: reason(exitCode: result.exitCode, output: result.output))
+            }
+            if let question = AgentCommands.byAgent[item.descriptor.id]?.runsAgent {
+                let answer = try probe(
+                    executable: item.path, arguments: question.arguments, environment: environment,
+                    timeoutSeconds: answerTimeout)
+                guard question.read(answer.exitCode, answer.output) else {
+                    return .broken(reason: "it isn't the \(item.descriptor.displayName) agent, or needs an update")
+                }
             }
             if let cacheKey {
                 versionCache.withLock { $0[cacheKey] = (version, now.addingTimeInterval(versionCacheTTL)) }
@@ -1190,6 +1247,8 @@ public enum HarnessDiscovery {
     private static func environment(pathEntries: [String]) -> [String: String] {
         var environment = ProcessInfo.processInfo.environment
         if !pathEntries.isEmpty { environment["PATH"] = pathEntries.joined(separator: ":") }
+        // A mise shim would first download what it stands for.
+        environment["MISE_OFFLINE"] = "1"
         return environment
     }
 
@@ -1203,6 +1262,7 @@ public enum HarnessDiscovery {
     /// Why a program that was found didn't run, as it says itself.
     private static func reason(exitCode: Int32, output: String) -> String {
         if let program = missingProgram(in: output) { return "\(program) is missing" }
+        if exitCode == 128 + SIGKILL { return "macOS stopped it. Install it again" }
         let line = output.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         return line.isEmpty ? "it stopped with code \(exitCode)" : ApprovalTextSanitizer.bounded(line, limit: 120)
     }
@@ -1248,7 +1308,8 @@ public enum HarnessDiscovery {
         }
         let result: (exitCode: Int32, output: String)
         do throws(ProbeFailure) {
-            result = try probe(executable: executablePath, arguments: args, environment: env, timeoutSeconds: 2.5)
+            result = try probe(
+                executable: executablePath, arguments: args, environment: env, timeoutSeconds: answerTimeout)
         } catch {
             return answer(for: error)
         }
@@ -1330,7 +1391,7 @@ public enum HarnessDiscovery {
             arguments: [expandTildePath(executable) ?? executable] + arguments,
             environment: environment ?? ProcessInfo.processInfo.environment,
             workingDirectory: input == nil ? nil : FileManager.default.temporaryDirectory,
-            pipeStdin: input != nil)
+            pipeStdin: input != nil, ownSession: true)
         {
         case .success(let spawned): child = spawned
         case .failure(let error): throw .notStarted(reason: error.reason)
@@ -1856,7 +1917,7 @@ public final class LocalProviderSettingsService: @unchecked Sendable {
         guard asksAgent else { return known }
         let answer = HarnessDiscovery.probeAuth(
             providerID: kindID, executablePath: executablePath, pathEntries: discoveryPATH, homePath: home)
-        if answer.status == .unknown { return known }
+        guard answer.status.isAnswer else { return known.status.isAnswer ? known : answer }
         homeSignIns.withLock { $0[key] = answer }
         return answer
     }

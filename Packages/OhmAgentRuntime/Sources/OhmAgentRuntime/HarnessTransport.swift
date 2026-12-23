@@ -191,12 +191,14 @@ public enum SubprocessLifecycle {
     /// of the child's stdin (otherwise `/dev/null`); `separateStderr` gives stderr its own pipe (otherwise merged into
     /// stdout). The child inherits only these three descriptors (`POSIX_SPAWN_CLOEXEC_DEFAULT`), and the parent's
     /// pipe ends are close-on-exec, so concurrent spawns can't leak them into each other's children and hold off EOF.
+    /// `ownSession` leaves the child without a terminal, which an interactive shell would stop to wait for.
     static func spawnChild(
         arguments: [String],
         environment: [String: String],
         workingDirectory: URL?,
         pipeStdin: Bool = false,
-        separateStderr: Bool = false
+        separateStderr: Bool = false,
+        ownSession: Bool = false
     ) -> Result<SpawnedChild, SpawnError> {
         guard let executable = arguments.first else { return .failure(SpawnError(status: EINVAL)) }
         // A child given a folder runs there or not at all, never silently in the app's own working directory.
@@ -243,7 +245,8 @@ public enum SubprocessLifecycle {
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawnattr_setflags(
+            &attr, Int16((ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT))
         posix_spawnattr_setpgroup(&attr, 0)
 
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
