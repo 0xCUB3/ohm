@@ -476,6 +476,7 @@
 		18A6FE68B34C5CBEE023E2B7 /* ObservePageActivity+WebKitEnginePages.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1CB10A9172A5E0739D57A3A /* ObservePageActivity+WebKitEnginePages.swift */; };
 		18B488D26ECD2D3615EE5115 /* BrowserExtensionPlace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1747A23883AC95097359FB34 /* BrowserExtensionPlace.swift */; };
 		18C2C138A50F5CA7BE9EC194 /* AnswerProfileNotification+WebKitEnginePages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6671A25A7208FECE3C010612 /* AnswerProfileNotification+WebKitEnginePages.swift */; };
+		18C3C83E8C0E58ABE825715B /* OhmKernel+AddedFilterLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58830B483F1F8B0B3BF3FDC0 /* OhmKernel+AddedFilterLists.swift */; };
 		18C588EF2A840E7B4D8C3B9C /* PasskeyAuthorizationSystem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77A60323BA98AA55BD11B57E /* PasskeyAuthorizationSystem.swift */; };
 		18C8FE568B4CDA21B1494E54 /* ColorPalette+Collection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C6E1D3729397C7FCD3223CD /* ColorPalette+Collection.swift */; };
 		18E8DA9F02D87EF170AD601E /* Saved+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F0681E9C9F1745614BA8A67 /* Saved+CoreState.swift */; };
@@ -1600,6 +1601,7 @@
 		5298AB9F5DB7CB66A12FA59D /* BrowserDefaultBrowserRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E01FC6838098A0C6D105F311 /* BrowserDefaultBrowserRow.swift */; };
 		52A69ABF2BEC57AC92AAE7D5 /* StopMediaCapture+WebKitEnginePages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 40248F67E7D7745FCE9C01D2 /* StopMediaCapture+WebKitEnginePages.swift */; };
 		52D16A0ADD6CCAC9E2B30415 /* BrowserCloudUpload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D9C566A285034739C792CFC /* BrowserCloudUpload.swift */; };
+		52D24EA15B1744E1E70B5D6F /* OhmMacExternalAgentHost+AdBlocker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B025C331447CD1CCEDFE5C5A /* OhmMacExternalAgentHost+AdBlocker.swift */; };
 		52D25F068ECB4E37D6F28ADD /* WebKitPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E052480AD6B427ADF25018B /* WebKitPopup.swift */; };
 		52EA666E199C74E728F04F1C /* BrowserPictureInPictureScript.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7BC372599E134A655027EEB /* BrowserPictureInPictureScript.swift */; };
 		52EFC099EC96CD7736A4EF7B /* BrowserStore+Spaces.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F6B407A54009643C1F8D27F /* BrowserStore+Spaces.swift */; };
@@ -2039,6 +2041,7 @@
 		6A140D12D551D2D870DDE3DE /* BrowserServerTrustOverrideStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD586ADD0E9486F5745C7459 /* BrowserServerTrustOverrideStoreTests.swift */; };
 		6A247A34FDE5431F66668414 /* KeychainCredentialVault+Production.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC6FF87D6DD5550F01C12CF1 /* KeychainCredentialVault+Production.swift */; };
 		6A248EA1CAF13E51D544FC46 /* BrowserPageLoadingChanged.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C5102160BEC710FEF8ADF6F /* BrowserPageLoadingChanged.swift */; };
+		6A313C33E0A2A16170F08D87 /* OhmMacExternalAgentHost+AdBlocker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B025C331447CD1CCEDFE5C5A /* OhmMacExternalAgentHost+AdBlocker.swift */; };
 		6A4F499BDA6E14D2DED8EC40 /* HTTPAuthenticationSession+URLAuthenticationChallenge.swift in Sources */ = {isa = PBXBuildFile; fileRef = D299C90D8CC718A079F774DB /* HTTPAuthenticationSession+URLAuthenticationChallenge.swift */; };
 		6A5710F434A5A64237BFA19D /* PageLiveState+ExportFilename.swift in Sources */ = {isa = PBXBuildFile; fileRef = 018D2A5296EDE3CCE6AB6E69 /* PageLiveState+ExportFilename.swift */; };
 		6A5C08A5A252E871BB812E7E /* VaultFullAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44C1B81FB4802B79790B8DF9 /* VaultFullAccess.swift */; };
@@ -2334,6 +2337,7 @@
 		7AC91A7050FCE27EB0E3D778 /* HTTPAuthenticationProtectionSpace+URLProtectionSpace.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2CF507E87743202198DDE4C /* HTTPAuthenticationProtectionSpace+URLProtectionSpace.swift */; };
 		7AD7899886200F89C61E93CA /* PageMedia+WebKitEnginePages.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1EFF1DE53D51F14C6D3578D6 /* PageMedia+WebKitEnginePages.swift */; };
 		7AEAA67B259FC6938DA6442E /* ReadPageNetwork+WebKitEnginePages.swift in Sources */ = {isa = PBXBuildFile; fileRef = A285BC794AADEF1B03907D24 /* ReadPageNetwork+WebKitEnginePages.swift */; };
+		7AF53CDDA99FC8D912E2590C /* OhmKernel+AddedFilterLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58830B483F1F8B0B3BF3FDC0 /* OhmKernel+AddedFilterLists.swift */; };
 		7B0676198E638364B99FEB3E /* SessionState+Reading.swift in Sources */ = {isa = PBXBuildFile; fileRef = B569D865725BD11F81D46BAC /* SessionState+Reading.swift */; };
 		7B098E64F7F81593E90156E2 /* BrowserScriptDialogPresenting.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9FCDE310CF2E4D6D429FA62 /* BrowserScriptDialogPresenting.swift */; };
 		7B09E5F26F5FF5523FE97E38 /* PromptSettled+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14635F766509A73C39CD7BCE /* PromptSettled+CoreState.swift */; };
@@ -2484,6 +2488,7 @@
 		82F28C64A3399D2F4FFF6E11 /* ShortcutsChanged+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9889101D380EFE181F38C9C8 /* ShortcutsChanged+CoreState.swift */; };
 		8300BE8093CC33723CF3C979 /* WindowStateModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6CF3F1C9B931DFD6AB2B1B98 /* WindowStateModel.swift */; };
 		832ED3E150B047DF280469F8 /* JavaScriptDialogKind+Presenting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F7E4E677FD4304ED91660A0 /* JavaScriptDialogKind+Presenting.swift */; };
+		83317042589A146F6208B1F4 /* OhmKernel+AddedFilterLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58830B483F1F8B0B3BF3FDC0 /* OhmKernel+AddedFilterLists.swift */; };
 		833B7F7AA6A9364A77592C90 /* OrbitFavoriteTileChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = F425F78007F8C4C38E556D77 /* OrbitFavoriteTileChrome.swift */; };
 		8340613CC9ABDC013BD14FD1 /* BrowserPeekModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3E9C2511D8DEB8ECCE01BEC /* BrowserPeekModel.swift */; };
 		83452421B10BFF78C474E687 /* OrbitPasswordEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81608A1A09FEF5D69247514B /* OrbitPasswordEditor.swift */; };
@@ -2874,6 +2879,7 @@
 		96F3AA5F33520152FA4985A0 /* BrowserMacKeyStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A6BE5E3C3CC9D272C8A8AED /* BrowserMacKeyStage.swift */; };
 		9706779877E72A7DC7127C94 /* BrowserHiddenElement.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C7D4079D3A72B6D8D2E6800 /* BrowserHiddenElement.swift */; };
 		97088117795F2ED42BFFDE40 /* OrbitSelectionEventMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDFB8690CE404E933700161B /* OrbitSelectionEventMonitor.swift */; };
+		973DABB12ACDEF793C3B8275 /* OhmKernel+AddedFilterLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58830B483F1F8B0B3BF3FDC0 /* OhmKernel+AddedFilterLists.swift */; };
 		974819CEFED3E696F91D502C /* BrowserShortcut.swift in Sources */ = {isa = PBXBuildFile; fileRef = 564E071553029BB509CCBAD1 /* BrowserShortcut.swift */; };
 		974ED53919DB1E000620336D /* OhmDeviceLinkBridge+Mac.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46555D024EB292D55D483EE0 /* OhmDeviceLinkBridge+Mac.swift */; };
 		9755304388FEC3263AD8A8E8 /* OfferedWindowAdopted+CoreState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2959EA477E406C39EFD926C4 /* OfferedWindowAdopted+CoreState.swift */; };
@@ -4755,6 +4761,7 @@
 		FD79B4A861508C95F1E18AF5 /* BrowserMacWindowCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91E8608FB380944E5235808E /* BrowserMacWindowCoordinator.swift */; };
 		FD9AF39F834BE8AE1B370FA8 /* CredentialPreferences+Seed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05BAAFC564AD6D7D646CDD4D /* CredentialPreferences+Seed.swift */; };
 		FD9DD3D59E2A0F716361C157 /* OhmMeadow.icon in Resources */ = {isa = PBXBuildFile; fileRef = 9EC2816538DA9CA8C1D81B0A /* OhmMeadow.icon */; };
+		FDB3E3BC7A76B67F26F2A59F /* OhmMacExternalAgentHost+AdBlocker.swift in Sources */ = {isa = PBXBuildFile; fileRef = B025C331447CD1CCEDFE5C5A /* OhmMacExternalAgentHost+AdBlocker.swift */; };
 		FDB44C7AD2AC4B584167F74B /* CloudSyncEngine+CKSyncEngineDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68A3C3643EB29DBD6A922937 /* CloudSyncEngine+CKSyncEngineDelegate.swift */; };
 		FDB5DDA1D34C8ED41D17EEAE /* FaviconStoring.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1991C5D839DC57E9BE89B29 /* FaviconStoring.swift */; };
 		FDB940F869452D52EB1A6893 /* BrowserPage+HostedWebNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CB4439721E291866925F984 /* BrowserPage+HostedWebNotifications.swift */; };
@@ -5438,6 +5445,7 @@
 		5793695307C3F36AE3227B62 /* ScriptDialogAsked+CoreState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScriptDialogAsked+CoreState.swift"; sourceTree = "<group>"; };
 		57D8CDB92CC00EF85BF9340D /* BrowserDesktopWebKit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserDesktopWebKit.swift; sourceTree = "<group>"; };
 		57F9994B2B98ED5201913B13 /* CoreNamedValue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreNamedValue.swift; sourceTree = "<group>"; };
+		58830B483F1F8B0B3BF3FDC0 /* OhmKernel+AddedFilterLists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OhmKernel+AddedFilterLists.swift"; sourceTree = "<group>"; };
 		5890BE737C3FAFED86ACCAA9 /* BrowserStore+History.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BrowserStore+History.swift"; sourceTree = "<group>"; };
 		58F991EC9D57507C2966C6C9 /* BrowserSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserSync.swift; sourceTree = "<group>"; };
 		591460CC06EABC3685D1D52C /* BrowserTransientBrowsingCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserTransientBrowsingCoordinator.swift; sourceTree = "<group>"; };
@@ -5929,6 +5937,7 @@
 		AF6A8CABC1BC3CD2B46DE914 /* OrbitCommandLineSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OrbitCommandLineSettings.swift; sourceTree = "<group>"; };
 		AFBA770434912C7F36807415 /* FoldersChanged+CoreState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FoldersChanged+CoreState.swift"; sourceTree = "<group>"; };
 		B01C63A63F2039B8F36C9F43 /* MobileLinkPeekPressCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileLinkPeekPressCoordinator.swift; sourceTree = "<group>"; };
+		B025C331447CD1CCEDFE5C5A /* OhmMacExternalAgentHost+AdBlocker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OhmMacExternalAgentHost+AdBlocker.swift"; sourceTree = "<group>"; };
 		B048BC32C97BE4FB1B985F32 /* BrowserAskMadeFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserAskMadeFiles.swift; sourceTree = "<group>"; };
 		B06DF3A79018CA8C9C120CF2 /* ProfileNotificationClosed+ChromiumEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ProfileNotificationClosed+ChromiumEngine.swift"; sourceTree = "<group>"; };
 		B0990B3471D31877B77921B4 /* BrowserTabIconAccent+Color.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BrowserTabIconAccent+Color.swift"; sourceTree = "<group>"; };
@@ -8864,6 +8873,7 @@
 				2E4DCB689E0DFD5C6BF32F47 /* OhmMacComputerScreen.swift */,
 				A46F7F7F0F7271158B49B92D /* OhmMacDeviceLinkHost.swift */,
 				06B0810A316A64BC6894BC08 /* OhmMacExternalAgentHost.swift */,
+				B025C331447CD1CCEDFE5C5A /* OhmMacExternalAgentHost+AdBlocker.swift */,
 				B690A8917087ABD83B053413 /* OhmMacIntelligence.swift */,
 				A12B040D6162CAD9BF7443FA /* OhmOhmBrowserBridge.swift */,
 				9878D68D7250D23B3177A669 /* OhmOhmBrowserBridge+Menu.swift */,
@@ -10252,6 +10262,7 @@
 		EA683B91138225C74ECA0B8E /* AdBlocker */ = {
 			isa = PBXGroup;
 			children = (
+				58830B483F1F8B0B3BF3FDC0 /* OhmKernel+AddedFilterLists.swift */,
 				63630375621805272DE0D0D6 /* OrbitAdBlockerSettingsPane.swift */,
 				CCB5CA2A20CA56D5AC302189 /* OrbitFilterListAdder.swift */,
 				142E2EAAE22A92FDECD62B6E /* OrbitFilterListDetail.swift */,
@@ -12208,6 +12219,7 @@
 				7BD1ECD5A889F85365078D54 /* OhmHandLeaseGate.swift in Sources */,
 				4D5E2CEDF234A799F591089D /* OhmHiddenCopies.swift in Sources */,
 				4EF6517E7F692661F90EDAC1 /* OhmIntelligence.swift in Sources */,
+				83317042589A146F6208B1F4 /* OhmKernel+AddedFilterLists.swift in Sources */,
 				A513AF4905F54C7AFD30717D /* OhmKernel+Credentials.swift in Sources */,
 				6E1974FF771FE1CA049ACF6C /* OhmKernel+DownloadShowcase.swift in Sources */,
 				8E0D0E9DCECF951E06EDEAF4 /* OhmKernel+Engines.swift in Sources */,
@@ -12221,6 +12233,7 @@
 				6B1ABF367C6ACC3E2B8DF3D2 /* OhmMacComputer.swift in Sources */,
 				32A24448794A42FAD6437BB7 /* OhmMacComputerScreen.swift in Sources */,
 				37B47243613D3CC1B73D69B1 /* OhmMacDeviceLinkHost.swift in Sources */,
+				FDB3E3BC7A76B67F26F2A59F /* OhmMacExternalAgentHost+AdBlocker.swift in Sources */,
 				5F63C05FF07C2D0B28A4F6A9 /* OhmMacExternalAgentHost.swift in Sources */,
 				7A834450622FB844DBE35329 /* OhmMacIntelligence.swift in Sources */,
 				14DF326F44C20636F5B521B2 /* OhmOhmBrowserBridge+Menu.swift in Sources */,
@@ -13549,6 +13562,7 @@
 				11163BDFCF0E969E90DE50D7 /* OhmHandLeaseGate.swift in Sources */,
 				CF852E941073CD2277E5E929 /* OhmHiddenCopies.swift in Sources */,
 				AEDB4B898417B8AD78440BA8 /* OhmIntelligence.swift in Sources */,
+				973DABB12ACDEF793C3B8275 /* OhmKernel+AddedFilterLists.swift in Sources */,
 				83B99880053D0D733220D88C /* OhmKernel+Credentials.swift in Sources */,
 				C9A7AC521CC04D4AAA2F133E /* OhmKernel+DownloadShowcase.swift in Sources */,
 				1C62E7EDEF2E28C933ACA7BE /* OhmKernel+Engines.swift in Sources */,
@@ -13562,6 +13576,7 @@
 				17F62C04B598A53CD0192366 /* OhmMacComputer.swift in Sources */,
 				C2C20B42CEF386DD9BC2EF44 /* OhmMacComputerScreen.swift in Sources */,
 				32AB0E4D964908D4F648290B /* OhmMacDeviceLinkHost.swift in Sources */,
+				6A313C33E0A2A16170F08D87 /* OhmMacExternalAgentHost+AdBlocker.swift in Sources */,
 				E0D47A898761D9648D789AE3 /* OhmMacExternalAgentHost.swift in Sources */,
 				6838CBDC65AF9F34F43F30C6 /* OhmMacIntelligence.swift in Sources */,
 				B724A3A7EB9003E1EAA64A94 /* OhmMain.swift in Sources */,
@@ -14739,6 +14754,7 @@
 				A897A63531058AEF19D6D08B /* OhmHandLeaseGate.swift in Sources */,
 				03A6EF3DA6985423D7B9ABD1 /* OhmHiddenCopies.swift in Sources */,
 				FADE71C7F29A5E649775D684 /* OhmIntelligence.swift in Sources */,
+				7AF53CDDA99FC8D912E2590C /* OhmKernel+AddedFilterLists.swift in Sources */,
 				EFA1CA80555A5C16696CFB9F /* OhmKernel+Credentials.swift in Sources */,
 				4E2DC550C581C2CF8F509393 /* OhmKernel+DownloadShowcase.swift in Sources */,
 				F268631AAC9110C7ED9C3022 /* OhmKernel+Engines.swift in Sources */,
@@ -14752,6 +14768,7 @@
 				723626570B0B1176BCB7D004 /* OhmMacComputer.swift in Sources */,
 				C1AD039F0D635ECEA4C72FD0 /* OhmMacComputerScreen.swift in Sources */,
 				3380357EDB4AEB002243FA69 /* OhmMacDeviceLinkHost.swift in Sources */,
+				52D24EA15B1744E1E70B5D6F /* OhmMacExternalAgentHost+AdBlocker.swift in Sources */,
 				CBBEB81C2CAE8DC9F93D95A8 /* OhmMacExternalAgentHost.swift in Sources */,
 				3AED31C02406E6A419284F85 /* OhmMacIntelligence.swift in Sources */,
 				E6F77391B7757AC6E80E2A10 /* OhmOhmBrowserBridge+Menu.swift in Sources */,
@@ -15746,6 +15763,7 @@
 				F25E990FE0BD66210E0B8A65 /* OhmDeviceLinkBridge.swift in Sources */,
 				8076E6638721D470C42434E9 /* OhmHandLeaseGate.swift in Sources */,
 				1FCE1251817B307E7B1E115A /* OhmIntelligence.swift in Sources */,
+				18C3C83E8C0E58ABE825715B /* OhmKernel+AddedFilterLists.swift in Sources */,
 				9DEDD02C357DD8B137442E49 /* OhmKernel+Credentials.swift in Sources */,
 				738420A2FD6659D61540BDC7 /* OhmKernel+DownloadShowcase.swift in Sources */,
 				0B6262BE992CF8669FEB0FD1 /* OhmKernel+Engines.swift in Sources */,

@@ -87,7 +87,7 @@ final class OhmMacExternalAgentHost {
 
     // MARK: - Variables
 
-    private unowned let application: BrowserMacApplication
+    unowned let application: BrowserMacApplication
     private let approvals = BrowserAgentApprovals()
     private var server: OhmUnixMCPServer?
     private var controlServer: LocalUnixJSONControlServer?
@@ -220,7 +220,9 @@ final class OhmMacExternalAgentHost {
             if isDefaultFolder {
                 let control = LocalUnixJSONControlServer(
                     socketURL: OhmServiceManager().appControlSocketURL,
-                    requiredNonce: key
+                    requiredNonce: key,
+                    // A filter list may come as its text, which JSON spells longer.
+                    maxLineBytes: CapacityLimits.current.filterListBytes * 2
                 ) { [weak self] action, rawJSON in
                     guard let self else { return OhmJSON.string(["ok": false, "error": "Ohm is shutting down."]) }
                     return await self.handleDeviceControl(action: action, rawJSON: rawJSON)
@@ -479,19 +481,23 @@ final class OhmMacExternalAgentHost {
             return OhmJSON.string(["ok": false, "error": OhmMCPProtocol.stoppedByUserMessage])
         }
         let params = OhmJSON.parseObject(rawJSON) ?? [:]
+        if action == "adblock" { return OhmJSON.string(await controlAdBlocker(params)) }
         return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
     }
 
     /// Asks before the command line changes sync or the linked devices. What lets another device reach this Mac is Ohm's own safety,
     /// so it asks in every mode.
-    private func confirmDeviceControl(summary: String, isUndoable: Bool = true, opensMac: Bool = false) async -> Bool {
+    func confirmDeviceControl(
+        summary: String, site: String = String(localized: "Linked Devices"), isUndoable: Bool = true,
+        opensMac: Bool = false
+    ) async -> Bool {
         if !opensMac, OhmAskTrust.saved.dial == .handsFree {
             return true
         }
         let action = BrowserAgentAction(
             agentName: String(localized: "Command Line"),
             summary: summary,
-            site: String(localized: "Linked Devices"),
+            site: site,
             isUndoable: isUndoable
         )
         let question = Question()

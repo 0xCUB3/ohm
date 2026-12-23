@@ -18,11 +18,6 @@ struct OrbitFilterListAdder: View {
         }
     }
 
-    private struct AddressCheck: CustomFilterListCheckVisitor {
-        func customFilterListReady(_ value: CustomFilterListReady) -> String? { nil }
-        func customFilterListRejected(_ value: CustomFilterListRejected) -> String? { value.message }
-    }
-
     // MARK: - Variables
 
     let core: OhmKernel
@@ -160,7 +155,11 @@ struct OrbitFilterListAdder: View {
         switch source {
         case .address: addAddresses()
         case .text:
-            if let id = add(rules, named: Self.isBlank(name) ? String(localized: "Pasted List") : name) { finish(id) }
+            let name = Self.isBlank(name) ? String(localized: "Pasted List") : name
+            if let id = added({ () throws(OhmKernel.FilterListFailure) in try core.addFilterList(rules, named: name) })
+            {
+                finish(id)
+            }
         case .file: choosesFiles = true
         }
     }
@@ -177,7 +176,11 @@ struct OrbitFilterListAdder: View {
         var added: UUID?
         addresses = addresses.split(whereSeparator: \.isWhitespace).map(String.init)
             .filter { address in
-                guard let id = add(address) else { return true }
+                guard
+                    let id = self.added({ () throws(OhmKernel.FilterListFailure) in
+                        try core.addFilterList(at: address)
+                    })
+                else { return true }
                 added = id
                 return false
             }
@@ -185,19 +188,11 @@ struct OrbitFilterListAdder: View {
         if addresses.isEmpty, let added { finish(added) }
     }
 
-    /// Adds the list at `address`, and answers which list that is: one of the
-    /// catalog's, when it has it.
-    private func add(_ address: String) -> UUID? {
-        do throws(Rejection) {
-            failure = try core.query(CheckCustomFilterList(url: address)).visit(with: AddressCheck())
-            guard failure == nil else { return nil }
-            let id = UUID()
-            _ = try core.send(AddCustomFilterList(id: id, url: address))
-            let lists = core.state.filterLists
-            return lists.customLists.first { $0.list.id == id || $0.list.url == address }?.list.id
-                ?? lists.lists.first { $0.list.source == address || $0.list.mirror == address }?.id ?? id
+    private func added(_ add: () throws(OhmKernel.FilterListFailure) -> UUID) -> UUID? {
+        do throws(OhmKernel.FilterListFailure) {
+            return try add()
         } catch {
-            failure = error.explanation
+            failure = error.message
             return nil
         }
     }
@@ -209,26 +204,17 @@ struct OrbitFilterListAdder: View {
             let isScoped = file.startAccessingSecurityScopedResource()
             defer { if isScoped { file.stopAccessingSecurityScopedResource() } }
             let text = String(decoding: try Data(contentsOf: file), as: UTF8.self)
-            guard let id = add(text, named: file.deletingPathExtension().lastPathComponent) else {
+            let name = file.deletingPathExtension().lastPathComponent
+            guard
+                let id = self.added({ () throws(OhmKernel.FilterListFailure) in
+                    try core.addFilterList(text, named: name)
+                })
+            else {
                 failure = failure.map { "\(file.lastPathComponent): \($0)" }
                 return
             }
             added = id
         }
         if let added { finish(added) }
-    }
-
-    private func add(_ text: String, named name: String) -> UUID? {
-        do throws(Rejection) {
-            let id = UUID()
-            _ = try core.send(AddFilterListText(id: id, name: name, text: text))
-            return id
-        } catch {
-            failure =
-                error.customFilterListLimitReached.map {
-                    String(format: String(localized: SettingsLabel.customFilterListLimitReached.text), Int64($0.limit))
-                } ?? error.explanation
-            return nil
-        }
     }
 }

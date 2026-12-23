@@ -1886,6 +1886,12 @@
       "category": "fixed",
       "message": "The Ask sidebar keeps its own color beside a page with a colored header.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-command-ad-blocker",
+      "category": "new",
+      "message": "Manage the Ad Blocker from the command line with `ohm adblock`. Add filter lists by address or file, turn lists on or off, write your own filters, and pause a site.",
+      "platforms": ["mac"]
     }
   ]
 }

@@ -44,6 +44,7 @@ struct OhmCLI {
             case "browse": handleBrowse(rest, target: target)
             case "devices": handleDevices(rest, target: target)
             case "sync": handleSync(rest, target: target)
+            case "adblock": handleAdBlocker(rest, target: target)
             case "service": handleService(rest)
             case "computer": handleComputer(rest, target: target)
             case "sign-in": handleSignIn(rest, target: target)
@@ -78,6 +79,8 @@ struct OhmCLI {
           ohm screenshot [--tab <id>] [--annotated] [--format jpeg|png] [--out <path>] [--json]
           ohm devices [list | host --on|--off | pair [<invite-url>] | access <device> tabs|ask | revoke <device> | tabs <device> | open <device> <url> | send <device> <prompt> [--cwd <path>] [--session <id>] | steer <device> <session-id> <prompt> | stop <device> <session-id>] [--json]
           ohm sync [status | on | off] [--json]
+          ohm adblock [status | lists | rules | on | off | update | add <url|file>... | enable <list>... | disable <list>...
+                      | remove <list>... | rule <filter>... | pause <site>... | resume <site>...] [--json]
           ohm service install [--binary <path>] | uninstall | status [--json]
           ohm skills install | status [--json]
           ohm status [--json]
@@ -167,6 +170,7 @@ struct OhmCLI {
                 - `ohm browse script -e 'await withTabs([a, b], p => p.title())'` runs JavaScript in the running Ohm app (or `--file`, or stdin). The result prints as one line of JSON; console output goes to stderr. `--close` closes every tab the script opens.
                 - `ohm devices` lists linked devices and drives their tabs, linking, or agent sessions via Ohm or `ohmd` (`list`, `host`, `pair`, `access`, `revoke`, `tabs`, `open`, `send`, `steer`, `stop`).
                 - `ohm sync` says how Sync stands, or turns it `on` or `off`. Sync keeps Spaces, saved tabs and history the same on the person's devices, by itself; `ohm devices` connects them.
+                - `ohm adblock` shows and changes the Ad Blocker: `add <url|file>` adds a filter list, `enable`, `disable` and `remove` take a list's name, `rule` adds to My Filters, and `pause` and `resume` take a site.
                 - `ohm computer` uses Mac apps outside Ohm when computer use is on: `apps`, `windows`, `open`, `tree`, `click`, `type`, `key`, `scroll`, `drag`, `set`, `select`, `menu`, `read`, `wait`, `screenshot`, `steps`.
                 - `ohm memory` searches/lists/reads accepted Markdown vault cards (disabled in `--incognito`).
                 - `ohm skills install` adds the Ohm skill to `~/.agents/skills/ohm`, Claude Code, Codex, and Antigravity; `ohm skills status` shows where it stands.
@@ -668,6 +672,63 @@ struct OhmCLI {
             }
         } catch {
             fail("ohm sync: \(error)")
+        }
+    }
+
+    private static func handleAdBlocker(_ args: [String], target: OhmLiveTarget) {
+        let usage =
+            "Usage: ohm adblock [status | lists | rules | on | off | update | add <url|file>... | enable <list>... | disable <list>... | remove <list>... | rule <filter>... | pause <site>... | resume <site>...] [--json]"
+        var words = args.filter { $0 != "--json" }
+        let verb = words.isEmpty ? "status" : words.removeFirst()
+        let reads = ["status", "lists", "rules"].contains(verb)
+        let takesNothing = reads || ["on", "off", "update"].contains(verb)
+        guard takesNothing || ["add", "enable", "disable", "remove", "rule", "pause", "resume"].contains(verb),
+            takesNothing == words.isEmpty
+        else { fail(usage, code: 2) }
+        func call(_ verb: String, _ words: [String], text: String? = nil) throws -> [String: Any] {
+            var request: [String: Any] = ["action": "adblock", "verb": verb, "words": words]
+            if let text { request["text"] = text }
+            let reply = try OhmServiceManager().callAppControl(request, nonce: target.nonce, timeoutSeconds: 180)
+            guard reply["ok"] as? Bool == true else {
+                fail("ohm adblock \(verb): \((reply["error"] as? String) ?? "failed")")
+            }
+            return reply
+        }
+        do {
+            var reply: [String: Any] = [:]
+            if verb == "add" {
+                for word in words {
+                    let file = URL(filePath: (word as NSString).expandingTildeInPath)
+                    let isFile = FileManager.default.fileExists(atPath: file.path)
+                    reply =
+                        isFile
+                        ? try call(
+                            verb, [file.deletingPathExtension().lastPathComponent],
+                            text: String(decoding: Data(contentsOf: file), as: UTF8.self)) : try call(verb, [word])
+                }
+            } else {
+                reply = try call(reads ? "status" : verb, words)
+            }
+            if args.contains("--json") { return print(OhmJSONPretty.string(reply)) }
+            let rules = reply["rules"] as? [String] ?? []
+            let lists = reply["lists"] as? [[String: Any]] ?? []
+            switch verb {
+            case "rules", "rule": print(rules.joined(separator: "\n"))
+            case "lists", "add", "enable", "disable", "remove", "update":
+                for list in lists where verb == "lists" || list["isOn"] as? Bool == true {
+                    let isOn = list["isOn"] as? Bool == true
+                    let notes = [list["group"], list["url"], list["note"]].compactMap { $0 as? String }
+                    print("\(isOn ? "on " : "off") \(list["name"] as? String ?? "?")\t\(notes.joined(separator: "  "))")
+                }
+            default:
+                let paused = reply["pausedSites"] as? [String] ?? []
+                print("The Ad Blocker is \(reply["isOn"] as? Bool == true ? "on" : "off").")
+                print("  \(lists.count { $0["isOn"] as? Bool == true }) of \(lists.count) filter lists on")
+                print("  \(rules.count) of your own filters")
+                print("  Paused on \(paused.isEmpty ? "no sites" : paused.joined(separator: ", "))")
+            }
+        } catch {
+            fail("ohm adblock: \(error)")
         }
     }
 

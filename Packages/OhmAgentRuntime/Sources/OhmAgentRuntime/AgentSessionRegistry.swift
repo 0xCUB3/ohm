@@ -512,6 +512,7 @@ public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
         "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync",
+        "adblock",
         "service", "computer", "sign-in", "space",
     ]
     private static let execValueFlags: Set<String> = [

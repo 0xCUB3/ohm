@@ -11,5 +11,6 @@ Finds the running Ohm itself; private windows stay out.
 - Signed out? `ohm sign-in [--tab <id>] [--account <name>]` uses what the person saved and let agents use. It shows no password.
 - Pictures & JS: `ohm screenshot [--out <path>]`, `ohm repl <js>`, `ohm browse script -e 'await withTab(url, p => p.text())'`.
 - Macs & apps: `ohm devices`, `ohm computer tree|click --app <App>`.
+- Ads & filters: `ohm adblock [lists]`, `ohm adblock add <url|file>`, `enable|disable|remove <list>`, `rule '<filter>'`, `pause|resume <site>`.
 - Memory: `ohm memory search <q>`.
 - In Ask, draw with fenced `ohm-chart` JSON, `mermaid` or `ohm-visual` HTML (custom logic in text/ohm workers only).
