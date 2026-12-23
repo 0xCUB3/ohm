@@ -1,15 +1,19 @@
+import AVKit
 import ImageIO
 import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// A picture in a reply. One on this device shows at once; one on the web waits for the person, since asking for it
-/// could tell its site what the agent read.
+/// A picture, video or sound in a reply. One on this device shows at once; one on the web waits for the person, since
+/// asking for it could tell its site what the agent read. Nothing plays by itself.
 struct OrbitAskPictureView: View {
     // MARK: - Types
 
     private enum Load {
         case waiting, loading, missing
         case shown(CGImage)
+        /// A video as large as its picture, or a sound, which has none.
+        case playable(AVPlayer, CGSize?)
     }
 
     // MARK: - Variables
@@ -26,6 +30,13 @@ struct OrbitAskPictureView: View {
         source.hasPrefix("/") ? URL(fileURLWithPath: source.removingPercentEncoding ?? source) : URL(string: source)
     }
     private var isRemote: Bool { url?.scheme == "https" || url?.scheme == "http" }
+    private var type: UTType { url.flatMap { UTType(filenameExtension: $0.pathExtension) } ?? .image }
+    private var title: String {
+        if !name.isEmpty { return name }
+        return isPlayable ? url?.lastPathComponent ?? "" : String(localized: "Image isn’t available")
+    }
+    private var isPlayable: Bool { type.conforms(to: .audiovisualContent) }
+    private var symbol: String { !isPlayable ? "photo" : type.conforms(to: .audio) ? "waveform" : "video" }
 
     // MARK: - Body
 
@@ -33,13 +44,17 @@ struct OrbitAskPictureView: View {
         Group {
             switch load {
             case .shown(let image): picture(image)
+            case .playable(let player, let size): self.player(player, size: size)
             case .waiting where isRemote:
-                Button("Load Image from \(url?.host() ?? "")", systemImage: "photo") { Task { await read() } }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                let host = url?.host() ?? ""
+                Button(isPlayable ? "Load \(title) from \(host)" : "Load Image from \(host)", systemImage: symbol) {
+                    Task { await read() }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             case .waiting, .loading: OrbitQuietProgressRing(size: 14)
             case .missing:
-                Label(name.isEmpty ? String(localized: "Image isn’t available") : name, systemImage: "photo")
+                Label(title, systemImage: symbol)
                     .foregroundStyle(.secondary)
             }
         }
@@ -71,7 +86,40 @@ struct OrbitAskPictureView: View {
             #endif
     }
 
+    private func player(_ player: AVPlayer, size: CGSize?) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        #if os(macOS)
+            let bar: CGFloat = 44
+        #else
+            let bar: CGFloat = 88
+        #endif
+        let screen = VideoPlayer(player: player)
+        return Group {
+            if let size {
+                screen.aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
+                    .frame(
+                        maxWidth: size.width / displayScale, maxHeight: min(tallest, size.height / displayScale),
+                        alignment: .leading)
+            } else {
+                screen.frame(maxWidth: 420).frame(height: bar)
+            }
+        }
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
+        .accessibilityLabel(Text(verbatim: title))
+        .onDisappear { player.pause() }
+    }
+
     // MARK: - Actions
+
+    private func readPlayable(at url: URL) async -> Load {
+        let asset = AVURLAsset(url: url)
+        guard (try? await asset.load(.isPlayable)) == true else { return .missing }
+        let track = try? await asset.loadTracks(withMediaType: .video).first
+        let (size, turn) = (try? await track?.load(.naturalSize, .preferredTransform)) ?? (.zero, .identity)
+        let shown = CGRect(origin: .zero, size: size).applying(turn).size
+        return .playable(AVPlayer(playerItem: AVPlayerItem(asset: asset)), shown == .zero ? nil : shown)
+    }
 
     private func read() async {
         guard let url else {
@@ -79,6 +127,10 @@ struct OrbitAskPictureView: View {
             return
         }
         load = .loading
+        if isPlayable {
+            load = await readPlayable(at: url)
+            return
+        }
         let isRemote = isRemote
         let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
             let data: Data?

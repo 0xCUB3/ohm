@@ -2042,6 +2042,12 @@
       "category": "fixed",
       "message": "A chat whose agent is no longer on your Mac goes on with the one shown beside the message field, and returns to its own once that is back.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-plays-video-and-sound",
+      "category": "new",
+      "message": "Videos and sound files in Ask's replies play right in the chat, once you press play.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
