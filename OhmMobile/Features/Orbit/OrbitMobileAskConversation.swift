@@ -77,10 +77,11 @@ struct OrbitMobileAskConversation: View {
             scrollIdentity: chat.id,
             isRunning: chat.isRunning,
             bottomInset: 12,
-            scrollToBottomTrigger: chat.turns.count
-        ) {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
+            scrollToBottomTrigger: chat.turns.count,
+            turnCount: chat.turns.count
+        ) { first in
+            VStack(alignment: .leading, spacing: 20) {
+                ForEach(Array(chat.turns.enumerated().dropFirst(first)), id: \.element.id) { index, turn in
                     VStack(alignment: .leading, spacing: 14) {
                         if index > 0,
                             let handoff = OrbitAskHandoffRow.transition(

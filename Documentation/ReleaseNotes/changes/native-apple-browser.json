@@ -1694,6 +1694,18 @@
       "category": "new",
       "message": "Move a chat to another Space from its menu. A deleted Space's chats go to your default Space.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-long-chats-steady",
+      "category": "fixed",
+      "message": "Long chats in Ask no longer jump or go blank.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-one-stepper-control",
+      "category": "improved",
+      "message": "Walkthroughs in Ask have one small control to step through them.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

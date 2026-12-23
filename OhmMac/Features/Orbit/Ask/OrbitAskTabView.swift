@@ -650,10 +650,11 @@ private struct OrbitAskTabContent: View {
                 scrollIdentity: thread.id,
                 isRunning: thread.isRunning,
                 bottomInset: isDrawer ? 12 : 16,
-                scrollToBottomTrigger: scrollToBottomTrigger
-            ) {
-                LazyVStack(alignment: .leading, spacing: 16) {
-                    ForEach(Array(thread.turns.enumerated()), id: \.element.id) { index, turn in
+                scrollToBottomTrigger: scrollToBottomTrigger,
+                turnCount: thread.turns.count
+            ) { first in
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(Array(thread.turns.enumerated().dropFirst(first)), id: \.element.id) { index, turn in
                         VStack(alignment: .leading, spacing: isDrawer ? 14 : 18) {
                             if index > 0,
                                 let handoff = OrbitAskHandoffRow.transition(
