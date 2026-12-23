@@ -866,10 +866,12 @@ struct OrbitAskComposerView: View {
                 HStack(spacing: 4) {
                     OrbitProviderIcon(providerID: providerID, fallbackSymbol: selection.symbol)
                     Text(verbatim: label)
-                    Image(systemName: "chevron.down").imageScale(.small).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.down").imageScale(.small)
                 }
+                .foregroundStyle(.primary)
+                .contentShape(.rect)
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(.plain)
             .popover(isPresented: $showsModels, arrowEdge: .top) {
                 OrbitAskModelPicker(
                     providers: providers, selectedProviderID: provider?.id, selectedModelID: model?.id,
