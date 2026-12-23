@@ -330,15 +330,11 @@ struct OrbitMacShellView: View {
 
     private var shellWithDrawerModifiers: some View {
         let accent = toolbarAccent
-        let tint = accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) }
         return
             rootShellStack
             .environment(model)
             .frame(minWidth: stylesWindow ? minimumWidth : nil, maxWidth: .infinity, maxHeight: .infinity)
-            // The hosted window's titlebar is transparent and takes no toolbar background of its own.
             .background {
-                (tint ?? .clear).ignoresSafeArea()
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
                 TitlebarAppearance(scheme: accent?.toolbarScheme)
                 if stylesWindow {
                     BrowserToolbarBridge(
@@ -398,7 +394,8 @@ struct OrbitMacShellView: View {
                 agentBeads.onOpenInTab = openAskInTab
             }
             // An agent's tab comes with the chat that works in it, which stays until the person closes it.
-            .onChange(of: shownPlace) { _, place in
+            .onChange(of: shownPlace) { left, place in
+                if left[0] == place[0] { keepChat(besideTab: left[1]) }
                 arrivalWidth = pageWidthOnArrival
                 if let owner = arrivingThreadID { openAskInDrawer(owner, slides: false) }
                 drawerPlace = place
@@ -667,6 +664,13 @@ struct OrbitMacShellView: View {
             detailFrame = $0
             arrivalWidth = nil
         }
+        // The hosted window's titlebar is transparent and takes no toolbar background of its own. The page's color stays
+        // with the page, or a sidebar's glass would show it too.
+        .background {
+            let accent = toolbarAccent
+            (accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? .clear).ignoresSafeArea()
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
+        }
         .inspector(isPresented: inspector) {
             if canShowAskDrawer {
                 OrbitAskTabView(
@@ -771,9 +775,15 @@ struct OrbitMacShellView: View {
         if askDrawerTarget ?? isAskDrawerVisible {
             closeAskDrawer()
         } else {
-            _ = ohm?.activate()
+            ohm?.activate().ask.showChat(besideTab: model.browser.shownTab?.id, in: model.browser.shownSpace?.id)
             moveAskDrawer(toShown: true)
             agentBeads.closeChats()
+        }
+    }
+
+    private func keepChat(besideTab tabID: UUID?) {
+        if showsAskDrawer {
+            ohm?.intelligence?.ask.keepChat(besideTab: tabID, in: model.browser.shownSpace?.id)
         }
     }
 
@@ -841,6 +851,7 @@ struct OrbitMacShellView: View {
     }
 
     private func closeAskDrawer(restorePageFocus: Bool = true) {
+        keepChat(besideTab: model.browser.shownTab?.id)
         let shouldRestorePageFocus: Bool
         if restorePageFocus, let page = model.pages.activePage, let window = page.nativeView.window,
             window.isKeyWindow, window.attachedSheet == nil, NSApp.modalWindow == nil

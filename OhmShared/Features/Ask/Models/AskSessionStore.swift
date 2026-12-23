@@ -90,6 +90,8 @@ final class AskSessionStore {
     private(set) var previewTabIDs: [UUID: [UUID]] = [:]
     /// What each Space shows, once someone looked there.
     var shown: [UUID: Shown] = [:]
+    /// The chat last beside each tab.
+    @ObservationIgnored var chatsBesideTabs: [UUID: UUID] = [:]
     /// What each thread's next prompt carries, under nil before a thread exists.
     var composers: [UUID?: AskComposer] = [:]
     private var offers: [UUID: AskOffer] = [:]

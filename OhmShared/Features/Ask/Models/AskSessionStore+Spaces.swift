@@ -67,6 +67,19 @@ extension AskSessionStore {
         if let spaceID { shown[spaceID] = .new }
     }
 
+    /// Remembers the chat Space `spaceID` shows as the one beside tab `tabID`.
+    func keepChat(besideTab tabID: UUID?, in spaceID: UUID?) {
+        if let tabID { chatsBesideTabs[tabID] = current(in: spaceID)?.id }
+    }
+
+    /// Makes Space `spaceID` show the chat that was beside tab `tabID` last, or one about it, or else a new one.
+    func showChat(besideTab tabID: UUID?, in spaceID: UUID?) {
+        guard let tabID, let spaceID else { return showNew(in: spaceID) }
+        let chats = visibleThreads.filter { self.spaceID(of: $0) == spaceID }
+        let chat = chats.first { $0.id == chatsBesideTabs[tabID] } ?? chats.first { $0.boundTabID == tabID }
+        if let chat { show(chat.id) } else { showNew(in: spaceID) }
+    }
+
     /// Holds what Space `spaceID` shows still, whichever of its chats goes on meanwhile.
     func settleOnCurrent(in spaceID: UUID?) {
         guard let spaceID, areUnlocked([spaceID]) else { return }

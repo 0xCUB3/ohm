@@ -899,6 +899,28 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(Set(store.threads.map(\.id)), [own.id, quiet.id, old.id])
     }
 
+    func testTheSidebarOpensEachTabsOwnChatAndANewOneBesideOthers() {
+        let store = makeStore(local: Self.makeReadyEventStreamBackend())
+        store.isSpaceLocked = { _ in false }
+        let (space, other, practice, fresh, asked) = (UUID(), UUID(), UUID(), UUID(), UUID())
+        let elsewhere = store.startThread(in: other)
+        let about = store.startThread(in: space)
+        store.bindThread(about.id, toTab: asked)
+        let chat = store.startThread(in: space)
+        store.show(chat.id)
+        store.keepChat(besideTab: practice, in: space)
+
+        store.showChat(besideTab: fresh, in: space)
+        XCTAssertNil(store.current(in: space), "A page nobody asked about starts a chat of its own.")
+        store.showChat(besideTab: practice, in: space)
+        XCTAssertEqual(store.current(in: space)?.id, chat.id)
+        store.showChat(besideTab: asked, in: space)
+        XCTAssertEqual(store.current(in: space)?.id, about.id)
+        store.chatsBesideTabs[fresh] = elsewhere.id
+        store.showChat(besideTab: fresh, in: space)
+        XCTAssertNil(store.current(in: space), "Another Space's chat stays there.")
+    }
+
     func testAChatLeftBlankGoesAwayUnlessItHoldsSomething() {
         let store = makeStore(local: Self.makeReadyEventStreamBackend())
         store.isSpaceLocked = { _ in false }
