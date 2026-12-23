@@ -26,7 +26,7 @@ extension BrowserRootModel: BrowserTabsClearUndoing {
         guard let undoManager = pages.presentationWindow?.undoManager else { return }
         let undo = BrowserTabsClearUndo(clearing)
         register(undo, in: undoManager)
-        let notice = BrowserNotice.tabsCleared { [weak self, weak undo, weak undoManager] in
+        let notice = BrowserNotice.tabsCleared(clearing) { [weak self, weak undo, weak undoManager] in
             guard let self, let undo, let undoManager, !undo.isTakenBack else { return }
             undoManager.removeAllActions(withTarget: undo)
             self.takeBack(undo, in: undoManager)
@@ -42,7 +42,7 @@ extension BrowserRootModel: BrowserTabsClearUndoing {
             guard let undoManager else { return }
             self?.takeBack(undo, in: undoManager)
         }
-        undoManager.setActionName(String(localized: undo.clearing.command.title))
+        undoManager.setActionName(String(localized: undo.clearing.name))
         (pages.presentationWindow as? BrowserMacWindow)?.undoLeadsPage = true
     }
 
@@ -77,16 +77,20 @@ extension BrowserRootModel: BrowserTabsClearUndoing {
         guard undoManager.isUndoing else { return }
         let clearing = undo.clearing
         undoManager.registerUndo(withTarget: self) { model in model.clearAgain(clearing) }
-        undoManager.setActionName(String(localized: clearing.command.title))
+        undoManager.setActionName(String(localized: clearing.name))
         (pages.presentationWindow as? BrowserMacWindow)?.undoLeadsPage = true
     }
 
     /// Clears `clearing`'s Space again, as Redo does, which offers its own
     /// Undo.
     private func clearAgain(_ clearing: BrowserTabsClearing) {
-        guard browser.clearCurrentTabs(matching: clearing.space, keepingShownTab: clearing.keepsShownTab) else {
-            return
-        }
+        let isCleared =
+            switch clearing.scope {
+            case .all: browser.clearCurrentTabs(matching: clearing.space, keepingShownTab: false)
+            case .others: browser.clearCurrentTabs(matching: clearing.space, keepingShownTab: true)
+            case .folder(let id, _): browser.deleteFolderAndContents(id, matching: clearing.space)
+            }
+        guard isCleared else { return }
         pages.reconcile()
         pages.select()
     }

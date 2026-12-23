@@ -4737,6 +4737,7 @@ struct DeleteFolderAndContents: Intent, SessionIntent, Equatable, Sendable {
     let windowID: UUID
     let spaceID: UUID
     let folderID: UUID
+    let clearID: UUID?
 }
 
 struct DeleteProfileData: Intent, DataDeletionIntent, Equatable, Sendable {

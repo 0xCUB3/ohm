@@ -295,7 +295,7 @@ extension BrowserStore {
         return deleteFolder(folderID, in: assignment.spaceID)
     }
 
-    /// Deletes a folder and everything inside it, its tabs into the archive.
+    /// Deletes a folder and everything inside it, its tabs into the archive, and offers this window's Undo for it.
     @discardableResult
     func deleteFolderAndContents(_ folderID: UUID, matching assignment: BrowserSpaceRuntimeAssignment) -> Bool {
         guard !isDeleting(assignment.spaceID), let space = spaceModel(matching: assignment),
@@ -314,11 +314,18 @@ extension BrowserStore {
             guard let self, self.spaceModel(matching: assignment) != nil,
                 Set((try? self.core.query(deleting).tabIDs) ?? []) == Set(tabIDs)
             else { return false }
-            return self.family.send(
-                DeleteFolderAndContents(
-                    workspaceID: self.family.workspaceID, windowID: self.windowID, spaceID: assignment.spaceID,
-                    folderID: folderID),
-                from: self)
+            let title = space.folders.model(folderID)?.title ?? ""
+            let clearID = UUID()
+            guard
+                self.family.send(
+                    DeleteFolderAndContents(
+                        workspaceID: self.family.workspaceID, windowID: self.windowID, spaceID: assignment.spaceID,
+                        folderID: folderID, clearID: clearID),
+                    from: self)
+            else { return false }
+            self.clearUndo?.offerUndo(
+                of: BrowserTabsClearing(id: clearID, space: assignment, scope: .folder(folderID, title: title)))
+            return true
         }
     }
 }

@@ -117,10 +117,13 @@ final class AskSessionStore {
     /// What this Mac last said it offers, once Settings asked.
     private(set) var localSnapshot: RemoteProviderSettingsSnapshot?
 
-    /// Whether this Mac's agents may edit files and run commands in a
-    /// thread's project folder, rather than only browse. Kept for next launch.
+    /// Whether this Mac's agents edit files and run commands in a chat's folder without asking in Ask. Kept for next
+    /// launch.
     var grantsFullAccess = UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey) {
-        didSet { UserDefaults.standard.set(grantsFullAccess, forKey: Self.fullAccessKey) }
+        didSet {
+            UserDefaults.standard.set(grantsFullAccess, forKey: Self.fullAccessKey)
+            stopFreeAgents()
+        }
     }
 
     /// How far this Mac's agents act without asking. Kept for next launch.
@@ -128,15 +131,23 @@ final class AskSessionStore {
         didSet {
             trust.save()
             guard trust.dial != oldValue.dial else { return }
-            trustDialChanged?()
-            guard Self.stopsAgents(for: trust.dial, grantsFullAccess: grantsFullAccess) else { return }
-            for thread in threads where thread.isRunning && thread.hostDeviceID == nil { stop(thread.id) }
+            trustDialChanged?(!isTakingPermissions)
+            stopFreeAgents()
         }
     }
 
-    /// An agent already running with tools of its own for files and commands can't be held to Read only, so it stops.
-    static func stopsAgents(for dial: TrustDialMode, grantsFullAccess: Bool) -> Bool {
-        dial == .look && grantsFullAccess
+    /// Stops the agents that began to work in their folder without asking and may no longer: one already running so
+    /// can't be held to less.
+    func stopFreeAgents() {
+        for thread in threads
+        where thread.isRunning && workingFreely.contains(thread.id) && !permissions(of: thread.id).worksFreely {
+            stop(thread.id)
+        }
+    }
+
+    /// How far agents go in chat `id`, whose folder may have a permission level of its own.
+    private func permissions(of id: UUID) -> AskPermissions {
+        AskPermissions(dial: dial(of: id), editsFiles: grantsFullAccess)
     }
 
     /// How far this Mac's agents go, as a linked device sees and changes it.
@@ -147,6 +158,15 @@ final class AskSessionStore {
             if grantsFullAccess != newValue.editsFiles { grantsFullAccess = newValue.editsFiles }
         }
     }
+    /// The receipts of notes the person forgot since launch, by turn and place, which taking it back shows again.
+    @ObservationIgnored private var concealed: [UUID: [Int: BrowserAskMemoryReceipt]] = [:]
+    /// Whether another device is changing the permissions now.
+    @ObservationIgnored private var isTakingPermissions = false
+    /// This Mac's chats whose running agent works in their folder without asking.
+    @ObservationIgnored private var workingFreely: Set<UUID> = []
+    /// The chats whose last message came from another device, where the person is.
+    @ObservationIgnored private var askedElsewhere: Set<UUID> = []
+
     /// The one Mac whose chats the list shows, or nil for every Mac's. Kept for next launch.
     var shownMacID = UserDefaults.standard.string(forKey: "ohm.ask.shownMac").flatMap(UUID.init(uuidString:)) {
         didSet { UserDefaults.standard.set(shownMacID?.uuidString, forKey: "ohm.ask.shownMac") }
@@ -155,8 +175,9 @@ final class AskSessionStore {
     var shownFolder = UserDefaults.standard.string(forKey: "ohm.ask.shownFolder") {
         didSet { UserDefaults.standard.set(shownFolder, forKey: "ohm.ask.shownFolder") }
     }
-    /// Told once the person chose another mode for Ask, which is saved by then.
-    @ObservationIgnored var trustDialChanged: (() -> Void)?
+    /// Told once the person chose another mode for Ask, which is saved by then, and whether they did here rather than
+    /// on a linked device.
+    @ObservationIgnored var trustDialChanged: ((_ isHere: Bool) -> Void)?
 
     /// Whether this device runs Ask itself, which only a Mac does.
     var runsLocally: Bool { local != nil }
@@ -389,6 +410,16 @@ final class AskSessionStore {
             await refreshRemoteProviders(for: macID, forceRefresh: forceRefresh)
             return (settingsSnapshot(for: macID), silence(of: macID))
         }
+    }
+
+    /// Whether the person who last wrote in chat `id` is at this Mac, so a question only this Mac can ask reaches them.
+    func isPersonHere(for id: UUID) -> Bool { !askedElsewhere.contains(id) }
+
+    /// Sets the permissions a linked device chose, without asking for anything here, where nobody may be.
+    func takePermissions(_ permissions: AskPermissions) {
+        isTakingPermissions = true
+        defer { isTakingPermissions = false }
+        self.permissions = permissions
     }
 
     /// Applies a provider settings patch to This Mac, a linked Mac, or fans out to All Macs.
@@ -787,7 +818,6 @@ final class AskSessionStore {
         let modelID = targetThread != nil ? targetThread?.modelID : defaultModelID
         let effortID = targetThread != nil ? targetThread?.effortID : defaultEffortID
         let workspacePath = targetThread == nil ? startingFolder(in: spaceID) : targetThread?.workspacePath
-        let fullAccess = grantsFullAccess
         let page = attachedPage(for: threadID ?? spaceID)
         let boundTabID = targetThread.flatMap(Self.sharedTab)
         let effectiveSpaceID = targetThread?.spaceID ?? spaceID
@@ -807,7 +837,6 @@ final class AskSessionStore {
                 modelID: modelID,
                 effortID: effortID,
                 workspacePath: workspacePath,
-                fullAccess: fullAccess,
                 page: page,
                 boundTabID: boundTabID,
                 spaceID: effectiveSpaceID)
@@ -1288,6 +1317,7 @@ final class AskSessionStore {
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.saysSomething(prompt, page), let thread = thread(id) else { return }
+        askedElsewhere.remove(id)
         if clearsPendingAttachments {
             composers[id] = .init(draft: draft(for: id))
         }
@@ -1336,13 +1366,17 @@ final class AskSessionStore {
             $0.leaseHeldByUser = false
         }
         beginLease(id)
+        workingFreely.remove(id)
+        if thread.hostDeviceID == nil, thread.workspacePath != nil, permissions(of: id).worksFreely {
+            workingFreely.insert(id)
+        }
         start(
             BrowserAskTurnRequest(
                 threadID: id, turnID: turn.id,
                 prompt: page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt,
                 steer: replaced != nil, providerID: turnProviderID,
                 modelID: turnModelID, effortID: turnEffortID, workspacePath: thread.workspacePath,
-                clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
+                clearWorkspace: clearsWorkspace, hostDeviceID: thread.hostDeviceID,
                 remoteSessionID: thread.remoteSessionID, page: page,
                 boundTabID: Self.sharedTab(of: thread),
                 spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
@@ -1660,12 +1694,18 @@ final class AskSessionStore {
     }
 
     /// Allows the approval `approvalID` and every later one like it on its
-    /// site, which the person now trusts, or in its app.
+    /// site, which the person now trusts, or in its app. The Mac that asked
+    /// keeps the answer, and takes one only where it offered to.
     func allowAlways(_ approvalID: UUID) {
-        let approval = threads.lazy.compactMap { $0.turns.last?.pendingApprovals.first { $0.id == approvalID } }.first
-        guard let approval else { return }
-        if approval.app == nil { trust.trust(approval.site) } else { keepAppAnswer(approvalID, always: true) }
-        answer(approvalID, allowed: true)
+        guard let context = approvalContext(for: approvalID), context.approval.alwaysTitle != nil else { return }
+        if context.thread.hostDeviceID == nil {
+            if context.approval.app == nil {
+                trust.trust(context.approval.site)
+            } else {
+                keepAppAnswer(approvalID, always: true)
+            }
+        }
+        answer(approvalID, allowed: true, always: true)
     }
 
     /// Declines the app the approval `approvalID` asks for, now and in every
@@ -1686,7 +1726,7 @@ final class AskSessionStore {
     /// factual receipt correlated by `approvalID`; workspace allows wait for
     /// the host's confirmed `.workspaceBound` event so no false or duplicate
     /// receipt is recorded before the host validates and binds the folder.
-    func answer(_ approvalID: UUID, allowed: Bool, chosenWorkspacePath: String? = nil) {
+    func answer(_ approvalID: UUID, allowed: Bool, always: Bool = false, chosenWorkspacePath: String? = nil) {
         guard answerDeliveries[approvalID] != .sending, let context = approvalContext(for: approvalID) else { return }
         let threadID = context.thread.id
         let hostDeviceID = context.thread.hostDeviceID
@@ -1703,7 +1743,8 @@ final class AskSessionStore {
                     approvalID: approvalID, allowed: allowed, chosenWorkspacePath: chosenWorkspacePath,
                     hostDeviceID: hostDeviceID)
             }
-            return await backend.answer(approvalID: approvalID, allowed: allowed, hostDeviceID: hostDeviceID)
+            return await backend.answer(
+                approvalID: approvalID, allowed: allowed, always: always, hostDeviceID: hostDeviceID)
         }
         let receipt = makeApprovalReceipt(
             id: approvalID, approval: context.approval, allowed: allowed, isWorkspaceApproval: isWorkspaceApproval)
@@ -1828,12 +1869,27 @@ final class AskSessionStore {
             for turn in threads[thread].turns.indices {
                 for receipt in threads[thread].turns[turn].memoryReceipts.indices
                 where threads[thread].turns[turn].memoryReceipts[receipt].id == blockID {
+                    concealed[threads[thread].turns[turn].id, default: [:]][receipt] =
+                        threads[thread].turns[turn].memoryReceipts[receipt]
                     threads[thread].turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: false)
                     changed = true
                 }
             }
         }
         if changed { save() }
+    }
+
+    /// Shows the text of note `blockID` again in the turns that used it, once the person took forgetting it back.
+    func revealMemory(_ blockID: String) {
+        for thread in threads.indices {
+            for turn in threads[thread].turns.indices {
+                for (index, receipt) in concealed[threads[thread].turns[turn].id] ?? [:] where receipt.id == blockID {
+                    threads[thread].turns[turn].memoryReceipts[index] = receipt
+                }
+            }
+        }
+        concealed = concealed.mapValues { $0.filter { $0.value.id != blockID } }
+        save()
     }
 
     /// Brings paired-Mac thread `id`'s memory receipts up to date with that
@@ -1982,6 +2038,7 @@ final class AskSessionStore {
         changeTakenOut(of: id) { $0.tabIDs = $0.tabIDs.subtracting(putBackTabs).union(takenOutTabs) }
         if !steer, let turn = thread(id)?.runningTurn { stop(id, turn: turn.id) }
         send(prompt, in: id, page: page, turnID: turnID)
+        askedElsewhere.insert(id)
         return thread(id)
     }
 

@@ -57,17 +57,6 @@ public enum DeviceLinkScope: String, Codable, Sendable, Hashable, CaseIterable, 
         case .fullControl: return "Start agents, steer browsing, open dev previews"
         }
     }
-
-    /// Combines this device's granted scope with the host's Trust Dial so a remote turn never exceeds local authority.
-    public func effectiveScope(cappedBy trustDial: TrustDialMode) -> DeviceLinkScope {
-        let ceiling: DeviceLinkScope
-        switch trustDial {
-        case .look: ceiling = .tabsOnly
-        case .ask: ceiling = .approve
-        case .handsFree: ceiling = .fullControl
-        }
-        return self < ceiling ? self : ceiling
-    }
 }
 
 public enum LinkRouteKind: String, Codable, Sendable, Hashable {

@@ -6,7 +6,7 @@ import { WireReader, WireWriter } from "./wire";
 import { type PluralForms, TextFormat } from "./TextFormat";
 
 /** SHA-256 of the canonical contract schema, which the core refuses any other than. */
-export const fingerprint = Uint8Array.of(0x39, 0xe1, 0xce, 0xe3, 0x65, 0xb3, 0x66, 0xda, 0x7b, 0xfb, 0x94, 0x89, 0xb0, 0x14, 0xe5, 0x5b, 0x43, 0x5d, 0x86, 0x11, 0x94, 0x90, 0x64, 0xf3, 0xfe, 0xb6, 0xc7, 0x04, 0x91, 0xca, 0x0b, 0x2a);
+export const fingerprint = Uint8Array.of(0x57, 0x5f, 0x48, 0xd8, 0x48, 0x6b, 0x79, 0xe2, 0xc3, 0x07, 0xb6, 0x43, 0x8a, 0x36, 0xb6, 0x05, 0xd6, 0xea, 0x07, 0xad, 0xc1, 0x82, 0x00, 0xad, 0xdc, 0xc3, 0xfe, 0xab, 0xdf, 0x5c, 0x80, 0x08);
 /** SHA-256 of the engine contract alone, which an engine binding registers with. */
 export const engineFingerprint = Uint8Array.of(0xad, 0x9b, 0x95, 0x7b, 0x68, 0x21, 0x6a, 0x30, 0xe3, 0x40, 0x74, 0x51, 0x68, 0xdf, 0xcc, 0x2c, 0x2b, 0x3e, 0xa5, 0xf3, 0xde, 0xd0, 0x77, 0x5e, 0x73, 0xc4, 0x4a, 0x41, 0xd2, 0x54, 0x3d, 0x19);
 
@@ -15107,6 +15107,7 @@ export interface DeleteFolderAndContents {
     readonly windowId: string;
     readonly spaceId: string;
     readonly folderId: string;
+    readonly clearId: string | null;
 }
 export function DeleteFolderAndContents(fields: Omit<DeleteFolderAndContents, "$kind">): DeleteFolderAndContents {
     return { $kind: "DeleteFolderAndContents", ...fields };
@@ -40361,13 +40362,20 @@ export function readDeleteFolderAndContents(reader: WireReader): DeleteFolderAnd
     const windowId = reader.readGuid();
     const spaceId = reader.readGuid();
     const folderId = reader.readGuid();
-    return { $kind: "DeleteFolderAndContents", workspaceId, windowId, spaceId, folderId };
+    const clearId = (reader.readPresence() ? reader.readGuid() : null);
+    return { $kind: "DeleteFolderAndContents", workspaceId, windowId, spaceId, folderId, clearId };
 }
 export function writeDeleteFolderAndContents(writer: WireWriter, value: DeleteFolderAndContents): void {
     writer.writeGuid(value.workspaceId);
     writer.writeGuid(value.windowId);
     writer.writeGuid(value.spaceId);
     writer.writeGuid(value.folderId);
+    if (value.clearId !== null && value.clearId !== undefined) {
+        writer.writePresence(true);
+        writer.writeGuid(value.clearId);
+    } else {
+        writer.writePresence(false);
+    }
 }
 
 export function readDeleteProfileData(reader: WireReader): DeleteProfileData {

@@ -6,7 +6,6 @@
     struct OrbitAskQuestionsRow: View {
         // MARK: - Variables
 
-        let hasFullAccess: Bool
         @State private var questions = OhmAskQuestions.current
         @State private var isChecking = false
 
@@ -33,14 +32,11 @@
             .accessibilityIdentifier("orbit-ask-no-questions")
             OrbitSettingsCaption(
                 Text(
-                    "Ask, and agents that use the ohm command, won’t check with you before they pay, send text from a page you’re signed in to somewhere else, or change the instructions later chats follow. A page that tricks one could spend your money or give away something private. For this Mac only."
+                    "Ask, and agents that use the ohm command, won’t check with you before they pay or send text from a page you’re signed in to somewhere else. A page that tricks one could spend your money or give away something private. For this Mac only."
                 ), underCheckbox: true)
             if questions == .exceptPayments {
                 OrbitSettingsCaption(Text("You already let it pay without asking."), underCheckbox: true)
                 Button("Ask About Payments Again") { questions = OhmAskQuestions.askEverything() }
-            } else if !hasFullAccess {
-                OrbitSettingsCaption(
-                    Text("Works only when Agent permissions is Full Access."), underCheckbox: true)
             }
         }
     }

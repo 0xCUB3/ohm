@@ -366,10 +366,12 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     @discardableResult
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool {
+    func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool {
         guard let host = hostDeviceID else { return false }
         do {
-            try await bridge.call(host) { try await $0.respondApproval(approvalID: approvalID, approved: allowed) }
+            try await bridge.call(host) {
+                try await $0.respondApproval(approvalID: approvalID, approved: allowed, always: always)
+            }
             return true
         } catch {
             recordApprovalFailure(approvalID: approvalID, error: error)
@@ -526,13 +528,15 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
     }
 
     private static func approval(_ approval: RemoteChatApproval) -> BrowserAskApproval {
-        BrowserAskApproval(
+        var shown = BrowserAskApproval(
             id: approval.id, summary: approval.summary, site: approval.site, toolName: approval.toolName,
             kind: BrowserAskApproval.Kind(rawValue: approval.kind) ?? .action,
             candidatePath: approval.candidatePath, detail: approval.detail,
             fieldDiffs: approval.fieldDiffs ?? [:],
             actionVerb: approval.actionVerb,
-            isUndoable: approval.isUndoable ?? false)
+            isUndoable: approval.isUndoable ?? false, reason: approval.reason)
+        shown.alwaysTitle = approval.alwaysTitle
+        return shown
     }
 
     private static func actionReceipt(_ receipt: RemoteChatActionReceipt) -> BrowserAskActionReceipt {

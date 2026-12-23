@@ -66,6 +66,9 @@ final class BrowserShortcutTests: XCTestCase {
         model.resetAllOhmShortcuts()
         XCTAssertFalse(model.hasOhmCustomizations)
         XCTAssertNotNil(model.shortcut(for: openLocation))
+        model.bringBackShortcuts()
+        XCTAssertNil(model.shortcut(for: openLocation))
+        XCTAssertFalse(model.canBringBackShortcuts)
     }
 
     @MainActor

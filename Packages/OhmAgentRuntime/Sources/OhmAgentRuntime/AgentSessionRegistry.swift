@@ -739,6 +739,8 @@ public enum OhmCLIArgParser {
     public static func parseExec(_ args: [String]) throws -> OhmCLIExecOptions {
         var opts = OhmCLIExecOptions()
         var promptParts: [String] = []
+        // Full Access without `--cwd` works in the folder the command runs in.
+        var usesCurrentFolder = false
         var i = 0
         while i < args.count {
             let arg = args[i]
@@ -819,16 +821,13 @@ public enum OhmCLIArgParser {
                 switch raw {
                 case "ask":
                     opts.trustDialMode = .ask
-                    opts.permissionMode = .guardMode
                 case "guard", "look":
                     opts.trustDialMode = .look
-                    opts.permissionMode = .guardMode
                 case "full-access":
                     opts.trustDialMode = .handsFree
-                    opts.permissionMode = .fullAccess
+                    usesCurrentFolder = true
                 case "hands-free", "handsfree":
                     opts.trustDialMode = .handsFree
-                    opts.permissionMode = .guardMode
                 default:
                     throw AgentSessionRegistryError.invalidInput(
                         "Invalid --permission '\(args[i + 1])' (expected ask|guard|full-access)")
@@ -857,16 +856,11 @@ public enum OhmCLIArgParser {
                 i += 1
             }
         }
-        if opts.isPrivate {
-            opts.permissionMode = .guardMode
-        } else if opts.workingDirectoryPath?.isEmpty == false {
-            // Whoever names a folder wants the agent to work in it. What it does on the web is asked as ever.
-            guard opts.trustDialMode != .look else {
-                throw AgentSessionRegistryError.invalidInput(
-                    "Guard mode uses no folder. Leave out --permission guard to work in one.")
-            }
-            opts.permissionMode = .fullAccess
-        }
+        // Whoever names a folder says yes to working in it, and nobody is there to ask later. What the agent does on the
+        // web is asked as ever.
+        opts.permissionMode = HarnessPermissionMode(
+            AgentPermissions(mode: opts.trustDialMode, editsFreely: true).folder(
+                usesCurrentFolder || opts.workingDirectoryPath?.isEmpty == false, isPrivateSpace: opts.isPrivate))
         opts.prompt = promptParts.joined(separator: " ")
         return opts
     }

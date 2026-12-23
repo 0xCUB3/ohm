@@ -7,7 +7,7 @@ import Testing
 struct AgentPermissionTests {
     private func disposition(
         _ kind: ProposedBrowserAction.Kind, _ mode: TrustDialMode, questions: FullAccessQuestions = .standard,
-        newSite: Bool = false, signedInText: String? = nil, isSwitchedOff: Bool = false,
+        newSite: Bool = false, signedInText: String? = nil, needsOwnYes: Bool = false,
         isPrivate: Bool = false
     ) -> BlastRadiusDisposition {
         var taint = ScopeTaintGate()
@@ -17,7 +17,7 @@ struct AgentPermissionTests {
         return ActionBlastRadiusGate.evaluate(
             action: ProposedBrowserAction(
                 kind: kind, origin: "https://shop.example", targetSummary: "x", opensNewSite: newSite,
-                signedInTextSource: signedInText, isSwitchedOff: isSwitchedOff),
+                signedInTextSource: signedInText, needsOwnYes: needsOwnYes),
             taint: taint, sourceOrigin: "https://mail.example",
             permissions: AgentPermissions(mode: mode, questions: questions)
         ).disposition
@@ -27,16 +27,16 @@ struct AgentPermissionTests {
         if case .requireExplicitApproval = disposition { true } else { false }
     }
 
-    @Test("Full Access asks for payments, leaving private text and what another switch turns off, and nothing else")
+    @Test("Full Access asks for payments, leaving private text and what the mode doesn't cover, and nothing else")
     func fullAccess() {
         for kind in ProposedBrowserAction.Kind.allCases where kind != .pay {
             #expect(disposition(kind, .handsFree, newSite: true) == .allowSilently, "\(kind)")
             #expect(asks(disposition(kind, .handsFree, signedInText: "mail.example")), "\(kind)")
+            #expect(asks(disposition(kind, .handsFree, needsOwnYes: true)), "\(kind)")
         }
         #expect(asks(disposition(.pay, .handsFree)))
         #expect(disposition(.pay, .handsFree, questions: .exceptPayments) == .allowSilently)
         #expect(asks(disposition(.pay, .handsFree, questions: .exceptPayments, signedInText: "mail.example")))
-        #expect(asks(disposition(.command, .handsFree, isSwitchedOff: true)))
         #expect(disposition(.pay, .handsFree, questions: .exceptPayments, isPrivate: true).isBlocked)
     }
 
@@ -44,9 +44,7 @@ struct AgentPermissionTests {
     func noQuestions() {
         for kind in ProposedBrowserAction.Kind.allCases {
             #expect(
-                disposition(
-                    kind, .handsFree, questions: .none, newSite: true, signedInText: "mail.example", isSwitchedOff: true
-                )
+                disposition(kind, .handsFree, questions: .none, newSite: true, signedInText: "mail.example")
                     == .allowSilently, "\(kind)")
             #expect(disposition(kind, .handsFree, questions: .none, isPrivate: true).isBlocked, "\(kind)")
             #expect(asks(disposition(kind, .ask, questions: .none, signedInText: "mail.example")), "\(kind)")
@@ -72,10 +70,27 @@ struct AgentPermissionTests {
         var gate = AgentActionGate()
         gate.propose(
             isPrivateSpace: false, isReadOnly: true, hasFullAccess: true, paysWithoutAsking: true, asksNothing: true,
-            isPayment: true, carriesSignedInText: false, isSwitchedOff: false, opensNewSite: false,
+            isPayment: true, carriesSignedInText: false, needsOwnYes: false, opensNewSite: false,
             changesSomething: true)
         gate.approve()
         #expect(!gate.runs)
+    }
+
+    @Test("A chosen folder is read in every mode, and changed only as the person said, whom one yes is enough from")
+    func folder() {
+        for mode in TrustDialMode.allCases {
+            for (editsFreely, isAllowed) in [(false, false), (true, false), (false, true), (true, true)] {
+                let permissions = AgentPermissions(mode: mode, editsFreely: editsFreely)
+                let gate = permissions.folder(true, isPrivateSpace: false, isAllowedInChat: isAllowed)
+                let changes = mode == .handsFree || mode == .ask && (editsFreely || isAllowed)
+                #expect(gate.reads && gate.changes == changes)
+                #expect(gate.asks == (mode == .ask && !changes))
+                for (hasFolder, isPrivate) in [(false, false), (true, true)] {
+                    let none = permissions.folder(hasFolder, isPrivateSpace: isPrivate, isAllowedInChat: isAllowed)
+                    #expect(!none.reads && !none.changes && !none.asks)
+                }
+            }
+        }
     }
 }
 

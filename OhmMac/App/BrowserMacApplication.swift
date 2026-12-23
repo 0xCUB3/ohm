@@ -41,7 +41,7 @@ final class BrowserMacApplication {
             made.ask.onThreadOver = { [weak self] threadID in
                 self?.browser.closeAgentTabs(of: threadID, keepingShown: true)
             }
-            made.ask.trustDialChanged = { [weak self] in self?.vault.fullAccess.modeChanged() }
+            made.ask.trustDialChanged = { [weak self] in self?.vault.fullAccess.modeChanged(asks: $0) }
             made.ask.spaceIDForTab = { [weak self] tabID in
                 self?.browser.core.state.spaceID(forTab: tabID)
             }

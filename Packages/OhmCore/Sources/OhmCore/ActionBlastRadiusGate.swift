@@ -38,8 +38,9 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
     public var opensNewSite: Bool
     /// The site another signed-in page belongs to, when the action carries text from it here.
     public var signedInTextSource: String?
-    /// A separate switch the person left off covers the action, such as running commands.
-    public var isSwitchedOff: Bool
+    /// The permission mode doesn't cover the action, such as a saved sign-in while only the chat's folder is in Full
+    /// Access.
+    public var needsOwnYes: Bool
 
     public init(
         kind: Kind,
@@ -49,7 +50,7 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         isUndoable: Bool = false,
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
-        isSwitchedOff: Bool = false
+        needsOwnYes: Bool = false
     ) {
         self.kind = kind
         self.origin = origin
@@ -58,7 +59,7 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         self.isUndoable = isUndoable
         self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
-        self.isSwitchedOff = isSwitchedOff
+        self.needsOwnYes = needsOwnYes
     }
 
     public var tier: ActionBlastRadiusTier { kind.tier }
@@ -100,21 +101,30 @@ public enum FullAccessQuestions: String, Sendable, CaseIterable {
 }
 
 /// What the person lets agents do on their own: the permission mode, what Full Access still asks on this Mac, and
-/// whether agents may run commands. Only the person's settings make one; nothing an agent or a page says changes it.
+/// whether Ask edits files and runs commands in a chat's folder without asking. Only the person's settings make one; nothing an agent or a page says changes it.
 public struct AgentPermissions: Sendable, Equatable {
     public let mode: TrustDialMode
     public let questions: FullAccessQuestions
-    public let runsCommands: Bool
+    public let editsFreely: Bool
 
-    public init(mode: TrustDialMode, questions: FullAccessQuestions = .standard, runsCommands: Bool = false) {
+    public init(mode: TrustDialMode, questions: FullAccessQuestions = .standard, editsFreely: Bool = false) {
         self.mode = mode
         self.questions = questions
-        self.runsCommands = runsCommands
+        self.editsFreely = editsFreely
     }
 
     public var hasFullAccess: Bool { mode == .handsFree }
     /// Whether nothing at all waits for the person.
     public var asksNothing: Bool { hasFullAccess && questions == .none }
+
+    /// What an agent's own tools may do in the folder of its chat, when it has one.
+    public func folder(_ hasFolder: Bool, isPrivateSpace: Bool, isAllowedInChat: Bool = false) -> AgentFolderGate {
+        var gate = AgentFolderGate()
+        gate.propose(
+            isPrivateSpace: isPrivateSpace, hasFolder: hasFolder, isReadOnly: mode == .look,
+            hasFullAccess: hasFullAccess, editsFreely: editsFreely, isAllowedInChat: isAllowedInChat)
+        return gate
+    }
 }
 
 /// Weighs each proposed agent action by blast radius and decides whether it runs silently, is staged as a diff, needs
@@ -135,7 +145,7 @@ public enum ActionBlastRadiusGate {
             hasFullAccess: permissions.hasFullAccess, paysWithoutAsking: permissions.questions == .exceptPayments,
             asksNothing: permissions.asksNothing, isPayment: action.kind == .pay,
             carriesSignedInText: action.signedInTextSource != nil,
-            isSwitchedOff: action.isSwitchedOff, opensNewSite: action.opensNewSite,
+            needsOwnYes: action.needsOwnYes, opensNewSite: action.opensNewSite,
             changesSomething: tier == .tier2Irreversible)
 
         if taint.isPrivateSpace {
@@ -160,10 +170,6 @@ public enum ActionBlastRadiusGate {
                     .requireExplicitApproval(
                         reason:
                             "This would send text from your signed-in page on \(displayOrigin(origin)) to \(target)."))
-            }
-            if action.isSwitchedOff {
-                return decision(
-                    .requireExplicitApproval(reason: "Running commands is turned off for agents in Settings."))
             }
             if action.kind == .pay {
                 return decision(.requireExplicitApproval(reason: "This is a payment. It may not be refundable."))

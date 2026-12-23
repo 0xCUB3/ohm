@@ -24,7 +24,7 @@ struct LinkRequestTests {
             }
             server = DeviceLinkHostServer(
                 identity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), transport: listener,
-                lookupPeer: { kept.value[$0] }, lookupTrustDial: { .ask },
+                lookupPeer: { kept.value[$0] },
                 onPeerPaired: { device in kept.mutate { $0[device.publicKeyFingerprint] = device } },
                 onLinkRequest: asks ? ask : nil)
             await server.startHosting()
@@ -81,7 +81,7 @@ struct LinkRequestTests {
         _ = try await mac.question { $0 == nil }
 
         // The channel the number vouched for carries the calls.
-        let session = LinkSession(channel: channel, grantedScope: .tabsOnly, hostTrustDial: .look)
+        let session = LinkSession(channel: channel, grantedScope: .tabsOnly)
         await session.start()
         #expect(await session.answersPing(within: .seconds(3)))
         await session.close()
@@ -227,7 +227,7 @@ struct LinkRequestTests {
         let server = DeviceLinkHostServer(
             identity: DeviceIdentity(name: "Mac mini", kind: .macDesktop), transport: listener,
             lookupPeer: { _ in nil },
-            lookupTrustDial: { .ask }, onPeerPaired: { device in kept.mutate { $0.append(device) } },
+            onPeerPaired: { device in kept.mutate { $0.append(device) } },
             onLinkRequest: { _, request in
                 onScreen.mutate { $0 = request }
                 guard request == nil else { return }
@@ -268,7 +268,7 @@ struct LinkRequestTests {
                 lookups.mutate { $0 += 1 }
                 return lookups.value == 1 ? known : nil
             },
-            lookupTrustDial: { .ask }, onPeerPaired: { device in kept.mutate { $0.append(device) } })
+            onPeerPaired: { device in kept.mutate { $0.append(device) } })
         await server.startHosting()
         _ = await server.startPairingCeremony(routes: [])
         let channel = try await DeviceLinkRouteDialer.dial(

@@ -162,10 +162,10 @@ struct TailscaleAndPeerSyncTests {
         async let clientChannel = SecureChannel.establish(
             over: clientPipe, localIdentity: client.identity, isInitiator: true,
             expectedPeerFingerprint: host.identity.fingerprint)
-        let hostSession = LinkSession(channel: try await hostChannel, grantedScope: .tabsOnly, hostTrustDial: .ask)
+        let hostSession = LinkSession(channel: try await hostChannel, grantedScope: .tabsOnly)
         await hostSession.register(SyncLinkCapability(engine: serving))
         await hostSession.start()
-        let clientSession = LinkSession(channel: try await clientChannel, grantedScope: .tabsOnly, hostTrustDial: .look)
+        let clientSession = LinkSession(channel: try await clientChannel, grantedScope: .tabsOnly)
         await clientSession.start()
         let link = DeviceLinkClient(session: clientSession)
 

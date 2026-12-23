@@ -54,6 +54,8 @@ public enum OhmVaultError: Error, Equatable, Sendable, LocalizedError {
     case deniedByPolicy(VaultAgentPolicy)
     case deviceLocked
     case userDeclined
+    /// Only the owner's touch or password at this device allows it, and they are at another one.
+    case ownerElsewhere
     case invalidPrivateKey
     case invalidTOTPConfiguration
     case fillFailed(String)
@@ -83,6 +85,8 @@ public enum OhmVaultError: Error, Equatable, Sendable, LocalizedError {
             "Device is locked; 'while_unlocked' vault policy requires an unlocked session."
         case .userDeclined:
             "User declined the Ohm Vault confirmation request."
+        case .ownerElsewhere:
+            "This sign-in needs Touch ID or the password at the Mac that runs this chat, and the user wrote from another device. Tell them to send one message in Ask on that Mac, which asks them there, or to sign in on that Mac themselves."
         case .invalidPrivateKey:
             "Passkey private key is malformed or unsupported (expected P-256)."
         case .invalidTOTPConfiguration:

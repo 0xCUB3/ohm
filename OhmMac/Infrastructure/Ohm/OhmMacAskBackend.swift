@@ -359,7 +359,6 @@ final class OhmMacAskBackend: BrowserAskBackend {
         modelID: String?,
         effortID: String?,
         workspacePath: String?,
-        fullAccess: Bool,
         page: BrowserAskPageContext?,
         boundTabID: UUID?,
         spaceID: UUID?
@@ -368,7 +367,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let probeRequest = BrowserAskTurnRequest(
             threadID: threadID, turnID: UUID(), prompt: "", steer: false,
             providerID: providerID, modelID: modelID, effortID: effortID,
-            workspacePath: workspacePath, clearWorkspace: false, fullAccess: fullAccess,
+            workspacePath: workspacePath, clearWorkspace: false,
             hostDeviceID: nil, remoteSessionID: nil, page: page, boundTabID: boundTabID, spaceID: spaceID)
         let initialOrigin = browser.memoryOrigin(for: probeRequest)
         guard let initialSpaceID = initialOrigin.spaceID, !initialOrigin.access.isPrivateSpace else { return }
@@ -397,12 +396,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let mcpSocketPath = await host.server.socketURL.path
         let mcpNonce = await host.server.sessionNonce
         guard let refreshedOrigin = recheckOrigin() else { return }
-        let spawnDirectoryPath = HarnessRequest.resolvedSpawnDirectory(
-            workingDirectory: validatedWorkspace,
-            permissionMode: fullAccess && browser.trust(of: threadID).dial != .look ? .fullAccess : .guardMode,
-            isPrivateSpace: refreshedOrigin.access.isPrivateSpace,
-            hasMCPSocket: !mcpSocketPath.isEmpty
-        ).path
+        let mode = mode(of: threadID, in: validatedWorkspace, for: refreshedOrigin.access)
+        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: validatedWorkspace, in: mode).path
         guard
             let active = transport(
                 for: threadID, providerID: resolvedProviderID, spawnDirectoryPath: spawnDirectoryPath)
@@ -435,7 +430,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             effortID: effortID,
             workingDirectory: validatedWorkspace,
             policy: prewarmPolicy,
-            fullAccess: fullAccess,
+            mode: mode,
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: savedID,
@@ -549,12 +544,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
             return
         }
-        let spawnDirectoryPath = HarnessRequest.resolvedSpawnDirectory(
-            workingDirectory: validatedWorkspace,
-            permissionMode: request.fullAccess && policy.trustDialMode != .look ? .fullAccess : .guardMode,
-            isPrivateSpace: origin.access.isPrivateSpace,
-            hasMCPSocket: !mcpSocketPath.isEmpty
-        ).path
+        let mode = mode(of: request.threadID, in: validatedWorkspace, for: origin.access)
+        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: validatedWorkspace, in: mode).path
         guard
             let active = transport(
                 for: request.threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
@@ -694,7 +685,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             effortID: request.effortID,
             workingDirectory: validatedWorkspace,
             policy: policy,
-            fullAccess: request.fullAccess,
+            mode: mode,
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: savedID,
@@ -799,7 +790,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         effortID: String?,
         workingDirectory: URL?,
         policy: AgentPolicyContext,
-        fullAccess: Bool,
+        mode: HarnessPermissionMode,
         mcpSocketPath: String,
         mcpNonce: String,
         resumeSessionID: String?,
@@ -816,7 +807,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
             workingDirectory: workingDirectory,
             policyContext: policy,
-            permissionMode: fullAccess && policy.trustDialMode != .look ? .fullAccess : .guardMode,
+            permissionMode: mode,
             mcpSocketPath: mcpSocketPath,
             mcpNonce: mcpNonce,
             resumeSessionID: resumeSessionID,
@@ -826,6 +817,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
             pack: pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
+    }
+
+    /// How chat `id`'s agent runs in `folder`, the chat's.
+    private func mode(of id: UUID, in folder: URL?, for access: MemoryAccessContext) -> HarnessPermissionMode {
+        HarnessPermissionMode(
+            browser.trust(of: id).permissions.folder(folder != nil, isPrivateSpace: access.isPrivateSpace))
     }
 
     /// The turn's prompt, followed by the files attached to it: each one's
@@ -895,8 +892,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
     func keepAnswer(approvalID: UUID, always: Bool) { approvals.keepAnswer(approvalID, always: always) }
 
     @discardableResult
-    func answer(approvalID: UUID, allowed: Bool, hostDeviceID: UUID?) async -> Bool {
-        approvals.answer(approvalID, allowed: allowed)
+    func answer(approvalID: UUID, allowed: Bool, always: Bool, hostDeviceID: UUID?) async -> Bool {
+        approvals.answer(approvalID, allowed: allowed, always: always)
         return true
     }
 
@@ -1247,6 +1244,13 @@ final class OhmAskApprovalRouter {
         let turnID: UUID
         let answer: CheckedContinuation<Bool, Never>
         let computer: ComputerQuestion?
+        let folder: String?
+    }
+
+    /// A folder the person lets one chat's agent work in, for as long as Ohm runs.
+    private struct ChatFolder: Hashable {
+        let chatID: UUID
+        let path: String
     }
 
     private struct PendingWorkspace {
@@ -1261,6 +1265,7 @@ final class OhmAskApprovalRouter {
     private let trust: @MainActor (_ threadID: UUID) -> OhmAskTrust
     private var pending: [UUID: Pending] = [:]
     private var pendingWorkspace: [UUID: PendingWorkspace] = [:]
+    private var allowedFolders: Set<ChatFolder> = []
 
     // MARK: - Initializers
 
@@ -1314,8 +1319,11 @@ final class OhmAskApprovalRouter {
         )
     }
 
-    func answer(_ approvalID: UUID, allowed: Bool) {
+    func answer(_ approvalID: UUID, allowed: Bool, always: Bool) {
         guard let entry = pending.removeValue(forKey: approvalID) else { return }
+        if allowed, always, let folder = entry.folder {
+            allowedFolders.insert(ChatFolder(chatID: entry.threadID, path: folder))
+        }
         if allowed, let question = entry.computer { ComputerAppGrants.saved.allowInChat(question) }
         entry.answer.resume(returning: allowed)
     }
@@ -1356,10 +1364,17 @@ final class OhmAskApprovalRouter {
         events: AsyncStream<BrowserAskEvent>.Continuation
     ) async -> Bool {
         guard !Task.isCancelled, isRunning(threadID, turnID) else { return false }
-        switch trust(threadID).decision(on: request) {
-        case .allow: return true
-        case .block: return false
-        case .ask: break
+        if let folder = request.folder {
+            let gate = trust(threadID).permissions.folder(
+                true, isPrivateSpace: false,
+                isAllowedInChat: allowedFolders.contains(ChatFolder(chatID: threadID, path: folder)))
+            guard gate.asks else { return gate.changes }
+        } else {
+            switch trust(threadID).decision(on: request) {
+            case .allow: return true
+            case .block: return false
+            case .ask: break
+            }
         }
         let requestID = request.requestID
         return await withTaskCancellationHandler {
@@ -1369,7 +1384,8 @@ final class OhmAskApprovalRouter {
                     return
                 }
                 pending[requestID] = Pending(
-                    threadID: threadID, turnID: turnID, answer: answer, computer: request.computer)
+                    threadID: threadID, turnID: turnID, answer: answer, computer: request.computer,
+                    folder: request.folder)
                 events.yield(.approval(Self.approval(request)))
             }
         } onCancel: {
@@ -1389,11 +1405,7 @@ final class OhmAskApprovalRouter {
         guard !Task.isCancelled, isRunning(threadID, turnID) else {
             return WorkspaceApprovalDecision(allowed: false)
         }
-        // Full Access works in the folder the agent found once the person let agents edit files and run commands.
-        let permissions = trust(threadID).permissions
-        if permissions.hasFullAccess && permissions.runsCommands || permissions.asksNothing,
-            request.kind == .confirmCandidate
-        {
+        if request.kind == .confirmCandidate, trust(threadID).permissions.hasFullAccess {
             return WorkspaceApprovalDecision(allowed: true)
         }
         let requestID = request.requestID
@@ -1423,17 +1435,27 @@ final class OhmAskApprovalRouter {
                 id: request.requestID, summary: question.prompt, site: "", toolName: request.toolName,
                 detail: request.detail)
             approval.app = BrowserAskApproval.App(name: question.app.name, opensSettings: question.subject != .use)
+            if question.subject == .use {
+                approval.alwaysTitle = String(localized: "Always Allow \(question.app.name)")
+            }
             return approval
         }
         let signsIn = request.toolName == AgentToolDispatcher.signInTool
-        return BrowserAskApproval(
+        var approval = BrowserAskApproval(
             id: request.requestID, summary: request.actionSummary, site: request.domain,
-            toolName: request.appName ?? request.toolName, detail: request.detail,
+            toolName: request.appName ?? request.folder.map(AskSessionStore.abbreviateHome) ?? request.toolName,
+            detail: request.detail,
             actionVerb: signsIn
                 ? String(localized: "I’ve Signed In") : request.kind == .pay ? String(localized: "Pay") : nil,
             isUndoable: !signsIn && request.proposedAction.tier < .tier2Irreversible
                 && request.signedInTextSource == nil,
             reason: request.reason, tabID: request.tabID)
+        if request.folder != nil {
+            approval.alwaysTitle = String(localized: "Allow in This Chat")
+        } else if approval.isUndoable, !approval.site.isEmpty {
+            approval.alwaysTitle = String(localized: "Always Allow on \(approval.site)")
+        }
+        return approval
     }
 
     static func workspaceApproval(_ request: WorkspaceApprovalRequest) -> BrowserAskApproval {

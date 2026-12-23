@@ -418,7 +418,9 @@ final class OhmMacExternalAgentHost {
 
     /// Whether a new chat may work in the folder `request` names, where agents haven't worked before.
     private func approves(_ request: WorkspaceApprovalRequest) async -> Bool {
-        if OhmAskTrust.saved.permissions.asksNothing { return true }
+        // A yes names no folder, so without one there is nothing to ask.
+        guard request.kind == .confirmCandidate else { return false }
+        if OhmAskTrust.saved.permissions.hasFullAccess { return true }
         let question = Question()
         return await withTaskCancellationHandler {
             await approvals.allows(
@@ -483,8 +485,8 @@ final class OhmMacExternalAgentHost {
         return OhmJSON.string(await dispatchDeviceControl(action: action, params: params))
     }
 
-    /// Asks before the command line changes sync or the linked devices. What lets another device reach this Mac is Ohm's own safety,
-    /// so it asks in every mode.
+    /// Asks before the command line changes sync or the linked devices, never about what is so already. What lets
+    /// another device do more here is Ohm's own safety, so it asks in every mode.
     func confirmDeviceControl(
         summary: String, site: String = String(localized: "Linked Devices"), isUndoable: Bool = true,
         opensMac: Bool = false
@@ -579,10 +581,12 @@ final class OhmMacExternalAgentHost {
                 enabled
                 ? String(localized: "Let other devices connect to this Mac")
                 : String(localized: "Stop letting other devices connect to this Mac")
-            guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
+            if enabled != deviceLink.isHosting {
+                guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                await deviceLink.setHosting(enabled)
             }
-            await deviceLink.setHosting(enabled)
             var reply: [String: Any] = ["ok": true, "isHosting": deviceLink.isHosting]
             if let port = deviceLink.listeningPort { reply["listeningPort"] = Int(port) }
             return reply
@@ -595,10 +599,12 @@ final class OhmMacExternalAgentHost {
                 enabled
                 ? String(localized: "Turn on Sync, so Spaces, tabs and history stay the same on your devices")
                 : String(localized: "Turn off Sync on this Mac")
-            guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
+            if enabled != application.sync.choice.syncs {
+                guard await confirmDeviceControl(summary: summary, opensMac: enabled) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                application.sync.setOn(enabled)
             }
-            application.sync.setOn(enabled)
             return ["ok": true, "sync": application.sync.choice.syncs, "syncStatus": application.sync.state.text ?? ""]
 
         case "pair":
@@ -673,13 +679,16 @@ final class OhmMacExternalAgentHost {
             case "ask", "askandtabs", "ask+tabs": access = .askAndTabs
             default: return ["ok": false, "error": "Unknown access '\(rawAccess)'. Use 'tabs' or 'ask'."]
             }
-            guard
-                await confirmDeviceControl(
-                    summary: String(localized: "Change what “\(peer.name)” can do on this Mac"), opensMac: true)
-            else {
-                return ["ok": false, "error": "Cancelled in Ohm."]
+            if access != peer.access {
+                let summary =
+                    access == .askAndTabs
+                    ? String(localized: "Let “\(peer.name)” run Ask on this Mac and answer for you")
+                    : String(localized: "Let “\(peer.name)” only see tabs and read Ask")
+                guard await confirmDeviceControl(summary: summary, opensMac: access == .askAndTabs) else {
+                    return ["ok": false, "error": "Cancelled in Ohm."]
+                }
+                await deviceLink.setAccess(access, for: peer.id)
             }
-            await deviceLink.setAccess(access, for: peer.id)
             return ["ok": true, "device": peer.name, "access": access.rawValue]
 
         case "revoke":

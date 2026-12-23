@@ -84,7 +84,7 @@ public actor CodexHarness: WarmSessionHarness {
 
     static let appServerFailureTTL: TimeInterval = 30.0
     static let unsupportedApprovalsMessage =
-        "This version of Codex does not support interactive approvals via app-server. Update Codex CLI or switch Ask to Read only or Full Access."
+        "This version of Codex does not support interactive approvals via app-server. Update Codex, or choose Full Access."
     private static let failedAppServerExecutables = Mutex<[String: Date]>([:])
     private static let catalogCache = Mutex<CatalogCacheEntry?>(nil)
     private static let supportedFeaturesCache = Mutex<[String: CachedFeatures]>([:])
@@ -161,7 +161,7 @@ public actor CodexHarness: WarmSessionHarness {
     // MARK: - Actions - Lifecycle
 
     public func prewarm(request: HarnessRequest) async {
-        guard mode == .appServer, request.persistSession, warm.streamTask == nil,
+        guard usesAppServer(for: request), request.persistSession, warm.streamTask == nil,
             !Self.isAppServerUnavailable(forExecutable: executablePath)
         else { return }
         let key = WarmKey(request: request)
@@ -203,6 +203,12 @@ public actor CodexHarness: WarmSessionHarness {
         }
     }
 
+    /// Whether `request` runs in an app-server. It follows the commands the person always allows in Codex, even out of
+    /// the sandbox, and only `codex exec` can leave those rules out, as Read only needs.
+    private nonisolated func usesAppServer(for request: HarnessRequest) -> Bool {
+        mode == .appServer && request.effectivePermissionMode != .readFolder
+    }
+
     /// Runs the turn in an app-server, `resumed` or a new one, or in `codex exec` when Codex has none.
     private nonisolated func runTurn(
         _ original: HarnessRequest, key: WarmKey, resumed: WarmSession?, resumeID savedResumeID: String?,
@@ -210,7 +216,7 @@ public actor CodexHarness: WarmSessionHarness {
     ) async {
         var session = resumed
         var resumeID = savedResumeID
-        if session == nil, mode == .appServer {
+        if session == nil, usesAppServer(for: original) {
             if !Self.isAppServerUnavailable(forExecutable: executablePath) {
                 switch await startServer(for: original, key: key, resumeID: resumeID) {
                 case .started(let started):
@@ -733,14 +739,12 @@ public actor CodexHarness: WarmSessionHarness {
     ]
 
     static func desiredApprovalPolicy(for request: HarnessRequest) -> String {
-        if request.effectivePermissionMode == .guardMode,
-            !request.policyContext.isPrivateSpace,
-            request.policyContext.trustDialMode != .look,
-            request.policyContext.approvalHandler != nil
-        {
-            return "on-request"
-        }
-        return "never"
+        let mode = request.effectivePermissionMode
+        let asks =
+            mode == .askInFolder
+            || mode == .guardMode && !request.policyContext.isPrivateSpace
+                && request.policyContext.trustDialMode != .look
+        return asks && request.policyContext.approvalHandler != nil ? "on-request" : "never"
     }
 
     private static func isOhmMCPApproval(_ params: [String: Any]?) -> Bool {
@@ -853,7 +857,7 @@ public actor CodexHarness: WarmSessionHarness {
         case "item/commandExecution/requestApproval":
             guard let command = extractCommand(from: params) else { return nil }
             let toolName = String((explicitTool ?? "command").prefix(64))
-            let summary = "Run command (outside sandbox): \(ApprovalTextSanitizer.bounded(command, limit: 180))"
+            let summary = "Run command: \(ApprovalTextSanitizer.bounded(command, limit: 180))"
             let cwd = sanitizedNonEmpty(params?["cwd"] as? String)
             let detailSource = cwd.map { "\(command)\ncwd: \($0)" } ?? command
             return AgentApprovalRequest(
@@ -862,7 +866,7 @@ public actor CodexHarness: WarmSessionHarness {
                 actionSummary: summary,
                 reversibility: .irreversible,
                 detail: ApprovalTextSanitizer.bounded(detailSource, limit: 16_000),
-                kind: .command, isSwitchedOff: true
+                kind: .command
             )
 
         case "item/fileChange/requestApproval":
@@ -880,7 +884,7 @@ public actor CodexHarness: WarmSessionHarness {
                 actionSummary: summary,
                 reversibility: .irreversible,
                 detail: ApprovalTextSanitizer.bounded(changes.joined(separator: "\n"), limit: 16_000),
-                kind: .command, isSwitchedOff: true
+                kind: .command
             )
 
         default:
@@ -908,6 +912,7 @@ public actor CodexHarness: WarmSessionHarness {
         if let emittedModel, !emittedModel.isEmpty { continuation.yield(.modelResolved(emittedModel)) }
 
         var turnState = AppServerTurnState()
+        var fileChanges: [String: [String: Any]] = [:]
         var work = AgentWorkReader()
         var usage: HarnessEvent?
         var sawFailure = false
@@ -943,15 +948,12 @@ public actor CodexHarness: WarmSessionHarness {
                         accept = true
                     } else if !Self.supportedApprovalMethods.contains(reqMethod) {
                         accept = reqMethod.lowercased().contains("mcp") && Self.isOhmMCPApproval(reqParams)
-                    } else if !request.policyContext.isPrivateSpace,
-                        request.policyContext.trustDialMode != .look,
-                        let handler = request.policyContext.approvalHandler,
-                        let approval = Self.makeApprovalRequest(method: reqMethod, params: reqParams)
-                    {
-                        let allowed = await clock.withWatchdogPaused { await handler(approval) }
-                        accept = allowed && !Task.isCancelled
                     } else {
-                        accept = false
+                        // Codex names the files a change is for only in the item it started with.
+                        let started = (reqParams?["itemId"] as? String).flatMap { fileChanges[$0] } ?? [:]
+                        let about = started.merging(reqParams ?? [:]) { $1 is NSNull ? $0 : $1 }
+                        accept = await request.allows(
+                            Self.makeApprovalRequest(method: reqMethod, params: about), clock: clock)
                     }
                     reply = ["jsonrpc": "2.0", "id": reqID, "result": ["decision": accept ? "accept" : "decline"]]
                 } else {
@@ -992,6 +994,9 @@ public actor CodexHarness: WarmSessionHarness {
                 }
             case "item/started", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
                 "item/agentMessage/delta", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated":
+                if let item = params?["item"] as? [String: Any], let id = item["id"] as? String {
+                    fileChanges[id] = method == "item/started" ? item["changes"].map { ["changes": $0] } : nil
+                }
                 for event in turnState.processNotification(method: method, params: params) + work.codex(method, params)
                 {
                     continuation.yield(event)
@@ -1364,6 +1369,7 @@ public actor CodexHarness: WarmSessionHarness {
             args.append("--dangerously-bypass-approvals-and-sandbox")
         } else {
             args.append(contentsOf: isResuming ? ["-c", "sandbox_mode=\"read-only\""] : ["--sandbox", "read-only"])
+            if request.effectivePermissionMode == .readFolder { args.append("--ignore-rules") }
             if request.usesLeanProfile {
                 appendLeanGuardOverrides(
                     to: &args,

@@ -2227,6 +2227,51 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.dial(of: chat), .ask)
     }
 
+    /// A linked device may let agents do more, from Read only too, and nothing is then asked where nobody is.
+    func testALinkedDeviceChangesPermissionsWithoutAQuestionHere() throws {
+        let store = makeStore(local: StubEventStreamBackend())
+        let before = store.trust
+        defer { store.trust = before }
+        store.trust.dial = .look
+        var asksHere: [Bool] = []
+        store.trustDialChanged = { asksHere.append($0) }
+        store.takePermissions(AskPermissions(dial: .handsFree, editsFiles: store.permissions.editsFiles))
+        XCTAssertEqual(store.trust.dial, .handsFree)
+        store.trust.dial = .ask
+        XCTAssertEqual(asksHere, [false, true])
+
+        let chat = try XCTUnwrap(
+            store.hostTurn(
+                sessionID: nil, prompt: "Hi", steer: false, workspacePath: nil, clearWorkspace: false, page: nil)
+        ).id
+        XCTAssertFalse(store.isPersonHere(for: chat))
+        store.send("Go on", in: chat)
+        XCTAssertTrue(store.isPersonHere(for: chat))
+    }
+
+    /// An agent already working in its folder without asking stops once it may no longer, and no other does.
+    func testAnAgentThatWorksFreelyStopsOnceItMayNot() {
+        let store = makeStore(local: StubEventStreamBackend())
+        let (before, editsBefore) = (store.trust, store.grantsFullAccess)
+        defer { (store.trust, store.grantsFullAccess) = (before, editsBefore) }
+        (store.trust.dial, store.grantsFullAccess) = (.handsFree, false)
+        func started(in folder: String?) -> UUID {
+            let id = store.startThread(in: nil, workspacePath: folder, select: false).id
+            store.send("Hi", in: id)
+            return id
+        }
+        let (free, browsing, own) = (started(in: "/work/app"), started(in: nil), started(in: "/work/own"))
+        store.keep(ChatFolderSettings(), for: "/work/app")
+        XCTAssertEqual(store.thread(free)?.isRunning, true)
+        var settings = ChatFolderSettings()
+        settings.dial = .look
+        store.keep(settings, for: "/work/own")
+        XCTAssertEqual(store.thread(own)?.isRunning, false)
+        store.trust.dial = .ask
+        XCTAssertEqual(store.thread(free)?.isRunning, false)
+        XCTAssertEqual(store.thread(browsing)?.isRunning, true)
+    }
+
     func testDeleteThreadForgetsBackendAndClearsPerThreadState() {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
@@ -2747,7 +2792,9 @@ private final class StubEventStreamBackend: BrowserAskBackend {
         continuations.removeValue(forKey: turnID)?.finish()
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { takesAnswers }
+    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool {
+        takesAnswers
+    }
     func forget(threadID: UUID) { forgottenThreadIDs.append(threadID) }
 
     /// What each paired Mac lists, and none for one out of reach.
@@ -2786,7 +2833,7 @@ private final class StubRemoteAskBackend: BrowserAskBackend {
         AsyncStream { $0.finish() }
     }
     func stop(threadID _: UUID, turnID _: UUID, remoteSessionID _: UUID?, hostDeviceID _: UUID?) async {}
-    func answer(approvalID _: UUID, allowed _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
+    func answer(approvalID _: UUID, allowed _: Bool, always _: Bool, hostDeviceID _: UUID?) async -> Bool { true }
 
     func waitForFetchStart() async {
         if didStartFetch { return }

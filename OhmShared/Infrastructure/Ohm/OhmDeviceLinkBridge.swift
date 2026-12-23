@@ -732,7 +732,6 @@ final class OhmDeviceLinkBridge {
         let session = LinkSession(
             channel: established.channel,
             grantedScope: .tabsOnly,
-            hostTrustDial: .look,
             onClosed: { [weak self] in
                 Task { @MainActor [weak self] in
                     await self?.pruneClosedLink(for: peerID)

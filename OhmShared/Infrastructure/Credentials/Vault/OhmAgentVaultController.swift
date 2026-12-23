@@ -192,6 +192,19 @@ final class OhmAgentVaultController {
         return policyChoice(for: id, kept: kept) ?? .whileUnlocked
     }
 
+    /// Refuses a use that this device would ask its owner about while they are at another one: the question would wait
+    /// on a screen nobody sees.
+    func refuseUnseenQuestion(
+        about id: UUID, asker: VaultAsker, kept: VaultAgentPolicy? = nil
+    ) async throws {
+        switch policyChoice(for: id, kept: kept) {
+        case .ask: throw OhmVaultError.ownerElsewhere
+        case nil where asker == .fullAccess && !isAllowed(id):
+            guard await fullAccess.recall() else { throw OhmVaultError.ownerElsewhere }
+        default: return
+        }
+    }
+
     /// Whether what let an agent use a login or passkey still does, asked again as its secret is about to
     /// be used. One the person set to Ask meanwhile needs an approval that `allowed`, the policy it was let
     /// through under, may not have asked for.
