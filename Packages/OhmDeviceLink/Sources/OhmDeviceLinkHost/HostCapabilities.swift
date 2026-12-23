@@ -50,6 +50,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onListChatSessions: @Sendable () async -> RemoteChatList
     private let onFetchChatSession: @Sendable (UUID) async -> RemoteChatSessionDetail?
     private let onFetchStepWork: @Sendable (RemoteStepWorkRequest) async -> AgentStepWork?
+    private let onFetchFile: @Sendable (ChatFileRequest) async -> ChatFilePiece?
     private let onSendChatMessage: @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail?
     private let onStopChatSession: @Sendable (UUID, String?, PeerContext) async -> Bool
     private let onChangeChat: @Sendable (UUID, ChatChange) async -> Bool
@@ -65,6 +66,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onListChatSessions: @escaping @Sendable () async -> RemoteChatList = { RemoteChatList([]) },
         onFetchChatSession: @escaping @Sendable (UUID) async -> RemoteChatSessionDetail? = { _ in nil },
         onFetchStepWork: @escaping @Sendable (RemoteStepWorkRequest) async -> AgentStepWork? = { _ in nil },
+        onFetchFile: @escaping @Sendable (ChatFileRequest) async -> ChatFilePiece? = { _ in nil },
         onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
             { _, _ in nil },
         onStopChatSession: @escaping @Sendable (UUID, String?, PeerContext) async -> Bool = { _, _, _ in false },
@@ -91,6 +93,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onListChatSessions = onListChatSessions
         self.onFetchChatSession = onFetchChatSession
         self.onFetchStepWork = onFetchStepWork
+        self.onFetchFile = onFetchFile
         self.onSendChatMessage = onSendChatMessage
         self.onStopChatSession = onStopChatSession
         self.onChangeChat = onChangeChat
@@ -104,7 +107,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
-        case "list", "sessions", "session", "work", "settings", "requestAccess", "view": return .tabsOnly
+        case "list", "sessions", "session", "work", "file", "settings", "requestAccess", "view": return .tabsOnly
         case "send", "stop", "change", "changeFolder", "updateSettings", "title": return .approve
         default: return .fullControl
         }
@@ -128,6 +131,12 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
                 return .failure(callID: call.callID, message: Self.unavailable)
             }
             return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(work))
+        case "file":
+            let request = try JSONDecoder().decode(ChatFileRequest.self, from: call.payload)
+            guard let piece = await onFetchFile(request) else {
+                return .failure(callID: call.callID, message: Self.unavailable)
+            }
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(piece))
         case "send":
             let req = try JSONDecoder().decode(RemoteChatSendRequest.self, from: call.payload)
             return try Self.detailReply(call, await onSendChatMessage(req, peer))

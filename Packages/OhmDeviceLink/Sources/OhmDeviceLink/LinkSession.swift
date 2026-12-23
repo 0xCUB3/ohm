@@ -1085,6 +1085,15 @@ public struct DeviceLinkClient: Sendable {
         return try JSONDecoder().decode(AgentStepWork.self, from: reply.payload)
     }
 
+    /// The piece of a file that `request` asks for. A Mac that predates it refuses.
+    public func fetchFile(_ request: ChatFileRequest) async throws -> ChatFilePiece {
+        let data = try JSONEncoder().encode(request)
+        let reply = try await session.invoke(
+            capability: "agents", method: "file", payload: data, timeoutSeconds: 30.0)
+        guard reply.ok else { throw DeviceLinkError.handshakeFailed(reply.errorMessage ?? "agents.file failed") }
+        return try JSONDecoder().decode(ChatFilePiece.self, from: reply.payload)
+    }
+
     public func sendChatMessage(_ req: RemoteChatSendRequest) async throws -> RemoteChatSessionDetail {
         let data = try JSONEncoder().encode(req)
         let reply = try await session.invoke(capability: "agents", method: "send", payload: data)

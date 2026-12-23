@@ -2150,6 +2150,12 @@
       "category": "fixed",
       "message": "Ask fills in a web page in Safari without bringing Safari to the front.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-files-from-the-mac",
+      "category": "new",
+      "message": "Pictures, videos and sounds in a chat on your Mac now show on your iPhone and iPad, and stay there when the Mac is away.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

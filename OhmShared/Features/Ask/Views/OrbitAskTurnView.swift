@@ -153,6 +153,7 @@ struct OrbitAskTurnView: View {
             }
         )
         .environment(\.orbitAskVisualHost, visualHost)
+        .environment(\.orbitAskHostFiles, hostFiles)
         .environment(\.orbitAskPace, pace?.isComing(turn) == true ? pace : nil)
         .onChange(of: latest, initial: true) {
             guard running != nil || latest.state.isRunning else { return }
@@ -174,6 +175,15 @@ struct OrbitAskTurnView: View {
             },
             openLink: { _ = openLink?($0, nil) },
             revealPath: isRemoteTurn ? nil : onRevealPath)
+    }
+
+    private var hostFiles: OrbitAskHostFiles? {
+        guard isRemoteTurn else { return nil }
+        let id = turn.host?.deviceID ?? thread.hostDeviceID
+        let mac = ask.deviceLink.pairedMacs.first { $0.id == id }
+        return OrbitAskHostFiles(
+            ask: ask, chat: id == thread.hostDeviceID ? AskFileCache.Chat(thread) : nil, macName: mac?.name,
+            isReachable: mac?.isReachable == true, isRunning: turn.state.isRunning)
     }
 
     private var visualHost: OrbitAskVisualHost {
