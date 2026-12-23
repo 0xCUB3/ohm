@@ -2,8 +2,8 @@ import AppKit
 import OhmCore
 import SwiftUI
 
-/// The pages a chat works in, as small live cards in a column beside it, the newest first. A card goes to its tab,
-/// and its close button closes it. The one Ask works in now is pictured over and over while the cards are on screen,
+/// The pages a chat works in, as Safari's Tab Overview draws tabs, in a column beside it, the newest first. One opens
+/// into its tab, and closes from the button the pointer brings up. The one Ask works in now is pictured over and over while the cards are on screen,
 /// and the others once.
 struct OrbitAskPageCards: View {
     // MARK: - Types
@@ -20,7 +20,6 @@ struct OrbitAskPageCards: View {
 
     static let hiddenKey = "ohm.ask.pagesHidden"
     static let width: CGFloat = 290
-    private static let pictureSize = CGSize(width: 266, height: 166)
 
     /// The tabs `thread` opened and the person's it works in, newest first, without a locked Space's.
     static func pages(
@@ -45,75 +44,115 @@ struct OrbitAskPageCards: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 12) {
+            VStack(spacing: 16) {
                 ForEach(pages) { page in
-                    card(page).transition(.move(edge: .trailing).combined(with: .opacity))
+                    OrbitAskPageCard(
+                        model: model, thread: thread, page: page, isWorking: thread.isRunning && page.id == workingID
+                    )
+                    .transition(.scale(scale: 0.86).combined(with: .opacity))
                 }
                 if !thread.isRunning, pages.count(where: \.isAgents) > 1 {
                     Button("Close All") { model.browser.closeAgentTabs(of: thread.id, keepingShown: false) }
                         .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
                         .help("Close every tab this chat opened")
                         .accessibilityIdentifier("orbit-ask-close-agent-tabs")
                 }
             }
-            .padding(12)
-            .animation(OrbitTokens.tabMotion, value: pages.map(\.id))
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .animation(.spring(duration: 0.35, bounce: 0.15), value: pages.map(\.id))
         }
         .frame(width: Self.width)
         .accessibilityIdentifier("orbit-ask-pages")
     }
+}
 
-    // MARK: - Subviews
+private struct OrbitAskPageCard: View {
+    // MARK: - Static Variables
 
-    private func card(_ page: Page) -> some View {
+    private static let size = CGSize(width: OrbitAskPageCards.width - 32, height: 161)
+    private static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    let thread: BrowserAskThread
+    let page: OrbitAskPageCards.Page
+    let isWorking: Bool
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var picture: NSImage?
+    @State private var frame = CGRect.zero
+    @State private var isHovered = false
+
+    // MARK: - Body
+
+    var body: some View {
         let title = page.tab.shownTitle(in: model.browser.core.state)
-        let isWorking = thread.isRunning && page.id == workingID
-        return Button {
-            if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
-            model.showAgentTab(page.id)
-        } label: {
-            VStack(spacing: 0) {
-                HStack(spacing: 7) {
-                    OrbitTabFaviconView(
-                        tab: page.tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 4)
-                    Text(verbatim: title).lineLimit(1)
-                    Spacer(minLength: 24)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: 30)
-                .background(.fill.secondary)
+        VStack(spacing: 7) {
+            Button(action: open) {
                 OrbitAskPagePicture(
-                    model: model, entry: (page.tab, page.space), isLive: isWorking,
+                    picture: $picture, model: model, entry: (page.tab, page.space), isLive: isWorking,
                     finishedSteps: isWorking ? thread.runningTurn?.steps.count { $0.isFinished } ?? 0 : 0
                 )
-                .frame(width: Self.pictureSize.width, height: Self.pictureSize.height, alignment: .top)
+                .frame(width: Self.size.width, height: Self.size.height, alignment: .top)
+                .background(.background)
+                .clipShape(Self.shape)
+                .overlay { Self.shape.strokeBorder(.primary.opacity(isHovered ? 0.2 : 0.1), lineWidth: 0.5) }
+                .shadow(color: .black.opacity(isHovered ? 0.16 : 0.09), radius: isHovered ? 9 : 6, y: 2)
             }
-            .background(.background)
-            .clipShape(.rect(cornerRadius: 12))
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(.separator, lineWidth: 0.5) }
-            .shadow(color: .black.opacity(0.08), radius: 5, y: 2)
-        }
-        .buttonStyle(.plain)
-        .overlay(alignment: .topTrailing) {
-            if page.isAgents {
-                Button("Close Tab", systemImage: "xmark") { model.closeAgentTab(page.id, in: page.space) }
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(BrowserFieldButtonStyle(symbolSize: 11, size: CGSize(width: 22, height: 22)))
-                    .padding(4)
-                    .help("Close Tab")
+            .buttonStyle(.plain)
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .global)
+            } action: {
+                frame = $0
             }
+            .overlay(alignment: .topLeading) {
+                if page.isAgents {
+                    Button("Close Tab", systemImage: "xmark") { model.closeAgentTab(page.id, in: page.space) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 10, size: CGSize(width: 22, height: 22)))
+                        .background(.regularMaterial, in: .circle)
+                        .padding(6)
+                        .help("Close Tab")
+                        .opacity(isHovered ? 1 : 0)
+                }
+            }
+            HStack(spacing: 6) {
+                OrbitTabFaviconView(
+                    tab: page.tab, favicons: model.browser.core.state.favicons, size: 14, cornerRadius: 3,
+                    isLoading: isWorking)
+                Text(verbatim: title).font(.subheadline).lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
         }
+        .onHover { inside in withAnimation(OrbitTokens.hoverFade) { isHovered = inside } }
         .contextMenu {
             if page.isAgents { OrbitAgentTabMenu(tab: page.tab, space: page.space, model: model) }
         }
-        .help("Go to This Tab")
+        .accessibilityElement(children: .combine)
         .accessibilityLabel(Text("Go to \(title)"))
+        .accessibilityAction(.default, open)
+        .accessibilityAction(named: "Close Tab") {
+            if page.isAgents { model.closeAgentTab(page.id, in: page.space) }
+        }
         .accessibilityIdentifier("orbit-ask-page-card")
+    }
+
+    // MARK: - Actions
+
+    /// Shows the tab, with its picture growing from here into the page.
+    private func open() {
+        if let picture, !reduceMotion { model.chrome.openingPicture = .init(image: picture, frame: frame) }
+        if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
+        model.showAgentTab(page.id)
     }
 }
 
 /// A page as it looks now, taken again every moment while it is live, without the secrets in it.
 struct OrbitAskPagePicture: View {
+    @Binding var picture: NSImage?
     let model: BrowserRootModel
     let entry: (tab: TabStateModel, space: SpaceModel)
     let isLive: Bool
@@ -122,18 +161,19 @@ struct OrbitAskPagePicture: View {
     /// What a step did shows as soon as it is done, not at the next look.
     var finishedSteps = 0
 
-    /// The picture's shape: the page's own, once there is one.
     private var ratio: CGFloat { picture.map { $0.size.width / max(1, $0.size.height) } ?? 1.6 }
-
-    @State private var picture: NSImage?
+    private var isLoading: Bool { page()?.live.isLoading == true }
 
     var body: some View {
         ZStack {
             if let picture {
-                Image(nsImage: picture).resizable()
+                Image(nsImage: picture).resizable().transition(.opacity)
             } else {
-                Rectangle().fill(.fill.tertiary)
-                    .overlay { OrbitQuietProgressRing(size: 18) }
+                OrbitTabFaviconView(
+                    tab: entry.tab, favicons: model.browser.core.state.favicons, size: 28, cornerRadius: 6
+                )
+                .opacity(0.5)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .aspectRatio(ratio, contentMode: .fit)
@@ -147,18 +187,68 @@ struct OrbitAskPagePicture: View {
         .task(id: finishedSteps) {
             if isLive, finishedSteps > 0 { await look() }
         }
+        // The last look may have come before the page did.
+        .task(id: isLoading) {
+            guard !isLoading else { return }
+            for wait in [0.3, 1.5] {
+                try? await Task.sleep(for: .seconds(wait))
+                if !Task.isCancelled { await look() }
+            }
+        }
         .onChange(of: model.spaceAccess.isLocked(entry.space)) { _, isLocked in if isLocked { picture = nil } }
     }
 
     private func look() async {
         guard let page = page(), !model.spaceAccess.isLocked(entry.space) else { return }
         let image = await page.coveredPicture(width: width)
-        guard !Task.isCancelled, !model.spaceAccess.isLocked(entry.space) else { return }
-        if let image { picture = image }
+        guard !Task.isCancelled, !model.spaceAccess.isLocked(entry.space), let image else { return }
+        withAnimation(picture == nil ? .easeOut(duration: 0.2) : nil) { picture = image }
     }
 
     private func page() -> BrowserPage? {
         model.pages.residentPage(
             matching: .init(tabID: entry.tab.id, spaceID: entry.space.id, profileID: entry.space.profileID))
+    }
+}
+
+/// A page's picture growing from its card to the page's place, as Safari opens a tab from its overview.
+struct OrbitOpeningPicture: View {
+    // MARK: - Types
+
+    struct Source: Equatable {
+        let id = UUID()
+        let image: NSImage
+        /// Where the card is, in the window.
+        let frame: CGRect
+    }
+
+    // MARK: - Variables
+
+    let source: Source
+    let done: () -> Void
+    @State private var isOpen = false
+
+    // MARK: - Body
+
+    var body: some View {
+        GeometryReader { proxy in
+            let place = proxy.frame(in: .global)
+            let end = CGRect(origin: .zero, size: place.size)
+            let frame = isOpen ? end : source.frame.offsetBy(dx: -place.minX, dy: -place.minY)
+            Image(nsImage: source.image).resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: frame.width, height: frame.height, alignment: .top)
+                .clipShape(.rect(cornerRadius: isOpen ? 0 : 10))
+                .offset(x: frame.minX, y: frame.minY)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+            withAnimation(.spring(duration: 0.34, bounce: 0.08)) {
+                isOpen = true
+            } completion: {
+                done()
+            }
+        }
     }
 }

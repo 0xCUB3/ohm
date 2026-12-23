@@ -630,6 +630,15 @@ struct OrbitMacShellView: View {
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay {
+                    if let source = model.chrome.openingPicture {
+                        OrbitOpeningPicture(source: source) {
+                            withAnimation(.easeOut(duration: 0.15)) { model.chrome.openingPicture = nil }
+                        }
+                        .id(source.id)
+                        .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                    }
+                }
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
             }
             .modifier(SidebarPageCard(enabled: layout.showsSidebar && showsSidebar && !isReaderFocusMode))

@@ -43,6 +43,8 @@ final class BrowserChromeState {
     /// The download shown in Quick Look, which goes when its Space locks or another shows.
     var downloadPreviewURL: URL?
     var isAskDrawerPresented = false
+    /// The page's picture that grows into its place as a card opens it.
+    var openingPicture: OrbitOpeningPicture.Source?
     /// The chat the sidebar shows beside the page now.
     var askDrawerThreadID: UUID?
     /// What the window's sidebar is to do next, which it takes once it can.
