@@ -131,10 +131,10 @@ private struct ProviderDraft {
 
 // MARK: - OrbitProviderSettingsPane
 
-/// The providers Ask can run, as Safari lays out its extensions: which are on at the left, and the chosen one's
-/// account, model and command line at the right. They are the settings of the Mac, or Macs, in `settingsScope`,
-/// which is also its identity, so nothing of one Mac's shows or saves under another.
-struct OrbitProviderSettingsPane: View {
+/// Ask's settings, as Safari lays out its websites: General and the providers, with which are on, at the left, and
+/// what the chosen one holds at the right. They are the settings of the Mac, or Macs, in `settingsScope`, which is
+/// also its identity, so nothing of one Mac's shows or saves under another.
+struct OrbitProviderSettingsPane<General: View>: View {
     // MARK: - Types
 
     /// What the person is asked before it happens.
@@ -143,15 +143,13 @@ struct OrbitProviderSettingsPane: View {
         case remove(RemoteProviderStatus)
     }
 
-    // MARK: - Static Variables
-
-    fileprivate static let controlWidth: CGFloat = 260
-
     // MARK: - Variables
 
     let ask: AskSessionStore
     let settingsScope: ProviderSettingsScope
     @Binding var focusedProviderID: String?
+    /// The rows that belong to no one provider.
+    @ViewBuilder let general: General
 
     /// How often the person, or a change of account, had the providers checked again.
     @State private var recheckCount = 0
@@ -167,6 +165,7 @@ struct OrbitProviderSettingsPane: View {
     @State private var isPreparingAuth = false
     @State private var question: Question?
     @State private var addsCustomProvider = false
+    @State private var showsDetails = false
     @FocusState private var focusedField: ProviderField?
 
     /// Whether accounts, paths and added providers show, which belong to the one Mac they are on.
@@ -197,22 +196,19 @@ struct OrbitProviderSettingsPane: View {
     // MARK: - Body
 
     var body: some View {
-        VStack(spacing: 0) {
-            OrbitSettingsListDetail(height: 330) {
-                providerList
-            } detail: {
+        OrbitSettingsListDetail {
+            providerList
+        } detail: {
+            ScrollView {
                 if let selectedProvider {
                     providerDetail(selectedProvider)
-                } else if isCheckingProviders {
-                    OrbitSettingsProgressRow("Checking providers…")
                 } else {
-                    Text(scopeNotice ?? String(localized: "No local providers detected."))
-                        .foregroundStyle(.secondary)
+                    OrbitSettingsForm { general }
                 }
-            } footer: {
-                listControls
             }
-            .padding(.bottom, -OrbitSettingsMetrics.margin)
+            .scrollBounceBehavior(.basedOnSize)
+        } footer: {
+            listControls
         }
         .task(id: recheckCount) { await loadProviderSettings() }
         .onDisappear {
@@ -228,6 +224,9 @@ struct OrbitProviderSettingsPane: View {
             if let previous, previous != next, let selected = selectedProvider {
                 commitFocusedField(previous, for: selected)
             }
+        }
+        .sheet(isPresented: $showsDetails) {
+            if let selectedProvider { detailsSheet(selectedProvider) }
         }
         .sheet(isPresented: $addsCustomProvider) { CustomProviderSheet { addProvider($0) } }
         .confirmationDialog(questionTitle, isPresented: .isPresent($question), titleVisibility: .visible) {
@@ -263,35 +262,45 @@ struct OrbitProviderSettingsPane: View {
     private var providerList: some View {
         List(
             selection: Binding(
-                get: { selectedProviderID },
+                get: { selectedProvider?.id ?? "" },
                 set: { id in
-                    if let provider = providers.first(where: { $0.id == id }), id != selectedProviderID {
-                        select(provider)
-                    }
+                    if id != selectedProviderID { select(providers.first { $0.id == id }) }
                 })
         ) {
-            ForEach(providers) { provider in
-                let isOn = provider.isEnabled && provider.isInstalled
-                HStack(spacing: 8) {
-                    Toggle(
-                        "Enable \(provider.title)",
-                        isOn: Binding(
-                            get: { isOn },
-                            set: { sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, isEnabled: $0)) }
-                        )
-                    )
-                    .labelsHidden()
-                    .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
-                    OrbitProviderIcon(
-                        providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 20, muted: !isOn
-                    )
-                    .frame(width: 24)
-                    Text(verbatim: provider.title).lineLimit(1)
-                }
+            Label("General", systemImage: "gearshape")
+                .listItemTint(.monochrome)
                 .frame(height: 32)
                 .listRowSeparator(.hidden)
+                .tag("")
+            Section("Providers") {
+                ForEach(providers) { row($0) }
+                if providers.isEmpty, !isCheckingProviders {
+                    Text("No Providers").foregroundStyle(.secondary).listRowSeparator(.hidden)
+                }
             }
         }
+    }
+
+    private func row(_ provider: RemoteProviderStatus) -> some View {
+        let isOn = provider.isEnabled && provider.isInstalled
+        return HStack(spacing: 8) {
+            Toggle(
+                "Enable \(provider.title)",
+                isOn: Binding(
+                    get: { isOn },
+                    set: { sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, isEnabled: $0)) }
+                )
+            )
+            .labelsHidden()
+            .disabled(!provider.isInstalled && provider.customBinaryPath == nil)
+            OrbitProviderIcon(
+                providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 20, muted: !isOn
+            )
+            .frame(width: 24)
+            Text(verbatim: provider.title).lineLimit(1)
+        }
+        .frame(height: 32)
+        .listRowSeparator(.hidden)
     }
 
     @ViewBuilder
@@ -310,33 +319,28 @@ struct OrbitProviderSettingsPane: View {
             .orbitSettingsListButton()
             .help(checkedCaption)
             .disabled(isCheckingProviders)
-        if isCheckingProviders, !providers.isEmpty { ProgressView().controlSize(.small) }
-        if !providers.isEmpty { OrbitSettingsCaption(failure: scopeNotice) }
+        if isCheckingProviders { ProgressView().controlSize(.small) }
+        OrbitSettingsCaption(failure: scopeNotice)
     }
 
     private func providerDetail(_ provider: RemoteProviderStatus) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: OrbitSettingsMetrics.margin) {
-                HStack(spacing: 12) {
-                    OrbitProviderIcon(
-                        providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 32,
-                        muted: !(provider.isEnabled && provider.isInstalled))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: [provider.title, provider.version].compactMap(\.self).joined(separator: " "))
-                            .font(.headline)
-                        HStack(spacing: 5) {
-                            statusDot(for: provider, size: 6)
-                            Text(verbatim: provider.compactStatusLine).foregroundStyle(.secondary)
-                        }
+        VStack(alignment: .leading, spacing: OrbitSettingsMetrics.margin) {
+            HStack(spacing: 12) {
+                OrbitProviderIcon(
+                    providerID: provider.baseKindID, fallbackSymbol: provider.symbol, size: 48,
+                    muted: !(provider.isEnabled && provider.isInstalled))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: [provider.title, provider.version].compactMap(\.self).joined(separator: " "))
+                        .font(.headline)
+                    HStack(spacing: 5) {
+                        statusDot(for: provider, size: 6)
+                        Text(verbatim: provider.compactStatusLine).foregroundStyle(.secondary)
                     }
                 }
-                Form { providerDetailRows(provider) }
-                    .formStyle(.columns)
-                    .fixedSize()
-                    .frame(maxWidth: .infinity)
             }
-            .padding(OrbitSettingsMetrics.margin)
+            OrbitSettingsForm(margin: 0) { providerDetailRows(provider) }
         }
+        .padding(OrbitSettingsMetrics.margin)
     }
 
     @ViewBuilder
@@ -345,13 +349,6 @@ struct OrbitProviderSettingsPane: View {
             provider.models.first(where: { $0.id == provider.defaultModelID })
             ?? provider.models.first(where: \.isDefault)
             ?? provider.models.first
-        let hasOverrides =
-            provider.displayNameOverride != nil || provider.defaultModelID != nil
-            || provider.defaultEffortID != nil || provider.customBinaryPath?.isEmpty == false
-            || provider.customArguments?.isEmpty == false || provider.homePath?.isEmpty == false
-            || (provider.authMethod?.isEmpty == false && provider.baseKindID != "antigravity")
-            || provider.gcpProject?.isEmpty == false || provider.gcpLocation?.isEmpty == false
-            || provider.hasAPIKey
         let supportsInAppAuth =
             isThisMac && ["antigravity", "codex", "claude"].contains(provider.baseKindID)
 
@@ -360,8 +357,6 @@ struct OrbitProviderSettingsPane: View {
         } else if provider.authStatus == "unauthenticated", let command = provider.signInHint {
             Text("To sign in, run “\(command)” in Terminal.").foregroundStyle(.secondary)
         }
-
-        fieldRow(.displayName, title: "Display name", placeholder: provider.title, provider: provider)
 
         if !provider.models.isEmpty {
             OrbitSettingsPopUp(
@@ -379,10 +374,11 @@ struct OrbitProviderSettingsPane: View {
                         )
                     }
                 ),
-                width: Self.controlWidth
+                width: OrbitSettingsMetrics.fieldWidth
             ) {
                 ForEach(provider.models) { model in Text(model.title).tag(model.id) }
             }
+            .orbitSettingsGroup()
         }
 
         if let activeModel, activeModel.efforts.count > 1 {
@@ -394,18 +390,49 @@ struct OrbitProviderSettingsPane: View {
                         sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, defaultEffortID: $0))
                     }
                 ),
-                width: Self.controlWidth
+                width: OrbitSettingsMetrics.fieldWidth
             ) {
                 ForEach(activeModel.efforts) { effort in Text(effort.title).tag(effort.id) }
             }
         }
 
-        if isThisMac { localRows(provider, hasOverrides: hasOverrides) }
+        Button("Details…") { showsDetails = true }
+            .orbitSettingsGroup()
+    }
+
+    /// The provider's name in Ohm, and what few people change.
+    private func detailsSheet(_ provider: RemoteProviderStatus) -> some View {
+        let hasOverrides =
+            provider.displayNameOverride != nil || provider.defaultModelID != nil
+            || provider.defaultEffortID != nil || provider.customBinaryPath?.isEmpty == false
+            || provider.customArguments?.isEmpty == false || provider.homePath?.isEmpty == false
+            || (provider.authMethod?.isEmpty == false && provider.baseKindID != "antigravity")
+            || provider.gcpProject?.isEmpty == false || provider.gcpLocation?.isEmpty == false
+            || provider.hasAPIKey
+
+        return OrbitSettingsSheet(height: nil) {
+            OrbitSettingsForm(margin: 0) {
+                fieldRow(.displayName, title: "Display name", placeholder: provider.title, provider: provider)
+                if isThisMac { localRows(provider) }
+            }
+        } actions: {
+            if isThisMac {
+                Button("Reset Overrides") {
+                    sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true))
+                }
+                .disabled(!hasOverrides)
+            }
+        }
+        // Done takes the fields away before one can lose focus.
+        .onDisappear {
+            guard let selectedProvider else { return }
+            for field in draft.values.keys { commitFocusedField(field, for: selectedProvider) }
+        }
     }
 
     /// Where the provider's command line and account live, which no other Mac shares.
     @ViewBuilder
-    private func localRows(_ provider: RemoteProviderStatus, hasOverrides: Bool) -> some View {
+    private func localRows(_ provider: RemoteProviderStatus) -> some View {
         if provider.baseKindID == "codex" || provider.baseKindID == "claude" {
             fieldRow(
                 .homePath,
@@ -440,12 +467,6 @@ struct OrbitProviderSettingsPane: View {
                     ? "None" : provider.defaultArguments.joined(separator: " "),
                 provider: provider
             )
-        }
-
-        if hasOverrides {
-            Button("Reset Overrides") {
-                sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, resetProvider: true))
-            }
         }
     }
 
@@ -485,14 +506,16 @@ struct OrbitProviderSettingsPane: View {
         sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, removeProvider: true))
     }
 
-    private func select(_ provider: RemoteProviderStatus) {
-        if let previous = selectedProvider, previous.id != provider.id, let field = focusedField {
+    /// Shows `provider`, or the general settings without one.
+    private func select(_ provider: RemoteProviderStatus?) {
+        if let previous = selectedProvider, previous.id != provider?.id, let field = focusedField {
             commitFocusedField(field, for: previous)
             focusedField = nil
         }
-        selectedProviderID = provider.id
-        draft.load(from: provider)
+        selectedProviderID = provider?.id
         credentialSaveError = nil
+        guard let provider else { return }
+        draft.load(from: provider)
         authController.resetIfIdle(for: provider.id)
     }
 
@@ -532,7 +555,7 @@ struct OrbitProviderSettingsPane: View {
                         prompt: Text(provider.hasAPIKey ? "Saved" : "Enter API key")
                     )
                     .labelsHidden()
-                    .frame(width: Self.controlWidth)
+                    .frame(width: OrbitSettingsMetrics.fieldWidth)
                     .focused($focusedField, equals: .apiKey)
                     .onSubmit { commitAPIKey(for: provider) }
                     if !draft.trimmed(.apiKey).isEmpty {
@@ -597,7 +620,7 @@ struct OrbitProviderSettingsPane: View {
                         }
                     }
                     .labelsHidden()
-                    .frame(width: Self.controlWidth)
+                    .frame(width: OrbitSettingsMetrics.fieldWidth)
                     .onSubmit { authController.submitInput(draft.takeAuthCode()) }
                     Button("Connect") { authController.submitInput(draft.takeAuthCode()) }
                         .disabled(draft.authCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -645,7 +668,7 @@ struct OrbitProviderSettingsPane: View {
                     sendPatch(RemoteProviderSettingsPatch(providerID: provider.id, authMethod: next))
                 }
             ),
-            width: Self.controlWidth,
+            width: OrbitSettingsMetrics.fieldWidth,
             options: options
         )
         .disabled(disabled)
@@ -794,7 +817,7 @@ struct OrbitProviderSettingsPane: View {
             HStack {
                 TextField(text: draftBinding(field), prompt: Text(verbatim: placeholder)) { Text(title) }
                     .labelsHidden()
-                    .frame(width: Self.controlWidth)
+                    .frame(width: OrbitSettingsMetrics.fieldWidth)
                     .focused($focusedField, equals: field)
                     .help(helpText)
                     .onSubmit { commitFocusedField(field, for: provider) }
@@ -884,8 +907,6 @@ struct OrbitProviderSettingsPane: View {
             let refreshed = loaded.first(where: { $0.id == selectedID })
         {
             draft.load(from: refreshed)
-        } else if let first = loaded.first {
-            select(first)
         }
     }
 
@@ -946,17 +967,10 @@ private struct CustomProviderSheet: View {
     private var path: String { binary.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        OrbitSettingsForm {
+        OrbitSettingsFormSheet(title: "Add", isReady: !path.isEmpty, action: submit) {
             field("Name", text: $name, prompt: "My ACP Agent")
             field("CLI path", text: $binary, prompt: "/usr/local/bin/my-agent")
             field("Arguments", text: $arguments, prompt: "acp")
-            HStack {
-                Button("Cancel", role: .cancel) { dismiss() }
-                Button("Add", action: submit)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(path.isEmpty)
-            }
-            .orbitSettingsGroup()
         }
     }
 
@@ -964,7 +978,7 @@ private struct CustomProviderSheet: View {
         OrbitSettingsRow(title) {
             TextField(text: text, prompt: Text(verbatim: prompt)) { Text(title) }
                 .labelsHidden()
-                .frame(width: OrbitProviderSettingsPane.controlWidth)
+                .frame(width: OrbitSettingsMetrics.fieldWidth)
         }
     }
 

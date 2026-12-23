@@ -208,7 +208,6 @@ private struct OrbitSettingsListButtonLabel: LabelStyle {
 
 /// A bordered list on the left, what it selects in a bordered area on the right, and controls below.
 struct OrbitSettingsListDetail<Items: View, Detail: View, Footer: View>: View {
-    var height = OrbitSettingsMetrics.listHeight
     @ViewBuilder let items: Items
     @ViewBuilder let detail: Detail
     @ViewBuilder let footer: Footer
@@ -224,7 +223,7 @@ struct OrbitSettingsListDetail<Items: View, Detail: View, Footer: View>: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .orbitSettingsBorder()
             }
-            .frame(height: height)
+            .frame(height: OrbitSettingsMetrics.listHeight)
             HStack { footer }
         }
         .padding(OrbitSettingsMetrics.margin)
