@@ -32,9 +32,15 @@ struct OrbitAskWorkTimelineView: View {
         }
     }
 
+    // MARK: - Static Variables
+
+    static let motion = Animation.smooth(duration: 0.26)
+
     // MARK: - Variables
 
     let turn: BrowserAskTurn
+    /// Whether the reply shows yet.
+    let hasReply: Bool
     let bodyFontSize: CGFloat
     let actions: OrbitAskStepActions
 
@@ -53,18 +59,14 @@ struct OrbitAskWorkTimelineView: View {
 
     private var showsThinkingIndicator: Bool {
         turn.state.isRunning && !turn.isReconnecting && turn.pendingApprovals.isEmpty
-            && !turn.steps.contains(where: \.isActive) && !turn.reply.contains { !$0.isWhitespace }
+            && !turn.steps.contains(where: \.isActive) && !hasReply
     }
 
     // MARK: - Body
 
     var body: some View {
         Group {
-            if turn.state.isRunning {
-                liveTimeline
-            } else if turn.hasWorkLog {
-                finishedTimeline
-            }
+            if turn.state.isRunning || turn.hasWorkLog { content }
         }
         .environment(\.orbitAskSource, OrbitAskSource(.work, of: turn))
         .onChange(of: quoting?.goal, initial: true) {
@@ -158,61 +160,59 @@ struct OrbitAskWorkTimelineView: View {
 
     // MARK: - Actions - Subviews
 
-    private var liveTimeline: some View {
-        let sections = Self.sections(of: turn)
-        return VStack(alignment: .leading, spacing: 8) {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                Text(verbatim: Self.headerLabel(for: turn, now: context.date))
-                    .font(OrbitAskStepMetrics.font)
-                    .foregroundStyle(OrbitAskStepMetrics.quiet)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-            .frame(minHeight: OrbitAskStepMetrics.rowHeight)
-            ForEach(sections) { section in
-                view(of: section, isLatest: section.id == sections.last?.id, isAlone: false)
-            }
-            if showsThinkingIndicator {
-                OrbitActivityShimmer(reduceMotion: reduceMotion) {
-                    Text("Thinking").font(OrbitAskStepMetrics.font).lineLimit(1)
-                }
-                .frame(minHeight: OrbitAskStepMetrics.rowHeight, alignment: .leading)
-            }
-        }
-    }
-
-    private var finishedTimeline: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Button {
-                toggle { places?.toggle("work", of: turn.id) }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(verbatim: Self.headerLabel(for: turn))
+    /// The line over the work, which says how long it has taken and later opens it.
+    private var header: some View {
+        let isRunning = turn.state.isRunning
+        return Button {
+            toggle { places?.toggle("work", of: turn.id) }
+        } label: {
+            HStack(spacing: 6) {
+                TimelineView(.periodic(from: .now, by: isRunning ? 1 : 3_600)) { context in
+                    Text(verbatim: Self.headerLabel(for: turn, now: context.date))
                         .font(OrbitAskStepMetrics.font)
                         .foregroundStyle(OrbitAskStepMetrics.quiet)
                         .monospacedDigit()
                         .lineLimit(1)
-                    OrbitAskChevron(isOpen: isExpanded)
-                    Spacer(minLength: 8)
                 }
-                .frame(minHeight: OrbitAskStepMetrics.rowHeight)
-                .padding(.vertical, 6)
-                .contentShape(Rectangle())
+                if !isRunning { OrbitAskChevron(isOpen: isExpanded).transition(.opacity) }
+                Spacer(minLength: 8)
             }
-            .buttonStyle(.plain)
-            .accessibilityValue(Text(isExpanded ? "Expanded" : "Collapsed"))
+            .frame(minHeight: OrbitAskStepMetrics.rowHeight)
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(!isRunning)
+        .accessibilityValue(isRunning ? Text(verbatim: "") : Text(isExpanded ? "Expanded" : "Collapsed"))
+    }
 
-            if isExpanded {
-                let sections = Self.sections(of: turn)
+    private var content: some View {
+        let isRunning = turn.state.isRunning
+        let sections = isRunning || isExpanded ? Self.sections(of: turn) : []
+        return VStack(alignment: .leading, spacing: 0) {
+            header
+            if isRunning || isExpanded {
                 VStack(alignment: .leading, spacing: 8) {
-                    // A turn that only thought and acted has nothing else to open.
-                    ForEach(sections) { view(of: $0, isLatest: false, isAlone: sections.count == 1) }
+                    ForEach(sections) { section in
+                        // A turn that only thought and acted has nothing else to open.
+                        view(
+                            of: section, isLatest: isRunning && section.id == sections.last?.id,
+                            isAlone: !isRunning && sections.count == 1
+                        )
+                        .transition(.opacity)
+                    }
+                    if showsThinkingIndicator {
+                        OrbitActivityShimmer(reduceMotion: reduceMotion) {
+                            Text("Thinking").font(OrbitAskStepMetrics.font).lineLimit(1)
+                        }
+                        .frame(minHeight: OrbitAskStepMetrics.rowHeight, alignment: .leading)
+                        .transition(.opacity)
+                    }
                 }
-                .padding(.top, 2)
-                .padding(.bottom, 10)
+                .padding(.bottom, isRunning ? 0 : 10)
                 .transition(.opacity)
             }
-            Divider()
+            if !isRunning { Divider().transition(.opacity) }
         }
         .clipped()
     }
@@ -289,6 +289,6 @@ struct OrbitAskWorkTimelineView: View {
     /// Opens or closes something in place: what the person pressed stays under the pointer.
     private func toggle(_ change: () -> Void) {
         holdPlace()
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.22), change)
+        withAnimation(reduceMotion ? nil : Self.motion, change)
     }
 }

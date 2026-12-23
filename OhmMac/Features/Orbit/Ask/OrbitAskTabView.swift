@@ -143,6 +143,7 @@ private struct OrbitAskTabContent: View {
     @State private var approvalPicture: NSImage?
     @State private var finder = OrbitAskFinder()
     @State private var quoting = OrbitAskQuoting()
+    @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
@@ -690,6 +691,7 @@ private struct OrbitAskTabContent: View {
                 scrollToBottomTrigger: scrollToBottomTrigger,
                 finder: finder,
                 quoting: quoting,
+                pace: pace,
                 places: places
             ) {
                 OrbitAskTurns(turns: thread.turns, places: places, spacing: 16) { index, turn in
@@ -705,7 +707,7 @@ private struct OrbitAskTabContent: View {
                             handoff
                         }
                         OrbitAskTurnView(
-                            turn: turn,
+                            latest: turn,
                             thread: thread,
                             ask: ask,
                             found: finder.found(in: turn),
@@ -771,6 +773,7 @@ private struct OrbitAskTabContent: View {
                             })
                 }
                 .environment(\.orbitAskQuoting, quoting)
+                .environment(\.orbitAskPace, pace)
             }
             .modifier(
                 OrbitAskFinding(finder: finder, turns: thread.turns, isEnabled: !isDrawer || isComposerFocused))

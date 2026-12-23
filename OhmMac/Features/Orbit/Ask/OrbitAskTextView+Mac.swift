@@ -280,3 +280,10 @@ extension OrbitAskSpace: NSViewRepresentable {
     func makeNSView(context: Context) -> OrbitAskSpaceView { make() }
     func updateNSView(_ view: OrbitAskSpaceView, context: Context) {}
 }
+
+extension OrbitAskSpaceView {
+    /// Ticks with the display.
+    static func clock(target: Any, selector: Selector) -> CADisplayLink? {
+        NSScreen.main?.displayLink(target: target, selector: selector)
+    }
+}

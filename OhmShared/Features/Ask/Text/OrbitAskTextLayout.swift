@@ -64,6 +64,9 @@ final class OrbitAskTextLayout: NSLayoutManager {
     var selected: NSRange? {
         didSet { if selected != oldValue { changed() } }
     }
+    /// The words that came in last, and when, until they are fully there.
+    private var coming: [(range: NSRange, start: CFTimeInterval)] = []
+    private var time: CFTimeInterval = 0
     var isInFront = true {
         didSet { if isInFront != oldValue, selected != nil { changed() } }
     }
@@ -101,7 +104,12 @@ final class OrbitAskTextLayout: NSLayoutManager {
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         storage.enumerateAttribute(.orbitChip, in: characters) { color, range, _ in
             guard let color = color as? OrbitPlatformColor else { return }
-            self.fill(range, with: color, at: origin, in: storage)
+            let start = self.coming.first { NSIntersectionRange($0.range, range).length > 0 }?.start
+            let strength = start.map(self.strength) ?? 1
+            self.fill(
+                range, with: strength == 1 ? color : color.withAlphaComponent(color.cgColor.alpha * strength),
+                at: origin,
+                in: storage)
         }
         for place in found where NSIntersectionRange(place, characters).length > 0 {
             let color = OrbitPlatformColor.systemYellow.withAlphaComponent(place == current ? 0.85 : 0.35)
@@ -126,15 +134,51 @@ final class OrbitAskTextLayout: NSLayoutManager {
         invalidateDisplay(forCharacterRange: NSRange(location: 0, length: storage.length))
     }
 
+    /// Has the words in `range` fade in from now on.
+    func comeIn(_ range: NSRange) {
+        guard range.length > 0 else { return }
+        time = CACurrentMediaTime()
+        coming.append((range, time))
+    }
+
+    /// Draws the words that come in as they are at `time`, and answers whether there are any left.
+    func fadeOn(to time: CFTimeInterval) -> Bool {
+        let length = textStorage?.length ?? 0
+        self.time = time
+        for (range, _) in coming where NSMaxRange(range) <= length { invalidateDisplay(forCharacterRange: range) }
+        coming.removeAll { NSMaxRange($0.range) > length || time - $0.start >= OrbitAskPace.fade }
+        return !coming.isEmpty
+    }
+
+    private func strength(since start: CFTimeInterval) -> CGFloat {
+        let part = min(1, max(0, (time - start) / OrbitAskPace.fade))
+        return 1 - (1 - part) * (1 - part)
+    }
+
     override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
-        super.drawGlyphs(forGlyphRange: glyphs, at: origin)
-        guard let storage = textStorage, let container = textContainers.first else { return }
         #if os(macOS)
             let context = NSGraphicsContext.current?.cgContext
         #else
             let context = UIGraphicsGetCurrentContext()
         #endif
         guard let context else { return }
+        var next = glyphs.location
+        for (range, start) in coming {
+            let part = NSIntersectionRange(glyphRange(forCharacterRange: range, actualCharacterRange: nil), glyphs)
+            guard part.length > 0, part.location >= next else { continue }
+            draw(NSRange(location: next, length: part.location - next), at: origin, in: context)
+            context.saveGState()
+            context.setAlpha(strength(since: start))
+            draw(part, at: origin, in: context)
+            context.restoreGState()
+            next = NSMaxRange(part)
+        }
+        draw(NSRange(location: next, length: NSMaxRange(glyphs) - next), at: origin, in: context)
+    }
+
+    private func draw(_ glyphs: NSRange, at origin: CGPoint, in context: CGContext) {
+        guard glyphs.length > 0, let storage = textStorage, let container = textContainers.first else { return }
+        super.drawGlyphs(forGlyphRange: glyphs, at: origin)
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
         storage.enumerateAttribute(.attachment, in: characters) { formula, range, _ in
             guard let shapes = (formula as? BrowserAskFormulaAttachment)?.shapes else { return }

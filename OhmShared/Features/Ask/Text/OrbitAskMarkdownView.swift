@@ -26,7 +26,8 @@ struct OrbitAskMarkdownView: View {
                 case .blocks(let blocks):
                     OrbitAskBlocksView(blocks: blocks, metrics: metrics, isMuted: isMuted)
                         .environment(\.orbitAskFound, found.after(places(before: index, in: pieces)))
-                case .visual(let block): OrbitAskVisualView(block: block, fontSize: fontSize)
+                case .visual(let block):
+                    OrbitAskVisualView(block: block, fontSize: fontSize).modifier(OrbitAskEaseIn())
                 }
             }
         }
@@ -99,7 +100,8 @@ private struct OrbitAskBlocksView: View {
                 switch section {
                 case .text(let parts):
                     OrbitAskText(parts: parts, found: found)
-                case .block(let block): view(of: block).environment(\.orbitAskFound, found)
+                case .block(let block):
+                    view(of: block).environment(\.orbitAskFound, found).modifier(OrbitAskEaseIn())
                 }
             }
         }
