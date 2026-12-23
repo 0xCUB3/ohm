@@ -651,6 +651,7 @@ actor OhmMacComputer {
         guard let window = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow else {
             throw BrowserBridgeError.scriptError("\(app.localizedName ?? "The app") shows no window to capture.")
         }
+        if AXIsProcessTrusted() { hand(for: app).refresh() }
         let sides = arguments["region"]?.arrayValue?.compactMap(\.doubleValue)
         let region = sides.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }?.intersection(window.bounds)
         do {

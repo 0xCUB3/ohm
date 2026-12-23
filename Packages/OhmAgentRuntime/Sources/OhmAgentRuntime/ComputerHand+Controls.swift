@@ -78,7 +78,7 @@ extension ComputerHand {
         -> ComputerOutcome
     {
         screen.show(.press, at: CGRect(origin: start, size: .zero))
-        let drag = Way(.front) {
+        let drag = Way(.front, .front) {
             self.screen.show(.move, at: CGRect(origin: end, size: .zero))
             try self.screen.drag(from: start, to: end, flags: flags)
             return true
@@ -132,8 +132,11 @@ extension ComputerHand {
             _ = self.screen.focus(target)
             return self.screen.selectText(text, in: target)
         }
-        let isMarked = { self.screen.selectedText(in: target) == wanted }
-        if let marked = try carryOut(.value, on: target, [way], mayRepeat: { false }, shows: isMarked) { return marked }
+        // A web page breaks lines differently in what it holds and what is selected.
+        func words(_ text: String?) -> String? { text.map { $0.filter { !$0.isWhitespace } } }
+        let isMarked = { self.screen.selectedText(in: target).map { words($0) == words(wanted) } ?? false }
+        let marked = try carryOut(.value, on: target, [way], mayRepeat: { false }, shows: isMarked)
+        if let marked, marked.ok || text != nil { return marked }
         guard text == nil else {
             throw BrowserBridgeError.scriptError("That text isn't in the control, or it lets no part be selected.")
         }
@@ -175,8 +178,9 @@ extension ComputerHand {
         guard let item, holds.isEmpty else { return (outcome(.menu), holds) }
         let isOn = { self.screen.read(item)?.isEnabled == true }
         let press = Way(.menu) { isOn() && self.screen.press(item) }
-        // Some apps say which items are on only with the menu open, in front.
-        let open = Way(.front) {
+        // Most apps say which items are on for text only when active, and some only with the menu open.
+        let pressAwake = Way(.menu, .awake) { isOn() && self.screen.press(item) }
+        let open = Way(.front, .front) {
             for menu in self.menus(above: item) {
                 _ = self.screen.press(menu)
                 self.screen.pause(0.12)
@@ -185,7 +189,7 @@ extension ComputerHand {
             try self.screen.send(.escape)
             return false
         }
-        guard let chosen = try carryOut(.menu, on: nil, [press, open], mayRepeat: { false }) else {
+        guard let chosen = try carryOut(.menu, on: nil, [press, pressAwake, open], mayRepeat: { false }) else {
             throw BrowserBridgeError.scriptError("\(path.last ?? "") can't be chosen now.")
         }
         return (chosen, [])

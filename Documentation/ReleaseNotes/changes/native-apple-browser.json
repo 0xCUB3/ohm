@@ -1896,7 +1896,7 @@
     {
       "id": "computer-use-checks-itself",
       "category": "fixed",
-      "message": "Ask and the ohm command work in apps behind other windows, check that each click, key and text did something, and say so when it didn't.",
+      "message": "Ask and the ohm command click and type in apps behind other windows without bringing them forward, check that it did something, and say so when it didn't.",
       "platforms": ["mac"]
     }
   ]

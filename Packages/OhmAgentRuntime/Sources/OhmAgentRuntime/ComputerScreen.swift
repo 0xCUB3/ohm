@@ -106,7 +106,7 @@ public protocol ComputerScreen {
 
     /// Whether the app has the keyboard now.
     var isInFront: Bool { get }
-    /// Whether any of the window the app works in is in sight. One that isn't may not draw, and leave things undone.
+    /// Whether any of the window the app works in is in sight.
     var isInSight: Bool { get }
     /// The control the app would send keys to.
     var focused: Element? { get }
@@ -124,6 +124,7 @@ public protocol ComputerScreen {
     func press(_ element: Element) -> Bool
     /// Selects the row, or opens the menu, that `element` is or lies in.
     func select(_ element: Element) -> Bool
+    func isSelected(_ element: Element) -> Bool
     /// Whether `element` offered `action` and took it.
     func perform(_ action: ComputerControlAction, on element: Element) -> Bool
     /// Moves what it lies in until `element` shows.
@@ -152,6 +153,15 @@ public protocol ComputerScreen {
     /// Sends to the app's process alone, in front or not, and throws when a password field could get it.
     func send(_ text: String) throws
     func send(_ stroke: ComputerStroke) throws
+
+    /// Tells the app that it is active and its window the one with the keyboard, which makes it draw. The person's app
+    /// keeps the front, and every key they press.
+    func wake()
+    /// Tells it that it no longer is.
+    func rest()
+    /// Clicks a place in the app, in the window of `element` where known, by events for its process alone. The pointer
+    /// stays the person's. False when no such window is there.
+    func post(_ click: ComputerClick, at point: CGPoint, on element: Element?) throws -> Bool
 
     /// Brings the app, and the window of `element`, to the front once the person pauses, or throws.
     func bringForward(for element: Element?) throws

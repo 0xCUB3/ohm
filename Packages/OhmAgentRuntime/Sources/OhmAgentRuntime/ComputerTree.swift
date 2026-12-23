@@ -59,6 +59,8 @@ public struct ComputerOutcome: Codable, Sendable, Equatable {
         case menu
         /// Keys sent to the app's process, which stays where it is.
         case keys
+        /// The pointer's events sent to the app's process, while the pointer stays where it is.
+        case events
         /// The app came to the front.
         case front
 

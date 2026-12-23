@@ -28,8 +28,9 @@ struct OhmMacComputerScreen: ComputerScreen {
     private static let describing = Mutex<Set<pid_t>>([])
 
     private static let secureField = "AXSecureTextField"
-    /// How long the person does nothing before an app comes forward over theirs.
-    private static let personPause = 0.6
+    /// How long the person does nothing before an app comes forward over theirs. macOS says when they last typed twice a
+    /// second, and half a second late, so this leaves them at least 0.6 seconds.
+    private static let personPause = 1.6
     private static let windowControls: Set<String> = [
         kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole,
     ]
@@ -99,10 +100,8 @@ struct OhmMacComputerScreen: ComputerScreen {
     /// The window the app works in: the one it says has the keyboard, or else its frontmost.
     var workingWindow: OhmMacComputerWindow? {
         let windows = OhmMacComputerWindow.windows(of: app.processIdentifier)
-        guard let focused = Self.element(root, kAXFocusedWindowAttribute) ?? Self.element(root, kAXMainWindowAttribute),
-            let frame = Self.frame(focused.native)
-        else { return windows.first }
-        return windows.first { Self.isSame($0.bounds, frame) } ?? windows.first
+        let focused = Self.element(root, kAXFocusedWindowAttribute) ?? Self.element(root, kAXMainWindowAttribute)
+        return focused.flatMap(listed) ?? windows.first
     }
 
     // MARK: - Initializers
@@ -138,6 +137,14 @@ struct OhmMacComputerScreen: ComputerScreen {
             Self.frame(window.native).map { Self.isSame($0, bounds) } == true
         }
         return sameFrame.first { Self.string($0.native, kAXTitleAttribute) == title } ?? sameFrame.first
+    }
+
+    /// The same window as the window server lists it. The app says it is one, so it needs no title there.
+    private func listed(_ window: Element) -> OhmMacComputerWindow? {
+        guard let frame = Self.frame(window.native) else { return nil }
+        let sameFrame = OhmMacComputerWindow.all(of: app.processIdentifier).filter { Self.isSame($0.bounds, frame) }
+        let title = Self.string(window.native, kAXTitleAttribute)
+        return sameFrame.first { $0.title == title } ?? sameFrame.first
     }
 
     /// Accessibility and the window server round a window's place each in its own way.
@@ -231,6 +238,10 @@ struct OhmMacComputerScreen: ComputerScreen {
             Self.isSettable(element.native, kAXSelectedAttribute)
         else { return false }
         return Self.set(element.native, kAXSelectedAttribute, kCFBooleanTrue)
+    }
+
+    func isSelected(_ element: Element) -> Bool {
+        Self.attribute(element.native, kAXSelectedAttribute) as? Bool == true
     }
 
     func perform(_ action: ComputerControlAction, on element: Element) -> Bool {
@@ -339,21 +350,24 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func insert(_ text: String, into element: Element) -> Bool {
         guard !IsSecureEventInputEnabled() else { return false }
-        // A web page says it took text at the caret when it didn't, and takes a whole value. Apps mostly take text at
-        // the caret, and only then notice it as typing.
-        return Self.isInPage(element.native)
-            ? replaceValue(of: element, with: text) || insertAtCaret(text, in: element)
-            : insertAtCaret(text, in: element) || replaceValue(of: element, with: text)
+        // Apps mostly take text at the caret, and only then notice it as typing.
+        guard Self.isInPage(element.native) else {
+            return insertAtCaret(text, in: element) || replaceValue(of: element, with: text)
+        }
+        // A web page says it took text at the caret when it didn't, and takes a whole value. An editor in it, which
+        // looks the same as any field of several lines, would show the text without its page knowing, so it gets keys.
+        return Self.string(element.native, kAXRoleAttribute) != kAXTextAreaRole
+            && (replaceValue(of: element, with: text) || insertAtCaret(text, in: element))
     }
 
-    /// Whether the app took it. One that only draws in sight shows it later, and another that doesn't isn't asked twice.
+    /// Whether the app took it. One that has yet to draw shows it only later.
     private func insertAtCaret(_ text: String, in element: Element) -> Bool {
         let before = value(of: element)
         guard Self.isSettable(element.native, kAXSelectedTextAttribute),
             Self.set(element.native, kAXSelectedTextAttribute, text as CFString)
         else { return false }
         for _ in 0..<10 where value(of: element) == before { pause(0.01) }
-        return value(of: element) != before || !isInSight
+        return true
     }
 
     /// Gives the field a whole value: what it holds, with `text` where the caret is.
@@ -430,6 +444,59 @@ struct OhmMacComputerScreen: ComputerScreen {
             event.postToPid(app.processIdentifier)
         }
         pause(0.01)
+    }
+
+    // MARK: - Actions - Working Behind
+
+    func wake() {
+        guard !isInFront, let window = workingWindow else { return }
+        post(.applicationActivated, to: window)
+        // A click on nothing makes it the one with the keyboard. It is far off, because two at an edge resize the window.
+        post(ComputerClick(), at: CGPoint(x: -20_000, y: -20_000), in: window)
+        pause(0.04)
+    }
+
+    func rest() {
+        // The person may have come to the app meanwhile, and it is active then.
+        guard !isInFront, let window = workingWindow else { return }
+        post(.applicationDeactivated, to: window)
+    }
+
+    /// What AppKit itself tells an app as it comes to the front or leaves it. Only the app hears it.
+    private func post(_ change: NSEvent.EventSubtype, to window: OhmMacComputerWindow) {
+        NSEvent.otherEvent(
+            with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: Int(window.id), context: nil, subtype: change.rawValue, data1: 0, data2: 0)?
+            .cgEvent?.postToPid(app.processIdentifier)
+    }
+
+    func post(_ click: ComputerClick, at point: CGPoint, on element: Element?) throws -> Bool {
+        try Task.checkCancellation()
+        // A control's own window gets it, though another of the app's may lie over that.
+        let own = element.flatMap { Self.element($0.native, kAXWindowAttribute) ?? Self.asWindow($0) }
+        let windows =
+            own.map { [listed($0)] }
+            ?? OhmMacComputerWindow.onScreen().filter { $0.pid == app.processIdentifier } + [workingWindow]
+        guard let window = windows.compactMap(\.self).first(where: { $0.bounds.contains(point) }) else { return false }
+        post(click, at: CGPoint(x: point.x - window.bounds.minX, y: point.y - window.bounds.minY), in: window)
+        return true
+    }
+
+    /// Posts a click at `place`, from the top left of `window`.
+    private func post(_ click: ComputerClick, at place: CGPoint, in window: OhmMacComputerWindow) {
+        // AppKit doesn't know another app's window here, and turns the place over by the main screen's height.
+        let location = CGPoint(x: place.x, y: CGDisplayBounds(CGMainDisplayID()).height - place.y)
+        let types: [NSEvent.EventType] =
+            click.isRight ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+        for count in 1...click.count {
+            for type in types {
+                NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: .init(rawValue: UInt(click.flags)),
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: Int(window.id), context: nil,
+                    eventNumber: 0, clickCount: count, pressure: 1)?.cgEvent?.postToPid(app.processIdentifier)
+                pause(0.02)
+            }
+        }
     }
 
     // MARK: - Actions - Coming Forward
@@ -705,10 +772,15 @@ struct OhmMacComputerWindow: Equatable {
 
     /// The app's windows, those in sight first, without the scraps apps keep for themselves.
     static func windows(of pid: pid_t) -> [OhmMacComputerWindow] {
+        all(of: pid).filter { $0.isOnScreen || $0.title?.isEmpty == false }
+    }
+
+    /// The app's windows, those in sight first.
+    static func all(of pid: pid_t) -> [OhmMacComputerWindow] {
         let all = listed([.optionAll, .excludeDesktopElements], kCGNullWindowID).filter {
             $0.pid == pid && $0.layer == 0 && $0.bounds.width > 40 && $0.bounds.height > 40
         }
-        return all.filter(\.isOnScreen) + all.filter { !$0.isOnScreen && $0.title?.isEmpty == false }
+        return all.filter(\.isOnScreen) + all.filter { !$0.isOnScreen }
     }
 
     private static func listed(_ option: CGWindowListOption, _ window: CGWindowID) -> [OhmMacComputerWindow] {

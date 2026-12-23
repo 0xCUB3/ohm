@@ -70,12 +70,17 @@ public final class ComputerHand<Screen: ComputerScreen> {
     private var shown = ""
     /// Whether the app was asked for its fuller description, and so is not asked again.
     public private(set) var isDescribedFully = false
-    /// What the app was seen to do while another had the front.
-    var behind = Behind.unknown
-    /// Whether each kind of action does what it should without the last resort, once known.
-    var works: [Kind: Bool] = [.menu: true]
-    /// Whether the app is in front because of what goes on now, and how many actions deep that is.
-    var hasComeForward = false
+    /// How the hand has the app stand now, and must for each kind of action.
+    var stance = Stance.behind
+    var needed: [Kind: Stance] = [:]
+    /// Whether the app leaves what it says as it was until it is awake, once known.
+    var drawsOnlyAwake: Bool?
+    /// The least noticeable stance in which each way has worked, and the ways the app only seems to take.
+    var works: [Skill: Stance] = [:]
+    var isVain: Set<Skill> = []
+    /// The row the last click selected.
+    private var chosen: Element?
+    /// How many actions deep what goes on now is.
     var depth = 0
 
     // MARK: - Initializers
@@ -95,6 +100,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
     public func read(
         window: Element?, maxDepth: Int = 40, maxNodes: Int = 800, refsExpireInSeconds: Int
     ) throws -> ComputerTree {
+        refresh()
         var walk = try walk(window, maxDepth: maxDepth, maxNodes: maxNodes, named: refs)
         if walk.isThin, !isDescribedFully {
             isDescribedFully = true
@@ -304,14 +310,24 @@ public final class ComputerHand<Screen: ComputerScreen> {
         on element: Element?, _ click: ComputerClick, at place: @escaping () throws -> CGPoint
     ) throws -> ComputerOutcome {
         let pays = weigh(clicking: element).pays
+        chosen = nil
         let press = Way(.accessibility) {
             element.map { self.act(on: $0, click) || self.actDescribed($0, click) } ?? false
         }
-        let point = Way(.front) {
+        // Once it has come forward the pointer is surer.
+        let event = Way(.events, .awake) {
+            try self.stance < .front && self.screen.post(click, at: place(), on: element)
+        }
+        let point = Way(.front, .front) {
             try self.screen.click(at: place(), click)
             return true
         }
-        guard let outcome = try carryOut(.press, on: element, [press, point], mayRepeat: { !pays }) else {
+        guard
+            let outcome = try carryOut(
+                .press, on: element, [press, event, point], mayRepeat: { !pays },
+                // A row that was selected before shows no change, and is as it should be.
+                isSo: { self.chosen.map(self.screen.isSelected) ?? false })
+        else {
             throw BrowserBridgeError.scriptError("\(name) takes no click there.")
         }
         return outcome
@@ -353,7 +369,11 @@ public final class ComputerHand<Screen: ComputerScreen> {
             guard let current = candidate, let role = screen.read(current)?.role, role != "AXWindow",
                 role != "AXWebArea", role != "AXScrollArea"
             else { break }
-            if screen.press(current) || screen.select(current) { return true }
+            if screen.press(current) { return true }
+            if screen.select(current) {
+                chosen = current
+                return true
+            }
             candidate = screen.parent(of: current)
         }
         guard let role = screen.read(element)?.role, ["AXTextField", "AXTextArea", "AXComboBox"].contains(role) else {
@@ -426,8 +446,14 @@ public final class ComputerHand<Screen: ComputerScreen> {
     /// Presses a key where the app has the keyboard, or first gives it to `element`. A shortcut goes to the menu item
     /// it stands for.
     public func press(_ stroke: ComputerStroke, on element: Element?) throws -> ComputerOutcome {
+        try inOneGo { try send(stroke, to: element) }
+    }
+
+    private func send(_ stroke: ComputerStroke, to element: Element?) throws -> ComputerOutcome {
         if element == nil, stroke.character != nil,
-            let chosen = try carryOut(.menu, on: nil, [Way(.menu) { self.screen.pressMenuItem(for: stroke) }])
+            let chosen = try carryOut(
+                .menu, on: nil,
+                [Stance.behind, .awake].map { Way(.menu, $0) { self.screen.pressMenuItem(for: stroke) } })
         {
             return chosen
         }
@@ -435,36 +461,39 @@ public final class ComputerHand<Screen: ComputerScreen> {
         try refuseSecure(element)
         show(.type, on: element ?? screen.focused)
         let pays = [ComputerStroke.returnKey, .space].contains(stroke) && weighKey().pays
+        // An app that isn't active takes a shortcut for a plain key, or drops it.
+        let isShortcut = stroke.character != nil
         return try carryOut(
-            stroke.character == nil ? .key : .shortcut, on: element, keys(to: element) { try self.screen.send(stroke) },
-            mayRepeat: { !pays })
+            isShortcut ? .shortcut : .key, on: element,
+            keys(to: element, isShortcut ? .awake : .behind) { try self.screen.send(stroke) }, mayRepeat: { !pays })
             ?? refused("the key")
     }
 
-    /// The ways to `send` keys to `target`: where the app is, and in front unless they were just sent there.
-    private func keys(to target: Element?, send: @escaping () throws -> Void) -> [Way] {
-        var wasInFront = false
-        return [
-            Way(.keys) {
-                guard try target.map(self.takesKeyboard) ?? true else { return false }
-                try self.refuseSecure(self.screen.focused)
-                wasInFront = self.screen.isInFront
-                try send()
-                return true
-            },
-            Way(.front) {
-                guard !wasInFront else { return false }
+    /// The ways to `send` keys to `target`: where the app is, awake, and in front, but once for each of these.
+    private func keys(to target: Element?, _ first: Stance = .behind, send: @escaping () throws -> Void) -> [Way] {
+        var sent: Stance?
+        return [Stance.behind, .awake, .front].filter { $0 >= first }.map { stance in
+            Way(stance == .front ? .front : .keys, stance) {
+                let now = self.standing
+                guard sent.map({ $0 < now }) ?? true else { return false }
                 if let target, !self.takesKeyboard(target) {
-                    try self.screen.click(at: self.place(of: target), ComputerClick())
+                    guard stance > .behind else { return false }
+                    let place = try self.place(of: target)
+                    if stance == .front {
+                        try self.screen.click(at: place, ComputerClick())
+                    } else if try !self.screen.post(ComputerClick(), at: place, on: target) {
+                        return false
+                    }
                     self.screen.pause(0.05)
                     // Keys that would land elsewhere aren't sent.
-                    if let focused = self.screen.focused, !self.isSame(focused, target) { return false }
+                    guard let focused = self.screen.focused, self.isSame(focused, target) else { return false }
                 }
                 try self.refuseSecure(self.screen.focused)
                 try send()
+                sent = now
                 return true
-            },
-        ]
+            }
+        }
     }
 
     /// Whether `element` has the keyboard inside its app, or takes it. A web page has none while its app is behind.
@@ -506,7 +535,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
     }
 
     func outcome(_ method: ComputerOutcome.Method, note: String? = nil) -> ComputerOutcome {
-        ComputerOutcome(method: method, note: note)
+        ComputerOutcome(method: stance == .front ? .front : method, note: note)
     }
 
     /// `text` in the parts it is entered in. Return and Tab are keys, except in a field of several lines, where they
