@@ -71,8 +71,11 @@ struct OrbitAskRail: View {
     @FocusState private var focused: Part?
 
     private var active: Int? { looked.flatMap { turns.indices.contains($0) ? $0 : nil } }
-    private var previous: Int? { place.current.flatMap { $0 > 0 ? $0 - 1 : nil } }
-    private var next: Int? { place.isAtEnd ? nil : place.current.flatMap { $0 + 1 < turns.count ? $0 + 1 : nil } }
+    /// `place` still tells of the last chat, which may be longer, until this one is laid out.
+    private var current: Int? { place.current.flatMap { turns.indices.contains($0) ? $0 : nil } }
+    private var told: Int { active ?? current ?? 0 }
+    private var previous: Int? { current.flatMap { $0 > 0 ? $0 - 1 : nil } }
+    private var next: Int? { place.isAtEnd ? nil : current.flatMap { $0 + 1 < turns.count ? $0 + 1 : nil } }
 
     // MARK: - Body
 
@@ -125,14 +128,14 @@ struct OrbitAskRail: View {
         .focusEffectDisabled()
         .focused($focused, equals: .marks)
         .onKeyPress(keys: [.upArrow, .downArrow, .home, .end, .return, .space, .escape], action: press)
-        .onChange(of: focused) { _, part in looked = part == .marks ? place.current ?? 0 : nil }
+        .onChange(of: focused) { _, part in looked = part == .marks ? current ?? 0 : nil }
         .accessibilityElement()
         .accessibilityLabel("Messages")
-        .accessibilityValue(Text(verbatim: turns[active ?? place.current ?? 0].displayPrompt))
+        .accessibilityValue(Text(verbatim: turns[told].displayPrompt))
         .accessibilityHint("Jumps to a message")
         .accessibilityAdjustableAction { look(by: $0 == .increment ? 1 : -1) }
         .accessibilityAction {
-            go(turns[active ?? place.current ?? 0].id)
+            go(turns[told].id)
             looked = nil
         }
         .accessibilityIdentifier("orbit-ask-rail")
@@ -211,7 +214,7 @@ struct OrbitAskRail: View {
     }
 
     private func look(by step: Int) {
-        looked = min(max((active ?? place.current ?? 0) + step, 0), turns.count - 1)
+        looked = min(max(told + step, 0), turns.count - 1)
     }
 
     private func press(_ press: KeyPress) -> KeyPress.Result {
@@ -223,7 +226,7 @@ struct OrbitAskRail: View {
         case .escape:
             guard looked != nil else { return .ignored }
             looked = nil
-        default: go(turns[active ?? place.current ?? 0].id)
+        default: go(turns[told].id)
         }
         return .handled
     }

@@ -2090,6 +2090,18 @@
       "category": "fixed",
       "message": "A message you send in Ask shows at once, also in a long chat.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-with-ohm-in-front",
+      "category": "fixed",
+      "message": "Ohm no longer quits when Ask uses another app while Ohm is in front.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "switching-to-a-shorter-chat",
+      "category": "fixed",
+      "message": "Ohm no longer quits when you go from a long chat to a shorter one.",
+      "platforms": ["mac"]
     }
   ]
 }
