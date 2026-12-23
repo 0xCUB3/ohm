@@ -1942,6 +1942,204 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "computer-use-checks-itself",
+      "category": "fixed",
+      "message": "Ask and the ohm command click and type in apps behind other windows without bringing them forward, check that it did something, and say so when it didn't.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "app-icon-background",
+      "category": "new",
+      "message": "Put Ohm's icon on another background in General settings, or on the Mac on any color you pick.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "desktop-tab-icon",
+      "category": "new",
+      "message": "Ohm's start page, menu, setup and settings wear its new icon, a browser tab shaped like an Ω.",
+      "platforms": ["windows", "linux"]
+    },
+    {
+      "id": "passwords-sync-icloud",
+      "category": "fixed",
+      "message": "Passwords and verification codes stay the same on all your devices through iCloud Keychain, and a device that is behind no longer brings an old password back.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passkeys-sync-icloud",
+      "category": "fixed",
+      "message": "Passkeys saved in Ohm sync to your other devices through iCloud Keychain.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-keyboard-autofill",
+      "category": "new",
+      "message": "Your passwords and verification codes in Ohm appear above the iPhone and iPad keyboard, in Ohm and in other apps, and fill with Face ID.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-page-passkeys",
+      "category": "new",
+      "message": "Websites in Ohm on iPhone and iPad accept the passkeys saved in Ohm and can save new ones.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "earlier-passwords",
+      "category": "new",
+      "message": "When two devices had different passwords for an account, Ohm uses the newest and keeps the other under Earlier Passwords.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-appear-live",
+      "category": "fixed",
+      "message": "Passwords that arrive from another device show up and fill without restarting Ohm.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-saved-counts",
+      "category": "new",
+      "message": "Password settings and ohm doctor say how many passwords, codes and passkeys are saved, and how many are in iCloud.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-grow-in-place",
+      "category": "fixed",
+      "message": "A visual in a chat builds up in place without flickering, and its top is never cut off.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-words-come-in-evenly",
+      "category": "improved",
+      "message": "Replies in Ask come in word by word at an even pace, and the chat glides along with them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-jumps-land",
+      "category": "fixed",
+      "message": "Going to a quote or a found word in a long chat always lands on it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-find-types-in-its-field",
+      "category": "fixed",
+      "message": "Find in Chat takes what you type at once, even with the chat list open, and Tab no longer stops at every paragraph of a chat.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-message-rail",
+      "category": "new",
+      "message": "A long chat in a wide window has a mark for each of your messages at its side. Point at one to see what it says, and click to go there.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-footnotes",
+      "category": "improved",
+      "message": "Footnotes in Ask's replies show as small raised numbers.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "video-returns-to-its-tab",
+      "category": "fixed",
+      "message": "A floating video goes back into its page when you return to its tab, also when that tab was open as Ohm started.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-pictures-codex-makes",
+      "category": "fixed",
+      "message": "Ask shows the pictures Codex makes, and a chat with a large one in it keeps working.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-keeps-the-cursor",
+      "category": "fixed",
+      "message": "Ask keeps the cursor in the message field after a chat's first message.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-chat-goes-on-with-another-agent",
+      "category": "fixed",
+      "message": "A chat whose agent is no longer on your Mac goes on with the one shown beside the message field, and returns to its own once that is back.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-plays-video-and-sound",
+      "category": "new",
+      "message": "Videos and sound files in Ask's replies play right in the chat, once you press play.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-reads-quotes-aloud",
+      "category": "fixed",
+      "message": "Reading a reply aloud no longer says the marks of a quote in it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-draws-on-the-gpu",
+      "category": "new",
+      "message": "Ask’s visuals can trace rays and draw 3D scenes on the GPU, which you turn by dragging.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "tab-close-button-has-room",
+      "category": "fixed",
+      "message": "A tab’s close button no longer touches its icon.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-a-sent-message-at-once",
+      "category": "fixed",
+      "message": "A message you send in Ask shows at once, also in a long chat.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "computer-use-with-ohm-in-front",
+      "category": "fixed",
+      "message": "Ohm no longer quits when Ask uses another app while Ohm is in front.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "switching-to-a-shorter-chat",
+      "category": "fixed",
+      "message": "Ohm no longer quits when you go from a long chat to a shorter one.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "links-open-without-a-window",
+      "category": "fixed",
+      "message": "A link from another app opens when Ohm runs with no window open.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "last-tab-closes-the-window",
+      "category": "new",
+      "message": "Closing a window’s last tab closes the window, which Settings > Tabs can turn off.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ready-to-type-when-ohm-opens",
+      "category": "improved",
+      "message": "The address field is ready to type in when Ohm opens on the Start Page.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "address-suggestions-stay-put",
+      "category": "fixed",
+      "message": "Suggestions in the address field stay in place as you type instead of blinking out with every letter, and web addresses no longer show up as searches.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "iphone-ask-opens-on-your-chats",
+      "category": "improved",
+      "message": "Ask opens on your chats on iPhone and iPad. Tap one to open it, swipe back for the list, or just type to start a new one.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-tabs-keep-up-with-your-finger",
+      "category": "fixed",
+      "message": "Swiping up to your tabs on iPhone keeps up with your finger however many are open, and each tab's close button is there as soon as the tab is.",
+      "platforms": ["ios"]
+    },
+    {
       "id": "sync-ad-blocker",
       "category": "new",
       "message": "Your Ad Blocker follows you to your other devices: which lists are on, the lists you added, your own filters and the websites you paused.",
@@ -1956,7 +2154,7 @@
     {
       "id": "sync-choose-parts",
       "category": "new",
-      "message": "Choose what syncs on each device: Spaces and Tabs, History, Ad Blocker and Settings.",
+      "message": "Choose what syncs on each device: Spaces and Tabs, History, Passwords, Ad Blocker and Settings.",
       "platforms": ["mac", "ios"]
     }
   ]

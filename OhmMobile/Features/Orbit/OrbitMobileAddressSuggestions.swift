@@ -65,10 +65,20 @@ struct OrbitMobileAddressSuggestions {
             ])
     }
 
+    /// Where the words are typed, which what ranks for them holds to.
+    private var origin: PaletteOrigin? {
+        browser.shownSpace.map {
+            PaletteOrigin(
+                windowID: browser.windowID, spaceID: $0.id, tabID: browser.shownTab?.id,
+                pageID: pages.activePage?.corePage.id, surface: .location)
+        }
+    }
+
     private var searchSections: [Section] {
+        guard let origin else { return [] }
         let raw = trimmedText
         let items = engine.mappedNavigationItems(
-            for: text, favicons: browser.core.state.favicons, includeFolders: false, limit: 12
+            for: text, origin: origin, favicons: browser.core.state.favicons, includeFolders: false, limit: 12
         )
         .filter {
             $0.isAllowed(
@@ -110,21 +120,14 @@ struct OrbitMobileAddressSuggestions {
 
     func refresh() {
         guard isSearching, !trimmedText.hasPrefix(">"), !trimmedText.hasPrefix("?"), !model.selectedSpaceIsLocked,
-            let space = browser.shownSpace
+            let origin
         else {
             engine.clear()
             return
         }
-        engine.queryLocation(
-            text: text,
-            windowID: browser.windowID,
-            spaceID: space.id,
-            tabID: browser.shownTab?.id,
-            pageID: pages.activePage?.corePage.id,
-            core: browser.core,
-            allowsCompletion: false,
-            allowsRemoteSuggestions: !browser.isPrivateBrowsing
-        )
+        engine.query(
+            text: text, origin: origin, core: browser.core, allowsCompletion: false,
+            allowsRemoteSuggestions: !browser.isPrivateBrowsing)
     }
 
     private static func looksLikeAddress(_ input: String) -> Bool {

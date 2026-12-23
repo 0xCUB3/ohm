@@ -4,6 +4,13 @@ import XCTest
 @testable import Ohm
 
 final class BrowserAskMathRendererTests: XCTestCase {
+    func testFootnotesShowTheirNumbersAndCodeKeepsItsOwn() {
+        func shown(_ text: String) -> String { String(BrowserAskRichParagraph.inlineMarkdown(text).characters) }
+        XCTAssertEqual(shown("It holds[^1]: see below[^12]."), "It holds¹: see below¹².")
+        XCTAssertEqual(shown("[^1]: The *first* source\n[^2]: Another"), "¹ The first source\n² Another")
+        XCTAssertEqual(shown("Use `[^1]` to leave out a 1"), "Use [^1] to leave out a 1")
+    }
+
     func testSplitsGaussSeidelMultiEquationBlock() {
         let input = #"""
             M = \begin{pmatrix} 1 & 0 \\ -c & 1 \end{pmatrix},\quad K = \begin{pmatrix} 0 & c \\ 0 & 0 \end{pmatrix},\quad M^{-1} = \begin{pmatrix} 1 & 0 \\ c & 1 \end{pmatrix},\; R = M^{-1}K = \begin{pmatrix} 0 & c \\ 0 & c^2 \end{pmatrix}

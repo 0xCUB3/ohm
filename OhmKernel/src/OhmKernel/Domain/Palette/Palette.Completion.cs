@@ -71,7 +71,8 @@ public sealed partial class Palette {
     #region Actions - Suggestions
 
     /// The fetched suggestions the shown rows and the typed text do not
-    /// already say, each as a search with `provider`.
+    /// already say, each as a search with `provider`. A suggestion that is an
+    /// address with its scheme is left out, since nobody searches for one.
     private IReadOnlyList<PaletteRow> Suggestions(string text, IReadOnlyList<string> remote, IReadOnlyList<PaletteRow> shown,
         SearchProvider provider) {
         if (remote.Count == 0) return [];
@@ -81,7 +82,8 @@ public sealed partial class Palette {
         foreach (var fetched in remote) {
             if (rows.Count >= Preferences.Limit(PaletteSource.Suggestions)) break;
             string suggestion = Collapsed(fetched);
-            if (suggestion.Length == 0 || suggestion.Length > MaximumSuggestionLength || !claimed.Add(Folded(suggestion))) continue;
+            if (suggestion.Length == 0 || suggestion.Length > MaximumSuggestionLength || !claimed.Add(Folded(suggestion))
+                || Uri.TryCreate(suggestion, UriKind.Absolute, out var address) && WebScheme.Named(address.Scheme) is not null) continue;
             rows.Add(Searching(PaletteRowKind.SearchSuggestion, suggestion, provider.Kind.RowTitle(provider.Title), provider.Search(suggestion),
                 provider));
         }

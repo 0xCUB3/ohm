@@ -3196,7 +3196,8 @@ struct AppPreferences: Equatable, Sendable {
         redocksVideoOnFocus: true,
         offersTabTidying: false,
         floatsMutedVideo: false,
-        hidesNowPlaying: false
+        hidesNowPlaying: false,
+        closesWindowWithLastTab: true
     )
 
     var startup: StartupBehavior
@@ -3222,6 +3223,7 @@ struct AppPreferences: Equatable, Sendable {
     var offersTabTidying: Bool
     var floatsMutedVideo: Bool
     var hidesNowPlaying: Bool
+    var closesWindowWithLastTab: Bool
 }
 
 struct AppPreferencesChanged: CoreChange, Equatable, Sendable {
@@ -7695,6 +7697,7 @@ struct OpenWindow: Intent, WindowIntent, Equatable, Sendable {
     let showingSpaceID: UUID?
     let showingTabs: [ShownTab]
     let restoresTabs: Bool
+    let hasScreen: Bool
 }
 
 struct OpenWorkspace: Intent, WorkspaceIntent, Equatable, Sendable {
@@ -12881,6 +12884,7 @@ struct AppPreferenceSwitch: Hashable, Sendable {
     static let completesInline = AppPreferenceSwitch(tag: 20, name: "completesInline")
     static let learnsPaletteChoices = AppPreferenceSwitch(tag: 21, name: "learnsPaletteChoices")
     static let showsNowPlaying = AppPreferenceSwitch(tag: 22, name: "showsNowPlaying")
+    static let closesWindowWithLastTab = AppPreferenceSwitch(tag: 23, name: "closesWindowWithLastTab")
 
     static let all: [AppPreferenceSwitch] = [
         offersTranslation,
@@ -12905,7 +12909,8 @@ struct AppPreferenceSwitch: Hashable, Sendable {
         prefersSitesOverSearch,
         completesInline,
         learnsPaletteChoices,
-        showsNowPlaying
+        showsNowPlaying,
+        closesWindowWithLastTab
     ]
 
     static func named(_ name: String?) -> AppPreferenceSwitch? {
@@ -40592,19 +40597,11 @@ struct SpaceHouse: Hashable, Sendable {
     var title: LocalizedStringResource { facts.title }
     var style: SpaceHouseStyle { facts.style }
     var look: SpaceBranding { facts.look }
-    var appIconName: String? { facts.appIconName }
     private let facts: Facts
 
-    private init(
-        tag: Int,
-        name: String,
-        title: LocalizedStringResource,
-        style: SpaceHouseStyle,
-        look: SpaceBranding,
-        appIconName: String?
-    ) {
+    private init(tag: Int, name: String, title: LocalizedStringResource, style: SpaceHouseStyle, look: SpaceBranding) {
         self.tag = tag
-        facts = Facts(name: name, title: title, style: style, look: look, appIconName: appIconName)
+        facts = Facts(name: name, title: title, style: style, look: look)
     }
 
     static let ohm = SpaceHouse(
@@ -40681,8 +40678,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: nil
+        )
     )
     static let moon = SpaceHouse(
         tag: 1,
@@ -40753,8 +40749,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: nil
+        )
     )
     static let summit = SpaceHouse(
         tag: 2,
@@ -40825,8 +40820,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: nil
+        )
     )
     static let lens = SpaceHouse(
         tag: 3,
@@ -40897,8 +40891,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: nil
+        )
     )
     static let spark = SpaceHouse(
         tag: 4,
@@ -40969,8 +40962,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: nil
+        )
     )
     static let grove = SpaceHouse(
         tag: 5,
@@ -41041,8 +41033,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: nil
+        )
     )
     static let winter = SpaceHouse(
         tag: 6,
@@ -41105,8 +41096,7 @@ struct SpaceHouse: Hashable, Sendable {
             gradientKind: nil,
             symbolGradient: nil,
             colorGradients: nil
-        ),
-        appIconName: "OhmWinter"
+        )
     )
     static let lion = SpaceHouse(
         tag: 7,
@@ -41182,8 +41172,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: "OhmLion"
+        )
     )
     static let storm = SpaceHouse(
         tag: 8,
@@ -41254,8 +41243,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: "OhmStorm"
+        )
     )
     static let dragon = SpaceHouse(
         tag: 9,
@@ -41331,8 +41319,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: "OhmDragon"
+        )
     )
     static let meadow = SpaceHouse(
         tag: 10,
@@ -41403,8 +41390,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: "OhmMeadow"
+        )
     )
     static let iron = SpaceHouse(
         tag: 11,
@@ -41480,8 +41466,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: "OhmIron"
+        )
     )
     static let river = SpaceHouse(
         tag: 12,
@@ -41552,8 +41537,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: "OhmRiver"
+        )
     )
     static let sun = SpaceHouse(
         tag: 13,
@@ -41629,8 +41613,7 @@ struct SpaceHouse: Hashable, Sendable {
                     )
                 ]
             )
-        ),
-        appIconName: "OhmSun"
+        )
     )
     static let vigil = SpaceHouse(
         tag: 14,
@@ -41693,8 +41676,7 @@ struct SpaceHouse: Hashable, Sendable {
             gradientKind: nil,
             symbolGradient: nil,
             colorGradients: nil
-        ),
-        appIconName: "OhmVigil"
+        )
     )
 
     static let all: [SpaceHouse] = [
@@ -41732,20 +41714,12 @@ struct SpaceHouse: Hashable, Sendable {
         let title: LocalizedStringResource
         let style: SpaceHouseStyle
         let look: SpaceBranding
-        let appIconName: String?
 
-        init(
-            name: String,
-            title: LocalizedStringResource,
-            style: SpaceHouseStyle,
-            look: SpaceBranding,
-            appIconName: String?
-        ) {
+        init(name: String, title: LocalizedStringResource, style: SpaceHouseStyle, look: SpaceBranding) {
             self.name = name
             self.title = title
             self.style = style
             self.look = look
-            self.appIconName = appIconName
         }
     }
 }

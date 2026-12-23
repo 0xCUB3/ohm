@@ -225,6 +225,29 @@ final class OrbitAskVisualsTests: XCTestCase {
         XCTAssertEqual(server.connections, 0)
     }
 
+    func testAShaderCompilesWithItsInputsAndSaysWhatDoesNot() async throws {
+        let page = document()
+        func shader(_ color: String) -> OrbitAskVisualDrawing {
+            drawing(
+                """
+                <input type="range" name="glow" min="0" max="1" step="any" value="1">
+                <script type="text/glsl" data-average>
+                uniform float glow;
+                void mainImage(out vec4 color, in vec2 at) { color = vec4(\(color)); }
+                </script>
+                """)
+        }
+        _ = try await page.draw(shader("glow, 0., random() * 0., 1."))
+        let canvases = try await run(page, "return document.querySelectorAll('canvas[data-shader]').length")
+        XCTAssertEqual(canvases as? Int, 1)
+        do {
+            _ = try await page.draw(shader("missing"))
+            XCTFail("The shader should not compile")
+        } catch OrbitAskVisualFailure.program(let reason) {
+            XCTAssertTrue(reason.contains("0:3: 'missing'"), reason)
+        }
+    }
+
     func testLateMessagesFromThePreviousDrawingCannotChangeTheNextOne() async throws {
         let page = document()
         _ = try await page.draw(drawing("<p>First</p>"))
@@ -317,11 +340,15 @@ final class OrbitAskVisualsTests: XCTestCase {
         let page = try XCTUnwrap(model.page)
         show(page.webView)
         model.set(drawing("<p>Finished</p>"))
-        try await wait { model.isLive }
+        XCTAssertTrue(model.isLive, "What shows of it stays until more is drawn.")
         XCTAssertTrue(page === model.page)
         XCTAssertNotNil(page.webView.window)
-        let text = try await run(page, "return document.body.innerText.trim()")
-        XCTAssertEqual(text as? String, "Finished")
+        var text: String?
+        for _ in 0..<200 where text != "Finished" {
+            try await Task.sleep(for: .milliseconds(50))
+            text = try await run(page, "return document.body.innerText.trim()") as? String
+        }
+        XCTAssertEqual(text, "Finished")
         await model.putAway()
     }
 

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The chat this Space shows: its turns, or why there are none yet. The Ask
-/// tab and the address field both show this one.
+/// A chat's turns, or why there can be none. The Ask tab and the address field
+/// both show this one.
 struct OrbitMobileAskConversation: View {
     // MARK: - Static Variables
 
@@ -10,11 +10,13 @@ struct OrbitMobileAskConversation: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    let chatID: UUID?
 
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var surfaceID = UUID()
+    @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
@@ -24,11 +26,8 @@ struct OrbitMobileAskConversation: View {
 
     /// The chat being read, which clears its unread mark.
     private var viewedID: UUID? {
-        scenePhase == .active && model.presentation.sheet == nil ? model.shownChat?.id : nil
+        scenePhase == .active && model.presentation.sheet == nil ? chatID : nil
     }
-
-    /// The Mac whose models the prompt bar shows, while the app is in front.
-    private var shownMacID: UUID? { scenePhase == .active && ask != nil ? model.askMac?.id : nil }
 
     // MARK: - Body
 
@@ -40,7 +39,7 @@ struct OrbitMobileAskConversation: View {
                     description: Text("Ask isn’t available in Private Browsing."))
             } else if ohm?.intelligence != nil, model.pairedMacs.isEmpty {
                 pairingPrompt
-            } else if let chat = model.shownChat, !chat.turns.isEmpty, let ask {
+            } else if let ask, let chat = chatID.flatMap(ask.thread), !chat.turns.isEmpty {
                 transcript(of: chat, in: ask)
             } else {
                 Color.clear
@@ -48,13 +47,10 @@ struct OrbitMobileAskConversation: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task { ohm?.activate() }
-        .task(id: model.shownChat?.id) {
-            guard let id = model.shownChat?.id else { return }
-            await ask?.loadTurns(of: id)
-            await ask?.refreshMemoryReceipts(in: id)
-        }
-        .task(id: shownMacID) {
-            if let shownMacID { await ask?.keepRemoteProvidersFresh(for: shownMacID) }
+        .task(id: chatID) {
+            guard let chatID else { return }
+            await ask?.loadTurns(of: chatID)
+            await ask?.refreshMemoryReceipts(in: chatID)
         }
         .onChange(of: viewedID, initial: true) { _, id in ask?.setViewedThread(id, forSurface: surfaceID) }
         .onDisappear { ask?.setViewedThread(nil, forSurface: surfaceID) }
@@ -81,6 +77,7 @@ struct OrbitMobileAskConversation: View {
             scrollToBottomTrigger: chat.turns.count,
             finder: model.askFinder,
             quoting: model.askQuoting,
+            pace: pace,
             places: places
         ) {
             OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
@@ -95,7 +92,7 @@ struct OrbitMobileAskConversation: View {
                         handoff
                     }
                     OrbitAskTurnView(
-                        turn: turn,
+                        latest: turn,
                         thread: chat,
                         ask: ask,
                         found: model.askFinder.found(in: turn),
@@ -114,6 +111,7 @@ struct OrbitMobileAskConversation: View {
             .padding(.horizontal, margin)
             .frame(maxWidth: .infinity)
             .environment(\.orbitAskQuoting, model.askQuoting)
+            .environment(\.orbitAskPace, pace)
         }
         .onChange(of: chat.id, initial: true) {
             model.askQuoting.open(chat.id, in: ask)
@@ -126,40 +124,5 @@ struct OrbitMobileAskConversation: View {
         .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
         .scrollDismissesKeyboard(.interactively)
         .modifier(OrbitAskFinding(finder: model.askFinder, turns: chat.turns))
-    }
-}
-
-/// The buttons over a chat, in the groups Safari's own toolbars use.
-struct OrbitMobileAskToolbar: ToolbarContent {
-    // MARK: - Variables
-
-    let model: MobileBrowserRootModel
-    /// Whether the chat list sits beside the chat, which leaves nothing to
-    /// open it.
-    var showsChatsBeside = false
-    /// Opens the chat from the address field in a tab of its own.
-    var expand: (() -> Void)?
-
-    // MARK: - Body
-
-    var body: some ToolbarContent {
-        if !showsChatsBeside {
-            ToolbarItem(placement: .topBarLeading) {
-                Button("Chats", systemImage: "list.bullet") { model.send(.present(.threads)) }
-            }
-        }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
-                .disabled(model.shownChat == nil)
-            if let expand {
-                Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)
-            } else if let chat = model.shownChat {
-                Menu {
-                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
-                } label: {
-                    Label("More", systemImage: "ellipsis")
-                }
-            }
-        }
     }
 }

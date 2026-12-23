@@ -58,6 +58,7 @@ private final class BrowserMobileApplication {
     let pages: MobileBrowserPageStore
     let spaceAccess: BrowserSpaceAccessController
     let vault: OhmAgentVaultController
+    let savedSignIns: SavedSignInWatch
     let shortcuts: BrowserShortcutStore
     let permissionCenter: BrowserSitePermissionCenter
     let pageStoreRegistry: MobileBrowserPageStoreRegistry
@@ -165,6 +166,13 @@ private final class BrowserMobileApplication {
         }
         OhmAgentVaultController.active = vault
         self.vault = vault
+        savedSignIns = SavedSignInWatch(
+            vault: browser.credentialVault, passkeys: vault.passkeyStore,
+            locks: { [weak core] in core?.spaceLocks ?? [:] })
+        if !usesIsolatedLaunch {
+            savedSignIns.start(
+                came: UIApplication.didBecomeActiveNotification, left: UIApplication.didEnterBackgroundNotification)
+        }
         Task { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
             await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
         }

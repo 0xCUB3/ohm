@@ -88,6 +88,7 @@ final class BrowserMacWindowCoordinator {
         }
         model.window = window
         model.pages.bindNativeWindow(window)
+        model.browser.closesWithLastTab = { [weak window] in window?.performClose(nil) }
         return windows[id] === model
     }
 

@@ -203,8 +203,9 @@ private struct OrbitTabCellView: View {
             }
             // The icon and title keep together as the tab changes width, which each would follow on its own.
             .geometryGroup()
-            .padding(.leading, centered ? 20 : OrbitSidebarMetrics.rowInset)
-            .padding(.trailing, audioSession != nil ? 42 : (centered ? 22 : OrbitSidebarMetrics.rowInset))
+            // The close button shows in the first 23 points of a tab in the strip.
+            .padding(.leading, centered ? 28 : OrbitSidebarMetrics.rowInset)
+            .padding(.trailing, audioSession != nil ? 42 : (centered ? 28 : OrbitSidebarMetrics.rowInset))
             .frame(
                 height: maxHeight == nil ? (centered ? OrbitTokens.controlHeight : OrbitSidebarMetrics.rowHeight) : nil
             )

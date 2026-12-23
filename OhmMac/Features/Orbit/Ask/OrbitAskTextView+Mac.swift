@@ -48,6 +48,9 @@ extension OrbitAskTextView {
         autoresizingMask = isBox && shape.wraps ? [.width] : []
     }
 
+    /// Tab goes from control to control, past what can only be read.
+    override var canBecomeKeyView: Bool { false }
+
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
         fitContainer()
@@ -279,4 +282,11 @@ final class OrbitAskTextScroller: NSScrollView {
 extension OrbitAskSpace: NSViewRepresentable {
     func makeNSView(context: Context) -> OrbitAskSpaceView { make() }
     func updateNSView(_ view: OrbitAskSpaceView, context: Context) {}
+}
+
+extension OrbitAskSpaceView {
+    /// Ticks with the display.
+    static func clock(target: Any, selector: Selector) -> CADisplayLink? {
+        NSScreen.main?.displayLink(target: target, selector: selector)
+    }
 }

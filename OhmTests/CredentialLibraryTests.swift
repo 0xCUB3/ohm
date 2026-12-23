@@ -47,9 +47,8 @@ final class CredentialLibraryTests: XCTestCase {
             await local.items(in: service) + cloud.items(in: service)
         }
 
-        func item(account: String, in service: String) async -> CredentialKeychainItem? {
-            if let item = await local.item(account: account, in: service) { return item }
-            return await cloud.item(account: account, in: service)
+        func items(account: String, in service: String) async -> [CredentialKeychainItem] {
+            await local.items(account: account, in: service) + cloud.items(account: account, in: service)
         }
 
         func upsert(_ item: CredentialKeychainItem, in service: String) async throws {
@@ -107,13 +106,16 @@ final class CredentialLibraryTests: XCTestCase {
             Old(space: home, username: "cloud", password: "synced", notes: "n", isInICloud: true),
             Old(space: work, username: "cloud", password: "synced", isInICloud: true),
         ]
-        let expected = Set(old.map { "\($0.username)/\($0.password)" })
+        let everything = Set(old.map { "\($0.username)/\($0.password)" })
+        // Two passwords of one account are one login, which the newer stands for.
+        let expected = everything.subtracting(["bob/old"])
 
         let whole = Device()
         try await file(old, in: whole)
         let settled = try await logins(of: whole)
         XCTAssertEqual(Set(settled.map(\.secret)), expected)
         XCTAssertEqual(settled.count, expected.count, "Copies of one login are one login.")
+        XCTAssertEqual(settled.first { $0.secret == "bob/new" }?.earlier, ["old"], "Nothing is lost silently.")
         XCTAssertEqual(settled.first { $0.secret == "ada/secret" }?.notes, "pin")
         let left = await whole.local.services(withPrefix: CredentialKeychainNamespace.spacesPrefix(Self.prefix))
         XCTAssertTrue(left.isEmpty)
@@ -126,7 +128,7 @@ final class CredentialLibraryTests: XCTestCase {
             _ = try? await logins(of: device)
             // Between two starts everything is somewhere, whatever it is filed as.
             let everywhere = await secrets(in: device)
-            XCTAssertTrue(everywhere.isSuperset(of: expected.map { String($0.split(separator: "/")[1]) }), "\(stop)")
+            XCTAssertTrue(everywhere.isSuperset(of: everything.map { String($0.split(separator: "/")[1]) }), "\(stop)")
             await device.stop(after: nil)
             let finished = try await logins(of: device)
             XCTAssertEqual(finished.map(\.secret).sorted(), settled.map(\.secret).sorted(), "Stopped after \(stop)")
@@ -165,11 +167,12 @@ final class CredentialLibraryTests: XCTestCase {
         let onMac = try await logins(of: mac)
         let again = try await logins(of: phone)
 
-        let both = ["a/secret", "b/1", "b/2"]
+        let both = ["a/secret", "b/1"]
         XCTAssertEqual(onPhone.map(\.secret).sorted(), both + ["phone/secret"])
         XCTAssertEqual(onMac.map(\.secret).sorted(), both + ["mac/secret"])
         XCTAssertEqual(again, onPhone)
-        XCTAssertEqual(Set(onMac.map(\.id)).intersection(onPhone.map(\.id)).count, 3)
+        XCTAssertEqual(Set(onMac.map(\.id)).intersection(onPhone.map(\.id)).count, 2)
+        XCTAssertEqual(onMac.first { $0.secret == "b/1" }?.earlier, ["2"])
         // Builds that read only Spaces still find what iCloud holds.
         let olderBuilds = await cloud.services(withPrefix: CredentialKeychainNamespace.spacesPrefix(Self.prefix))
         XCTAssertEqual(olderBuilds.count, 3)
@@ -262,6 +265,189 @@ final class CredentialLibraryTests: XCTestCase {
         XCTAssertLessThanOrEqual(changes, 12, "Every place it can stop was tried.")
     }
 
+    // MARK: - Actions - iCloud
+
+    /// With syncing on, what each device alone had goes to iCloud, wherever it stops, and both devices then show the
+    /// same: one login for each account, with its newest password and what it was before.
+    func testWhatTwoDevicesAloneHadIsOnBothWhereverItStops() async throws {
+        let twin = UUID()
+        func fill(_ mac: Device, _ phone: Device) async throws {
+            try await file(
+                [
+                    Old(id: twin, space: work, username: "a", password: "new", notes: "pin", updated: 9),
+                    Old(space: work, username: "same"), Old(space: work, username: "mac"),
+                ], in: mac)
+            try await file(
+                [
+                    Old(id: twin, space: work, username: "a", password: "old", updated: 2),
+                    Old(space: home, username: "same"), Old(space: home, username: "phone"),
+                ], in: phone)
+        }
+        let expected = ["a/new", "mac/secret", "phone/secret", "same/secret"]
+        var changes = 0
+        var stop: Int?
+        repeat {
+            for macFirst in [true, false] {
+                let cloud = InMemoryCredentialKeychainStore()
+                let (mac, phone) = (Device(cloud: cloud), Device(cloud: cloud))
+                try await fill(mac, phone)
+                let (first, second) = macFirst ? (mac, phone) : (phone, mac)
+                await first.stop(after: stop)
+                _ = try? await logins(of: first, syncs: true)
+                if stop == nil { changes = max(changes, await first.changes) }
+                let everywhere = await secrets(in: mac).union(await secrets(in: phone))
+                XCTAssertTrue(everywhere.isSuperset(of: ["new", "old", "secret"]), "Stopped after \(stop ?? -1)")
+                await first.stop(after: nil)
+                await second.stop(after: nil)
+                _ = try await logins(of: second, syncs: true)
+                _ = try await logins(of: first, syncs: true)
+                let (onMac, onPhone) = (
+                    try await logins(of: mac, syncs: true), try await logins(of: phone, syncs: true)
+                )
+                XCTAssertEqual(onMac, onPhone, "Stopped after \(stop ?? -1)")
+                XCTAssertEqual(onMac.map(\.secret).sorted(), expected, "Stopped after \(stop ?? -1)")
+                let a = onMac.first { $0.secret == "a/new" }
+                XCTAssertEqual(a?.earlier, ["old"])
+                XCTAssertEqual(a?.notes, "pin")
+                for device in [mac, phone] {
+                    let left = await device.local.items(in: CredentialKeychainNamespace.service(prefix: Self.prefix))
+                    XCTAssertTrue(left.isEmpty)
+                }
+            }
+            stop = (stop ?? -1) + 1
+        } while stop! <= changes
+        XCTAssertGreaterThan(changes, 8)
+    }
+
+    /// A device that still has an old password doesn't bring it back over a newer one by using it.
+    func testUsingALoginChangesNothingInICloud() async throws {
+        let device = Device()
+        try await file([Old(space: work, isInICloud: true)], in: device)
+        let vault = vault(over: device, syncs: true)
+        let kept = try await vault.descriptors()
+        let login = try XCTUnwrap(kept.first)
+        let service = CredentialKeychainNamespace.service(prefix: Self.prefix)
+        let before = await device.cloud.items(in: service)
+        let used = Date(timeIntervalSince1970: 50)
+        try await vault.noteUse(of: login.id, at: used)
+        let after = await device.cloud.items(in: service)
+        XCTAssertEqual(before, after)
+        let shown = try await vault.descriptors().first?.lastUsedAt
+        XCTAssertEqual(shown, used)
+        let elsewhere = await device.cloud.services(withPrefix: Self.prefix).filter { $0.hasSuffix("-used") }
+        XCTAssertTrue(elsewhere.isEmpty, "When this device used it stays here.")
+    }
+
+    /// Turned off, syncing takes nothing out of iCloud, even as it is edited, and what is saved then stays here until
+    /// it is on again.
+    func testTurningSyncingOffTakesNothingAway() async throws {
+        let device = Device()
+        try await file([Old(space: work, username: "cloud", isInICloud: true)], in: device)
+        let off = vault(over: device)
+        let shown = try await off.descriptors()
+        let known = try XCTUnwrap(shown.first)
+        let record = try await off.credential(id: known.id)
+        var edited = try XCTUnwrap(record)
+        edited.password = "edited"
+        try await off.save(edited)
+        try await off.save(
+            BrowserCredential(
+                descriptor: CredentialDescriptor(spaceID: work, origin: known.origin, username: "here"),
+                password: "only"))
+        let service = CredentialKeychainNamespace.service(prefix: Self.prefix)
+        var cloud = await device.cloud.items(in: service).map { String(decoding: $0.secret, as: UTF8.self) }
+        XCTAssertEqual(cloud, ["edited"])
+        var here = await device.local.items(in: service).map { String(decoding: $0.secret, as: UTF8.self) }
+        XCTAssertEqual(here, ["only"])
+
+        _ = try await logins(of: device, syncs: true)
+        cloud = await device.cloud.items(in: service).map { String(decoding: $0.secret, as: UTF8.self) }.sorted()
+        here = await device.local.items(in: service).map { String(decoding: $0.secret, as: UTF8.self) }
+        XCTAssertEqual(cloud, ["edited", "only"])
+        XCTAssertEqual(here, [])
+    }
+
+    /// Passkeys reach the other device, keep their key, and never sign with a count a site has seen already.
+    func testPasskeysSyncAndEveryDeviceCountsOnward() async throws {
+        func passkey(_ count: UInt32) -> VaultPasskeyRecord {
+            VaultPasskeyRecord(
+                metadata: VaultPasskeyMetadata(
+                    spaceID: work, credentialID: Data([1]), rpId: "shop.example", userHandle: Data([9]),
+                    userName: "ada", userDisplayName: "Ada", signCount: count,
+                    createdAt: Date(timeIntervalSince1970: 1)),
+                privateKeyData: Data([1, 1]))
+        }
+        let cloud = InMemoryCredentialKeychainStore()
+        let (mac, phone) = (Device(cloud: cloud), Device(cloud: cloud))
+        // Each had its own copy of one passkey, and the Mac used it.
+        try await passkeys(over: mac).savePasskey(passkey(7))
+        try await passkeys(over: phone).savePasskey(passkey(0))
+        _ = try await passkeys(over: phone, syncs: true).passkeys()
+        _ = try await passkeys(over: mac, syncs: true).passkeys()
+        let (onMac, onPhone) = (
+            try await passkeys(over: mac, syncs: true).passkeys(),
+            try await passkeys(over: phone, syncs: true).passkeys()
+        )
+        XCTAssertEqual(onMac.map(\.signCount), [7])
+        XCTAssertEqual(onMac, onPhone)
+        let id = try XCTUnwrap(onPhone.first?.id)
+        let record = try await passkeys(over: phone, syncs: true).passkeyRecord(id: id)
+        XCTAssertEqual(record?.privateKeyData, Data([1, 1]))
+
+        // They sign in turn, a second apart, and neither hears how far the other came.
+        var last: UInt32 = 7
+        for second in 0..<6 {
+            let device = second.isMultiple(of: 2) ? mac : phone
+            let store = passkeys(over: device, syncs: true)
+            let date = Date(timeIntervalSince1970: 1_800_000_000 + Double(second))
+            let record = try await store.passkeyRecord(id: id)
+            let count = try XCTUnwrap(record).metadata.nextSignCount(at: date)
+            XCTAssertGreaterThan(count, last)
+            try await store.noteUse(of: id, at: date, signCount: count)
+            last = count
+        }
+        XCTAssertEqual(passkey(0).metadata.nextSignCount(at: .now), 0, "One that never counted doesn't start to.")
+
+        try await passkeys(over: mac, syncs: true).deletePasskey(id: id)
+        let left = try await passkeys(over: phone, syncs: true).passkeys()
+        XCTAssertTrue(left.isEmpty)
+    }
+
+    /// The AutoFill extension reads what the app saved, newest first, and nothing of a Space the app said is locked.
+    func testTheExtensionReadsTheLibraryAsTheAppDoes() async throws {
+        let device = Device()
+        try await file(
+            [
+                Old(space: work, username: "a", password: "old", updated: 1),
+                Old(space: home, username: "a", password: "new", notes: "n", updated: 5),
+                Old(space: gone, username: "b", password: "kept"),
+            ], in: device)
+        let app = vault(over: device)
+        let shown = try await app.descriptors()
+        let extensionVault = AutofillVault(store: device, prefix: Self.prefix)
+        let choices = try await extensionVault.loginChoices(.password)
+        XCTAssertEqual(Set(choices.map(\.id)), Set(shown.map(\.id)))
+        let a = try XCTUnwrap(choices.first { $0.user == "a" })
+        var filled = try await extensionVault.password(of: a.id)
+        XCTAssertEqual(filled.user, "a")
+        XCTAssertEqual(filled.password, "new")
+        // The system may name a copy a newer one has taken over from since.
+        let earlier = try await app.earlier(than: a.id)
+        let before = try XCTUnwrap(earlier.first)
+        filled = try await extensionVault.password(of: before.descriptor.id)
+        XCTAssertEqual(filled.password, "new")
+
+        try await CredentialLockNote(store: device, prefix: Self.prefix).write([home, gone])
+        let open = try await extensionVault.loginChoices(.password)
+        XCTAssertEqual(open.map(\.user), ["a"])
+        filled = try await extensionVault.password(of: before.descriptor.id)
+        XCTAssertEqual(filled.password, "old", "What is behind the lock stands for nothing.")
+        do {
+            _ = try await extensionVault.password(of: try XCTUnwrap(choices.first { $0.user == "b" }).id)
+            XCTFail("It is locked.")
+        } catch {}
+    }
+
     // MARK: - Actions - Locks
 
     func testALockCoversWhatWasSavedBehindItInEverySpace() async throws {
@@ -302,19 +488,24 @@ final class CredentialLibraryTests: XCTestCase {
         let id: UUID
         let secret: String
         let notes: String?
+        let earlier: [String]
     }
 
-    private func vault(over device: Device) -> KeychainCredentialVault {
-        KeychainCredentialVault(store: device, servicePrefix: Self.prefix)
+    private func vault(over device: Device, syncs: Bool = false) -> KeychainCredentialVault {
+        KeychainCredentialVault(store: device, servicePrefix: Self.prefix, syncs: { syncs })
+    }
+
+    private func passkeys(over device: Device, syncs: Bool = false) -> KeychainPasskeyStore {
+        KeychainPasskeyStore(store: device, servicePrefix: Self.prefix, locks: { _ in [:] }, syncs: { syncs })
     }
 
     /// What a launch on `device` finds, once it moved what it could.
-    private func logins(of device: Device) async throws -> [Kept] {
-        try await vault(over: device).records().map {
+    private func logins(of device: Device, syncs: Bool = false) async throws -> [Kept] {
+        try await vault(over: device, syncs: syncs).records().map {
             Kept(
                 id: $0.credential.descriptor.id,
                 secret: "\($0.credential.descriptor.username)/\($0.credential.password)",
-                notes: $0.extras.notes.nilIfEmpty)
+                notes: $0.extras.notes.nilIfEmpty, earlier: $0.earlier.map(\.password))
         }
     }
 

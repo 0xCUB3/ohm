@@ -87,7 +87,7 @@ struct CredentialKeychainCodec {
             metadata: try encoder.encode(
                 StoredExtrasMetadata(
                     version: StoredExtrasMetadata.currentVersion, ownerID: descriptor.id, summary: extras.summary)),
-            secret: try encoder.encode(StoredExtrasSecret(notes: extras.notes.nilIfEmpty, codeLink: extras.codeLink)),
+            secret: try encoder.encode(SavedLoginExtrasSecret(notes: extras.notes.nilIfEmpty, codeLink: extras.codeLink)),
             isSynchronizable: descriptor.isSynchronizable)
     }
 
@@ -95,7 +95,7 @@ struct CredentialKeychainCodec {
     /// build reads.
     func extras(from item: CredentialKeychainItem, expectedID: UUID) -> BrowserCredentialExtras? {
         guard extrasSummary(account: item.account, metadata: item.metadata, expectedID: expectedID) != nil,
-            let secret = try? decoder.decode(StoredExtrasSecret.self, from: item.secret)
+            let secret = try? decoder.decode(SavedLoginExtrasSecret.self, from: item.secret)
         else { return nil }
         return BrowserCredentialExtras(notes: secret.notes ?? "", codeLink: secret.codeLink)
     }
@@ -138,26 +138,18 @@ struct CredentialKeychainCodec {
 // MARK: - Library
 
 extension CredentialLibraryShelf {
-    /// The logins Spaces kept, with the notes and codes beside them.
+    /// The logins, with the notes and codes beside them.
     static let logins = CredentialLibraryShelf(
         suffix: "", companionSuffix: "-extras",
-        label: { account, metadata in
-            guard let login = try? JSONDecoder().decode(CredentialDescriptor.self, from: metadata),
-                CredentialKeychainCodec().account(for: login.id) == account
-            else { return nil }
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .sortedKeys
-            let sites = login.origins.map(\.description).sorted()
-            guard let subject = try? encoder.encode([login.username] + sites),
-                let scope = try? encoder.encode(login.scope)
-            else { return nil }
-            return Label(id: login.id, spaceID: login.spaceID, subject: subject + scope, updatedAt: login.updatedAt)
-        },
-        renamed: { item, id, spaceID in
-            guard let login = try? JSONDecoder().decode(CredentialDescriptor.self, from: item.metadata) else {
+        label: { Label(login: $0, metadata: $1) },
+        rewritten: { item, id, spaceID, isSynchronizable in
+            guard var login = try? JSONDecoder().decode(CredentialDescriptor.self, from: item.metadata) else {
                 return nil
             }
-            guard login.id != id || login.spaceID != spaceID else { return item }
+            guard login.id != id || login.spaceID != spaceID || login.isSynchronizable != isSynchronizable else {
+                return item
+            }
+            login.isSynchronizable = isSynchronizable
             return try? CredentialKeychainCodec().item(
                 for: BrowserCredential(
                     descriptor: login.moved(to: spaceID, as: id),
@@ -178,10 +170,4 @@ private struct StoredExtrasMetadata: Codable {
     let version: Int
     let ownerID: UUID
     let summary: BrowserCredentialExtrasSummary
-}
-
-/// What a companion item keeps as its secret.
-private struct StoredExtrasSecret: Codable {
-    let notes: String?
-    let codeLink: String?
 }

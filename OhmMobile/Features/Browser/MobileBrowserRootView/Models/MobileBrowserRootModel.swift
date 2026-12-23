@@ -98,6 +98,7 @@ extension MobileBrowserRootModel {
     func prepareBrowser() {
         guard !hasPreparedBrowser else { return }
         hasPreparedBrowser = true
+        pages.openPasswords = { [weak self] in self?.openSettings(section: .passwords) }
         // A launch onto a web page compiles the rules now, and any other with
         // its first web page. A page waits for them itself, a moment at most,
         // so the launch never does.
@@ -185,11 +186,12 @@ extension MobileBrowserRootModel {
         pages.select()
     }
 
-    /// Keeps a picture of the page about to leave the screen, which the tab
-    /// overview has already taken if that is where it is.
+    /// Keeps a picture of the page about to leave the screen, unless the tab
+    /// overview has taken it.
     private func picturePage() {
-        guard presentation.surface != .overview else { return }
-        if let page = selectedPage { tabPictures.capture(page) }
+        guard let page = selectedPage, presentation.surface != .overview || tabPictures.pendingTabID == page.tabID
+        else { return }
+        tabPictures.capture(page)
     }
 
     func openSettings(section: OrbitSettingsView.SectionID = .general) {

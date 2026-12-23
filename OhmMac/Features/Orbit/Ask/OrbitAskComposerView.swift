@@ -102,9 +102,7 @@ struct OrbitAskComposerView: View {
     private var targetHostID: UUID? { host?.id }
     private var hostProviders: [BrowserAskProvider] { ask.providers(for: targetHostID) }
     private var resolvedModelSelection: ModelSelection {
-        let defaults = ask.defaultSelection(for: askFolder)
-        let pid = thread?.providerID ?? defaults.providerID
-        let mid = thread?.modelID ?? defaults.modelID
+        let (pid, mid, _) = thread.map(ask.selection) ?? ask.defaultSelection(for: askFolder)
         let provider =
             ask.provider(pid, for: targetHostID) ?? hostProviders.first(where: \.isReady) ?? hostProviders.first
         let model = provider?.models.first { $0.id == mid } ?? provider?.defaultModel
@@ -982,12 +980,12 @@ struct OrbitAskComposerView: View {
     @ViewBuilder
     private var modelControls: some View {
         let providers = hostProviders
-        let defaults = ask.defaultSelection(for: askFolder)
+        let chosen = thread.map(ask.selection) ?? ask.defaultSelection(for: askFolder)
         let selection = resolvedModelSelection
         let providerID = selection.providerID
         let provider = selection.provider
         let model = selection.model
-        let effortID = thread?.effortID ?? defaults.effortID ?? model?.defaultEffortID
+        let effortID = chosen.effortID ?? model?.defaultEffortID
         let resolved = thread?.turns.last?.modelTitle
         let actual = model?.id == "default" ? provider?.models.first { $0.id == resolved } : nil
         let label = actual?.title ?? model?.title ?? provider?.title ?? "Model"

@@ -138,6 +138,9 @@ public struct VaultPasskeyMetadata: Codable, Equatable, Hashable, Sendable, Iden
     public var agentPolicy: VaultAgentPolicy?
     public let hasHMACSecretExtension: Bool
     public let hasLargeBlobExtension: Bool
+    /// Whether the site was told, as the passkey was made, that it can be on several devices. What it was told then
+    /// it is told for good, so one from before Ohm said so never claims it.
+    public let isBackupEligible: Bool
 
     public var credentialIDBase64URL: String {
         VaultBase64URL.encode(credentialID)
@@ -156,7 +159,8 @@ public struct VaultPasskeyMetadata: Codable, Equatable, Hashable, Sendable, Iden
         lastUsedAt: Date? = nil,
         agentPolicy: VaultAgentPolicy? = nil,
         hasHMACSecretExtension: Bool = false,
-        hasLargeBlobExtension: Bool = false
+        hasLargeBlobExtension: Bool = false,
+        isBackupEligible: Bool = false
     ) {
         self.id = id
         self.spaceID = spaceID
@@ -171,6 +175,46 @@ public struct VaultPasskeyMetadata: Codable, Equatable, Hashable, Sendable, Iden
         self.agentPolicy = agentPolicy
         self.hasHMACSecretExtension = hasHMACSecretExtension
         self.hasLargeBlobExtension = hasLargeBlobExtension
+        self.isBackupEligible = isBackupEligible
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, spaceID, credentialID, rpId, userHandle, userName, userDisplayName, signCount, createdAt, lastUsedAt
+        case agentPolicy, hasHMACSecretExtension, hasLargeBlobExtension, isBackupEligible
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try values.decode(UUID.self, forKey: .id), spaceID: try values.decode(UUID.self, forKey: .spaceID),
+            credentialID: try values.decode(Data.self, forKey: .credentialID),
+            rpId: try values.decode(String.self, forKey: .rpId),
+            userHandle: try values.decode(Data.self, forKey: .userHandle),
+            userName: try values.decode(String.self, forKey: .userName),
+            userDisplayName: try values.decode(String.self, forKey: .userDisplayName),
+            signCount: try values.decode(UInt32.self, forKey: .signCount),
+            createdAt: try values.decode(Date.self, forKey: .createdAt),
+            lastUsedAt: try values.decodeIfPresent(Date.self, forKey: .lastUsedAt),
+            agentPolicy: try values.decodeIfPresent(VaultAgentPolicy.self, forKey: .agentPolicy),
+            hasHMACSecretExtension: try values.decode(Bool.self, forKey: .hasHMACSecretExtension),
+            hasLargeBlobExtension: try values.decode(Bool.self, forKey: .hasLargeBlobExtension),
+            isBackupEligible: try values.decodeIfPresent(Bool.self, forKey: .isBackupEligible) ?? false)
+    }
+
+    /// The count to sign with next, by any of the devices that hold the passkey. A site turns down a count that
+    /// doesn't go up, and devices can't agree on one before each use. So a passkey that never counted goes on not
+    /// counting, as synced passkeys do, and one that did counts by the clock, which every device reads alike.
+    public func nextSignCount(at date: Date) -> UInt32 {
+        guard signCount > 0 else { return 0 }
+        return max(signCount &+ 1, UInt32(clamping: Int(date.timeIntervalSince1970)))
+    }
+
+    /// The flags of a signature: that the person is there, whether they proved who they are, and whether the
+    /// passkey can be and is on other devices.
+    func flags(userVerified: Bool, isBackedUp: Bool) -> UInt8 {
+        var flags: UInt8 = userVerified ? 0x05 : 0x01
+        if isBackupEligible { flags |= isBackedUp ? 0x18 : 0x08 }
+        return flags
     }
 
     /// The passkey as saved in the Space `spaceID`, under the name `id`.
@@ -179,7 +223,7 @@ public struct VaultPasskeyMetadata: Codable, Equatable, Hashable, Sendable, Iden
             id: id, spaceID: spaceID, credentialID: credentialID, rpId: rpId, userHandle: userHandle,
             userName: userName, userDisplayName: userDisplayName, signCount: signCount, createdAt: createdAt,
             lastUsedAt: lastUsedAt, agentPolicy: agentPolicy, hasHMACSecretExtension: hasHMACSecretExtension,
-            hasLargeBlobExtension: hasLargeBlobExtension)
+            hasLargeBlobExtension: hasLargeBlobExtension, isBackupEligible: isBackupEligible)
     }
 }
 

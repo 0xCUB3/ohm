@@ -1,6 +1,6 @@
 <script lang="ts">
-    import darkIcon from "../../../../../OhmShared/Resources/AppIconPreviews.xcassets/OhmDockDark.imageset/icon.png";
-    import lightIcon from "../../../../../OhmShared/Resources/AppIconPreviews.xcassets/OhmDockLight.imageset/icon.png";
+    import darkIcon from "./ohm-dark.png";
+    import lightIcon from "./ohm-light.png";
 
     let { size }: { size: number } = $props();
 </script>

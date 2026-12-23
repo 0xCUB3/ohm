@@ -5,6 +5,7 @@ struct OrbitTabsSettingsPane: View {
 
     let core: OhmKernel
 
+    @Bindable private var preferences = BrowserAppPreferenceStore.shared
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
 
@@ -22,6 +23,11 @@ struct OrbitTabsSettingsPane: View {
             .orbitSettingsGroup()
             OrbitSettingsCaption(
                 Text("Hold Shift as you open a link to do the opposite."), underCheckbox: true)
+
+            OrbitSettingsRow("Windows") {
+                Toggle("Closing the last tab closes the window", isOn: $preferences.closesWindowWithLastTab)
+            }
+            .orbitSettingsGroup()
 
             OrbitSettingsRow("Ask") {
                 Toggle("Group background chats in Working", isOn: $workingShelfEnabled)

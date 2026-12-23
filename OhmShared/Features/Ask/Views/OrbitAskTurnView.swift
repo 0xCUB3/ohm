@@ -9,7 +9,8 @@ struct OrbitAskTurnView: View {
 
     // MARK: - Variables
 
-    let turn: BrowserAskTurn
+    /// The turn as it is by now.
+    let latest: BrowserAskTurn
     let thread: BrowserAskThread
     let ask: AskSessionStore
     /// What Find in Chat marks in the turn, its prompt's places first.
@@ -27,22 +28,29 @@ struct OrbitAskTurnView: View {
 
     @Environment(\.orbitAskHoldPlace) private var holdPlace
     @Environment(\.orbitAskQuoting) private var quoting
+    @Environment(\.orbitAskPace) private var pace
     @State private var isHoveringUser = false
     @State private var isHoveringReply = false
     @State private var isUserActionCopied = false
     @Environment(\.orbitAskPlaces) private var places
     @State private var promptHeight: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// A running turn as it shows, which follows `latest` with one motion as steps come, end and fold.
+    @State private var running: BrowserAskTurn?
     @State private var isActionCopied = false
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
 
+    private var turn: BrowserAskTurn { running?.id == latest.id ? running ?? latest : latest }
     private var isPromptOpen: Bool { places?.isOpen("prompt", of: turn.id) == true }
     private var isRemoteHost: Bool { thread.hostDeviceID != nil }
     private var isRemoteTurn: Bool { isRemoteHost || turn.remoteMessageID != nil }
     private var isLast: Bool { turn.id == thread.turns.last?.id }
     /// A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
-    private var showsTimeline: Bool { turn.hasWorkLog || (turn.state.isRunning && turn.reply.isEmpty) }
+    private var showsTimeline: Bool { turn.hasWorkLog || (turn.state.isRunning && reply.isEmpty) }
+    /// The reply as far as it shows yet.
+    private var reply: String { pace?.reply(of: turn) ?? turn.reply }
 
     private var showsUserActions: Bool {
         #if os(iOS)
@@ -79,7 +87,8 @@ struct OrbitAskTurnView: View {
             userMessageBlock
 
             if showsTimeline {
-                OrbitAskWorkTimelineView(turn: turn, bodyFontSize: bodyFontSize, actions: stepActions)
+                OrbitAskWorkTimelineView(
+                    turn: turn, hasReply: !reply.isEmpty, bodyFontSize: bodyFontSize, actions: stepActions)
             }
 
             if !turn.actionReceipts.isEmpty {
@@ -93,9 +102,9 @@ struct OrbitAskTurnView: View {
                 }
             }
 
-            if !turn.reply.isEmpty {
+            if !reply.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    OrbitAskMarkdownView(text: turn.reply, fontSize: bodyFontSize, page: turn.citedPage)
+                    OrbitAskMarkdownView(text: reply, fontSize: bodyFontSize, page: turn.citedPage)
                         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         .environment(\.orbitAskSource, OrbitAskSource(.reply, of: turn))
                         .environment(
@@ -144,6 +153,14 @@ struct OrbitAskTurnView: View {
             }
         )
         .environment(\.orbitAskVisualHost, visualHost)
+        .environment(\.orbitAskPace, pace?.isComing(turn) == true ? pace : nil)
+        .onChange(of: latest, initial: true) {
+            guard running != nil || latest.state.isRunning else { return }
+            withAnimation(turn.shape == latest.shape || reduceMotion ? nil : OrbitAskWorkTimelineView.motion) {
+                running = latest.state.isRunning ? latest : nil
+                pace?.follow(latest)
+            }
+        }
     }
 
     private var stepActions: OrbitAskStepActions {
@@ -692,5 +709,13 @@ struct OrbitAskMemoryRow: View {
         }
         .font(.system(size: 11.5))
         .foregroundStyle(.secondary)
+    }
+}
+
+extension BrowserAskTurn {
+    /// What the turn is made of, which changes only as something comes, ends or folds.
+    fileprivate var shape: [String] {
+        steps.map { $0.id + ($0.isActive ? "…" : "") }
+            + ["\(state.isRunning) \(reasoning.isEmpty) \(isReconnecting) \(pendingApprovals.count)"]
     }
 }

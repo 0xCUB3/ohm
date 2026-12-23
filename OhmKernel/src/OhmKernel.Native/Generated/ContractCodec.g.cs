@@ -12,7 +12,7 @@ namespace OhmKernel.Native;
 public static class ContractCodec {
     /// SHA-256 of the canonical contract schema.
     public static ReadOnlySpan<byte> Fingerprint => [
-        0xaf, 0xb5, 0x33, 0xd0, 0x5a, 0x5c, 0x65, 0xeb, 0x92, 0xcc, 0x9e, 0xf1, 0x3a, 0xc6, 0x8b, 0xa9, 0x1b, 0x7a, 0x68, 0x74, 0xf5, 0xba, 0x51, 0xad, 0xe0, 0x2b, 0xc2, 0x89, 0x28, 0xa5, 0xd9, 0xca
+        0x02, 0x3f, 0x08, 0x65, 0x54, 0x74, 0xcd, 0xd6, 0xa1, 0x9c, 0x3c, 0xf6, 0xef, 0xf6, 0x5d, 0x06, 0x81, 0x79, 0x8e, 0x08, 0x6a, 0xe3, 0xe3, 0xf0, 0xd0, 0x14, 0xcc, 0x64, 0x61, 0x20, 0x03, 0x3d
     ];
 
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
@@ -8784,6 +8784,7 @@ public static class ContractCodec {
             reader.ReadBool(),
             reader.ReadBool(),
             reader.ReadBool(),
+            reader.ReadBool(),
             reader.ReadBool());
     }
 
@@ -8816,6 +8817,7 @@ public static class ContractCodec {
         writer.WriteBool(value.OffersTabTidying);
         writer.WriteBool(value.FloatsMutedVideo);
         writer.WriteBool(value.HidesNowPlaying);
+        writer.WriteBool(value.ClosesWindowWithLastTab);
     }
 
     public static AppPreferencesChanged ReadAppPreferencesChanged(WireReader reader) {
@@ -22837,6 +22839,7 @@ public static class ContractCodec {
             reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null,
             reader.ReadPresence() ? (Guid?)reader.ReadGuid() : null,
             reader.ReadList(() => ReadShownTab(reader)),
+            reader.ReadBool(),
             reader.ReadBool());
     }
 
@@ -22863,6 +22866,7 @@ public static class ContractCodec {
             WriteShownTab(writer, itemShowingTabs);
         }
         writer.WriteBool(value.RestoresTabs);
+        writer.WriteBool(value.HasScreen);
     }
 
     public static OpenWorkspace ReadOpenWorkspace(WireReader reader) {

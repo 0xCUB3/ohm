@@ -22,7 +22,7 @@ enum OrbitCommandBarMode: String, CaseIterable, Identifiable, Hashable, Sendable
 }
 
 /// Minimal device appearance store for Orbit: system/light/dark color scheme,
-/// sidebar side preference, default command bar mode, and Picture-in-Picture frame metrics.
+/// sidebar side preference, default command bar mode, app icon, and Picture-in-Picture frame metrics.
 @MainActor
 @Observable
 final class BrowserDeviceAppearanceStore {
@@ -52,6 +52,22 @@ final class BrowserDeviceAppearanceStore {
         didSet { defaults.set(defaultCommandBarMode.rawValue, forKey: Self.defaultCommandBarModeKey) }
     }
 
+    /// What the tab of the app's icon lies on. iOS keeps the choice itself.
+    var iconBackground: OhmIconBackground {
+        didSet {
+            #if os(iOS)
+                let name = iconBackground == .ember ? nil : iconBackground.name
+                guard name != UIApplication.shared.alternateIconName else { return }
+                UIApplication.shared.setAlternateIconName(name) { [weak self] error in
+                    guard error != nil else { return }
+                    Task { @MainActor in self?.iconBackground = .named(UIApplication.shared.alternateIconName) }
+                }
+            #else
+                defaults.set(iconBackground.name, forKey: OhmIconBackground.preferenceKey)
+            #endif
+        }
+    }
+
     var shownColorScheme: ColorScheme = .light
 
     var colorScheme: ColorScheme? { mode.colorScheme }
@@ -69,6 +85,12 @@ final class BrowserDeviceAppearanceStore {
         self.defaultCommandBarMode =
             defaults.string(forKey: Self.defaultCommandBarModeKey).flatMap(OrbitCommandBarMode.init(rawValue:))
             ?? .search
+        #if os(iOS)
+            let icon = UIApplication.shared.alternateIconName
+        #else
+            let icon = defaults.string(forKey: OhmIconBackground.preferenceKey)
+        #endif
+        self.iconBackground = .named(icon)
     }
 
     /// Reads again what another device set.

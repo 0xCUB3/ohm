@@ -50,6 +50,11 @@ class Cleaner {
     // WebKit strips every script, including inert types, when page JavaScript
     // is disabled. Keep only opt-in bodies with a real element in the parsed tree.
     const programs = new Map();
+    if (scripts && source.includes("text/glsl")) {
+      // A shader's canvas stands where its script does, with the script's own attributes.
+      source = source.replace(/<script\s([^>]*?)type\s*=\s*(["'])text\/glsl\2([^>]*)>([\s\S]*?)<\/script\s*>/gi,
+        (_, before, quote, after, body) => `<canvas ${before} ${after} data-shader="${(scripts.shaders ??= []).push(body) - 1}"></canvas>`);
+    }
     if (scripts && source.includes("text/ohm")) {
       source = source.replace(/<script\s+type\s*=\s*(["'])text\/ohm\1\s*>([\s\S]*?)<\/script\s*>/gi,
         (_, quote, body) => {
@@ -1159,6 +1164,210 @@ class Program {
   }
 }
 
+/** Runs a fragment shader written as on Shadertoy, `mainImage` and all, for what only the GPU draws in time, such as
+ * traced rays. It keeps to what the GPU manages, and rests when nothing changes or no one can see it. */
+class Shader {
+  static #vertex = `#version 300 es
+    void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4. - 1., 0., 1.); }`;
+  /** Enough samples that more show no difference. */
+  static #samples = 1200;
+
+  #canvas;
+  #source;
+  #names;
+  #values;
+  #gl;
+  #program;
+  #present;
+  #average;
+  #light;
+  #format;
+  #sync;
+  #frame;
+  #late = 0;
+  #scale = Math.max(1, devicePixelRatio);
+  #count = 0;
+  #start = performance.now();
+  #orbit = [0, 0];
+  #pointer = [0, 0, 0, 0];
+  #isSeen = true;
+  #observer = new IntersectionObserver(([entry]) => { this.#isSeen = entry.isIntersecting; if (this.#isSeen) this.#wake(); });
+
+  /** `names` answers what the visual's inputs hold now, which are uniforms under their names. */
+  constructor(canvas, source, names) {
+    this.#canvas = canvas;
+    // What Ohm declares itself, which shaders from elsewhere often declare again.
+    this.#source = source.replace(/^\s*(#version.*|precision\s.*;|uniform\s+\w+\s+\w+\s*;)\s*$/gm, "");
+    this.#names = names;
+    this.#average = canvas.hasAttribute("data-average");
+    this.#gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
+    if (!this.#gl) throw new Error("WebGL is not available");
+    this.#build();
+    canvas.tabIndex = 0;
+    if (canvas.hasAttribute("aria-label")) canvas.setAttribute("role", "img");
+    canvas.addEventListener("pointerdown", (event) => {
+      canvas.setPointerCapture(event.pointerId);
+      this.#point(event, true);
+    });
+    canvas.addEventListener("pointermove", (event) => { if (event.buttons) this.#point(event); });
+    canvas.addEventListener("keydown", (event) => {
+      const step = { ArrowLeft: [-0.1, 0], ArrowRight: [0.1, 0], ArrowUp: [0, 0.1], ArrowDown: [0, -0.1] }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      this.#turn(...step);
+    });
+    canvas.addEventListener("webglcontextlost", (event) => { event.preventDefault(); cancelAnimationFrame(this.#frame); this.#frame = null; });
+    canvas.addEventListener("webglcontextrestored", () => { this.#build(); this.changed(); });
+    this.#observer.observe(canvas);
+    this.changed();
+  }
+
+  /** What it draws is another picture now, so nothing drawn before counts. */
+  changed() {
+    this.#count = 0;
+    this.#values = this.#names();
+    this.#wake();
+  }
+
+  stop() {
+    this.#observer.disconnect();
+    cancelAnimationFrame(this.#frame);
+    this.#isSeen = false;
+    this.#gl.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+
+  #build() {
+    const inputs = [...this.#names().keys()].filter((name) => /^[a-z]\w*$/i.test(name));
+    this.#sync = null;
+    this.#program = this.#link(`#version 300 es
+      precision highp float; precision highp int;
+      uniform vec3 iResolution; uniform float iTime; uniform int iFrame; uniform vec4 iMouse; uniform vec2 iOrbit;
+      ${inputs.map((name) => `uniform float ${name};`).join(" ")}
+      out vec4 ohm_color;
+      uint ohm_seed;
+      uint ohm_mix(uint value) {
+        value = value * 747796405u + 2891336453u;
+        value = ((value >> ((value >> 28u) + 4u)) ^ value) * 277803737u;
+        return (value >> 22u) ^ value;
+      }
+      float random() { ohm_seed = ohm_mix(ohm_seed); return float(ohm_seed) / 4294967296.; }
+      vec3 orbit(vec3 eye, vec3 target) {
+        vec3 arm = eye - target;
+        float reach = length(arm), turn = atan(arm.x, arm.z) - iOrbit.x;
+        float rise = clamp(asin(arm.y / reach) + iOrbit.y, -1.5, 1.5);
+        return target + reach * vec3(cos(rise) * sin(turn), sin(rise), cos(rise) * cos(turn));
+      }
+      #line 1
+      ${this.#source}
+      void main() {
+        ohm_seed = ohm_mix(uint(gl_FragCoord.x) + ohm_mix(uint(gl_FragCoord.y) + ohm_mix(uint(iFrame))));
+        vec4 color = vec4(0., 0., 0., 1.);
+        mainImage(color, gl_FragCoord.xy);
+        ohm_color = vec4(color.rgb, 1.);
+      }`);
+    if (!this.#average) return;
+    // Light adds up in even steps, and is told in the eye's only once it is shown.
+    if (!this.#gl.getExtension("EXT_color_buffer_float")) throw new Error("This GPU can’t average frames");
+    this.#present = this.#link(`#version 300 es
+      precision highp float; uniform sampler2D light; out vec4 color;
+      void main() {
+        vec3 c = clamp(texelFetch(light, ivec2(gl_FragCoord.xy), 0).rgb, 0., 1.);
+        color = vec4(mix(12.92 * c, 1.055 * pow(c, vec3(1. / 2.4)) - .055, step(.0031308, c)), 1.);
+      }`);
+    this.#gl.bindTexture(this.#gl.TEXTURE_2D, this.#gl.createTexture());
+    this.#light = this.#gl.createFramebuffer();
+    // Half as many bits stop telling late samples apart, but every GPU can add them up.
+    this.#format = this.#gl.getExtension("EXT_float_blend") ? [this.#gl.RGBA32F, this.#gl.FLOAT] : [this.#gl.RGBA16F, this.#gl.HALF_FLOAT];
+    this.#gl.blendFunc(this.#gl.CONSTANT_ALPHA, this.#gl.ONE_MINUS_CONSTANT_ALPHA);
+  }
+
+  #link(fragment) {
+    const gl = this.#gl, program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, Shader.#vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) || "The shader doesn’t compile");
+      gl.attachShader(program, shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program) || "The shader doesn’t link");
+    return program;
+  }
+
+  get #moves() { return /\biTime\b/.test(this.#source) && !matchMedia("(prefers-reduced-motion: reduce)").matches; }
+
+  #wake() {
+    if (this.#isSeen && !this.#gl.isContextLost()) this.#frame ??= requestAnimationFrame(() => this.#draw());
+  }
+
+  #draw() {
+    this.#frame = null;
+    const gl = this.#gl;
+    if (this.#sync && gl.getSyncParameter(this.#sync, gl.SYNC_STATUS) !== gl.SIGNALED) {
+      // The GPU is still at the last frame. A picture that keeps being late gets fewer pixels.
+      if (++this.#late > 6 && this.#scale > 0.5) {
+        this.#scale = Math.max(0.5, this.#scale * 0.75);
+        this.#late = 0;
+        this.#count = 0;
+      }
+      return this.#wake();
+    }
+    this.#late = Math.max(0, this.#late - 0.5);
+    const width = Math.max(1, Math.round(this.#canvas.clientWidth * this.#scale));
+    const height = Math.max(1, Math.round(this.#canvas.clientHeight * this.#scale));
+    if (this.#canvas.width !== width || this.#canvas.height !== height) {
+      Object.assign(this.#canvas, { width, height });
+      this.#count = 0;
+    }
+    gl.viewport(0, 0, width, height);
+    if (this.#average && !this.#count) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, this.#format[0], width, height, 0, gl.RGBA, this.#format[1], null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.#light);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, gl.getParameter(gl.TEXTURE_BINDING_2D), 0);
+    }
+    gl.useProgram(this.#program);
+    const at = (name) => gl.getUniformLocation(this.#program, name);
+    gl.uniform3f(at("iResolution"), width, height, 1);
+    gl.uniform1f(at("iTime"), this.#moves ? (performance.now() - this.#start) / 1000 : 0);
+    gl.uniform1i(at("iFrame"), this.#count);
+    gl.uniform2f(at("iOrbit"), ...this.#orbit);
+    gl.uniform4f(at("iMouse"), ...this.#pointer.map((value) => value * this.#scale));
+    for (const [name, value] of this.#values) if (at(name)) gl.uniform1f(at(name), value);
+    if (this.#average) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.#light);
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, 1 / (this.#count + 1));
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    if (this.#average) {
+      gl.disable(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.useProgram(this.#present);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+    if (this.#sync) gl.deleteSync(this.#sync);
+    this.#sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    this.#count += 1;
+    if (this.#average ? this.#count < Shader.#samples : this.#moves) this.#wake();
+  }
+
+  #point(event, isPress = false) {
+    const [x, y] = [event.offsetX, this.#canvas.clientHeight - event.offsetY];
+    if (isPress) this.#pointer = [x, y, x, y];
+    else this.#turn((x - this.#pointer[0]) * 0.01, (this.#pointer[1] - y) * 0.01);
+    this.#pointer[0] = x;
+    this.#pointer[1] = y;
+  }
+
+  #turn(right, up) {
+    this.#orbit = [this.#orbit[0] + right, Math.min(1.5, Math.max(-1.5, this.#orbit[1] + up))];
+    this.changed();
+  }
+}
+
 /** One visual in the page. */
 class Visual {
   #root = document.getElementById("ohm-root");
@@ -1173,6 +1382,7 @@ class Visual {
   #generation = 0;
   #request;
   #program;
+  #shaders = [];
 
   constructor() {
     this.#tip.id = "ohm-tip";
@@ -1217,6 +1427,11 @@ class Visual {
       if (kind === "html") this.#settle(full);
       for (const holder of this.#root.querySelectorAll("pre.mermaid, pre > code.language-mermaid, [data-diagram]")) this.#diagram(holder);
     }
+    try {
+      for (const canvas of this.#root.querySelectorAll("canvas[data-shader]")) {
+        this.#shaders.push(new Shader(canvas, scripts.shaders?.[canvas.dataset.shader] ?? "", () => this.#names()));
+      }
+    } catch (error) { return { failure: "program", reason: error.message }; }
     if (!scripts.length && !this.#root.querySelector("*:not(style)") && !this.#root.textContent.trim()) return { failure: "empty" };
     for (const figure of this.#root.querySelectorAll("[data-map]")) this.#map(figure);
     for (const table of this.#root.querySelectorAll("table")) this.#table(table);
@@ -1282,6 +1497,8 @@ class Visual {
     this.#request = null;
     this.#program?.stop();
     this.#program = null;
+    for (const shader of this.#shaders) shader.stop();
+    this.#shaders = [];
     this.#root.replaceChildren();
   }
 
@@ -1523,6 +1740,7 @@ class Visual {
   }
 
   #update() {
+    for (const shader of this.#shaders) shader.changed();
     if (!this.#outputs.length) return;
     const names = this.#names();
     for (const output of this.#outputs) output(names);

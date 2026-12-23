@@ -28,7 +28,11 @@ struct OrbitMobilePageStage: View {
         ZStack {
             ForEach(drag.slots(shown: browser.shownTab, neighbor: neighbor, canAdd: canAddTab)) { slot in
                 page(in: slot)
-                    .modifier(OrbitMobileDraggedPage(drag: drag, side: slot.side, isNew: slot.isNew))
+                    .modifier(
+                        OrbitMobileDraggedPage(
+                            drag: drag, side: slot.side, isNew: slot.isNew,
+                            isClosable: slot.tab?.placement.isDurable == false)
+                    )
                     .animation(OrbitMobileTokens.contentMotion) {
                         $0.opacity(slot.side != 0 && (isInCard || drag.showsTabs) ? 0 : 1)
                     }
@@ -68,14 +72,17 @@ struct OrbitMobilePageStage: View {
         // that isn't in memory has yet to load, so a picture stands in for it.
         let hasPicture = slot.tab.map { model.tabPictures[$0.id] != nil } == true
         let isBlank = (page?.committedNavigationCount ?? 0) == 0 && page?.live.failure == nil
-        let awaitsPage =
-            slot.tab?.surface == .webPage && !isLocked && (isShown ? isBlank && hasPicture : isBlank || hasPicture)
-            && slot.id != drag.outgoingID
+        let isWeb = slot.tab?.surface == .webPage && !isLocked && slot.id != drag.outgoingID
+        // A page waits behind its picture until nothing moves, since bringing it in takes more than a frame.
+        let isPictured =
+            isWeb
+            && (model.tabPictures.landingTabID == slot.id || hasPicture && (!isShown || drag.outgoingID != nil))
+        let awaitsPage = isPictured || isWeb && isBlank && (hasPicture || !isShown)
 
         return ZStack {
             color(of: page, in: slot.tab).ignoresSafeArea()
 
-            if isShown || page != nil || slot.tab?.surface != .webPage {
+            if !isPictured, isShown || page != nil || slot.tab?.surface != .webPage {
                 OrbitMobilePageCardView(
                     model: model,
                     tab: slot.tab,
@@ -90,10 +97,17 @@ struct OrbitMobilePageStage: View {
                 .padding(.leading, safeArea.leading)
                 .padding(.trailing, safeArea.trailing)
                 .ignoresSafeArea(isAsk ? .container : .all, edges: .bottom)
+                .transition(.identity)
             }
 
             if awaitsPage, let tab = slot.tab {
-                placeholder(for: tab).transition(.opacity)
+                // The page comes in under its picture, which stays until WebKit has drawn it.
+                placeholder(for: tab)
+                    .zIndex(1)
+                    .transition(
+                        .asymmetric(
+                            insertion: .identity,
+                            removal: .opacity.animation(OrbitMobileTokens.contentMotion.delay(0.3))))
             }
         }
         .animation(OrbitMobileTokens.contentMotion, value: awaitsPage)
@@ -136,12 +150,28 @@ private struct OrbitMobileDraggedPage: ViewModifier {
     let drag: OrbitMobilePageDrag
     let side: CGFloat
     let isNew: Bool
+    let isClosable: Bool
 
     @Environment(\.pageLanded) private var landed
+    @Environment(\.pageCardWidth) private var cardWidth
 
     func body(content: Content) -> some View {
         let position = side + drag.place.travel
         content
+            // The page is over its card, so it brings the card's cross along.
+            .overlay {
+                if side == 0, isClosable, landed > 0, let cardWidth {
+                    GeometryReader { proxy in
+                        OrbitMobileCloseMark()
+                            .scaleEffect(
+                                1 / (1 + (cardWidth / max(1, proxy.size.width) - 1) * landed), anchor: .topTrailing
+                            )
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    .ignoresSafeArea()
+                    .opacity(Double(landed))
+                }
+            }
             .clipShape(.rect(cornerRadius: drag.isMoving ? OrbitMobileTokens.pageCornerRadius : 0, style: .continuous))
             // Its own animation, since the page's way into its card, which is
             // around this, would leave it with none.

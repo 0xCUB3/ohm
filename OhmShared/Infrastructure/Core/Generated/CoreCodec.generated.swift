@@ -7,7 +7,7 @@ import Foundation
 enum CoreCodec {
     /// SHA-256 of the canonical contract schema. The core refuses any other.
     static let fingerprint: [UInt8] = [
-        0xaf, 0xb5, 0x33, 0xd0, 0x5a, 0x5c, 0x65, 0xeb, 0x92, 0xcc, 0x9e, 0xf1, 0x3a, 0xc6, 0x8b, 0xa9, 0x1b, 0x7a, 0x68, 0x74, 0xf5, 0xba, 0x51, 0xad, 0xe0, 0x2b, 0xc2, 0x89, 0x28, 0xa5, 0xd9, 0xca
+        0x02, 0x3f, 0x08, 0x65, 0x54, 0x74, 0xcd, 0xd6, 0xa1, 0x9c, 0x3c, 0xf6, 0xef, 0xf6, 0x5d, 0x06, 0x81, 0x79, 0x8e, 0x08, 0x6a, 0xe3, 0xe3, 0xf0, 0xd0, 0x14, 0xcc, 0x64, 0x61, 0x20, 0x03, 0x3d
     ]
     /// SHA-256 of the engine contract alone, which an engine binding registers with.
     static let engineFingerprint: [UInt8] = [
@@ -3322,7 +3322,8 @@ extension AppPreferences {
         let offersTabTidying = try reader.readBool()
         let floatsMutedVideo = try reader.readBool()
         let hidesNowPlaying = try reader.readBool()
-        self.init(startup: startup, offersTranslation: offersTranslation, automaticallyTranslates: automaticallyTranslates, translationRules: translationRules, checksSpelling: checksSpelling, automaticallyEntersPictureInPicture: automaticallyEntersPictureInPicture, pinnedTabClose: pinnedTabClose, savedTabClose: savedTabClose, savedTabFaviconReturnsToSavedURL: savedTabFaviconReturnsToSavedURL, unloadedSavedTabsStay: unloadedSavedTabsStay, splitFocusFollowsMouse: splitFocusFollowsMouse, automaticallyShowsDeveloperToolbar: automaticallyShowsDeveloperToolbar, showsRecentTabs: showsRecentTabs, newTabPosition: newTabPosition, newTabsJoinFolder: newTabsJoinFolder, confirmsQuit: confirmsQuit, palette: palette, floatsVideoOnAppSwitch: floatsVideoOnAppSwitch, floatsVideoOnDesktopSwitch: floatsVideoOnDesktopSwitch, redocksVideoOnFocus: redocksVideoOnFocus, offersTabTidying: offersTabTidying, floatsMutedVideo: floatsMutedVideo, hidesNowPlaying: hidesNowPlaying)
+        let closesWindowWithLastTab = try reader.readBool()
+        self.init(startup: startup, offersTranslation: offersTranslation, automaticallyTranslates: automaticallyTranslates, translationRules: translationRules, checksSpelling: checksSpelling, automaticallyEntersPictureInPicture: automaticallyEntersPictureInPicture, pinnedTabClose: pinnedTabClose, savedTabClose: savedTabClose, savedTabFaviconReturnsToSavedURL: savedTabFaviconReturnsToSavedURL, unloadedSavedTabsStay: unloadedSavedTabsStay, splitFocusFollowsMouse: splitFocusFollowsMouse, automaticallyShowsDeveloperToolbar: automaticallyShowsDeveloperToolbar, showsRecentTabs: showsRecentTabs, newTabPosition: newTabPosition, newTabsJoinFolder: newTabsJoinFolder, confirmsQuit: confirmsQuit, palette: palette, floatsVideoOnAppSwitch: floatsVideoOnAppSwitch, floatsVideoOnDesktopSwitch: floatsVideoOnDesktopSwitch, redocksVideoOnFocus: redocksVideoOnFocus, offersTabTidying: offersTabTidying, floatsMutedVideo: floatsMutedVideo, hidesNowPlaying: hidesNowPlaying, closesWindowWithLastTab: closesWindowWithLastTab)
     }
 
     func encode(into writer: inout WireWriter) {
@@ -3352,6 +3353,7 @@ extension AppPreferences {
         writer.writeBool(offersTabTidying)
         writer.writeBool(floatsMutedVideo)
         writer.writeBool(hidesNowPlaying)
+        writer.writeBool(closesWindowWithLastTab)
     }
 }
 
@@ -15910,7 +15912,8 @@ extension OpenWindow {
             showingTabs.append(showingTabsElement)
         }
         let restoresTabs = try reader.readBool()
-        self.init(windowID: windowID, workspaceID: workspaceID, saved: saved, copyingWindowID: copyingWindowID, showingSpaceID: showingSpaceID, showingTabs: showingTabs, restoresTabs: restoresTabs)
+        let hasScreen = try reader.readBool()
+        self.init(windowID: windowID, workspaceID: workspaceID, saved: saved, copyingWindowID: copyingWindowID, showingSpaceID: showingSpaceID, showingTabs: showingTabs, restoresTabs: restoresTabs, hasScreen: hasScreen)
     }
 
     func encode(into writer: inout WireWriter) {
@@ -15934,6 +15937,7 @@ extension OpenWindow {
             element0.encode(into: &writer)
         }
         writer.writeBool(restoresTabs)
+        writer.writeBool(hasScreen)
     }
 
     func encodeIntent(into writer: inout WireWriter) {

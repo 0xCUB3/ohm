@@ -16,9 +16,12 @@ struct OrbitVaultSettingsPane: View {
     @State private var auditEntries: [VaultAuditEntry] = []
     @State private var showsActivity = false
     @State private var showsExcluded = false
+    @State private var counts: SavedSecretCounts?
 
     var body: some View {
-        content.onAppear { vault?.exports.dismiss() }
+        content
+            .onAppear { vault?.exports.dismiss() }
+            .task(id: SavedSignInWatch.active?.revision) { counts = await vault?.counts() }
     }
 
     // MARK: - Actions - Layout
@@ -31,6 +34,15 @@ struct OrbitVaultSettingsPane: View {
                         Button("Open Passwords…") { OrbitSettingsPlatform.openPasswords() }
                     }
                     .orbitSettingsGroup()
+                    if let counts { OrbitSettingsCaption(Text(verbatim: counts.summary)) }
+                    if let isOn = SystemAutofill.shared.isOn {
+                        OrbitSettingsRow("Fill in other apps") {
+                            Button(isOn ? "AutoFill Settings…" : "Turn On…") {
+                                Task { await SystemAutofill.shared.turnOnOrShowSettings() }
+                            }
+                        }
+                        .orbitSettingsGroup()
+                    }
                     if !browser.excludedPasswordSites.isEmpty {
                         Button("Show Excluded Websites…") { showsExcluded = true }.buttonStyle(.link)
                     }
@@ -70,6 +82,21 @@ struct OrbitVaultSettingsPane: View {
                     Section {
                         Button("Open Passwords", systemImage: "key") {
                             passwords = OrbitPasswordsModel(browser: browser, spaceAccess: spaceAccess, vault: vault)
+                        }
+                    } footer: {
+                        if let counts { Text(verbatim: counts.summary) }
+                    }
+                    if let isOn = SystemAutofill.shared.isOn {
+                        Section {
+                            Button(isOn ? "AutoFill Settings" : "Turn On AutoFill", systemImage: "keyboard") {
+                                Task { await SystemAutofill.shared.turnOnOrShowSettings() }
+                            }
+                        } footer: {
+                            Text(
+                                isOn
+                                    ? "Ohm fills your passwords and passkeys above the keyboard, in Ohm and in other apps."
+                                    : "Ohm can fill your passwords and passkeys above the keyboard, in Ohm and in other apps."
+                            )
                         }
                     }
                     let excluded = browser.excludedPasswordSites

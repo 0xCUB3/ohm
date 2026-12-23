@@ -59,7 +59,6 @@ class ChangedAreasTests(unittest.TestCase):
         for path, ios in (
             ("OhmMac/Features/TransientBrowsing/Models/PeekSample.html", False),
             ("OhmShared/Resources/Fonts/AlloVariable.ttf", True),
-            ("OhmShared/Resources/AppIconPreviews.xcassets/OhmDockDark.imageset/icon.png", True),
             ("OhmShared/Resources/OhmHeraldry.xcassets/star/charge.svg", True),
             ("OhmShared/Resources/SearchProviderLogos.xcassets/google/logo@2x.png", True),
             ("OhmShared/Resources/GettingStartedLogos.xcassets/step/mark.svg", True),
@@ -131,7 +130,6 @@ class WindowsReleaseTests(unittest.TestCase):
                      "OhmEngines/Chromium/Overlay/chrome/browser/ui/ohm/ohm_engine_page.cc",
                      "OhmMac/Features/TransientBrowsing/Models/PeekSample.html",
                      "OhmShared/Resources/Fonts/AlloVariable.ttf",
-                     "OhmShared/Resources/AppIconPreviews.xcassets/OhmDockDark.imageset/icon.png",
                      "OhmShared/Resources/OhmHeraldry.xcassets/star/charge.svg",
                      "OhmShared/Resources/SearchProviderLogos.xcassets/google/logo@2x.png",
                      "OhmShared/Resources/GettingStartedLogos.xcassets/step/mark.svg",

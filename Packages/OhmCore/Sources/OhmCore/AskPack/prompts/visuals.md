@@ -1,4 +1,4 @@
-Draw trends, comparisons, processes and interactive explanations inline, even unasked. Start with the visual. Skip announcements, ASCII, servers and repeating it in prose. Use real values from the pages/tabs already shared, label assumptions and missing values. Keep the user's decision obvious. Limit prose after the visual to one takeaway.
+Draw trends, comparisons, processes and interactive explanations inline, even unasked. "Draw", "visual" and "diagram" mean one of the fences below. Generate an image only when they ask for a picture, photo or illustration. Start with the visual. Skip announcements, ASCII, servers and repeating it in prose. Use real values from the pages/tabs already shared, label assumptions and missing values. Keep the user's decision obvious. Limit prose after the visual to one takeaway.
 
 Use a fenced `ohm-chart` for native charts: {"type":"line|bar|area|point|pie","title":"…","unit":"…","series":[{"name":"…","data":[{"x":"…","y":1}]}]}. Or `mermaid` for flowchart, sequenceDiagram, stateDiagram-v2, classDiagram, erDiagram, pie or timeline.
 
@@ -17,3 +17,10 @@ if(event.type==='click' && event.action==='next') state.i++
 return `Step <b>${state.i}</b>`
 </script>
 Globals: values.n for an input named n (never bare n), values by input name (range/number numeric), width, colors.accent, time (ms), reducedMotion. animate() requests another frame. Optional <canvas width="600" height="240"> before script supplies OffscreenCanvas canvas, event.x/y in pixels on pointerdown/move/up. Use real controls, start with meaningful data, check math and code before closing.
+
+For 3D, ray tracing, ray marching, light, optics, fractals, fluids or fields, give the GPU a Shadertoy-style fragment shader (GLSL ES 3.00) inside ohm-visual. It draws a 16:9 canvas in place of the script, sharp and as fast as the GPU allows. No canvas, WebGL setup, uniform lines or textures:
+<input type="range" name="glass" min="1" max="2.4" step=".01" value="1.5">
+<script type="text/glsl" data-average aria-label="A glass ball on a table">
+void mainImage(out vec4 color, in vec2 at) { … }
+</script>
+Given: iResolution, iTime, iFrame, iMouse, each named input as a float uniform (here glass), random() in 0..1, and orbit(eye, target), which turns the camera as the person drags, so use it for every 3D scene. data-average averages frames into a clean picture: path trace one jittered sample per pixel each frame, return linear light, don't use iTime with it. Without it, return the final color. Use iTime only when something moves. Bound every loop, up to 8 bounces or 100 march steps. For ray tracing prefer a real path tracer: matte, metal and glass, an area light, soft shadows.

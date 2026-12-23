@@ -26,7 +26,7 @@ A list you added by its address syncs as its address, and each device downloads 
 
 ## Choose what syncs
 
-Under **Sync**, turn off **Spaces and Tabs**, **History**, **Ad Blocker** or **Settings** to keep that part to this device. Nothing is deleted, here or on your other devices. Turn it on again and it catches up.
+Under **Sync**, turn off **Spaces and Tabs**, **History**, **Passwords**, **Ad Blocker** or **Settings** to keep that part to this device. Nothing is deleted, here or on your other devices. Turn it on again and it catches up.
 
 ## Tabs open on other devices
 
@@ -44,7 +44,7 @@ Private windows never sync. What a locked Space holds stays on the device it is 
 
 What Ask and other agents may do without asking is set on each device, and never syncs. Neither do things about one device, such as its window layout, page zoom, downloads folder, default browser, command line, API keys and the devices it lets connect.
 
-Passwords and passkeys are not part of Sync. Ohm keeps them in your keychain.
+Passwords, passkeys and verification codes sync through iCloud Keychain, end-to-end encrypted. Turn on **Passwords & Keychain** in your device’s iCloud settings on each device. They sync that way even with **Sync** off, unless you turn off **Passwords** below it. See [Ohm Passwords](ohm-passwords.md).
 
 ## Check status
 

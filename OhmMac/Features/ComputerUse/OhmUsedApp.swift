@@ -1,6 +1,7 @@
 import AppKit
 import OhmAgentRuntime
 import SwiftUI
+import Synchronization
 
 /// An app a chat's agent uses, as its card shows it: the window it works in, and where in that window.
 @MainActor
@@ -165,7 +166,12 @@ final class OhmUsedApps {
 /// The agent's pointer over the window it works in, where the person can see that window and only for as long as the
 /// pointer shows. It takes no clicks and no keys.
 @MainActor
-private final class OhmPointerPanel {
+final class OhmPointerPanel {
+    // MARK: - Static Variables
+
+    /// The window it is drawn in now, for whoever asks what covers a place.
+    nonisolated static let number = Mutex<Int?>(nil)
+
     // MARK: - Variables
 
     private var panel: NSPanel?
@@ -179,7 +185,7 @@ private final class OhmPointerPanel {
             x: window.bounds.minX + mark.place.x * window.bounds.width,
             y: window.bounds.minY + mark.place.y * window.bounds.height)
         // macOS would put it over what covers the window, when that is Ohm's own.
-        guard window.isInSight(at: place, through: panel?.windowNumber) else { return close() }
+        guard window.isInSight(at: place) else { return close() }
         let panel = panel ?? open(mark)
         content?.rootView = OhmAgentPointerView(mark: mark)
         // The window server measures from the top of the first screen, AppKit from its bottom.
@@ -189,6 +195,7 @@ private final class OhmPointerPanel {
             height: window.bounds.height)
         if panel.frame != frame { panel.setFrame(frame, display: false) }
         panel.order(.above, relativeTo: Int(window.id))
+        Self.number.withLock { $0 = panel.windowNumber }
         leaving?.cancel()
         leaving = Task { [weak self] in
             guard (try? await Task.sleep(for: OhmAgentPointerView.patience + .seconds(0.4))) != nil else { return }
@@ -218,5 +225,6 @@ private final class OhmPointerPanel {
         leaving?.cancel()
         panel?.close()
         (panel, content, leaving) = (nil, nil, nil)
+        Self.number.withLock { $0 = nil }
     }
 }

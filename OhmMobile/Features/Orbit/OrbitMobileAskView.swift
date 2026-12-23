@@ -13,85 +13,44 @@ struct OrbitMobileAskView: View {
     var onComposerFocus: (() -> Void)?
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var isSearching = false
+    @State private var composerHeight: CGFloat = 0
 
-    private var title: String { model.shownChat?.title ?? String(localized: "Ask") }
-    private var canChat: Bool { model.presentation.conversation != nil && !model.pairedMacs.isEmpty }
+    private var showsComposer: Bool { model.canChat && !(isSearching && model.openedChatID == nil) }
 
     // MARK: - Body
 
     var body: some View {
         GeometryReader { proxy in
-            let showsBeside = horizontalSizeClass == .regular && proxy.size.width >= Self.besideMinimumWidth
-            if horizontalSizeClass == .regular {
-                HStack(spacing: 0) {
-                    if showsBeside, canChat {
-                        OrbitMobileAskChatList(model: model, showsHeader: true)
-                            .frame(width: min(320, proxy.size.width * 0.32))
-                        Divider()
-                    }
-                    conversation
-                        .safeAreaBar(edge: .top, spacing: 0) {
-                            if canChat { header(showsChatsButton: !showsBeside) }
-                        }
+            let showsBeside =
+                horizontalSizeClass == .regular && proxy.size.width >= Self.besideMinimumWidth && model.canChat
+            HStack(spacing: 0) {
+                if showsBeside {
+                    OrbitMobileAskChatList(model: model)
+                        .frame(width: min(320, proxy.size.width * 0.32))
+                    Divider()
                 }
-            } else {
-                NavigationStack {
-                    conversation
-                        .navigationTitle(title)
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar { if canChat { OrbitMobileAskToolbar(model: model) } }
+                ZStack(alignment: .bottom) {
+                    if horizontalSizeClass == .regular {
+                        OrbitMobileAskPane(model: model, showsBeside: showsBeside)
+                            .safeAreaBar(edge: .bottom, spacing: 0) { Color.clear.frame(height: composerHeight) }
+                    } else {
+                        OrbitMobileAskStack(
+                            model: model, isSearching: $isSearching, bottomInset: showsComposer ? composerHeight : 0)
+                    }
+                    if showsComposer {
+                        composer.onGeometryChange(for: CGFloat.self) {
+                            $0.size.height
+                        } action: {
+                            composerHeight = $0
+                        }
+                    }
                 }
             }
         }
-        .onAppear(perform: model.resumeChat)
     }
 
     // MARK: - Actions - Subviews
-
-    private var conversation: some View {
-        OrbitMobileAskConversation(model: model)
-            .safeAreaBar(edge: .bottom, spacing: 0) { if canChat { composer } }
-    }
-
-    /// The chat's own bar on iPad, where the toolbar above belongs to the
-    /// browser.
-    private func header(showsChatsButton: Bool) -> some View {
-        HStack(spacing: 12) {
-            if showsChatsButton {
-                Button("Chats", systemImage: "list.bullet") { model.send(.present(.threads)) }
-                    .frame(width: 44, height: 44)
-                    .contentShape(.circle)
-                    .glassEffect(.regular.interactive(), in: .circle)
-            }
-            Text(verbatim: title)
-                .font(.headline)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: showsChatsButton ? .center : .leading)
-            HStack(spacing: 0) {
-                if showsChatsButton {
-                    Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
-                        .disabled(model.shownChat == nil)
-                        .frame(width: 44, height: 44)
-                        .contentShape(.rect)
-                }
-                if let chat = model.shownChat {
-                    Menu {
-                        OrbitMobileAskChatMenu(
-                            model: model, chat: chat, isOpen: true, opensNext: !showsChatsButton)
-                    } label: {
-                        Label("More", systemImage: "ellipsis")
-                            .frame(width: 44, height: 44)
-                            .contentShape(.rect)
-                    }
-                }
-            }
-            .glassEffect(.regular.interactive(), in: .capsule)
-        }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-    }
 
     private var composer: some View {
         VStack(spacing: 8) {
@@ -118,5 +77,72 @@ struct OrbitMobileAskView: View {
         .padding(.vertical, 8)
         .padding(.bottom, bottomOverlayInset)
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// Ask on iPad, which has no navigation stack for it: the split view takes one in a tab for
+/// its own, and the card under the address field opens before one is ready. Without the list beside it, the chat slides
+/// over the list as a stack's page does.
+struct OrbitMobileAskPane: View {
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    /// Whether the list is beside the chat already.
+    var showsBeside = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // MARK: - Body
+
+    var body: some View {
+        ZStack {
+            if model.canChat, !showsBeside, model.openedChatID == nil {
+                OrbitMobileAskChatList(model: model).transition(.move(edge: .leading))
+            } else {
+                OrbitMobileAskConversation(model: model, chatID: model.shownChat?.id)
+                    .safeAreaBar(edge: .top, spacing: 0) { if model.canChat { header } }
+                    .gesture(
+                        DragGesture(minimumDistance: 20).onEnded {
+                            if $0.startLocation.x < 30, $0.predictedEndTranslation.width > 120 { model.startNewChat() }
+                        }, including: showsBeside ? .subviews : .all
+                    )
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        .clipped()
+        .animation(reduceMotion ? nil : OrbitMobileTokens.pageMotion, value: showsBeside ? nil : model.openedChatID)
+    }
+
+    // MARK: - Actions - Subviews
+
+    /// The name of the chat, the way back to the list where it isn't beside, and what can be done with the chat.
+    private var header: some View {
+        HStack(spacing: 12) {
+            if !showsBeside {
+                Button("Chats", systemImage: "chevron.left") { model.startNewChat() }
+                    .frame(width: 44, height: 44)
+                    .contentShape(.circle)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+            Text(verbatim: model.shownChat?.title ?? String(localized: "Ask"))
+                .font(.headline)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let chat = model.shownChat {
+                Menu {
+                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true, opensNext: showsBeside)
+                } label: {
+                    Label("More", systemImage: "ellipsis")
+                        .frame(width: 44, height: 44)
+                        .contentShape(.rect)
+                }
+                .glassEffect(.regular.interactive(), in: .capsule)
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .frame(minHeight: 44)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 6)
     }
 }

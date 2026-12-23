@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// This Space's chats on every Mac, or on the one the person picked, beside
-/// the chat on a wide iPad and in a sheet elsewhere.
+/// the chat on a wide iPad and in its place, until there is one, elsewhere.
 struct OrbitMobileAskChatList: View {
     // MARK: - Types
 
@@ -23,9 +23,9 @@ struct OrbitMobileAskChatList: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
-    /// Whether the list names itself and holds its own search, beside a chat
-    /// rather than in a sheet with a title bar.
-    var showsHeader = false
+    /// Whether the person searches a list with a title bar. One beside a chat
+    /// has none, so it names itself and holds its own search.
+    var isSearching: Binding<Bool>?
 
     @AppStorage("ohm.ask.workingShelfEnabled") private var shelvesWorking = true
     @AppStorage("orbit.ask.settledShelfExpanded") private var showsSettled = false
@@ -37,6 +37,7 @@ struct OrbitMobileAskChatList: View {
     @State private var newTitle = ""
     @State private var editedFolder: AskFolder?
 
+    private var isBeside: Bool { isSearching == nil }
     private var folders: [AskFolderGroup] { model.askStore?.folderChoices(in: model.browser.shownSpace?.id) ?? [] }
 
     // MARK: - Body
@@ -61,6 +62,8 @@ struct OrbitMobileAskChatList: View {
             }
         }
         .listStyle(.sidebar)
+        .listSectionSpacing(.compact)
+        .contentMargins(.horizontal, isBeside ? nil : 0, for: .scrollContent)
         // What the person types filters at once. A chat that is settled, pinned or gone moves.
         .transaction(value: query) { $0.animation = nil }
         .animation(reduceMotion ? nil : .default, value: shelves.ids)
@@ -74,7 +77,8 @@ struct OrbitMobileAskChatList: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .modifier(OrbitMobileAskChatSearch(query: $query, header: showsHeader ? header : nil))
+        .scrollContentBackground(.hidden)
+        .modifier(OrbitMobileAskChatBar(model: model, query: $query, isSearching: isSearching))
         .alert(
             "Rename Chat",
             isPresented: Binding(get: { dialog?.renaming != nil }, set: { if !$0 { dialog = nil } }),
@@ -91,8 +95,6 @@ struct OrbitMobileAskChatList: View {
             if isLocked { (dialog, editedFolder) = (nil, nil) }
         }
     }
-
-    private var header: OrbitMobileAskChatHeader { OrbitMobileAskChatHeader(model: model, query: $query) }
 
     // MARK: - Actions - Rows
 
@@ -122,6 +124,8 @@ struct OrbitMobileAskChatList: View {
             let isShown = chat.id == model.shownChat?.id
             Button {
                 model.openChat(chat)
+                // The person came to read.
+                model.send(.focusChanged(false))
             } label: {
                 OrbitAskSidebarRowContent(
                     snapshot: snapshot, showHost: model.pairedMacs.count > 1 && ask.shownMac == nil, isSelected: isShown
@@ -129,7 +133,9 @@ struct OrbitMobileAskChatList: View {
                 .contentShape(.rect)
             }
             .tint(.primary)
-            .listRowBackground(isShown ? Color(uiColor: .secondarySystemFill) : nil)
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 12).fill(.fill.secondary.opacity(isShown ? 1 : 0))
+            )
             .accessibilityAddTraits(isShown ? .isSelected : [])
             .askChatSwipes(for: chat, perform: perform)
             .confirmationDialog(
@@ -142,7 +148,7 @@ struct OrbitMobileAskChatList: View {
                 Text("“\(chat.title)” will be permanently deleted.")
             }
             .contextMenu {
-                OrbitMobileAskChatMenu(model: model, chat: chat, opensNext: showsHeader)
+                OrbitMobileAskChatMenu(model: model, chat: chat, opensNext: isBeside)
                 Divider()
                 Button("Rename", systemImage: "pencil") {
                     newTitle = chat.title
@@ -158,21 +164,42 @@ struct OrbitMobileAskChatList: View {
             dialog = .delete(chat)
             return
         }
-        model.perform(action, on: chat, opensNext: showsHeader)
+        model.perform(action, on: chat, opensNext: isBeside)
     }
 }
 
-/// Search in the title bar when the list has one, and in its own header
-/// otherwise.
-private struct OrbitMobileAskChatSearch: ViewModifier {
+/// The list's name, its folders and its search: in the title bar when it has
+/// one, and in its own header otherwise.
+private struct OrbitMobileAskChatBar: ViewModifier {
+    let model: MobileBrowserRootModel
     @Binding var query: String
-    let header: OrbitMobileAskChatHeader?
+    let isSearching: Binding<Bool>?
 
     func body(content: Content) -> some View {
-        if let header {
-            content.safeAreaBar(edge: .top, spacing: 0) { header }
+        if let isSearching {
+            content
+                .navigationTitle(model.chatListTitle)
+                .toolbarTitleMenu {
+                    if let ask = model.askStore, model.pairedMacs.count > 1 {
+                        OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs)
+                    }
+                }
+                .toolbar {
+                    if let ask = model.askStore {
+                        let folders = ask.folderChoices(in: model.browser.shownSpace?.id)
+                        if !folders.isEmpty {
+                            ToolbarItemGroup(placement: .topBarTrailing) {
+                                OrbitAskFolderFilter(ask: ask, choices: folders)
+                            }
+                        }
+                    }
+                }
+                // At the top, since the prompt has the bottom.
+                .searchable(
+                    text: $query, isPresented: isSearching, placement: .navigationBarDrawer,
+                    prompt: Text("Search Chats"))
         } else {
-            content.searchable(text: $query, prompt: Text("Search Chats"))
+            content.safeAreaBar(edge: .top, spacing: 0) { OrbitMobileAskChatHeader(model: model, query: $query) }
         }
     }
 }
@@ -231,13 +258,16 @@ private struct OrbitMobileAskChatHeader: View {
                         .font(.title3)
                     }
                 }
-                Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .contentShape(.circle)
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .circle)
+                if model.shownChat != nil {
+                    Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
+                        .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
+                        .contentShape(.circle)
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                }
             }
+            .frame(minHeight: 44)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search Chats", text: $query).autocorrectionDisabled()
@@ -251,47 +281,75 @@ private struct OrbitMobileAskChatHeader: View {
     }
 }
 
-/// The chats in a sheet, over the chat they lead to.
-struct OrbitMobileAskChatSheet: View {
+/// The chats, and the one that is open over them, as one page pushed over another. Going back leaves the chat for a
+/// new one, which starts from the list.
+struct OrbitMobileAskStack: View {
+    // MARK: - Variables
+
     let model: MobileBrowserRootModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Whether the person searches the chats, which leaves no room for a prompt.
+    @Binding var isSearching: Bool
+    /// The room the prompt takes at the bottom.
+    let bottomInset: CGFloat
+    /// Opens the chat from the address field in a tab of its own.
+    var expand: (() -> Void)?
+
+    private var path: Binding<[UUID]> {
+        Binding(
+            get: { model.openedChatID.map { [$0] } ?? [] },
+            set: { if $0.isEmpty, model.openedChatID != nil { model.startNewChat() } })
+    }
+
+    // MARK: - Body
 
     var body: some View {
-        NavigationStack {
-            OrbitMobileAskChatList(model: model)
-                .overlay(alignment: .bottom) {
-                    if let notice = model.pages.notices.shown {
-                        OrbitMobileNoticeToastView(notice: notice)
-                            .padding(.bottom, 8)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
+        NavigationStack(path: path) {
+            page {
+                if model.canChat {
+                    OrbitMobileAskChatList(model: model, isSearching: $isSearching)
+                } else {
+                    OrbitMobileAskConversation(model: model, chatID: nil)
                 }
-                .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: model.pages.notices.shown)
-                .navigationTitle(model.chatListTitle)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarTitleMenu {
-                    if let ask = model.askStore, model.pairedMacs.count > 1 {
-                        OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs)
-                    }
+            }
+            .navigationDestination(for: UUID.self) { id in
+                page {
+                    OrbitMobileAskConversation(model: model, chatID: id)
+                        .navigationTitle(model.askStore?.thread(id)?.title ?? "")
+                        .toolbar { menu(of: id) }
                 }
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
-                    }
-                    if let ask = model.askStore {
-                        let folders = ask.folderChoices(in: model.browser.shownSpace?.id)
-                        if !folders.isEmpty {
-                            ToolbarItemGroup(placement: .topBarTrailing) {
-                                OrbitAskFolderFilter(ask: ask, choices: folders)
-                            }
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done", systemImage: "checkmark") { model.send(.dismissed(.threads)) }
-                    }
-                }
+            }
         }
-        .presentationDetents([.medium, .large])
+    }
+
+    // MARK: - Actions - Subviews
+
+    private func page(@ViewBuilder _ content: () -> some View) -> some View {
+        let background = Color(uiColor: .systemBackground)
+        return content()
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                LinearGradient(colors: [background.opacity(0), background], startPoint: .top, endPoint: .center)
+                    .ignoresSafeArea(.container)
+                    .frame(height: bottomInset)
+                    .allowsHitTesting(false)
+            }
+            .containerBackground(background, for: .navigation)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let expand, model.canChat {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)
+                    }
+                }
+            }
+    }
+
+    @ToolbarContentBuilder
+    private func menu(of id: UUID) -> some ToolbarContent {
+        if let chat = model.askStore?.thread(id) {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("More", systemImage: "ellipsis") { OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true) }
+            }
+        }
     }
 }
 

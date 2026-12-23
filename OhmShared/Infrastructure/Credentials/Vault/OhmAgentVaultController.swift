@@ -121,7 +121,8 @@ final class OhmAgentVaultController {
         approvalStore: (any CredentialKeychainStoring)? = nil
     ) {
         let resolvedPasskeyStore: any VaultPasskeyStoring =
-            passkeyStore ?? (isolated ? InMemoryVaultPasskeyStore() : KeychainPasskeyStore(locks: locks))
+            passkeyStore ?? (isolated ? InMemoryVaultPasskeyStore() : KeychainPasskeyStore(
+                    locks: locks, syncs: { PasswordSync.isOn }, changed: SavedSignInWatch.changed))
         let resolvedAuditLog: VaultAuditLog
         if let auditLog {
             resolvedAuditLog = auditLog
@@ -534,6 +535,12 @@ final class OhmAgentVaultController {
             let logins = inventory.descriptors.map { VaultListItem($0, extras: inventory.extras[$0.id]) }
             return (logins + passkeys.map(VaultListItem.init)).sorted { $0.precedes($1) }
         }.value
+    }
+
+    /// How many secrets are saved and where, or nil for a launch that keeps none.
+    func counts() async -> SavedSecretCounts? {
+        guard let passkeyStore = passkeyStore as? KeychainPasskeyStore else { return nil }
+        return try? await SavedSecretCounts.read(from: passkeyStore.store)
     }
 
     /// The Spaces anything was saved in, those behind a lock now included.

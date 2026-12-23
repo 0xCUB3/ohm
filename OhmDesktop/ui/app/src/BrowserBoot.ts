@@ -360,6 +360,7 @@ export class BrowserBoot {
                     showingSpaceId: null,
                     showingTabs: [],
                     restoresTabs: saved,
+                    hasScreen: true,
                 }),
             );
             const comparison =
@@ -463,6 +464,7 @@ export class BrowserBoot {
                 showingSpaceId,
                 showingTabs: [],
                 restoresTabs: true,
+                hasScreen: true,
             }),
         );
         if (session.shell) await BrowserBoot.reopenLaunchWindows(session.shell, held.plan);

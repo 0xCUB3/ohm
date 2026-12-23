@@ -449,9 +449,10 @@ public enum SubprocessLifecycle {
 
 /// Splits a child's stdout into `\n`-terminated lines. Raw bytes are buffered until a newline, so a JSON event split
 /// across reads, mid-codepoint or past 64 KB, reassembles intact; each byte is scanned once however long the line.
-/// Incomplete lines are capped at `maxLineBytes` (4 MiB by default) so a runaway subprocess cannot exhaust memory.
+/// A line may be as long as an agent needs, since a picture it makes is one. The cap of `maxLineBytes` only keeps a
+/// subprocess that never ends a line from exhausting memory.
 struct LineBuffer: Sendable {
-    static let maxIncompleteLineBytes = 4 * 1024 * 1024
+    static let maxIncompleteLineBytes = 1 << 30
 
     enum ReadResult: Sendable, Equatable {
         case line(Data)

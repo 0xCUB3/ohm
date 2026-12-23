@@ -27,6 +27,7 @@ private final class FakeScreen: ComputerScreen {
     }
 
     enum Insertion { case works, ignored, refused }
+    enum Acts { case always, awake, inFront }
 
     // MARK: - Variables
 
@@ -34,7 +35,20 @@ private final class FakeScreen: ComputerScreen {
     var fuller: [Int: Control]?
     var log: [String] = []
     var isInFront = false
+    var isInSight = true
+    var isAwake = false
+    /// Whether it takes a click it is sent.
+    var takesEvents = false
+    /// When the app does what it was asked: at once, each time it is woken, or in front. Until then it only says it
+    /// took it.
+    var acts = Acts.always
+    /// Whether it says it took a press and forgets it.
+    var forgetsPresses = false
+    /// How often it did something that shows, which the window's size stands for.
+    var done = 0
+    private var waiting: [() -> Void] = []
     var focused: Int?
+    var selected: Int?
     var defaultButton: Int?
     var menuItems: Set<String> = []
     var describes = 0
@@ -53,13 +67,26 @@ private final class FakeScreen: ComputerScreen {
 
     // MARK: - Actions
 
+    private func later(_ change: @escaping () -> Void) {
+        waiting.append(change)
+        if acts != .awake || isInFront { draw() }
+    }
+    func draw() {
+        guard acts == .always || isInFront || acts == .awake && isAwake else { return }
+        let changes = waiting
+        waiting = []
+        for change in changes { change() }
+    }
+    private func show() { later { self.done += 1 } }
+
     func roots() -> [Int] { [0] }
     func read(_ element: Int) -> ComputerReading<Int>? {
         guard let control = controls[element] else { return nil }
         var reading = ComputerReading(role: control.role, name: control.name, children: control.children)
         reading.isSecure = control.isSecure
         reading.isEnabled = control.isEnabled
-        reading.frame = control.frame ?? CGRect(x: element * 10, y: 0, width: 10, height: 10)
+        reading.frame =
+            control.frame ?? CGRect(x: element * 10, y: 0, width: 10 + (element == 0 ? done : 0), height: 10)
         return reading
     }
     func describeFully() -> Bool {
@@ -71,13 +98,17 @@ private final class FakeScreen: ComputerScreen {
     func press(_ element: Int) -> Bool {
         guard controls[element]?.isPressable == true else { return false }
         log.append("press \(element)")
+        if !forgetsPresses { show() }
         return true
     }
     func select(_ element: Int) -> Bool {
         guard controls[element]?.role == "AXRow" else { return false }
         log.append("select \(element)")
+        if selected != element { show() }
+        selected = element
         return true
     }
+    func isSelected(_ element: Int) -> Bool { selected == element }
     func parent(of element: Int) -> Int? { controls[element]?.parent }
     func focus(_ element: Int) -> Bool {
         guard controls[element]?.takesFocus == true, isInFront || !focusesOnlyInFront else { return false }
@@ -93,8 +124,10 @@ private final class FakeScreen: ComputerScreen {
         switch controls[element]?.insertion {
         case .works:
             log.append("insert \(text)")
-            let held = controls[element]?.value ?? ""
-            controls[element]?.value = held + text
+            later {
+                let held = self.controls[element]?.value ?? ""
+                self.controls[element]?.value = held + text
+            }
             return true
         case .ignored: return true
         case .refused, nil: return false
@@ -103,20 +136,41 @@ private final class FakeScreen: ComputerScreen {
     func pressMenuItem(for stroke: ComputerStroke) -> Bool {
         guard let character = stroke.character, menuItems.contains(character) else { return false }
         log.append("menu \(character)")
+        show()
         return true
     }
     func send(_ text: String) {
         log.append("keys \(text)")
         guard isInFront || !needsFront, let focused, controls[focused]?.takesKeys == true else { return }
-        if let value = controls[focused]?.value { controls[focused]?.value = value + text }
+        later { if let value = self.controls[focused]?.value { self.controls[focused]?.value = value + text } }
     }
     func send(_ stroke: ComputerStroke) {
         log.append("key \(stroke.keyCode)")
+        if isInFront || !needsFront { show() }
         if stroke == .tab, let next = controls.first(where: { $0.value.isSecure })?.key { focused = next }
+    }
+    func wake() {
+        log.append("wake")
+        isAwake = true
+        draw()
+    }
+    func rest() {
+        log.append("rest")
+        isAwake = false
+    }
+    func post(_ click: ComputerClick, at point: CGPoint, on element: Int?) -> Bool {
+        log.append("event \(Int(point.x / 10))")
+        guard takesEvents else { return true }
+        later {
+            self.focused = Int(point.x / 10)
+            self.done += 1
+        }
+        return true
     }
     func bringForward(for element: Int?) {
         log.append("front")
-        isInFront = true
+        (isInFront, isAwake) = (true, false)
+        draw()
     }
     func stepBack() {
         log.append("back")
@@ -124,6 +178,7 @@ private final class FakeScreen: ComputerScreen {
     }
     func click(at point: CGPoint, _ click: ComputerClick) {
         log.append((click.isPlain ? "click" : "special click") + " \(Int(point.x / 10))")
+        show()
     }
     func drag(from start: CGPoint, to end: CGPoint, flags: UInt64) {
         log.append("drag \(Int(start.x / 10)) \(Int(end.x / 10))")
@@ -132,6 +187,7 @@ private final class FakeScreen: ComputerScreen {
     func perform(_ action: ComputerControlAction, on element: Int) -> Bool {
         guard controls[element]?.offers == action else { return false }
         log.append("\(action) \(element)")
+        show()
         return true
     }
     func reveal(_ element: Int) -> Bool { false }
@@ -149,6 +205,7 @@ private final class FakeScreen: ComputerScreen {
         return true
     }
     func selectedText(in element: Int) -> String? { nil }
+    func selectedRange(in element: Int) -> NSRange? { nil }
     func element(at point: CGPoint) -> Int? { Int(point.x / 10) }
     func pause(_ seconds: Double) {}
 }
@@ -184,8 +241,8 @@ struct ComputerHandTests {
     func quietly() throws {
         let screen = window(Control(role: "AXTextField", name: "Title", value: ""))
         let hand = hand(screen)
-        #expect(try hand.type("Hello", into: 1, inFront: false).method == .accessibility)
-        #expect(try hand.type("a\n", into: 1, inFront: false).method == .keys)
+        #expect(try hand.type("Hello", into: 1).method == .accessibility)
+        #expect(try hand.type("a\n", into: 1).method == .keys)
         // The label inside a button presses the button.
         #expect(try hand.click(7).method == .accessibility)
         #expect(screen.log == ["insert Hello", "insert a", "key 36", "press 2"])
@@ -195,13 +252,13 @@ struct ComputerHandTests {
     @Test("A field that ignores inserted text gets keys, and the front only when those don't arrive either")
     func fallbacks() throws {
         let screen = window(Control(role: "AXTextField", value: "", insertion: .ignored))
-        #expect(try hand(screen).type("Hello", into: 1, inFront: false).method == .keys)
-        #expect(screen.log == ["keys Hello"])
+        #expect(try hand(screen).type("Hello", into: 1).method == .keys)
+        #expect(steps(screen) == ["wake", "keys Hello", "rest"])
 
         let deaf = window(Control(role: "AXTextField", value: "", insertion: .refused))
         deaf.needsFront = true
-        #expect(try hand(deaf).type("Hello", into: 1, inFront: false).method == .front)
-        #expect(deaf.log == ["keys Hello", "front", "keys Hello", "back"])
+        #expect(try hand(deaf).type("Hello", into: 1).method == .front)
+        #expect(steps(deaf) == ["keys Hello", "wake", "keys Hello", "front", "keys Hello", "back"])
         #expect(deaf.controls[1]?.value == "Hello")
     }
 
@@ -209,9 +266,127 @@ struct ComputerHandTests {
     func uncertain() throws {
         let screen = window(Control(role: "AXUnknown", insertion: .refused))
         screen.focused = 1
-        let outcome = try hand(screen).type("Hello", into: nil, inFront: false)
-        #expect(outcome.method == .keys && outcome.note != nil)
-        #expect(screen.log == ["keys Hello"])
+        let outcome = try hand(screen).type("Hello", into: nil)
+        #expect(outcome.method == .keys && !outcome.ok && outcome.note != nil)
+        #expect(steps(screen) == ["keys Hello", "wake", "rest"])
+    }
+
+    /// What reached the app, without how often it was told to draw again.
+    private func steps(_ screen: FakeScreen) -> [String] {
+        defer { screen.log = [] }
+        return screen.log.reduce(into: []) { steps, step in
+            if step == "wake", steps.last == "rest" { steps.removeLast() } else { steps.append(step) }
+        }
+    }
+
+    @Test("What an app shows only when awake happens once, and never takes the front")
+    func awake() throws {
+        let screen = window(Control(role: "AXTextField", value: ""))
+        (screen.acts, screen.isInSight) = (.awake, false)
+        let hand = hand(screen)
+        #expect(try hand.click(2).method == .accessibility)
+        #expect(steps(screen) == ["wake", "rest", "press 2", "wake", "rest"] && screen.done == 1)
+        // From then on it is awake before it is asked, and before it is read.
+        #expect(try hand.click(3).method == .accessibility)
+        #expect(steps(screen) == ["wake", "press 3", "rest"] && screen.done == 2)
+        _ = try read(hand)
+        #expect(steps(screen) == ["wake", "rest"])
+        #expect(try hand.type("Hi\n", into: 1).ok)
+        #expect(screen.controls[1]?.value == "Hi")
+        #expect(steps(screen) == ["wake", "insert Hi", "key 36", "rest"])
+        // In sight it draws by itself.
+        (screen.acts, screen.isInSight) = (.always, true)
+        #expect(try hand.click(2).ok)
+        #expect(steps(screen) == ["press 2"])
+    }
+
+    @Test("What an app shows only in front happens once, and the front is taken once for all of it")
+    func inFront() throws {
+        let screen = window(Control(role: "AXTextField", value: ""))
+        (screen.acts, screen.isInSight) = (.inFront, false)
+        let hand = hand(screen)
+        #expect(try hand.type("Hi\n", into: 1).method == .front)
+        #expect(screen.controls[1]?.value == "Hi")
+        #expect(steps(screen) == ["wake", "rest", "insert Hi", "wake", "front", "key 36", "back"])
+        #expect(try hand.click(2).method == .front)
+        #expect(steps(screen) == ["wake", "rest", "press 2", "wake", "front", "back"] && screen.done == 2)
+        // What only worked in front isn't believed behind.
+        screen.needsFront = true
+        #expect(try hand.press(.tab, on: nil).method == .front)
+    }
+
+    @Test("Whatever kind of app it is, what it was asked happens once, and only what needs the front takes it")
+    func everyKind() throws {
+        for acts in [FakeScreen.Acts.always, .awake, .inFront] {
+            for (isInSight, forgets, takesEvents) in [
+                (true, false, false), (false, false, false), (true, true, true), (false, true, true),
+                (true, true, false), (false, true, false),
+            ] where acts == .always || !isInSight {
+                let screen = window(Control(role: "AXTextField", value: ""))
+                (screen.acts, screen.isInSight) = (acts, isInSight)
+                (screen.forgetsPresses, screen.takesEvents) = (forgets, takesEvents)
+                let hand = hand(screen)
+                for click in 1...3 {
+                    #expect(try hand.click(2).ok)
+                    #expect(screen.done == click, "\(acts) \(isInSight) \(forgets) \(takesEvents)")
+                }
+                #expect(try hand.type("a", into: 1).ok && hand.type("b", into: 1).ok)
+                #expect(screen.controls[1]?.value == "ab")
+                if acts != .inFront, !forgets { #expect(!screen.log.contains("front")) }
+                #expect(!screen.isInFront && !screen.isAwake)
+            }
+        }
+    }
+
+    @Test("An app whose actions show where it is stays there, even for what shows nothing")
+    func trusted() throws {
+        let screen = window(Control(role: "AXTextField", value: ""))
+        let hand = hand(screen)
+        #expect(try hand.click(2).method == .accessibility)
+        screen.forgetsPresses = true
+        let quiet = try hand.click(2)
+        #expect(quiet.ok && quiet.note != nil && quiet.method == .accessibility)
+        #expect(steps(screen) == ["press 2", "press 2", "wake", "rest"])
+        // A row that is selected already is as it should be, and isn't clicked with anything else.
+        screen.controls[4] = Control(role: "AXRow")
+        for _ in 0..<2 { #expect(try self.hand(screen).click(4).note == nil) }
+        #expect(steps(screen) == ["select 4", "select 4"])
+    }
+
+    @Test("A press the app forgets is done by an event, or the pointer, from then on at once, but never a payment")
+    func forgotten() throws {
+        let screen = window(Control(role: "AXTextField", value: ""))
+        screen.controls[3]?.name = "Pay $12"
+        (screen.forgetsPresses, screen.takesEvents) = (true, true)
+        let payment = try hand(screen).click(3)
+        #expect(!payment.ok && payment.note != nil && screen.done == 0)
+        #expect(!steps(screen).contains { $0.contains("event") || $0.contains("click") })
+        let hand = hand(screen)
+        #expect(try hand.click(2).method == .events)
+        #expect(steps(screen) == ["press 2", "wake", "event 2", "rest"] && screen.done == 1)
+        #expect(try hand.click(2).ok)
+        #expect(steps(screen) == ["wake", "event 2", "rest"])
+
+        screen.takesEvents = false
+        let other = self.hand(screen)
+        #expect(try other.click(2).method == .front)
+        #expect(steps(screen) == ["press 2", "wake", "event 2", "front", "click 2", "back"])
+        #expect(try other.click(2).ok)
+        #expect(steps(screen) == ["wake", "front", "click 2", "back"])
+
+        // A covered app that never showed anything may have done it, so it is looked at before it is asked again.
+        screen.isInSight = false
+        #expect(try self.hand(screen).click(2).ok)
+        #expect(steps(screen) == ["wake", "rest", "press 2", "wake", "front", "click 2", "back"])
+    }
+
+    @Test("When nothing works the answer says so, and a Return after text that didn't arrive isn't sent")
+    func honest() throws {
+        let screen = window(Control(role: "AXTextField", value: "", takesKeys: false))
+        screen.controls[1]?.insertion = .refused
+        let outcome = try hand(screen).type("Hi\n", into: 1)
+        #expect(!outcome.ok && outcome.note != nil)
+        #expect(steps(screen) == ["keys Hi", "wake", "keys Hi", "front", "keys Hi", "back"])
     }
 
     @Test("Nothing is typed into a password field, named, focused or reached by a Tab in the text")
@@ -219,12 +394,12 @@ struct ComputerHandTests {
         let screen = window(Control(role: "AXTextField", value: ""))
         screen.controls[3] = Control(role: "AXTextField", name: "Password", isSecure: true)
         let hand = hand(screen)
-        #expect(throws: BrowserBridgeError.self) { try hand.type("x", into: 3, inFront: false) }
-        #expect(throws: BrowserBridgeError.self) { try hand.type("x", into: 3, inFront: true) }
+        #expect(throws: BrowserBridgeError.self) { try hand.type("x", into: 3) }
+        #expect(throws: BrowserBridgeError.self) { try hand.type("x", into: 3) }
         #expect(screen.log.isEmpty)
-        #expect(throws: BrowserBridgeError.self) { try hand.type("me\tsecret", into: 1, inFront: false) }
-        #expect(throws: BrowserBridgeError.self) { try hand.type("x", into: nil, inFront: false) }
-        #expect(throws: BrowserBridgeError.self) { try hand.press(.returnKey, on: nil, inFront: false) }
+        #expect(throws: BrowserBridgeError.self) { try hand.type("me\tsecret", into: 1) }
+        #expect(throws: BrowserBridgeError.self) { try hand.type("x", into: nil) }
+        #expect(throws: BrowserBridgeError.self) { try hand.press(.returnKey, on: nil) }
         #expect(screen.log == ["insert me", "key 48"])
         let secret = try #require(try read(hand).nodes.first { $0.name == "Password" })
         #expect(secret.secure == true && secret.value == nil)
@@ -235,17 +410,20 @@ struct ComputerHandTests {
         let screen = window(Control(role: "AXTextField", value: ""))
         screen.menuItems = ["s"]
         let hand = hand(screen)
-        #expect(try hand.press(ComputerStroke(keyCode: 1, character: "s"), on: nil, inFront: false).method == .menu)
-        #expect(try hand.press(ComputerStroke(keyCode: 2, character: "d"), on: nil, inFront: false).method == .keys)
-        #expect(screen.log == ["menu s", "key 2"])
+        #expect(try hand.press(ComputerStroke(keyCode: 1, character: "s"), on: nil).method == .menu)
+        #expect(try hand.press(ComputerStroke(keyCode: 2, character: "d"), on: nil).method == .keys)
+        #expect(steps(screen) == ["menu s", "wake", "key 2", "rest"])
     }
 
-    @Test("A page that has no keyboard behind other apps gets a key in front, and the front goes back")
+    @Test("A page that takes no keyboard behind other apps gets it by a click, in front only when that is ignored")
     func pageKeys() throws {
         let screen = window(Control(role: "AXTextField", value: ""))
         screen.focusesOnlyInFront = true
-        #expect(try hand(screen).type("Hi\n", into: 1, inFront: false).method == .front)
-        #expect(screen.log == ["insert Hi", "front", "key 36", "back"])
+        #expect(try hand(screen).type("Hi\n", into: 1).method == .front)
+        #expect(steps(screen) == ["insert Hi", "wake", "event 1", "front", "key 36", "back"])
+        (screen.focused, screen.takesEvents) = (nil, true)
+        #expect(try hand(screen).type("Hi\n", into: 1).method == .keys)
+        #expect(steps(screen) == ["insert Hi", "wake", "event 1", "key 36", "rest"])
     }
 
     @Test("A control keeps its ref from read to read, and a gone one is refused")
@@ -297,7 +475,9 @@ struct ComputerHandTests {
         screen.opens = true
         #expect(try hand.click(4, ComputerClick(count: 2)).method == .front)
         #expect(
-            screen.log == ["showMenu 3", "front", "special click 4", "back", "front", "special click 4"])
+            steps(screen) == [
+                "showMenu 3", "wake", "event 4", "front", "special click 4", "back", "wake", "front", "special click 4",
+            ])
     }
 
     @Test("A control goes by its name when only one has it, and a name can't stand for an old ref")
@@ -331,7 +511,7 @@ struct ComputerHandTests {
         #expect(throws: BrowserBridgeError.self) { try hand.choose(["File", "Print"]) }
         #expect(throws: BrowserBridgeError.self) { try hand.choose(["Edit"]) }
         // An item that is off gets one try with its menu open in front, where some come on.
-        #expect(screen.log == ["press 23", "press 23", "front", "press 21", "key 53", "back"])
+        #expect(steps(screen) == ["press 23", "press 23", "wake", "front", "press 21", "key 53", "back"])
         #expect(hand.weigh(choosing: ["File", "Pay now"]).pays && !hand.weigh(choosing: ["File", "Save As"]).pays)
     }
 
@@ -339,7 +519,7 @@ struct ComputerHandTests {
     func morePasswords() throws {
         let screen = window(Control(role: "AXTextField", name: "Password", isSecure: true))
         let hand = hand(screen)
-        #expect(throws: BrowserBridgeError.self) { try hand.set(1, to: "x", inFront: false) }
+        #expect(throws: BrowserBridgeError.self) { try hand.set(1, to: "x") }
         #expect(throws: BrowserBridgeError.self) { try hand.select(nil, in: 1) }
         #expect(throws: BrowserBridgeError.self) { try hand.text(of: 1) }
         screen.focused = 1

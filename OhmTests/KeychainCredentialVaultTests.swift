@@ -102,7 +102,7 @@ final class KeychainCredentialVaultTests: XCTestCase {
 
         let inventory = try await vault.inventory()
         XCTAssertEqual(inventory.extras[login.id], BrowserCredentialExtrasSummary(hasNotes: true, hasCode: true))
-        let loginItem = try await store.item(account: login.id.uuidString.lowercased(), in: service)
+        let loginItem = try await store.items(account: login.id.uuidString.lowercased(), in: service).first
         XCTAssertEqual(loginItem.map { String(decoding: $0.secret, as: UTF8.self) }, "secret")
         let read = try await vault.extras(id: login.id)
         XCTAssertEqual(read, extras)

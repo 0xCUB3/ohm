@@ -57,7 +57,7 @@ final class AskSessionStore {
     // MARK: - Static Variables
 
     static let fullAccessKey = "ohm.ask.fullAccess"
-    private static let deltaBatchInterval: Duration = .milliseconds(50)
+    private static let deltaBatchInterval: Duration = .milliseconds(100)
     /// How long the tabs a finished chat opened stay before they close by themselves.
     private static let agentTabLife: Duration = .seconds(15 * 60)
     private static let stepsSaveDelay: Duration = .seconds(1)
@@ -513,8 +513,27 @@ final class AskSessionStore {
     /// What a chat started in `folder` runs on: what the person chose for the folder, or else its Mac's last.
     func defaultSelection(for folder: AskFolder) -> (providerID: String?, modelID: String?, effortID: String?) {
         let settings = entry(of: folder).settings
-        guard settings.providerID != nil else { return defaultSelection(for: folder.hostID) }
-        return (settings.providerID, settings.modelID, settings.effortID)
+        guard let id = settings.providerID, mayRun(id, on: folder.hostID) else {
+            return defaultSelection(for: folder.hostID)
+        }
+        return (id, settings.modelID, settings.effortID)
+    }
+
+    /// What `thread` runs on: the agent chosen for it, which it goes back to if that is ever gone, or else its Mac's
+    /// last.
+    func selection(of thread: BrowserAskThread) -> (providerID: String?, modelID: String?, effortID: String?) {
+        let defaults = defaultSelection(for: thread.hostDeviceID)
+        guard let id = thread.providerID else {
+            return (defaults.providerID, thread.modelID ?? defaults.modelID, thread.effortID ?? defaults.effortID)
+        }
+        guard mayRun(id, on: thread.hostDeviceID) else { return defaults }
+        return (id, thread.modelID ?? defaults.modelID, thread.effortID ?? defaults.effortID)
+    }
+
+    /// Whether a Mac has agent `id`, or hasn't said yet which it has.
+    private func mayRun(_ id: String, on hostDeviceID: UUID?) -> Bool {
+        let isChecking = hostDeviceID.map { macModels[$0]?.snapshot?.isRefreshing == true } ?? false
+        return isChecking || providers(for: hostDeviceID).isEmpty || provider(id, for: hostDeviceID) != nil
     }
 
     /// Loads the installed agents, models, and effort levels offered by paired Mac `hostID`, joining a refresh
@@ -801,8 +820,8 @@ final class AskSessionStore {
         } else if threadID != nil {
             return
         }
-        let readinessProviderID = targetThread?.providerID ?? defaultProviderID
-        guard let readinessProvider = provider(readinessProviderID) ?? providers.first(where: \.isReady),
+        let (providerID, modelID, effortID) = targetThread.map(selection) ?? defaultSelection(for: nil as UUID?)
+        guard let readinessProvider = provider(providerID) ?? providers.first(where: \.isReady),
             readinessProvider.isReady
         else { return }
         let resolvedThreadID: UUID
@@ -814,9 +833,6 @@ final class AskSessionStore {
             resolvedThreadID = UUID()
             reservedDraft = (resolvedThreadID, spaceID)
         }
-        let providerID = targetThread != nil ? targetThread?.providerID : defaultProviderID
-        let modelID = targetThread != nil ? targetThread?.modelID : defaultModelID
-        let effortID = targetThread != nil ? targetThread?.effortID : defaultEffortID
         let workspacePath = targetThread == nil ? startingFolder(in: spaceID) : targetThread?.workspacePath
         let page = attachedPage(for: threadID ?? spaceID)
         let boundTabID = targetThread.flatMap(Self.sharedTab)
@@ -1332,10 +1348,7 @@ final class AskSessionStore {
         }
         dismissSuggestion(for: id)
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
-        let hostDefaults = defaultSelection(for: thread.hostDeviceID)
-        let turnProviderID = thread.providerID ?? hostDefaults.providerID
-        let turnModelID = thread.modelID ?? hostDefaults.modelID
-        let turnEffortID = thread.effortID ?? hostDefaults.effortID
+        let (turnProviderID, turnModelID, turnEffortID) = selection(of: thread)
         let turnModelTitle = initialModelTitle(
             providerID: turnProviderID, modelID: turnModelID, hostDeviceID: thread.hostDeviceID)
         let turn = BrowserAskTurn(

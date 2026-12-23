@@ -31,7 +31,7 @@ struct OhmCLI {
             case "guide": handleGuide(rest)
             case "skills": handleSkills(rest)
             case "memory": await handleMemory(rest)
-            case "doctor": handleDoctor()
+            case "doctor": handleDoctor(target: target)
             case "session": await handleSession(rest)
             case "repl": await handleREPL(rest, target: target)
             case "status": handleStatus(rest, target: target)
@@ -980,7 +980,7 @@ struct OhmCLI {
         }
     }
 
-    private static func handleDoctor() {
+    private static func handleDoctor(target: OhmLiveTarget) {
         let report = HarnessDiscovery.scan(checkAuth: true)
         print("Ohm Metaharness Doctor")
         print("Login Shell: \(report.loginShell)")
@@ -994,6 +994,18 @@ struct OhmCLI {
                     "  - \(h.displayName) (\(h.name)): \(h.executablePath) [kind: \(h.harnessKind.rawValue), auth: \(h.authStatus.rawValue)]"
                 )
             }
+        }
+        print("Passwords:")
+        // Counts alone: no name, site or secret leaves Ohm.
+        guard let reply = try? OhmServiceManager().callAppControl(["action": "passwords"], nonce: target.nonce),
+            reply["ok"] as? Bool == true
+        else { return print("  (Ohm isn't running, or its Keychain didn't answer)") }
+        print("  Sync: \(reply["syncs"] as? Bool == true ? "on" : "off")")
+        for kind in ["passwords", "codes", "passkeys"] {
+            guard let count = reply[kind] as? [String: Any] else { continue }
+            func number(_ name: String) -> Int { (count[name] as? NSNumber)?.intValue ?? 0 }
+            print(
+                "  \(kind): \(number("saved")), \(number("inICloud")) in iCloud, \(number("unreadable")) can't be read")
         }
     }
 
