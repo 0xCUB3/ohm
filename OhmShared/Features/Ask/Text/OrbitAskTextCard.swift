@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The one frame around what an agent ran, wrote or changed: a quiet heading, and the text below it.
-struct OrbitAskCard<Heading: View, Content: View>: View {
+struct OrbitAskTextCard<Heading: View, Content: View>: View {
     // MARK: - Variables
 
     @ViewBuilder let heading: Heading
@@ -50,7 +50,7 @@ struct OrbitAskCodeBlockView: View {
     // MARK: - Body
 
     var body: some View {
-        OrbitAskCard {
+        OrbitAskTextCard {
             HStack(spacing: 6) {
                 Text(verbatim: title)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -59,7 +59,7 @@ struct OrbitAskCodeBlockView: View {
                     .truncationMode(.middle)
                 Spacer(minLength: 8)
                 Toggle("Wrap Lines", systemImage: "arrow.turn.down.left", isOn: $wraps)
-                    .toggleStyle(OrbitAskCardToggleStyle())
+                    .toggleStyle(OrbitAskTextCardToggleStyle())
                     .help(wraps ? "Don’t Wrap Lines" : "Wrap Lines")
                 OrbitCopyButton(text: code)
             }
@@ -78,7 +78,7 @@ struct OrbitAskCodeBlockView: View {
     }
 }
 
-private struct OrbitAskCardToggleStyle: ToggleStyle {
+private struct OrbitAskTextCardToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.isOn.toggle()

@@ -48,7 +48,7 @@ struct OrbitAskStepDetail: View {
     // MARK: - Actions - Cards
 
     private func commandCard(_ command: String, _ work: AgentStepWork) -> some View {
-        OrbitAskCard {
+        OrbitAskTextCard {
             HStack(alignment: .top, spacing: 8) {
                 Text(verbatim: "$")
                     .font(.system(size: size, design: .monospaced))
@@ -98,7 +98,7 @@ struct OrbitAskStepDetail: View {
     }
 
     private func changeCard(_ change: AgentFileChange) -> some View {
-        OrbitAskCard {
+        OrbitAskTextCard {
             HStack(spacing: 8) {
                 fileName(change.path)
                 switch change.kind {
@@ -125,7 +125,7 @@ struct OrbitAskStepDetail: View {
         let path = step.detail ?? ""
         let first = work.firstLine ?? 1
         let last = first + max(0, text.split(separator: "\n", omittingEmptySubsequences: false).count - 1)
-        return OrbitAskCard {
+        return OrbitAskTextCard {
             HStack(spacing: 8) {
                 fileName(path)
                 Spacer(minLength: 8)
@@ -145,7 +145,7 @@ struct OrbitAskStepDetail: View {
     }
 
     private func toolCard(_ work: AgentStepWork) -> some View {
-        OrbitAskCard {
+        OrbitAskTextCard {
             if let input = work.input {
                 // Other agents are asked in words.
                 let isScript = step.toolName.hasSuffix("evaluate") || step.toolName.hasSuffix("repl")

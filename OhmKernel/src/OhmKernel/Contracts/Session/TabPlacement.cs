@@ -86,7 +86,8 @@ public sealed class TabPlacement {
     /// The person's own tabs live here. Nothing the person does to their tabs
     /// as a group reaches a section that is not theirs: stepping, falling back,
     /// clearing, cleaning up and searching pass over it, and it is never
-    /// stored, synced or archived, so its tabs go when Ohm quits.
+    /// synced or archived. Its tabs go when Ohm quits, but for one a window
+    /// showed.
     public bool IsPersons { get; }
 
     /// The row a palette search shows a tab of the section as.

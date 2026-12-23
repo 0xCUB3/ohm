@@ -162,7 +162,10 @@ struct OrbitAskTurnView: View {
         let turn = turn
         let canRetry = isLast && ask.sendBlocker(in: thread) == nil
         return OrbitAskVisualHost(
-            isStreaming: turn.state.isRunning, ask: onEditAndResend,
+            isStreaming: turn.state.isRunning, turnID: turn.id, states: turn.visualStates,
+            remember: { [weak ask, threadID = thread.id, turnID = turn.id] key, state in
+                ask?.rememberVisual(state, key: key, turnID: turnID, threadID: threadID)
+            }, ask: onEditAndResend,
             retry: canRetry ? { retry() } : nil,
             videoPage: { OrbitAskVideoMoment.page(in: turn.reply, attached: turn.citedPage?.address) })
     }

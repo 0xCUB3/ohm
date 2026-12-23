@@ -393,6 +393,18 @@ struct OrbitMacShellView: View {
                 }
             }
             .onAppear {
+                // A launch can bring an agent's tab back. Its chat slides in beside it once the window is up.
+                if let owner = model.browser.shownTab?.agentID, drawerTabID == nil {
+                    drawerTabID = model.browser.shownTab?.id
+                    Task {
+                        for _ in 0..<40 where model.pages.activePage?.nativeView.window?.isVisible != true {
+                            try? await Task.sleep(for: .milliseconds(50))
+                        }
+                        guard model.browser.shownTab?.agentID == owner else { return }
+                        _ = ohm?.activate()
+                        openAskInDrawer(owner)
+                    }
+                }
                 agentBeads.onSelectThread = handleStatusThreadClick
                 agentBeads.onOpenInDrawer = { openAskInDrawer($0) }
                 agentBeads.onOpenInTab = openAskInTab

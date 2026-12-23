@@ -15,6 +15,7 @@ struct OrbitAskVisualControls: ViewModifier {
     let svg: @MainActor () async -> Data?
 
     @Environment(\.self) private var environment
+    @Environment(\.orbitAskVisualHost) private var host
     @Environment(\.orbitAskVisualTabs) private var tabs
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -50,6 +51,7 @@ struct OrbitAskVisualControls: ViewModifier {
                 Menu("Visual Actions", systemImage: "ellipsis.circle") { items }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
+                    .draggable(OrbitAskVisualDrag(name: block.fileName, image: image))
                     .frame(minWidth: 32, minHeight: 32)
                     .contentShape(Rectangle())
             }
@@ -64,6 +66,7 @@ struct OrbitAskVisualControls: ViewModifier {
             HStack(spacing: 0) {
                 Button("Full Size", systemImage: "arrow.up.left.and.arrow.down.right") { expand(.visual) }
                     .help("Full Size")
+                    .draggable(OrbitAskVisualDrag(name: block.fileName, image: image))
                     .frame(width: 26, height: 24)
                 Menu("Visual Actions", systemImage: "ellipsis") { items }
                     .menuIndicator(.hidden)
@@ -83,7 +86,12 @@ struct OrbitAskVisualControls: ViewModifier {
     @ViewBuilder private var items: some View {
         Group {
             Button("Full Size", systemImage: "arrow.up.left.and.arrow.down.right") { expand(.visual) }
-            if let openPage = tabs.open, block.kind != .chart {
+            if let ask = host.ask {
+                Button("Ask About This", systemImage: "bubble.left.and.text.bubble.right") {
+                    ask(String(localized: "About “\(block.displayTitle)”, "))
+                }
+            }
+            if let openPage = tabs.open {
                 Button("Open in Tab", systemImage: "plus.square.on.square") { open(with: openPage) }
             }
             Divider()
@@ -92,6 +100,9 @@ struct OrbitAskVisualControls: ViewModifier {
             }
             Button("Save Image…", systemImage: "square.and.arrow.down") {
                 Task { if let image = await image() { saved = file(image, .png) } }
+            }
+            Button("Save HTML…", systemImage: "doc.richtext") {
+                if let data = page { saved = file(data, .html) }
             }
             if isDrawing {
                 Button("Save SVG…", systemImage: "scribble.variable") {
@@ -120,11 +131,22 @@ struct OrbitAskVisualControls: ViewModifier {
         OrbitAskVisualFile(data: data, type: type, name: block.fileName)
     }
 
+    private var page: Data? {
+        let look = { OrbitAskVisualTheme(colorScheme: $0, environment: environment, fontSize: theme.fontSize) }
+        if block.kind == .chart, let chart = OrbitAskChartSpec.parse(json: block.source),
+            let light = OrbitAskChartView.picture(of: chart, theme: look(.light))?.ohmPNG,
+            let dark = OrbitAskChartView.picture(of: chart, theme: look(.dark))?.ohmPNG
+        {
+            return OrbitAskVisualDocument.chartPage(for: chart, light: light, dark: dark)
+        }
+        return try? OrbitAskVisualDocument.page(
+            for: block, light: look(.light), dark: look(.dark), state: host.states?[block.key])
+    }
+
     private func open(with openPage: (URL) -> Void) {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "Ohm Visuals/\(block.key)")
+        let folder = FileManager.default.temporaryDirectory.appending(path: "Ohm Visuals/\(UUID().uuidString)")
         let file = folder.appending(path: block.fileName + ".html")
-        let look = { OrbitAskVisualTheme(colorScheme: $0, environment: environment, fontSize: 15) }
-        guard let page = try? OrbitAskVisualDocument.page(for: block, light: look(.light), dark: look(.dark)),
+        guard let page,
             (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil,
             (try? page.write(to: file, options: .atomic)) != nil
         else { return }
@@ -146,7 +168,7 @@ struct OrbitAskVisualFile: FileDocument {
     // MARK: - Static Variables
 
     static let readableContentTypes: [UTType] = []
-    static let writableContentTypes: [UTType] = [.png, .svg]
+    static let writableContentTypes: [UTType] = [.png, .svg, .html]
 
     // MARK: - Variables
 
@@ -181,5 +203,19 @@ private struct OrbitAskVisualSaving: ViewModifier {
             isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } }),
             document: file, contentType: file?.type ?? .png, defaultFilename: file?.name
         ) { _ in }
+    }
+}
+
+/// Render only if the drop destination requests the image.
+private nonisolated struct OrbitAskVisualDrag: Transferable {
+    let name: String
+    let image: @MainActor @Sendable () async -> Data?
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation<Self>(exportedContentType: .png) { item in
+            guard let data = await item.image() else { throw CocoaError(.fileReadUnknown) }
+            return data
+        }
+        .suggestedFileName { $0.name }
     }
 }

@@ -58,7 +58,8 @@ public sealed partial class OhmApp {
         SessionState repaired;
         IReadOnlyList<NativeSessionMaintenance.TabOrigin> origins;
         try {
-            repaired = NativeSessionMaintenance.Repair(stored, clock.Now, null, new SystemIdSource(), out origins);
+            repaired = NativeSessionMaintenance.Repair(WithoutLeftovers(stored, target.Device), clock.Now, null, new SystemIdSource(),
+                out origins);
         } catch (BrowserRuleException) {
             throw new Rejected(new StorageUnreadable(StorageFailure.Damaged));
         }
@@ -66,6 +67,17 @@ public sealed partial class OhmApp {
         storedSync = new NativeSyncAuthority(journal ?? NativeSyncJournal.Fresh(Guid.NewGuid()), clock);
         storedSelection = legacySelection;
         repairedCopies = NativeSessionMaintenance.Copies(repaired, origins);
+    }
+
+    /// `stored` without the tabs agents left behind. One a window showed is
+    /// what the person was looking at, so it comes back, still its agent's.
+    private static SessionState WithoutLeftovers(SessionState stored, DeviceRecords device) {
+        var shown = device.Windows.SelectMany(window => window.Tabs).Select(tab => tab.TabId).ToHashSet();
+        return stored with {
+            Spaces = [.. stored.Spaces.Select(space => space with {
+                Tabs = [.. space.Tabs.Where(tab => tab.Placement.IsPersons || shown.Contains(tab.Id))]
+            })]
+        };
     }
 
     #endregion

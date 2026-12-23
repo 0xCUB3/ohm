@@ -145,6 +145,7 @@ internal static partial class StoredSessionCodec {
         public const string SavedTabsExpansionModifiedAt = "savedTabsExpansionModifiedAt";
         public const string CredentialsEnabledModifiedAt = "credentialsEnabledModifiedAt";
         public const string AccessPolicyModifiedAt = "accessPolicyModifiedAt";
+        public const string AgentId = "agentID";
         public const string SavedFaviconUrl = "savedFaviconURL";
         public const string SavedIconAccent = "savedIconAccent";
         public const string SavedTitle = "savedTitle";

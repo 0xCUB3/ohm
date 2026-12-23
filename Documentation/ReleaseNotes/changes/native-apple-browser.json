@@ -1682,6 +1682,18 @@
       "category": "improved",
       "message": "A long message you sent to Ask folds until you open it, and pictures you attached show as pictures.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "agent-tab-back-after-quit",
+      "category": "fixed",
+      "message": "The page you're working in with Ask comes back with its chat when you reopen Ohm.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-interactive-drawings",
+      "category": "improved",
+      "message": "Explore interactive diagrams and simulations in Ask, pick up where you left off, or save a visual as an HTML file.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
