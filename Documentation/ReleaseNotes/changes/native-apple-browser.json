@@ -1206,6 +1206,11 @@
       "category": "fixed",
       "message": "Promoted posts on Reddit and ads on similar sites stay hidden from the first page, even when a filter list is slow or its server is down, and pages already open catch up without reloading.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ad-block-restyling-filters",
+      "category": "fixed",
+      "message": "Filters that restyle a page now work, so pages such as CNN keep no blank space where an ad was."
     }
   ]
 }

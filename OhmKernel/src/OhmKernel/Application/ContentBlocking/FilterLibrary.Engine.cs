@@ -72,22 +72,14 @@ internal sealed partial class FilterLibrary {
         // A later ask about nothing new hides nothing new.
         if (!first && classes.Count == 0 && ids.Count == 0 && resources.Count == 0) return new(true, "", [], []);
         var page = current.ResourcesFor(url);
-        IReadOnlyList<string> site = first ? page.HideSelectors : [];
+        IEnumerable<string> site = first ? page.HideSelectors.Select(ContentFilter.HidingRule).Concat(page.StyleRules) : [];
         IReadOnlyList<string> generic = page.GenericHide || classes.Count + ids.Count == 0 ? []
             : current.HiddenSelectors(classes, ids, page.Exceptions);
-        return new(true, Style(site, generic), first ? page.ProceduralActions : [], Collapsed(current, url, resources));
+        return new(true, Style(site.Concat(generic.Select(ContentFilter.HidingRule))), first ? page.ProceduralActions : [], Collapsed(current, url, resources));
     }
 
-    /// One rule per selector of `site` and `generic`, each once.
-    private static string Style(IReadOnlyList<string> site, IReadOnlyList<string> generic) {
-        if (site.Count + generic.Count == 0) return "";
-        var style = new StringBuilder();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var selectors in (ReadOnlySpan<IReadOnlyList<string>>)[site, generic])
-            foreach (var selector in selectors)
-                if (seen.Add(selector)) style.Append(selector).Append("{display:none!important}\n");
-        return style.ToString();
-    }
+    /// `rules`, one a line, each once.
+    private static string Style(IEnumerable<string> rules) => string.Concat(rules.Distinct(StringComparer.Ordinal).Select(rule => rule + "\n"));
 
     /// The addresses of `resources` the filter blocks for a document at `url`,
     /// each once, whose elements collapse.
@@ -114,17 +106,17 @@ internal sealed partial class FilterLibrary {
     public DocumentScriptlets Scriptlets(string url, bool protectedPage = false) {
         ArgumentNullException.ThrowIfNull(url);
         var (script, hidden) = Reading((current, _) => current is null ? ("", [])
-            : (current.ResourcesFor(url).InjectedScript, current.SiteSelectors(url)), protectedPage);
+            : (current.ResourcesFor(url).InjectedScript, current.SiteRules(url)), protectedPage);
         return new(InWorld(PageWorld, script), HidingFromTheStart(hidden) + InWorld(IsolatedWorld, script));
     }
 
-    /// A script that hides `selectors` until the bridge, whose own sheet holds
+    /// A script that applies `rules` until the bridge, whose own sheet holds
     /// them too, has had time to answer; empty for none.
-    private static string HidingFromTheStart(IReadOnlyList<string> selectors) => selectors.Count == 0 ? "" : $$"""
+    private static string HidingFromTheStart(IReadOnlyList<string> rules) => rules.Count == 0 ? "" : $$"""
         (() => { try {
         const sheet = new CSSStyleSheet();
-        for (const selector of {{new JsonArray([.. selectors.Select(selector => JsonValue.Create(selector))]).ToJsonString()}}) {
-          try { sheet.insertRule(selector + "{display:none!important}"); } catch {}
+        for (const rule of {{new JsonArray([.. rules.Select(rule => JsonValue.Create(rule))]).ToJsonString()}}) {
+          try { sheet.insertRule(rule); } catch {}
         }
         document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
         addEventListener("load", () => setTimeout(() => {

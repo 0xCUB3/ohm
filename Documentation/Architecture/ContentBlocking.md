@@ -223,7 +223,9 @@ its compiled filter for the page's Space and the site it shows:
 
 - As the document starts: the site's hiding rules, and its procedural
   filters, which plain CSS cannot express, such as `:has-text()`, `:upward()`,
-  `:matches-css()` and the `:remove()` and `:style()` actions. The bridge
+  `:matches-css()` and the `:remove()` and `:style()` actions. A filter that only
+  restyles what a plain selector matches is a style rule beside the hiding
+  ones. The bridge
   applies them and applies them again as the document changes.
 - As elements appear: the generic hiding rules for the classes and ids they
   show, and whether the frames, images and objects they load are ones the

@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 using static OhmKernel.Application.ContentFilterLibrary;
 
@@ -58,8 +59,10 @@ internal sealed class ContentFilter : IDisposable {
     /// hiding off orbitgether, the procedural filters and actions no style
     /// sheet expresses, each as the engine's JSON for a page script to apply,
     /// and the scriptlets to run in the page's own world before its scripts.
+    /// A filter that only restyles what a plain selector matches is a style rule
+    /// among `StyleRules`, rather than a procedural action.
     public sealed record PageResources(IReadOnlyList<string> HideSelectors, IReadOnlyList<string> Exceptions, bool GenericHide,
-        IReadOnlyList<string> ProceduralActions, string InjectedScript);
+        IReadOnlyList<string> ProceduralActions, IReadOnlyList<string> StyleRules, string InjectedScript);
 
     /// A call that uses lists lent to the library.
     private unsafe delegate void LentTexts(Text* texts, nuint count);
@@ -257,10 +260,24 @@ internal sealed class ContentFilter : IDisposable {
 
     #region Actions - Hiding
 
-    /// The hiding rules the lists write for the site at `url` alone.
-    public IReadOnlyList<string> SiteSelectors(string url) {
+    /// The style rules the lists write for the site at `url` alone.
+    public IReadOnlyList<string> SiteRules(string url) {
         sharedSelectors ??= DescribedPage(NoSite).HideSelectors.ToHashSet(StringComparer.Ordinal);
-        return [.. ResourcesFor(url).HideSelectors.Where(selector => !sharedSelectors.Contains(selector))];
+        var page = ResourcesFor(url);
+        return [.. page.HideSelectors.Where(selector => !sharedSelectors.Contains(selector)).Select(HidingRule), .. page.StyleRules];
+    }
+
+    /// The style rule that hides what `selector` matches.
+    public static string HidingRule(string selector) => selector + "{display:none!important}";
+
+    /// The style rule the procedural filter `action` amounts to, when it only
+    /// restyles what a plain selector matches, or null.
+    private static string? StyleRule(string action) {
+        if (!action.Contains("\"style\"", StringComparison.Ordinal)) return null;
+        var filter = JsonNode.Parse(action)!;
+        return filter["action"]?["type"]?.GetValue<string>() == "style" && filter["selector"]?.AsArray() is [{ } only]
+            && only["type"]?.GetValue<string>() == "css-selector"
+            ? $"{only["arg"]!.GetValue<string>()}{{{filter["action"]!["arg"]!.GetValue<string>()}}}" : null;
     }
 
     /// An address no list names, which gets only what every site does.
@@ -333,7 +350,8 @@ internal sealed class ContentFilter : IDisposable {
         RequireEnd(ref reader);
         return hide is not null && exceptions is not null && procedural is not null && genericHide is { } generic
             && injected is not null
-            ? new(hide, exceptions, generic, procedural, injected)
+            ? new(hide, exceptions, generic, [.. procedural.Where(action => StyleRule(action) is null)],
+                [.. procedural.Select(StyleRule).OfType<string>()], injected)
             : throw new InvalidOperationException("The page's resources lack a member.");
     }
 

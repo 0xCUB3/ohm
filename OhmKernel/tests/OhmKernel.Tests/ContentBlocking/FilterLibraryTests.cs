@@ -319,7 +319,7 @@ public sealed partial class FilterLibraryTests {
         Assert.DoesNotContain(".ad-banner", onSite.Style);
         Assert.Contains(onSite.Procedural, filter => filter.Contains("has-text", StringComparison.Ordinal)
             && filter.Contains("Advertisement", StringComparison.Ordinal));
-        Assert.Contains(onSite.Procedural, filter => filter.Contains("\"style\"", StringComparison.Ordinal));
+        Assert.Contains(".promo{height: 0}", onSite.Style);
         var later = library.Filters.Cosmetics("https://news.example/story", first: false, [], [], []);
         Assert.Equal("", later.Style);
         Assert.Empty(later.Procedural);
@@ -459,6 +459,25 @@ public sealed partial class FilterLibraryTests {
         }
         Assert.Contains("adsOff", library.Filters.Scriptlets("https://news.example/").Page);
         Assert.Equal("", library.Filters.Scriptlets("https://other.example/").Page);
+    }
+
+    /// A filter that restyles what a plain selector matches is a style rule,
+    /// which says `!important` as the lists write it, on every engine and from
+    /// the document's start; one CSS can't express stays the bridge's to apply.
+    [Fact]
+    public void FiltersThatRestyleApplyAsStyleRules() {
+        var library = new Library();
+        library.Filters.Fetched(FilterLibrary.IdOf(FilterList.EasyList), """
+            news.example##.result-ad:style(position: absolute !important; top: -9999px !important;)
+            news.example##.card:has-text(Ad):style(opacity: 0 !important)
+            """, null, null);
+        CompiledEngine(library.Filters);
+        const string page = "https://news.example/";
+        const string rule = ".result-ad{position: absolute !important; top: -9999px !important;}";
+        var answer = library.Filters.Cosmetics(page, first: true, [], [], []);
+        Assert.Equal(rule + "\n", answer.Style);
+        Assert.Contains("has-text", Assert.Single(answer.Procedural), StringComparison.Ordinal);
+        Assert.Contains(".result-ad{position: absolute", library.Filters.Scriptlets(page).Isolated, StringComparison.Ordinal);
     }
 
     /// The engine answers every world's scriptlets as one script. Each runs in

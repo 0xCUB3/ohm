@@ -563,7 +563,9 @@
       for (const declaration of String(action.arg).split(";")) {
         const colon = declaration.indexOf(":");
         if (colon > 0) {
-          element.style.setProperty(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).trim(), "important");
+          // The value alone: one that says !important itself is none.
+          const value = declaration.slice(colon + 1).replace(/!\s*important\s*$/i, "").trim();
+          element.style.setProperty(declaration.slice(0, colon).trim(), value, "important");
         }
       }
     } else if (action.type === "remove-attr") {
