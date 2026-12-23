@@ -12,7 +12,7 @@ extension OhmAskTrust {
         }
         return switch ComputerAppGrants.saved.decision(for: question, hasFullAccess: dial == .handsFree) {
         case .allow: .allow
-        case .ask: .ask
+        case .ask: question.subject == .use && permissions.asksNothing ? .allow : .ask
         case .refuse: .block
         }
     }

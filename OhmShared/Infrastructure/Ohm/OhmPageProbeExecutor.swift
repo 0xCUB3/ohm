@@ -25,11 +25,11 @@ struct OhmPageProbeExecutor {
 
     func snapshot(
         generation: Int, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?,
-        previousTree: String?
+        previousTree: String?, frameBase: Int = 0
     ) async throws -> OhmPageProbe.PageSnapshot {
         let script = ProbeScript.snapshotScript(
             generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector,
-            previousTree: previousTree, rootRef: rootRef)
+            previousTree: previousTree, rootRef: rootRef, frameBase: frameBase)
         guard let snapshot = ProbeScript.decodeSnapshot(from: try await run(script), previousTree: previousTree) else {
             throw OhmPageScriptFailure(message: "The page gave no outline.")
         }
@@ -38,20 +38,22 @@ struct OhmPageProbeExecutor {
 
     /// Acts on `ref`, or with `prepareOnly` checks it, scrolls it into view,
     /// focuses a field and answers where it is, for trusted input to follow.
-    func act(ref: String, action: PageActionKind, expectedOrigin: String?, prepareOnly: Bool = false) async throws
-        -> PageActionResult
+    func act(
+        ref: String, action: PageActionKind, expectedOrigin: String?, prepareOnly: Bool = false, point: CGPoint? = nil
+    )
+        async throws -> PageActionResult
     {
         ProbeScript.decodeActionResult(
             from: try await run(
                 ProbeScript.actOnRefScript(
-                    ref: ref, action: action, expectedOrigin: expectedOrigin, prepareOnly: prepareOnly)))
+                    ref: ref, action: action, expectedOrigin: expectedOrigin, prepareOnly: prepareOnly, point: point)))
     }
 
     /// What one part of a page reads as.
     struct ReadPart {
         let title: String
-        let blocks: [String]
-        let links: [(text: String, url: String)]
+        var blocks: [String]
+        var links: [(text: String, url: String)]
         let nextOffset: Int?
         let startsAtFragment: Bool
         let media: [PageMediaItem]

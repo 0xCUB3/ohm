@@ -11,6 +11,8 @@ public struct ScopeTaintGate: Sendable, Equatable, Codable {
     public var egressApproved: Bool = false
     /// Whether the last request came in Full Access, which opens new sites without asking.
     public var egressHasFullAccess: Bool = false
+    /// Whether the last request came in Full Access with every question turned off.
+    public var egressAsksNothing: Bool = false
     /// Whether the last request carries text from a signed-in page to another site.
     public var egressCarriesSignedInText: Bool = false
     public var readGrants: Int = 0
@@ -19,7 +21,7 @@ public struct ScopeTaintGate: Sendable, Equatable, Codable {
 
     // gdp: law Private space grants zero agent reads: isPrivateSpace implies readGrants == 0
     // gdp: law Outside Full Access a tainted credentialed run blocks unapproved egress: (readUntrusted && readCredentialed && egressAllowed && !egressHasFullAccess) implies egressApproved
-    // gdp: law Signed-in text never leaves unapproved in any mode: (egressCarriesSignedInText && egressAllowed) implies egressApproved
+    // gdp: law Signed-in text leaves only approved, or in Full Access with every question off: (egressCarriesSignedInText && egressAllowed) implies (egressApproved || (egressHasFullAccess && egressAsksNothing))
     // gdp: law Read grants are never negative: readGrants >= 0
 
     public mutating func configure(attachedTabs: Int, isPrivate: Bool) {
@@ -50,15 +52,16 @@ public struct ScopeTaintGate: Sendable, Equatable, Codable {
     /// Decides one request to a site outside the turn's scope. `approved` is the person's answer for that site in
     /// this turn, never something a page said, and the next request starts over.
     public mutating func requestOutOfScopeEgress(
-        approved: Bool, hasFullAccess: Bool = false, carriesSignedInText: Bool = false
+        approved: Bool, hasFullAccess: Bool = false, asksNothing: Bool = false, carriesSignedInText: Bool = false
     ) {
         egressApproved = approved
         egressHasFullAccess = hasFullAccess
+        egressAsksNothing = asksNothing
         egressCarriesSignedInText = carriesSignedInText
         if approved {
             egressAllowed = true
         } else {
-            egressAllowed = hasFullAccess && !carriesSignedInText
+            egressAllowed = hasFullAccess && (!carriesSignedInText || asksNothing)
         }
     }
 }
