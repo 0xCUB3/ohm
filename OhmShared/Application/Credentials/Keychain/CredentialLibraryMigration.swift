@@ -1,38 +1,5 @@
 import Foundation
 
-// MARK: - Types
-
-/// One kind of secret that builds before the library filed under each Space.
-struct CredentialLibraryShelf: Sendable {
-    // MARK: - Types
-
-    /// What an item says in the open, as far as moving it asks.
-    struct Label: Sendable {
-        let id: UUID
-        let spaceID: UUID
-        /// What makes two items one secret, with the secret itself: a login's
-        /// sites, account and kind, or a passkey's site and name.
-        let subject: Data
-        let updatedAt: Date
-        /// Which of two copies of one secret is further along.
-        var progress: UInt32 = 0
-    }
-
-    // MARK: - Variables
-
-    /// What its services end in, after a Space's or the library's own.
-    let suffix: String
-    /// What the services of what it holds beside each item end in, if any.
-    let companionSuffix: String?
-    /// What an item's open part says, or nil for one this build can't read,
-    /// which stays where it is.
-    let label: @Sendable (_ account: String, _ metadata: Data) -> Label?
-    /// The item under another name, as saved in another Space.
-    let renamed: @Sendable (CredentialKeychainItem, _ id: UUID, _ spaceID: UUID) -> CredentialKeychainItem?
-    /// What it holds beside an item, under the item's new name and iCloud choice.
-    let companion: @Sendable (CredentialKeychainItem, _ id: UUID, _ isSynchronizable: Bool) -> CredentialKeychainItem?
-}
-
 /// Moves what builds before the library filed under each Space into it, the
 /// Spaces that are gone included.
 ///
@@ -116,6 +83,8 @@ struct CredentialLibraryMigration: Sendable {
         var shelved: [UUID: Shelved] = [:]
         for item in try await store.items(in: library) {
             guard let label = shelf.label(item.account, item.metadata) else { continue }
+            // One in iCloud and on this device at once is on its way there.
+            if let other = shelved[label.id], !label.precedes(other.label) { continue }
             shelved[label.id] = Shelved(item: item, companion: beside[item.account], label: label)
         }
         let locks = await locks(Set(filed.map(\.label.spaceID) + shelved.values.map(\.label.spaceID)))
@@ -150,7 +119,7 @@ struct CredentialLibraryMigration: Sendable {
             ?? filed.label.spaceID
         let isNew = kept == nil || isEdit
         let source = isNew || filed.label.progress > (kept?.label.progress ?? 0) ? filed.item : kept?.item ?? filed.item
-        guard let wanted = shelf.renamed(source, id, home) else { return }
+        guard let wanted = shelf.rewritten(source, id, home, source.isSynchronizable) else { return }
         // What is beside it goes first, so no stop leaves a login without it.
         var companion = kept?.companion
         if let own = filed.companion, let companions, isNew || companion == nil {
@@ -181,12 +150,19 @@ struct CredentialLibraryMigration: Sendable {
     private func put(
         _ item: CredentialKeychainItem, over known: CredentialKeychainItem?, in service: String
     ) async throws {
-        let current = try await store.item(account: item.account, in: service)
+        func stored() async throws -> CredentialKeychainItem? {
+            try await store.items(account: item.account, in: service).first {
+                $0.isSynchronizable == item.isSynchronizable
+            }
+        }
+        let current = try await stored()
         // A move that stopped may have come this far already.
         guard current != item else { return }
-        guard current == known else { throw Failure.changedMeanwhile }
+        guard current == (known?.isSynchronizable == item.isSynchronizable ? known : nil) else {
+            throw Failure.changedMeanwhile
+        }
         try await store.upsert(item, in: service)
-        guard try await store.item(account: item.account, in: service) == item else { throw Failure.readBackDiffers }
+        guard try await stored() == item else { throw Failure.readBackDiffers }
     }
 
     // MARK: - Actions - Deleting

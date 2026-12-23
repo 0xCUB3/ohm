@@ -4,6 +4,72 @@
     "" : {
 
     },
+    "%@, %lld of them only on this device." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@, %2$lld of them only on this device."
+          }
+        }
+      }
+    },
+    "%@, all in iCloud." : {
+
+    },
+    "%lld can’t be read." : {
+
+    },
+    "%lld codes" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld code"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld codes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld passkeys" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld passkey"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld passkeys"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "AutoFill Settings" : {
+
+    },
+    "AutoFill Settings…" : {
+
+    },
     "Do you want to allow downloads on “%@”?" : {
 
     },
@@ -16,7 +82,31 @@
     "Do you want to float video automatically on “%@”?" : {
 
     },
+    "Earlier Passwords" : {
+
+    },
+    "Fill in other apps" : {
+
+    },
+    "fill your sign-in" : {
+
+    },
+    "No Passwords" : {
+
+    },
+    "Ohm can fill your passwords and passkeys above the keyboard, in Ohm and in other apps." : {
+
+    },
+    "Ohm fills your passwords and passkeys above the keyboard, in Ohm and in other apps." : {
+
+    },
     "The website “%@” would like to send you notifications in Notification Center." : {
+
+    },
+    "Turn On AutoFill" : {
+
+    },
+    "Turn On…" : {
 
     },
     "“%@” Added" : {

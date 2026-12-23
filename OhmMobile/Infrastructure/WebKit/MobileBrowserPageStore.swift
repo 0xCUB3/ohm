@@ -37,6 +37,8 @@ final class MobileBrowserPageStore:
     /// The notice this window shows at its top, such as a zoom change or a
     /// copied link.
     let notices = BrowserNotices()
+    /// Opens the passwords in this window's settings.
+    @ObservationIgnored var openPasswords: (() -> Void)?
     let downloadCenter: BrowserDownloadCenter
     let downloadRiskConfirmation: MobileDownloadRiskConfirmationCoordinator
     /// The answers to the core's questions about this mode's downloads, which

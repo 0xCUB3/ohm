@@ -137,6 +137,9 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// Offers the Space's logins in the page's sign-in fields, on a page that
     /// may use passwords.
     @ObservationIgnored private(set) lazy var autofill = MobilePageAutofill(page: self)
+    @ObservationIgnored var isWebAuthnRequestInFlight = false
+    /// The document whose unanswered passkey request was explained.
+    @ObservationIgnored var explainedPasskeyDocument: Int?
     /// Answers the page's cosmetic bridge, once it first posts.
     @ObservationIgnored var cosmeticFilters: BrowserCosmeticFilterSession?
     /// The element picker the page's bar shows while the person picks
@@ -372,6 +375,10 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             }
             bridges.append(
                 (BrowserCredentialContentBridge.messageHandlerName, BrowserCredentialContentBridge.contentWorld))
+            if !Self.systemAnswersPasskeys() {
+                _ = Self.installPasskeyBridge(in: controller) { [weak self] in self?.receiveWebAuthnScriptMessage($0) }
+                bridges.append((Self.passkeyMessageHandlerName, .page))
+            }
         }
     }
 

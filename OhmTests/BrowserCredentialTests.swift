@@ -141,7 +141,7 @@ final class BrowserCredentialTests: XCTestCase {
             CredentialOrigin(url: try XCTUnwrap(URL(string: "https://example.com")))
         )
         let itemStore = WatchedKeychain()
-        let vault = KeychainCredentialVault(store: itemStore, servicePrefix: "test.ohm")
+        let vault = KeychainCredentialVault(store: itemStore, servicePrefix: "test.ohm", syncs: { true })
         let workCredential = makeCredential(
             spaceID: work,
             origin: origin,
@@ -183,8 +183,9 @@ final class BrowserCredentialTests: XCTestCase {
                 request.service == CredentialKeychainNamespace.productionPrefix
             })
 
-        let storedWorkItemResult = await itemStore.item(
-            account: workCredential.descriptor.id.uuidString.lowercased(), in: service)
+        let storedWorkItemResult = await itemStore.items(
+            account: workCredential.descriptor.id.uuidString.lowercased(), in: service
+        ).first
         let storedWorkItem = try XCTUnwrap(storedWorkItemResult)
         XCTAssertTrue(storedWorkItem.isSynchronizable)
         XCTAssertEqual(String(data: storedWorkItem.secret, encoding: .utf8), "work-secret")
@@ -211,7 +212,7 @@ final class BrowserCredentialTests: XCTestCase {
 
         for space in [work.id, personal.id] {
             let suggested = try await store.credentialSuggestions(for: url, in: space)
-            XCTAssertEqual(Set(suggested.map(\.id)), [workDescriptor.id, personalDescriptor.id])
+            XCTAssertEqual(suggested.map(\.id), [personalDescriptor.id], "One account, whose newest password stands.")
         }
         let credential = try await store.credentialVault.credential(id: workDescriptor.id)
         XCTAssertEqual(credential?.password, "work-secret")

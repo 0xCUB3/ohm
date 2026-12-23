@@ -78,7 +78,7 @@ final class OrbitPasswordsModel {
     var loadKey: LoadKey {
         LoadKey(
             lockedSpaces: spaceAccess.lockedSpaceIDs, isUnlocked: isUnlocked,
-            savedRevision: vault.imports.savedRevision, changes: changes)
+            savedRevision: vault.imports.savedRevision + (SavedSignInWatch.active?.revision ?? 0), changes: changes)
     }
 
     // MARK: - Initializers

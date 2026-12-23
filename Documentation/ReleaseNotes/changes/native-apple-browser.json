@@ -1958,6 +1958,48 @@
       "category": "new",
       "message": "Ohm's start page, menu, setup and settings wear its new icon, a browser tab shaped like an Ω.",
       "platforms": ["windows", "linux"]
+    },
+    {
+      "id": "passwords-sync-icloud",
+      "category": "fixed",
+      "message": "Passwords and verification codes stay the same on all your devices through iCloud Keychain, and a device that is behind no longer brings an old password back.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passkeys-sync-icloud",
+      "category": "fixed",
+      "message": "Passkeys saved in Ohm sync to your other devices through iCloud Keychain.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ios-keyboard-autofill",
+      "category": "new",
+      "message": "Your passwords and verification codes in Ohm appear above the iPhone and iPad keyboard, in Ohm and in other apps, and fill with Face ID.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "ios-page-passkeys",
+      "category": "new",
+      "message": "Websites in Ohm on iPhone and iPad accept the passkeys saved in Ohm and can save new ones.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "earlier-passwords",
+      "category": "new",
+      "message": "When two devices had different passwords for an account, Ohm uses the newest and keeps the other under Earlier Passwords.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-appear-live",
+      "category": "fixed",
+      "message": "Passwords that arrive from another device show up and fill without restarting Ohm.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passwords-saved-counts",
+      "category": "new",
+      "message": "Password settings and ohm doctor say how many passwords, codes and passkeys are saved, and how many are in iCloud.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

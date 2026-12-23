@@ -54,7 +54,7 @@ struct OrbitPasswordsSelection: View {
 }
 
 /// Everything about a login, passkey or account from elsewhere on one card. Its password stays dots until the person asks, and
-/// goes back to dots after a minute; only a code and notes are read by themselves.
+/// goes back to dots after a minute; only a code, notes and what it was before are read by themselves.
 private struct OrbitPasswordDetail: View {
     // MARK: - Static Variables
 
@@ -69,6 +69,7 @@ private struct OrbitPasswordDetail: View {
     @State private var code: VaultTOTPConfiguration?
     @State private var notes: String?
     @State private var lastAgentUse: Date?
+    @State private var earlier: [VaultSecret.Earlier] = []
 
     var body: some View {
         Form {
@@ -115,6 +116,16 @@ private struct OrbitPasswordDetail: View {
                     Text(verbatim: notes ?? "").textSelection(.enabled).privacySensitive()
                 }
             }
+            if !earlier.isEmpty {
+                Section("Earlier Passwords") {
+                    ForEach(earlier) { was in
+                        OrbitPasswordRowValue(
+                            "From \(was.changedAt, format: Self.dateFormat)", copy: "Copy Password", isSecret: true,
+                            read: { was.password }
+                        ) { Text(verbatim: String(repeating: "•", count: 12)) }
+                    }
+                }
+            }
             if let failure = model.failure {
                 Text(verbatim: failure).font(.subheadline).foregroundStyle(OhmStatusTone.danger.color)
             }
@@ -142,9 +153,10 @@ private struct OrbitPasswordDetail: View {
         #endif
         .task { lastAgentUse = await model.vault.lastAgentUse(of: item.id) }
         .task(id: item.changedAt) {
-            guard item.hasCode || item.hasNotes, let secret = await secret() else { return }
+            guard item.hasPassword || item.hasNotes, let secret = await secret() else { return }
             code = secret.code
             notes = secret.notes
+            earlier = secret.earlier
         }
         .task(id: password) {
             guard password != nil else { return }

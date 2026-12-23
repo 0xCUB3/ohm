@@ -72,9 +72,8 @@ final class SecurityCredentialKeychainStoreTests: XCTestCase {
         XCTAssertNil(attributes[kSecAttrAccessGroup])
     }
 
-    /// Changing an item's iCloud setting is one update of the item, so no
-    /// step leaves the account without its password.
-    func testSynchronizationChangeUpdatesTheItemInPlace() async throws {
+    /// A write reaches only the item it names, so one on this device never takes the account's other one out of iCloud.
+    func testAWriteNamesTheItemInICloudOrTheOneHere() async throws {
         let replacement = CredentialKeychainItem(
             account: "credential-account",
             metadata: Data("replacement-metadata".utf8),
@@ -90,9 +89,9 @@ final class SecurityCredentialKeychainStoreTests: XCTestCase {
         XCTAssertTrue(client.adds.isEmpty)
         let update = try XCTUnwrap(client.updates.first)
         XCTAssertEqual(client.updates.count, 1)
-        assertBaseQuery(update.query, service: "test.service")
+        assertBaseQuery(update.query, service: "test.service", synchronizable: true)
         XCTAssertEqual(update.query[kSecAttrAccount] as? String, replacement.account)
-        XCTAssertEqual(update.attributes[kSecAttrSynchronizable] as? Bool, true)
+        XCTAssertNil(update.attributes[kSecAttrSynchronizable])
         XCTAssertEqual(update.attributes[kSecAttrGeneric] as? Data, replacement.metadata)
         XCTAssertEqual(update.attributes[kSecValueData] as? Data, replacement.secret)
     }

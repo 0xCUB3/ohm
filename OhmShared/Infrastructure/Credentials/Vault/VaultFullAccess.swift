@@ -70,7 +70,7 @@ final class VaultFullAccess {
     /// Whether the approval stands, now or as kept from an earlier launch, without asking anyone.
     func recall() async -> Bool {
         guard isOn(), !stands else { return stands }
-        guard let approval, let kept = try? await store.item(account: Self.account, in: service),
+        guard let approval, let kept = try? await store.items(account: Self.account, in: service).first,
             kept.secret == Data(approval.utf8), approval == self.approval
         else { return false }
         standing = .confirmed(approval)

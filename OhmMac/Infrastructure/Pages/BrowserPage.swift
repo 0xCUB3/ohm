@@ -805,18 +805,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         _ = await enginePage.evaluate(script, in: .page, timeout: .seconds(5))
     }
 
-    /// True when the page's Space is currently locked (fail-closed if the Space is missing while
-    /// a `BrowserSpaceAccessController` is active).
-    var isSpaceLockedForVault: Bool {
-        if let browser = linkDestinationHost.browser ?? host?.browser,
-            let spaceAccess = linkDestinationHost.spaceAccess
-        {
-            guard let space = browser.spaceModel(spaceID) else { return true }
-            return spaceAccess.isLocked(space)
-        }
-        return false
-    }
-
     /// Fills go back through the channel the credential bridge came in on.
     var credentialEvaluator: BrowserCredentialSession.Evaluate? {
         guard let scripting = pageEngine.contentScripting else { return engineAdapter.credentialEvaluator }

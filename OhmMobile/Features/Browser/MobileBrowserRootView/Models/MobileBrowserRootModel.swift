@@ -98,6 +98,7 @@ extension MobileBrowserRootModel {
     func prepareBrowser() {
         guard !hasPreparedBrowser else { return }
         hasPreparedBrowser = true
+        pages.openPasswords = { [weak self] in self?.openSettings(section: .passwords) }
         // A launch onto a web page compiles the rules now, and any other with
         // its first web page. A page waits for them itself, a moment at most,
         // so the launch never does.

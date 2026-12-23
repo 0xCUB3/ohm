@@ -16,6 +16,10 @@ protocol PageAutofilling: AnyObject {
     var page: BrowserPlatformPage? { get }
     /// The strong password the page's form holds until it is sent.
     var strongPassword: AutofillStrongPassword? { get set }
+    /// The page's sign-in that waits for a passkey from the suggestions.
+    var passkeyRequest: PasskeyChoiceRequest? { get set }
+    /// Verifies the person before a passkey signs, as every passkey asks.
+    var passkeyAuthenticator: any BrowserDeviceAuthenticating { get }
 
     /// The store whose passwords `request` may be offered now, or nil when
     /// none may.
