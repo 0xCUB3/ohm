@@ -412,8 +412,8 @@ final class OhmDeviceLinkBridge {
     func nearbyDevices() -> AsyncStream<[BrowserNearbyDevice]> {
         AsyncStream { continuation in
             let task = Task { @MainActor [weak self] in
-                guard let deviceID = await self?.identity().deviceID else { return continuation.finish() }
-                for await list in BonjourLinkDiscovery(localDeviceID: deviceID).candidates() {
+                guard let identity = await self?.identity() else { return continuation.finish() }
+                for await list in BonjourLinkDiscovery(identity: identity).candidates() {
                     self?.candidates = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                     continuation.yield(
                         list.map {
@@ -709,7 +709,7 @@ final class OhmDeviceLinkBridge {
         let lan =
             lanTransport
             ?? {
-                let made = LANLinkTransport(localDeviceID: identity.deviceID)
+                let made = LANLinkTransport(identity: identity)
                 lanTransport = made
                 return made
             }()
@@ -865,16 +865,23 @@ final class OhmDeviceLinkBridge {
 
     // MARK: - Actions - Identity
 
+    /// What an isolated launch is called, which nobody takes for a real device. Nil for a person's own Ohm.
+    nonisolated static var isolatedName: String? {
+        let launch = BrowserLaunchEnvironment.current
+        guard launch.requiresIsolation else { return nil }
+        return ["Test Copy", launch.persistentIsolationID].compactMap(\.self).joined(separator: " ")
+    }
+
     /// This device's Device Link identity, shared with `ohmd` via Keychain.
     /// Ephemeral fallback identities are never cached so a later call can
     /// recover the real Keychain identity once Keychain becomes accessible.
     func identity() async -> DeviceIdentity {
         if let cachedIdentity { return cachedIdentity }
-        // An isolated launch is a device of its own, and leaves the Keychain alone.
-        let launch = BrowserLaunchEnvironment.current
-        if launch.requiresIsolation {
-            let isolated = DeviceIdentity(
-                name: launch.persistentIsolationID ?? ProductIdentity.name, kind: .macDesktop)
+        // An isolated launch is a device of its own, and leaves the Keychain and every real device alone.
+        if BrowserLaunchEnvironment.current.requiresIsolation {
+            let device = await Self.thisDevice()
+            if let cachedIdentity { return cachedIdentity }
+            let isolated = DeviceIdentity(name: device.name, kind: device.kind, isIsolated: true)
             cachedIdentity = isolated
             return isolated
         }

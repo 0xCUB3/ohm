@@ -78,13 +78,13 @@ struct TailscaleAndPeerSyncTests {
 
     @Test("LANLinkTransport binds ephemeral port and falls back cleanly when preferred port is occupied")
     func lanListenerBindsPortAndFallsBack() async {
-        let hostA = LANLinkTransport(localDeviceID: UUID(), preferredPort: 0)
+        let hostA = LANLinkTransport(identity: DeviceIdentity(name: "Mac", kind: .macDesktop), preferredPort: 0)
         let streamA = hostA.listen(serviceName: "TestHostA", deviceKind: .macDesktop, fingerprintPrefix: "fpA")
         let portA = await hostA.waitUntilListeningPortReady(timeout: .seconds(3))
         #expect(portA != nil)
         #expect((portA ?? 0) > 0)
 
-        let hostB = LANLinkTransport(localDeviceID: UUID(), preferredPort: portA)
+        let hostB = LANLinkTransport(identity: DeviceIdentity(name: "Mac", kind: .macDesktop), preferredPort: portA)
         let streamB = hostB.listen(serviceName: "TestHostB", deviceKind: .macBook, fingerprintPrefix: "fpB")
         let portB = await hostB.waitUntilListeningPortReady(timeout: .seconds(3))
         #expect(portB != nil)

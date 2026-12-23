@@ -194,7 +194,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private func makeServer() async -> DeviceLinkHostServer {
         let identity = await bridge.identity()
         let server = DeviceLinkHostServer(
-            identity: identity, transport: LANLinkTransport(localDeviceID: identity.deviceID),
+            identity: identity, transport: LANLinkTransport(identity: identity),
             lookupPeer: { [weak self] fingerprint in await self?.bridge.device(fingerprint: fingerprint) },
             lookupTrustDial: { await MainActor.run { Self.currentTrustDial() } },
             onPeerPaired: { [weak self] device in

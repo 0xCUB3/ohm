@@ -14,13 +14,22 @@ public struct DeviceIdentity: Sendable {
     public let publicKeyData: Data
     public let fingerprint: String
     public let isEphemeralFallback: Bool
+    /// Whether this is a copy of Ohm that keeps to itself, as one under test
+    /// does. It finds, and links with, only others like it: they meet under a
+    /// name and a handshake of their own, so not even an invite links one with
+    /// a person's own Ohm.
+    public let isIsolated: Bool
+
+    /// What it is found nearby by.
+    public var serviceType: String { isIsolated ? "_ohmlink-test._tcp" : "_ohmlink._tcp" }
 
     public init(
         deviceID: UUID = UUID(),
         name: String,
         kind: DeviceKind,
         signingKey: P256.Signing.PrivateKey = P256.Signing.PrivateKey(),
-        isEphemeralFallback: Bool = false
+        isEphemeralFallback: Bool = false,
+        isIsolated: Bool = false
     ) {
         self.deviceID = deviceID
         self.name = name
@@ -29,6 +38,7 @@ public struct DeviceIdentity: Sendable {
         self.publicKeyData = signingKey.publicKey.x963Representation
         self.fingerprint = Self.fingerprint(for: self.publicKeyData)
         self.isEphemeralFallback = isEphemeralFallback
+        self.isIsolated = isIsolated
     }
 
     public init?(
@@ -145,7 +155,6 @@ public actor SecureChannel {
     private static let protocolVersion = 2
     private static let handshakeTimeout: Duration = .seconds(10)
     private static let handshakeNonceLength = 16
-    private static let domainTag = "ohm-link-v2"
     private static let clientRole = "client"
     private static let hostRole = "host"
 
@@ -247,6 +256,7 @@ public actor SecureChannel {
             asksToLink: isInitiator && asksToLink ? true : nil
         )
 
+        let domainTag = localIdentity.isIsolated ? "ohm-link-v2-test" : "ohm-link-v2"
         let encoder = JSONEncoder()
         let decoder = JSONDecoder()
         let remoteBody: HandshakeHelloBody
@@ -276,12 +286,12 @@ public actor SecureChannel {
                     preSharedSecret
                 }
             pskDigest = pskDigestData(for: resolvedPSK)
-            transcriptHash = computeTranscriptHash(hello1: localBody, hello2: hello2.body, pskDigest: pskDigest)
+            transcriptHash = computeTranscriptHash(hello1: localBody, hello2: hello2.body, pskDigest: pskDigest, tag: domainTag)
 
             guard
                 DeviceIdentity.verify(
                     signature: hello2.signature,
-                    over: roleSignedPayload(role: hostRole, transcriptHash: transcriptHash),
+                    over: roleSignedPayload(role: hostRole, transcriptHash: transcriptHash, tag: domainTag),
                     publicKeyData: hello2.body.identityPublicKey
                 )
             else {
@@ -289,7 +299,7 @@ public actor SecureChannel {
             }
 
             let clientSig = try localIdentity.sign(
-                roleSignedPayload(role: clientRole, transcriptHash: transcriptHash))
+                roleSignedPayload(role: clientRole, transcriptHash: transcriptHash, tag: domainTag))
             try await pipe.sendFrame(try encoder.encode(HandshakeClientFinish(signature: clientSig)))
             remoteBody = hello2.body
         } else {
@@ -316,10 +326,10 @@ public actor SecureChannel {
                     preSharedSecret
                 }
             pskDigest = pskDigestData(for: resolvedPSK)
-            transcriptHash = computeTranscriptHash(hello1: hello1, hello2: localBody, pskDigest: pskDigest)
+            transcriptHash = computeTranscriptHash(hello1: hello1, hello2: localBody, pskDigest: pskDigest, tag: domainTag)
 
             let hostSig = try localIdentity.sign(
-                roleSignedPayload(role: hostRole, transcriptHash: transcriptHash))
+                roleSignedPayload(role: hostRole, transcriptHash: transcriptHash, tag: domainTag))
             try await pipe.sendFrame(try encoder.encode(HandshakeHello2(body: localBody, signature: hostSig)))
 
             let finishBytes = try await pipe.receiveFrame(timeout: handshakeTimeout)
@@ -332,7 +342,7 @@ public actor SecureChannel {
             guard
                 DeviceIdentity.verify(
                     signature: finish.signature,
-                    over: roleSignedPayload(role: clientRole, transcriptHash: transcriptHash),
+                    over: roleSignedPayload(role: clientRole, transcriptHash: transcriptHash, tag: domainTag),
                     publicKeyData: hello1.identityPublicKey
                 )
             else {
@@ -491,8 +501,8 @@ public actor SecureChannel {
         return Data(SHA256.hash(data: secret))
     }
 
-    private static func roleSignedPayload(role: String, transcriptHash: Data) -> Data {
-        var out = Data("\(domainTag):\(role)".utf8)
+    private static func roleSignedPayload(role: String, transcriptHash: Data, tag: String) -> Data {
+        var out = Data("\(tag):\(role)".utf8)
         out.append(transcriptHash)
         return out
     }
@@ -500,9 +510,10 @@ public actor SecureChannel {
     private static func computeTranscriptHash(
         hello1: HandshakeHelloBody,
         hello2: HandshakeHelloBody,
-        pskDigest: Data
+        pskDigest: Data,
+        tag: String
     ) -> Data {
-        var out = Data(domainTag.utf8)
+        var out = Data(tag.utf8)
         appendLengthPrefixed(canonicalBytes(for: hello1), to: &out)
         appendLengthPrefixed(canonicalBytes(for: hello2), to: &out)
         appendLengthPrefixed(pskDigest, to: &out)

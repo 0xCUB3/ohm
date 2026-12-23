@@ -8,6 +8,24 @@ import Testing
 
 @Suite("OhmDeviceLink Modular Crypto, Privacy Wall, Scopes & RPC")
 struct OhmDeviceLinkTests {
+    @Test("An isolated copy links only with another, though it holds the right invite", arguments: [true, false], [true, false])
+    func isolatedCopiesKeepToThemselves(host: Bool, client: Bool) async throws {
+        let hostID = DeviceIdentity(name: "Host", kind: .macDesktop, isIsolated: host)
+        let clientID = DeviceIdentity(name: "Client", kind: .macDesktop, isIsolated: client)
+        #expect((hostID.serviceType == clientID.serviceType) == (host == client))
+
+        let (clientPipe, hostPipe) = await InMemoryLinkPipe.makePair()
+        let secret = Data("invite".utf8)
+        async let hosted = try? SecureChannel.establish(
+            over: hostPipe, localIdentity: hostID, isInitiator: false, preSharedSecret: secret,
+            timeout: .seconds(5))
+        let dialed = try? await SecureChannel.establish(
+            over: clientPipe, localIdentity: clientID, isInitiator: true, preSharedSecret: secret,
+            timeout: .seconds(5))
+        #expect((dialed != nil) == (host == client))
+        #expect((await hosted != nil) == (host == client))
+    }
+
     @Test(
         "Noise-style P-256 + X25519 + ChaChaPoly handshake succeeds, rejects wrong PSK, and rejects fingerprint mismatch"
     )

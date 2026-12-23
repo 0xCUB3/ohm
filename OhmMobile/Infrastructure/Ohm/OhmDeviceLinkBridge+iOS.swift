@@ -7,7 +7,7 @@ extension OhmDeviceLinkBridge {
     // MARK: - Actions - Identity
 
     static func thisDevice() -> (name: String, kind: DeviceKind) {
-        (UIDevice.current.name, UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone)
+        (isolatedName ?? UIDevice.current.name, UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone)
     }
 
     static func loadLocalIdentity(service: String) -> Task<DeviceIdentity, Never> {

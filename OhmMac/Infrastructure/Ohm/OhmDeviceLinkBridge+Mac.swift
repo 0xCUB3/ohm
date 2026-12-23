@@ -9,7 +9,7 @@ extension OhmDeviceLinkBridge {
     nonisolated static func thisDevice() async -> (name: String, kind: DeviceKind) {
         await Task.detached(priority: .userInitiated) {
             let name = Host.current().localizedName ?? String(localized: "Mac")
-            return (name, name.localizedCaseInsensitiveContains("book") ? .macBook : .macDesktop)
+            return (isolatedName ?? name, name.localizedCaseInsensitiveContains("book") ? .macBook : .macDesktop)
         }.value
     }
 
