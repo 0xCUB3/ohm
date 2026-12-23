@@ -89,7 +89,9 @@ final class WebKitPageAgents {
         struct Tree: @unchecked Sendable { let root: NSObject? }
         let root = await withCheckedContinuation { (continuation: CheckedContinuation<Tree, Never>) in
             let answer: @convention(block) (NSObject?) -> Void = { continuation.resume(returning: Tree(root: $0)) }
-            webView.perform(Self.framesSelector, with: answer)
+            // `perform` would take the nothing this returns for an object, and keep the view alive.
+            unsafeBitCast(webView.method(for: Self.framesSelector), to: AskFrames.self)(
+                webView, Self.framesSelector, answer)
         }.root
         var found: [WebKitPageFrame] = []
         func visit(_ node: NSObject, under parent: WKFrameInfo?) {
@@ -103,6 +105,7 @@ final class WebKitPageAgents {
         return found
     }
 
+    private typealias AskFrames = @convention(c) (WKWebView, Selector, @convention(block) (NSObject?) -> Void) -> Void
     private static let framesSelector = NSSelectorFromString("_frames:")
 
     private static func origin(of frame: WKFrameInfo) -> String {

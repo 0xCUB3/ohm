@@ -61,10 +61,11 @@ extension OhmOhmBrowserBridge {
         } else if name == "muteTab", let media = media(in: actions) {
             actions.pages.setMuted(!media.session.isMuted, matching: media.tab)
         } else {
+            let isTranslating = actions.shownPage?.translation.phase == .offered
             guard let command = ShortcutCommand.all.first(where: { $0.name == name }),
                 actions.performFromPalette(command)
             else { throw BrowserBridgeError.unsupportedAction(name) }
-            if command == .toggleTranslationToolbar { try await finishTranslating(actions.shownPage) }
+            if command == .toggleTranslationToolbar, isTranslating { try await finishTranslating(actions.shownPage) }
         }
     }
 
@@ -74,8 +75,11 @@ extension OhmOhmBrowserBridge {
         let deadline = ContinuousClock.now + .seconds(60)
         repeat { try await Task.sleep(for: .milliseconds(250)) } while translation.isWorking && .now < deadline
         if let problem = translation.problem { throw BrowserBridgeError.scriptError(problem.message) }
-        if translation.isWorking {
-            throw BrowserBridgeError.scriptError("The translation is still running. macOS may be getting the language.")
+        guard translation.phase == .translated else {
+            throw BrowserBridgeError.scriptError(
+                translation.isWorking
+                    ? "The translation is still running. macOS may be getting the language."
+                    : "The translation stopped before it was done, so the page shows its own language.")
         }
     }
 

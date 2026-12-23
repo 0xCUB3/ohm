@@ -3,6 +3,12 @@ import Foundation
 
 /// Stable reference to a live DOM element captured inside an isolated probe world.
 public struct PageRef: Sendable, Codable, Equatable {
+    /// Frames of other sites number theirs from here on, each with as many to itself.
+    public static let otherSiteFrames = 100
+
+    /// Whether it is in a frame of another site than the page's own.
+    public var isInOtherSite: Bool { frameID >= Self.otherSiteFrames }
+
     public let raw: String
     public let generation: Int
     public let frameID: Int

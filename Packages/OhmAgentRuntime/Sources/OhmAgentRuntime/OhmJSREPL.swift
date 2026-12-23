@@ -930,8 +930,9 @@ public final class OhmJSREPL: @unchecked Sendable {
                 ...(opts?.base64 ? { contentBase64: String(opts.base64) } : {})
               });
               // Playwright's setInputFiles: a local path, or { name, mimeType, buffer: base64 }.
-              const fileArgs = (file) => typeof file === 'string'
-                ? uploadArgs('', { path: file })
+              const fileArgs = (file) => Array.isArray(file) && file.every((f) => typeof f === 'string')
+                ? { paths: file }
+                : Array.isArray(file) ? fileArgs(file[0]) : typeof file === 'string' ? { paths: [file] }
                 : uploadArgs('', { fileName: file?.name, mimeType: file?.mimeType, base64: file?.buffer });
               const requireKey = (key) => {
                 if (key === undefined || key === null || key === '') {
@@ -984,7 +985,7 @@ public final class OhmJSREPL: @unchecked Sendable {
                 focus: () => act(tabID, ref, 'focus'),
                 scroll: (direction) => act(tabID, ref, 'scroll', text(direction ?? 'down')),
                 upload: (content, opts) => act(tabID, ref, 'upload', uploadArgs(content, opts)),
-                setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file)),
+                setInputFiles: (file) => act(tabID, ref, 'upload', fileArgs(file)),
                 textContent: () => refText(tabID, ref),
                 innerText: () => refText(tabID, ref)
               });
@@ -1201,7 +1202,7 @@ public final class OhmJSREPL: @unchecked Sendable {
               globalThis.focus = (ref) => act(undefined, ref, 'focus');
               globalThis.scroll = (ref, direction) => act(undefined, ref, 'scroll', text(direction ?? 'down'));
               globalThis.upload = (ref, fileName, content) => act(undefined, ref, 'upload', uploadArgs(content ?? 'Sample content', { fileName: fileName ?? 'document.txt' }));
-              globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(Array.isArray(file) ? file[0] : file));
+              globalThis.setInputFiles = (ref, file) => act(undefined, ref, 'upload', fileArgs(file));
               globalThis.batch = (actions) => __ohmDispatch('browser_batch', { actions: Array.isArray(actions) ? actions : [] });
               globalThis.navigate = (url) => __ohmDispatch('browser_navigate', { action: 'goto', url: String(url ?? '') });
               globalThis.read = () => __ohmDispatch('browser_read', {});

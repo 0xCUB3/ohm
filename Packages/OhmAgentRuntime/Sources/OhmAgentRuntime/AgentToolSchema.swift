@@ -3008,7 +3008,7 @@ public actor AgentToolDispatcher {
                 || (activates && matchedRef == nil) || keys?.activatesAnotherControl == true
                 || (keys?.sends == true && matchedRef.map(Self.sendsOnEnter) == true))
         // What goes into another site's frame goes to that site.
-        let isForeign = matchedRef.map { $0.frameID >= 100 } == true
+        let isForeign = matchedRef?.isInOtherSite == true
         let targetOrigin =
             isForeign ? matchedRef?.origin.lowercased() : Self.strictCanonicalOrigin(forURLString: tabURL)
         if mutates {

@@ -321,10 +321,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let page = try page(tabID)
         try await takeTurn(on: page, tabID: tabID)
         defer { endTurn(tabID) }
-        let desk = desk(tabID, page)
-        // Leaving a page answers whatever it still asks.
-        _ = desk.answer(false, text: nil)
-        desk.touch()
+        desk(tabID, page).touch()
         switch action.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "goto":
             guard let url, Self.isReadable(url) else { throw BrowserBridgeError.navigationFailed("Missing URL") }
@@ -907,9 +904,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         return AgentSnapshotResult(snapshot: snapshot)
     }
 
-    /// Refs in frames of other sites start at this frame number, and each such frame has as many to itself.
-    private static let frameNumbers = 100
-
     /// `snapshot` with what the page's frames of other sites show, which its own scripts can't see.
     private func addingFrames(
         to snapshot: OhmPageProbe.PageSnapshot, of page: BrowserPage, tabID: UUID, interactiveOnly: Bool,
@@ -922,7 +916,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         for (index, frame) in found.enumerated() {
             let part = try? await OhmPageProbeExecutor(page: OhmFrameScripts(frame: frame)).snapshot(
                 generation: snapshot.generation, interactiveOnly: interactiveOnly, showHidden: showHidden,
-                selector: nil, rootRef: nil, previousTree: nil, frameBase: (index + 1) * Self.frameNumbers)
+                selector: nil, rootRef: nil, previousTree: nil, frameBase: (index + 1) * PageRef.otherSiteFrames)
             guard let part, !part.tree.isEmpty else { continue }
             lines.append("# frame from \(frame.origin)\n\(part.tree)")
             refs += part.refs
@@ -936,10 +930,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// The scripts of the frame of another site that `ref` is in, or nil for one in the page's own documents.
     private func frameScripts(of ref: PageRef?, tabID: UUID) -> OhmFrameScripts? {
-        guard let ref, ref.frameID >= Self.frameNumbers, let found = frames[tabID],
-            found.indices.contains(ref.frameID / Self.frameNumbers - 1)
+        guard let ref, ref.isInOtherSite, let found = frames[tabID],
+            found.indices.contains(ref.frameID / PageRef.otherSiteFrames - 1)
         else { return nil }
-        return OhmFrameScripts(frame: found[ref.frameID / Self.frameNumbers - 1])
+        return OhmFrameScripts(frame: found[ref.frameID / PageRef.otherSiteFrames - 1])
     }
 
     func ref(at point: CGPoint?, tabID: UUID) async throws -> String {
