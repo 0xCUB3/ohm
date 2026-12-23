@@ -48,6 +48,9 @@ extension OrbitAskTextView {
         autoresizingMask = isBox && shape.wraps ? [.width] : []
     }
 
+    /// Tab goes from control to control, past what can only be read.
+    override var canBecomeKeyView: Bool { false }
+
     override func setFrameSize(_ size: NSSize) {
         super.setFrameSize(size)
         fitContainer()

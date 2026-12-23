@@ -123,8 +123,11 @@ struct OrbitAskFindBar: View {
         #else
             .glassEffect(.regular.interactive(), in: .capsule)
         #endif
-        // The field is there to focus only once it is laid out.
-        .task { isFocused = true }
+        // The field is there to focus only once it is laid out. Asked sooner, the system takes another field.
+        .task {
+            try? await Task.sleep(for: .milliseconds(50))
+            isFocused = true
+        }
         .accessibilityIdentifier("orbit-ask-find")
     }
 }

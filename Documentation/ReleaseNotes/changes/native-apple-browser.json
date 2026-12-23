@@ -1910,6 +1910,18 @@
       "category": "improved",
       "message": "Replies in Ask come in word by word at an even pace, and the chat glides along with them.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-jumps-land",
+      "category": "fixed",
+      "message": "Going to a quote or a found word in a long chat always lands on it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-find-types-in-its-field",
+      "category": "fixed",
+      "message": "Find in Chat takes what you type at once, even with the chat list open, and Tab no longer stops at every paragraph of a chat.",
+      "platforms": ["mac"]
     }
   ]
 }

@@ -14,7 +14,7 @@ enum OrbitAskScrollFollow {
     }
 
     /// How near the end counts as being there.
-    private static let threshold: CGFloat = 24
+    static let threshold: CGFloat = 24
 
     /// Only the person scrolling up stops a chat following, and only coming back to its end starts it again.
     /// Text that wraps, a card that folds or an estimate that is put right moves the content too, sometimes a moment
@@ -58,6 +58,8 @@ private final class OrbitAskScrollKeeper {
     weak var places: OrbitAskTurnPlaces?
     /// Whether the last change of size was only that.
     private(set) var isKeeping = false
+    /// Whether the end is in view.
+    var isAtEnd = true
     /// Goes most of the way to the end at once, from where nothing between is worth passing by.
     var approachEnd: () -> Void = {}
     /// The clock new words come in by, which the end is glided after rather than leapt to, or nil without motion.
@@ -124,6 +126,12 @@ private final class OrbitAskScrollKeeper {
 
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
+                // One on its way out would tell the places of the next chat where this one was.
+                guard window != nil else {
+                    NotificationCenter.default.removeObserver(self)
+                    watched = nil
+                    return
+                }
                 guard let scroll = enclosingScrollView, scroll !== watched, let content = scroll.documentView else {
                     return
                 }
@@ -176,6 +184,7 @@ private final class OrbitAskScrollKeeper {
             }
 
             @objc private func keep() {
+                defer { look() }
                 guard let scroll = watched, let content = scroll.documentView, let keeper else { return }
                 let clip = scroll.contentView
                 let insets = scroll.contentInsets
@@ -218,12 +227,7 @@ private final class OrbitAskScrollKeeper {
                     },
                     // Has what comes into view laid out before it is drawn.
                     scroll.observe(\.contentOffset) { [weak self] scroll, _ in
-                        MainActor.assumeIsolated {
-                            let insets = scroll.adjustedContentInset
-                            self?.keeper?.places?.look(
-                                offset: scroll.contentOffset.y + insets.top,
-                                room: scroll.bounds.height - insets.top - insets.bottom)
-                        }
+                        MainActor.assumeIsolated { self?.look(scroll) }
                     },
                 ]
                 keep(scroll)
@@ -248,7 +252,15 @@ private final class OrbitAskScrollKeeper {
                 if end - scroll.contentOffset.y > 2 * room { scroll.contentOffset.y = end - room / 2 }
             }
 
+            private func look(_ scroll: UIScrollView) {
+                let insets = scroll.adjustedContentInset
+                keeper?.places?.look(
+                    offset: scroll.contentOffset.y + insets.top,
+                    room: scroll.bounds.height - insets.top - insets.bottom)
+            }
+
             private func keep(_ scroll: UIScrollView) {
+                defer { look(scroll) }
                 let insets = scroll.adjustedContentInset
                 guard
                     let y = keeper?.offset(
@@ -348,9 +360,14 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                     contentOffsetY: geometry.contentOffset.y + insets.top,
                     contentHeight: geometry.contentSize.height, viewportHeight: height)
             } action: { oldMetrics, newMetrics in
-                if OrbitAskScrollFollow.follows(
-                    isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase,
-                    scrolls: OrbitAskScrollFollow.scrollsWithoutPhase)
+                keeper.isAtEnd = newMetrics.distanceFromBottom <= OrbitAskScrollFollow.threshold
+                let scrolls = OrbitAskScrollFollow.scrollsWithoutPhase
+                if scrolls { places.arrive() }
+                // On its way elsewhere, the chat may still be at its end while that is laid out.
+                if !places.isLeaving,
+                    OrbitAskScrollFollow.follows(
+                        isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase,
+                        scrolls: scrolls)
                 {
                     move(to: .latest)
                 } else if newMetrics.contentHeight > oldMetrics.contentHeight + 0.5, isRunning, !keeper.isKeeping {
@@ -371,6 +388,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 reach(goal.turnID)
                 await quoting.arrive(at: goal, animated: !reduceMotion)
                 places.arrive()
+                if keeper.isAtEnd { move(to: .latest) }
             }
             .overlay(alignment: .topTrailing) {
                 if let finder, finder.isShown {

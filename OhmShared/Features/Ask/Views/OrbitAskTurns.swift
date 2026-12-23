@@ -97,6 +97,8 @@ final class OrbitAskTurnPlaces {
         for near in max(0, index - 1)...min(order.count - 1, index + 1) { slot(of: order[near]).isReal = true }
     }
 
+    var isLeaving: Bool { goal != nil }
+
     /// The person moved the chat themselves, or it got there.
     func arrive() { goal = nil }
 
