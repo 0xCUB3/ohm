@@ -137,11 +137,16 @@ final class DeviceLinkSessionStore {
     }
 
     /// Exchanges with the Mac `id` now, and again whenever either side changes.
-    /// While it doesn't answer, tries less and less often until it does.
+    /// While it doesn't answer, tries as soon as it shows up nearby, and less
+    /// and less often in case it is reached another way.
     private func follow(_ id: UUID, nudges: AsyncStream<Void>, nudge: AsyncStream<Void>.Continuation) async {
         var listening: Task<Void, Never>?
         var listeningTo: LinkSession?
-        defer { listening?.cancel() }
+        var appearing: Task<Void, Never>?
+        defer {
+            listening?.cancel()
+            appearing?.cancel()
+        }
         var retry = Self.firstRetry
         var nudged = nudges.makeAsyncIterator()
         while !Task.isCancelled {
@@ -167,6 +172,8 @@ final class DeviceLinkSessionStore {
                 showing?.cancel()
                 guard !Task.isCancelled else { return }
                 standings[id] = .upToDate
+                appearing?.cancel()
+                appearing = nil
                 retry = Self.firstRetry
                 _ = await nudged.next()
                 try? await Task.sleep(for: Self.gathering)
@@ -176,6 +183,14 @@ final class DeviceLinkSessionStore {
                 standings[id] =
                     error as? PeerSyncError == .refused
                     ? .waiting(.syncOff(on: mac.name)) : .waiting(.device(mac.name))
+                appearing =
+                    appearing
+                    ?? Task { [bridge] in
+                        for await macs in bridge.nearbyDevices() where macs.contains(where: { $0.id == id.uuidString })
+                        {
+                            nudge.yield()
+                        }
+                    }
                 let trying = Task {
                     if (try? await Task.sleep(for: retry)) != nil { nudge.yield() }
                 }
