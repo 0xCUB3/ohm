@@ -49,6 +49,7 @@ extension AskSessionStore {
                 take(turns, version: chat.thread.remoteVersion, in: own.id)
             }
             save()
+            heardMacs.insert(mac)
         }
         macSyncs[mac] = sync
         await sync.value
@@ -118,6 +119,19 @@ extension AskSessionStore {
 
     // MARK: - Actions - Chats
 
+    /// The chat a Mac knows as `session`, or the one of this device's own with that ID.
+    func chat(of session: UUID) -> BrowserAskThread? {
+        threads.first { $0.remoteSessionID == session } ?? thread(session)
+    }
+
+    /// Answers question `id` of Mac `mac` from outside the chat, which may not be here yet. False when the Mac
+    /// couldn't be reached.
+    func answer(_ id: UUID, isAllowed: Bool, on mac: UUID) async -> Bool {
+        guard await remote.answer(approvalID: id, allowed: isAllowed, hostDeviceID: mac) else { return false }
+        await syncChats(with: mac)
+        return true
+    }
+
     /// Goes on with chat `id` on another Mac, in a chat of its own there. The first stays where it is.
     func continueChat(_ id: UUID, on mac: UUID) -> BrowserAskThread? {
         guard let thread = thread(id) else { return nil }
@@ -175,7 +189,9 @@ extension AskSessionStore {
         let listed = Set(chats.map(\.thread.id))
         threads.removeAll {
             // One the Mac never listed, such as from when its Ohm was closed, isn't its to take away.
-            guard $0.hostDeviceID == mac, let session = $0.remoteSessionID, $0.remoteVersion != nil else { return false }
+            guard $0.hostDeviceID == mac, let session = $0.remoteSessionID, $0.remoteVersion != nil else {
+                return false
+            }
             return !listed.contains(session) && !isFollowing($0)
         }
         let known = Dictionary(
@@ -235,6 +251,7 @@ extension BrowserAskThread {
         hasUnread = change?.isUnread ?? chat.hasUnread
         updatedAt = chat.updatedAt
         workspacePath = chat.workspacePath
+        takesUnlocking = chat.takesUnlocking
         boundTabID = chat.boundTabID ?? boundTabID
         spaceID = chat.spaceID ?? spaceID
         providerID = chat.providerID ?? providerID

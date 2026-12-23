@@ -215,6 +215,17 @@ final class AskSessionStore {
     /// Threads currently visible on screen per Ask surface (full tab, drawer), so
     /// completions mark unread iff no surface is showing the thread.
     @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
+    /// The thread each linked device has on its screen, which is read there as it would be here.
+    @ObservationIgnored private var viewedThreadByDevice: [UUID: UUID] = [:]
+    /// Whether the person can see this device's windows. What they show isn't read while Ohm is behind another app or
+    /// the screen is off, and is once they are back.
+    var isPersonHere = true {
+        didSet { if isPersonHere { for id in Set(viewedThreadBySurface.values) { markRead(id) } } }
+    }
+    /// The paired Macs whose chats are here as they are now, rather than as they last were.
+    var heardMacs: Set<UUID> = []
+    /// The chat a notification or a link asks for, by its Mac's ID, until a window shows it.
+    var requestedChatID: UUID?
     /// Pending thread UUID reserved by an unsaved draft composer pre-warm so
     /// `startThread` adopts the exact pre-warmed socket and harness session.
     @ObservationIgnored private var reservedDraft: (threadID: UUID, spaceID: UUID?)?
@@ -544,7 +555,10 @@ final class AskSessionStore {
     func saveMacModels() {
         let paired = Set(deviceLink.pairedMacs.map(\.id))
         macArchive.write(
-            macModels.filter { paired.contains($0.key) && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil) })
+            macModels.filter {
+                paired.contains($0.key)
+                    && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil)
+            })
     }
 
     static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
@@ -1006,7 +1020,7 @@ final class AskSessionStore {
         let left = viewedThreadBySurface.removeValue(forKey: surfaceID).flatMap(thread)
         if let threadID {
             viewedThreadBySurface[surfaceID] = threadID
-            markRead(threadID)
+            if isPersonHere { markRead(threadID) }
         }
         guard !runsLocally else { return }
         let shown = threadID.flatMap(thread)
@@ -1016,11 +1030,15 @@ final class AskSessionStore {
         }
     }
 
+    /// Notes the thread linked device `deviceID` has on screen, or that it has none.
+    func setViewedThread(_ threadID: UUID?, onDevice deviceID: UUID) {
+        viewedThreadByDevice[deviceID] = threadID
+        if let threadID { markRead(threadID) }
+    }
+
+    /// Whether the person has thread `id` in front of them, here or on a linked device.
     func isViewedOnScreen(_ id: UUID) -> Bool {
-        if !viewedThreadBySurface.isEmpty {
-            return viewedThreadBySurface.values.contains(id)
-        }
-        return id == selectedThreadID
+        viewedThreadByDevice.values.contains(id) || isPersonHere && viewedThreadBySurface.values.contains(id)
     }
 
     /// Threads that should surface in the browser shell's compact status pill

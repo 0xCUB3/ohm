@@ -46,30 +46,6 @@ final class OrbitAgentBeadsController {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? "Ask" : raw
     }
-
-    /// Reuse Ask's parser so amounts such as $90 stay intact in the status preview.
-    static func plainPreview(_ raw: String) -> String {
-        for block in BrowserAskMathParser.blocks(in: String(raw.prefix(2400))) {
-            let prose: String
-            switch block {
-            case .heading(_, let title), .paragraph(let title): prose = title
-            case .list(let items): prose = items.first?.text ?? ""
-            case .displayMath, .code, .table, .divider: continue
-            }
-            let text = BrowserAskMathParser.inlineSegments(in: prose).map { segment in
-                switch segment {
-                case .markdown(let text): return text
-                case .math(let formula, _): return formula.contains("\\") ? "…" : formula
-                }
-            }.joined()
-            guard !text.isEmpty else { continue }
-            let parsed = try? AttributedString(
-                markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-            return (parsed.map { String($0.characters) } ?? text).split(whereSeparator: \.isWhitespace).joined(
-                separator: " ")
-        }
-        return ""
-    }
 }
 
 /// Toolbar and sidebar button for Ask's live chats, present only while one works, waits, failed or
@@ -326,7 +302,7 @@ private struct OrbitAgentBeadsPopover<ApprovalCard: View>: View {
         guard thread.lifecycleState == .unreadDone else {
             return thread.pendingApproval == nil ? thread.shortLiveSummary : thread.lifecycleState.title
         }
-        let reply = OrbitAgentBeadsController.plainPreview(thread.turns.last?.reply ?? "")
+        let reply = thread.turns.last?.plainReply ?? ""
         return reply.isEmpty ? thread.lifecycleState.title : reply
     }
 }

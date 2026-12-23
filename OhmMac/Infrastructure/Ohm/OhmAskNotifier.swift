@@ -2,8 +2,9 @@ import AppKit
 import Observation
 import UserNotifications
 
-/// Tells the person through macOS when a chat finishes, fails or waits for them and they aren't looking at it,
-/// in another tab as much as in another app. A click goes back to where they had the chat.
+/// Tells the person when a chat finishes, fails or waits for them and they aren't looking at it, in another tab as much
+/// as in another app: through macOS here, and through iCloud on a linked iPhone or iPad. `AgentBell` says when for both.
+/// A click goes back to where they had the chat.
 @MainActor
 final class OhmAskNotifier {
     // MARK: - Static Variables
@@ -18,7 +19,13 @@ final class OhmAskNotifier {
     private unowned let application: BrowserMacApplication
     private let windows: BrowserMacWindows
     private let center = UNUserNotificationCenter.current()
-    private var states: [UUID: BrowserAskLifecycleState] = [:]
+    private var bell = AgentBell()
+    /// What each chat calls for now, while it does.
+    private var calls: [UUID: String] = [:]
+    private var sender: OhmAgentRunSender?
+    /// The chats `sender` tells of, which exist once the person opened Ask.
+    private weak var knownAsk: AskSessionStore?
+    private var isScreenOff = false
     private var ask: AskSessionStore? { application.intelligence?.ask }
 
     // MARK: - Initializers
@@ -27,71 +34,126 @@ final class OhmAskNotifier {
         self.application = application
         self.windows = windows
         BrowserHostedWebNotificationSystemResponder.shared.askNotifier = self
+        watchPresence()
         follow()
     }
 
     // MARK: - Actions
 
     private func follow() {
-        let new = withObservationTracking {
-            Dictionary(
-                (ask?.threads ?? []).map { ($0.id, $0.lifecycleState) }, uniquingKeysWith: { first, _ in first })
+        let (runs, usesCloud) = withObservationTracking {
+            (currentRuns(), application.cloudSync.isEnabled)
         } onChange: { [weak self] in
             // The change is made once this returns.
             Task { @MainActor in self?.follow() }
         }
-        let old = states
-        states = new
-        for (id, state) in new where old[id] != nil && old[id] != state {
-            if Self.calls(for: state, after: old[id]) {
-                Task { await notify(of: id, state: state) }
-            } else {
-                remove(id)
+        let due = bell.rings(for: runs)
+        let old = calls
+        calls = Dictionary(runs.filter(\.calls).map { ($0.id, $0.callID) }, uniquingKeysWith: { first, _ in first })
+        for (id, call) in old where calls[id] != call { remove(id) }
+        for run in due { Task { await notify(of: run) } }
+        if let intelligence = application.intelligence, intelligence.ask !== knownAsk {
+            knownAsk = intelligence.ask
+            intelligence.ask.isPersonHere = isPersonHere
+            sender = OhmAgentRunSender(bridge: intelligence.deviceLink.bridge) { [weak self] in
+                self?.answer($0, isAllowed: $1)
             }
         }
-        for id in old.keys where new[id] == nil { remove(id) }
+        let isTold = { (run: AgentRun) in usesCloud && !self.isPrivate(run.id) }
+        sender?.tell(runs.filter(isTold), rings: due.contains(where: isTold), isOn: usesCloud)
     }
 
-    /// Whether a chat that comes to `state` has something for the person.
-    static func calls(for state: BrowserAskLifecycleState, after old: BrowserAskLifecycleState?) -> Bool {
-        if state == .needsInput { return old != .needsInput }
-        guard old == .working || old == .needsInput else { return false }
-        return state != .working && state != .settled && state != .draft
+    /// The runs of the chats this Mac itself runs, without the words of any in a Space that takes unlocking, since the
+    /// device they show on can't tell whether it is unlocked.
+    private func currentRuns() -> [AgentRun] {
+        guard let ask else { return [] }
+        return ask.threads.filter { $0.hostDeviceID == nil }.compactMap { chat in
+            AgentRun(
+                chat, isHidden: OhmMacDeviceLinkHost.takesUnlocking(chat, in: application.browser.core),
+                isWatched: ask.isViewedOnScreen(chat.id))
+        }
     }
 
-    private func notify(of id: UUID, state: BrowserAskLifecycleState) async {
+    /// Whether chat `id` touches a private window's Space, which nothing outside this Mac hears of.
+    private func isPrivate(_ id: UUID) -> Bool {
+        let state = application.browser.core.state
+        let spaceIDs = ask?.thread(id)?.referencedSpaceIDs { state.spaceID(forTab: $0) } ?? []
+        return state.workspaces.values.contains { workspace in
+            workspace.kind.isPrivate && workspace.spaces.models.contains { spaceIDs.contains($0.id) }
+        }
+    }
+
+    /// Answers a question from a linked device that reached this Mac only by iCloud. A payment never is.
+    private func answer(_ questionID: UUID, isAllowed: Bool) {
+        let approval = ask?.threads.lazy.compactMap { chat in
+            chat.turns.last?.pendingApprovals.first { $0.id == questionID }
+        }.first
+        guard approval?.takesYesOrNo == true else { return }
+        ask?.answer(questionID, allowed: isAllowed)
+    }
+
+    // MARK: - Actions - Presence
+
+    /// Whether the person can see Ohm's windows.
+    private var isPersonHere: Bool { NSApp.isActive && !isScreenOff }
+
+    private func watchPresence() {
+        let app = NotificationCenter.default
+        for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            observe(name, in: app) { _ in }
+        }
+        let screens = NSWorkspace.shared.notificationCenter
+        observe(NSWorkspace.screensDidSleepNotification, in: screens) { $0.isScreenOff = true }
+        observe(NSWorkspace.screensDidWakeNotification, in: screens) { $0.isScreenOff = false }
+        let system = DistributedNotificationCenter.default()
+        observe(.init("com.apple.screenIsLocked"), in: system) { $0.isScreenOff = true }
+        observe(.init("com.apple.screenIsUnlocked"), in: system) { $0.isScreenOff = false }
+    }
+
+    private func observe(
+        _ name: Notification.Name, in center: NotificationCenter,
+        _ change: @escaping @MainActor (OhmAskNotifier) -> Void
+    ) {
+        center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                change(self)
+                self.ask?.isPersonHere = self.isPersonHere
+            }
+        }
+    }
+
+    // MARK: - Actions - Notifications
+
+    private func notify(of run: AgentRun) async {
         guard UserDefaults.standard.object(forKey: Self.preferenceKey) as? Bool ?? true,
-            [.needsInput, .failed].contains(state) || !UserDefaults.standard.bool(forKey: Self.onlyWhenNeededKey),
-            let ask, let thread = ask.thread(id), let turn = thread.turns.last,
-            // Another device asked, and answers there.
-            turn.remoteMessageID == nil,
-            // Stopping a chat is the person's own doing, as is the message that takes a reply over.
-            state == .needsInput || turn.state == .done || turn.state.failureMessage != nil,
-            !(NSApp.isActive && ask.isViewedOnScreen(id))
+            run.state != .finished || !UserDefaults.standard.bool(forKey: Self.onlyWhenNeededKey),
+            let ask, let thread = ask.thread(run.id), let turn = thread.turns.last,
+            (try? await center.requestAuthorization(options: [.alert, .sound])) == true,
+            // The person may have opened it meanwhile.
+            calls[run.id] == run.callID
         else { return }
-        guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
-        // The person may have opened it meanwhile.
-        guard states[id] == state else { return }
         let content = UNMutableNotificationContent()
-        content.threadIdentifier = Self.identifierPrefix + id.uuidString
+        content.threadIdentifier = Self.identifierPrefix + run.id.uuidString
         content.sound = .default
         let isHidden =
             ask.isSpaceLocked.map {
-                ask.visibleThread(id: id, within: AskScope(isSpaceLocked: $0, spaceIDForTab: spaceID)) == nil
+                ask.visibleThread(id: run.id, within: AskScope(isSpaceLocked: $0, spaceIDForTab: spaceID)) == nil
             } ?? false
         content.title = isHidden ? String(localized: "Ask") : OrbitAgentBeadsController.taskTag(for: thread)
         content.body =
-            switch state {
-            case .needsInput: String(localized: "Needs your approval to go on.")
+            switch run.state {
+            case .needsYou: String(localized: "Needs your approval to go on.")
             case .failed: String(localized: "Couldn’t finish.")
             default: preview(of: turn, isHidden: isHidden)
             }
         try? await center.add(
-            UNNotificationRequest(identifier: Self.identifierPrefix + id.uuidString, content: content, trigger: nil))
+            UNNotificationRequest(
+                identifier: Self.identifierPrefix + run.id.uuidString, content: content, trigger: nil))
     }
 
     private func preview(of turn: BrowserAskTurn, isHidden: Bool) -> String {
-        let text = isHidden ? "" : OrbitAgentBeadsController.plainPreview(turn.reply)
+        let text = isHidden ? "" : turn.plainReply
         return text.isEmpty ? String(localized: "Done") : String(text.prefix(160))
     }
 
