@@ -36,8 +36,9 @@ final class OrbitAskLinkCard {
             else { return }
             let card = OrbitAskLinkCardView(about: about, site: OrbitAskSites.host(of: url) ?? "", sites: links.sites)
             let host = NSHostingController(rootView: card)
-            host.sizingOptions = .preferredContentSize
             popover.contentViewController = host
+            // As narrow as its words, which wrap at the most it may take.
+            popover.contentSize = host.sizeThatFits(in: CGSize(width: 320, height: CGFloat.greatestFiniteMagnitude))
             popover.behavior = .semitransient
             popover.show(relativeTo: line, of: text, preferredEdge: .minY)
         }
@@ -79,9 +80,6 @@ private struct OrbitAskLinkCardView: View {
             }
         }
         .padding(12)
-        .frame(maxWidth: 320, alignment: .leading)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     // MARK: - Actions - Subviews

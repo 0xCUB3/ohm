@@ -133,7 +133,7 @@ private struct OrbitAskBlocksView: View {
         case .code(let language, let code): OrbitAskCodeBlockView(fence: language, code: code, size: metrics.codeSize)
         case .table(let headers, let alignments, let rows):
             OrbitAskTableView(headers: headers, alignments: alignments, rows: rows, metrics: metrics)
-        case .picture(let name, let source): OrbitAskPictureView(name: name, source: source)
+        case .picture(let name, let source): OrbitAskPictureView(name: name, source: source).id(source)
         case .details(let summary, let body):
             OrbitAskDetailsView(summary: summary, content: body, metrics: metrics, isMuted: isMuted)
         case .divider: Divider()

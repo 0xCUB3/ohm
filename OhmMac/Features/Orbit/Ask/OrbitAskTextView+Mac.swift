@@ -107,6 +107,11 @@ extension OrbitAskTextView {
         OrbitAskLinkCard.shared.point(at: nil, in: self)
     }
 
+    override func viewWillMove(toWindow window: NSWindow?) {
+        super.viewWillMove(toWindow: window)
+        if window == nil { OrbitAskLinkCard.shared.point(at: nil, in: self) }
+    }
+
     override func scrollWheel(with event: NSEvent) {
         OrbitAskLinkCard.shared.hide()
         super.scrollWheel(with: event)

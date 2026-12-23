@@ -38,8 +38,8 @@ final class OrbitAskLineMark: NSObject {
 enum OrbitAskSiteMark {
     static let letter = "\u{2060}"
 
-    /// As tall as a capital letter, which stands on the same line.
-    static func side(in font: OrbitPlatformFont) -> CGFloat { (font.capHeight * 1.15).rounded() }
+    /// A little taller than a capital letter, and centered on it: smaller, nobody would know the icon.
+    static func side(in font: OrbitPlatformFont) -> CGFloat { (font.capHeight * 1.35).rounded() }
 
     static func text(_ site: String, size: CGFloat, like look: [NSAttributedString.Key: Any]) -> NSAttributedString {
         let font = look[.font] as? OrbitPlatformFont ?? .systemFont(ofSize: size)
