@@ -52,12 +52,12 @@ final class BrowserDurableTabCloseTests: XCTestCase {
     func testOnlyTheLastListedTabClosesItsWindow() throws {
         let address = try XCTUnwrap(URL(string: "https://example.com"))
         let page = TabState.Seed(title: "Page", url: address, placement: .current)
-        let ask = TabState.Seed(title: "Ask", url: nil, placement: .current, nativeView: .ask)
+        let last = TabState.Seed(title: "Last", url: address, placement: .current)
         let pinned = TabState.Seed(title: "Pinned", url: address, placement: .pinned)
         let saved = TabState.Seed(title: "Saved", url: address, placement: .saved)
         let space = SpaceState.Seed(
             name: "Shown", symbol: "circle", accent: .indigo, folders: [],
-            tabs: [page, ask, pinned, saved, .startPage()])
+            tabs: [page, last, pinned, saved, .startPage()])
         let browser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [space]), showing: space.id, tabs: [space.id: page.id])
         var closedWindows = 0
@@ -65,7 +65,7 @@ final class BrowserDurableTabCloseTests: XCTestCase {
 
         XCTAssertTrue(browser.closeTab(page.id))
         XCTAssertEqual(closedWindows, 0)
-        XCTAssertTrue(browser.closeTab(ask.id))
+        XCTAssertTrue(browser.closeTab(last.id))
         XCTAssertEqual(closedWindows, 1)
     }
 
