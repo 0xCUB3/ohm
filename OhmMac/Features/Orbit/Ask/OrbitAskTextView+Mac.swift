@@ -124,12 +124,6 @@ extension OrbitAskTextView {
         quoting.isAimed = true
     }
 
-    override func resignFirstResponder() -> Bool {
-        let resigns = super.resignFirstResponder()
-        if resigns, let quoting, !quoting.isAimed, quoting.comment == nil { quoting.clear() }
-        return resigns
-    }
-
     func redraw() { needsDisplay = true }
     func reveal(_ rect: CGRect) { scrollToVisible(rect) }
 

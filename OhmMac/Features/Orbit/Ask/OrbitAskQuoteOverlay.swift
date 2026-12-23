@@ -3,6 +3,10 @@ import SwiftUI
 
 /// What words selected in a chat offer, beside them, and the comment on the quote they became.
 struct OrbitAskQuoteOverlay: View {
+    // MARK: - Static Variables
+
+    private static let space = "orbit-ask-quotes"
+
     // MARK: - Variables
 
     let quoting: OrbitAskQuoting
@@ -13,12 +17,14 @@ struct OrbitAskQuoteOverlay: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var isAimed: Bool
+    @State private var offer = CGRect.null
 
     // MARK: - Body
 
     var body: some View {
         let picked = quoting.picked
         ZStack(alignment: .topLeading) {
+            if picked != nil { OrbitAskPressMonitor(offer: offer, onPressElsewhere: quoting.clear) }
             OrbitSelectionActionsLayout(page: picked?.window ?? .zero) {
                 if let picked {
                     OrbitSelectionActionsBar {
@@ -46,6 +52,11 @@ struct OrbitAskQuoteOverlay: View {
                             }
                         }
                     }
+                    .onGeometryChange(for: CGRect.self) {
+                        $0.frame(in: .named(Self.space))
+                    } action: {
+                        offer = $0
+                    }
                     .transition(reduceMotion ? .opacity : .orbitFluidPop(anchor: picked.isBackward ? .bottom : .top))
                     .layoutValue(key: OrbitSelectionActionsLayout.SelectionKey.self, value: picked.selection)
                     .accessibilityIdentifier("orbit-ask-selection-actions")
@@ -65,6 +76,7 @@ struct OrbitAskQuoteOverlay: View {
                     .id(comment.quoteID)
             }
         }
+        .coordinateSpace(.named(Self.space))
         .animation(picked != nil ? OrbitTokens.floatAppearSpring : OrbitTokens.floatDismissSpring, value: picked != nil)
         .orbitEscapeMonitor(isActive: picked != nil) { quoting.clear() }
         .onChange(of: quoting.isAimed) { _, isOn in isAimed = isOn }
@@ -76,6 +88,45 @@ struct OrbitAskQuoteOverlay: View {
         guard let turn = thread.turns.first(where: { $0.id == quote.turnID }) else { return }
         OrbitAskSpeaker.shared.read(turn.id, turn.reply, from: quote)
         quoting.clear()
+    }
+}
+
+/// Hears a press anywhere but on what the selection offers, which takes the selection back.
+private struct OrbitAskPressMonitor: NSViewRepresentable {
+    // MARK: - Variables
+
+    let offer: CGRect
+    let onPressElsewhere: () -> Void
+
+    // MARK: - Actions
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView(self) }
+    func updateNSView(_ view: MonitorView, context: Context) { view.monitor = self }
+    static func dismantleNSView(_ view: MonitorView, coordinator: ()) { view.stop() }
+
+    final class MonitorView: OrbitEventMonitorView {
+        var monitor: OrbitAskPressMonitor
+
+        override var isFlipped: Bool { true }
+        override var events: NSEvent.EventTypeMask { .leftMouseDown }
+
+        init(_ monitor: OrbitAskPressMonitor) {
+            self.monitor = monitor
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func handle(_ event: NSEvent) -> Bool {
+            // Shift goes on with the selection.
+            if event.window === window, !event.modifierFlags.contains(.shift),
+                !monitor.offer.contains(convert(event.locationInWindow, from: nil))
+            {
+                monitor.onPressElsewhere()
+            }
+            return false
+        }
     }
 }
 

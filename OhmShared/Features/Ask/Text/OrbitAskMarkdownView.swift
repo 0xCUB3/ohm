@@ -98,9 +98,7 @@ private struct OrbitAskBlocksView: View {
                 let found = found.current == nil ? found : found.after(places(before: index, in: sections))
                 switch section {
                 case .text(let parts):
-                    // The last line keeps its spacing below it, which the gap to what follows has already.
                     OrbitAskText(parts: parts, found: found)
-                        .padding(.bottom, -metrics.lineSpacing)
                 case .block(let block): view(of: block).environment(\.orbitAskFound, found)
                 }
             }

@@ -205,7 +205,6 @@ struct OrbitAskTurnView: View {
                     ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
                     if !turn.displayPrompt.isEmpty {
                         OrbitAskText(parts: [prose.plain(turn.displayPrompt)], shape: .hug, found: found)
-                            .padding(.bottom, -prose.metrics.lineSpacing)
                             .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
                             .environment(\.orbitAskTextActions, [resend])
                             .onGeometryChange(for: CGFloat.self, of: \.size.height) { promptHeight = $0 }

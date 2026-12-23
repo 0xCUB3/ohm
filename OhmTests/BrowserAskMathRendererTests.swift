@@ -235,6 +235,7 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
     }
 
+    @MainActor
     func testAReplyReadsTheSameInPartsAsWholeAtEveryLength() {
         let reply = """
             Intro, then a list:

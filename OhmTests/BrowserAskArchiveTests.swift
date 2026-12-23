@@ -1520,7 +1520,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     func testWhatAStepRanIsKeptBesideTheChatsAndGoesWithTheLastOneThatShowsIt() async throws {
         let backend = StubEventStreamBackend()
         let store = makeStore(local: backend)
-        let thread = store.startThread()
+        let thread = store.startThread(in: nil)
         store.send("Run it", in: thread.id)
         await backend.waitForRun()
         backend.emit(.stepStarted(id: "1", toolName: "Bash"))
@@ -1534,7 +1534,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         await waitUntil { store.thread(thread.id)?.turns.last?.state == .done }
         let turnID = try XCTUnwrap(store.thread(thread.id)?.turns.last?.id)
         store.branch(thread.id, after: turnID)
-        let branchID = try XCTUnwrap(store.selectedThreadID)
+        let branchID = try XCTUnwrap(store.threads.first { $0.id != thread.id }?.id)
         archive.flush()
         XCTAssertFalse(String(decoding: try Data(contentsOf: archive.url), as: UTF8.self).contains("last line"))
 

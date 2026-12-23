@@ -86,7 +86,6 @@ struct OrbitAskTableView: View {
                     parts: [prose.cell(text, isHeader: place.row == 0, alignment: alignment.nsAlignment)], shape: .hug,
                     found: found.current == nil ? found : found.after(places(before: place))
                 )
-                .padding(.bottom, -metrics.lineSpacing)
             }
         }
         .padding(.vertical, 7)
