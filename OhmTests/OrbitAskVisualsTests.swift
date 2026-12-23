@@ -225,7 +225,7 @@ final class OrbitAskVisualsTests: XCTestCase {
         XCTAssertEqual(server.connections, 0)
     }
 
-    func testAShaderCompilesWithItsInputsAndSaysWhatDoesNot() async throws {
+    func testAShaderDrawsWithItsInputsAndSaysWhatDoesNotCompile() async throws {
         let page = document()
         func shader(_ color: String) -> OrbitAskVisualDrawing {
             drawing(
@@ -237,9 +237,20 @@ final class OrbitAskVisualsTests: XCTestCase {
                 </script>
                 """)
         }
+        // A window nobody sees gets no animation frames.
+        _ = try await run(page, "requestAnimationFrame = (draw) => setTimeout(draw)")
         _ = try await page.draw(shader("glow, 0., random() * 0., 1."))
-        let canvases = try await run(page, "return document.querySelectorAll('canvas[data-shader]').length")
-        XCTAssertEqual(canvases as? Int, 1)
+        let pixel = try await run(
+            page,
+            """
+            const copy = new OffscreenCanvas(1, 1).getContext("2d");
+            for (let tries = 0; tries < 50 && !copy.getImageData(0, 0, 1, 1).data[0]; tries += 1) {
+              await new Promise((next) => setTimeout(next, 50));
+              copy.drawImage(document.querySelector("canvas[data-shader]"), 0, 0);
+            }
+            return [...copy.getImageData(0, 0, 1, 1).data].join();
+            """)
+        XCTAssertEqual(pixel as? String, "255,0,0,255")
         do {
             _ = try await page.draw(shader("missing"))
             XCTFail("The shader should not compile")
