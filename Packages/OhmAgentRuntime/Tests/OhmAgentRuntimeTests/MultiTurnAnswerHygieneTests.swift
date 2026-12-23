@@ -151,11 +151,15 @@ struct MultiTurnAnswerHygieneTests {
 
         var state = CodexHarness.AppServerTurnState()
         let shown = state.processNotification(method: "item/completed", params: ["item": read])
-        #expect(shown.last == .textDelta("![A small robot](/tmp/made%20pictures/p1.png)\n\n"))
+        let picture = "![A small robot](/tmp/made%20pictures/p1.png)"
+        #expect(shown.last == .textDelta(picture))
+        #expect(state.answer == picture)
+        _ = state.processNotification(
+            method: "item/started", params: ["item": ["id": "c1", "type": "commandExecution", "command": "ls"]])
         _ = state.processNotification(
             method: "item/completed",
             params: ["item": ["id": "f1", "type": "agentMessage", "phase": "final_answer", "text": "Here it is."]])
-        #expect(state.finalText == "![A small robot](/tmp/made%20pictures/p1.png)\n\nHere it is.")
+        #expect(state.answer == picture + "\n\nHere it is.")
     }
 
     @Test("Codex app-server: commentary separates from prior reasoning and emits only unseen completion suffix")
