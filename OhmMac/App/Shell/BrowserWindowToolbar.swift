@@ -23,6 +23,10 @@ final class BrowserWindowToolbar: NSObject {
 
     /// How wide Ask is once its own items fit above it beside the button that closes it.
     private static let askItemsWidth: CGFloat = 180
+    /// Spaces leave the toolbar after the buttons that may, which have the standard priority.
+    private static let spacePriority = NSToolbarItem.VisibilityPriority(rawValue: 1)
+    /// More than any change makes buttons come and go at one width.
+    private static let restlessFlips = 20
 
     // MARK: - Variables
 
@@ -43,6 +47,17 @@ final class BrowserWindowToolbar: NSObject {
     /// Whether the person changed something the arrangement doesn't have yet.
     private var isUnkept = false
     private var isFollowing = false
+    private var visibility: [NSToolbarItem.Identifier: NSKeyValueObservation] = [:]
+    /// How often a button went to the overflow menu or came back while the page was as wide as it is.
+    private var flips = 0
+
+    /// How narrow and how wide the address field may be. AppKit takes the last button before a divider out for want
+    /// of a point or two, finds that it fits, and puts it back, in every layout from then on. A field that gives up a
+    /// little more ends that.
+    private var locationWidths: ClosedRange<CGFloat> {
+        let widths = state.locationWidths
+        return (widths.lowerBound - (flips < Self.restlessFlips ? 0 : 4))...widths.upperBound
+    }
 
     /// How much of Ask shows now, as it slides in and out.
     private var askWidth: CGFloat {
@@ -155,12 +170,17 @@ final class BrowserWindowToolbar: NSObject {
             toolbar.items.last?.itemIdentifier.rawValue == BrowserToolbarArrangement.askToggle
         {
             if item.isHidden == state.hasAsk { withoutAnimation { item.isHidden = !state.hasAsk } }
+        }
+        // The first to go for want of room otherwise, a space leaves enough for everything to fit again, and comes
+        // back, in every layout from then on.
+        if item.itemIdentifier == .space {
+            if item.visibilityPriority != Self.spacePriority { item.visibilityPriority = Self.spacePriority }
             return
         }
         guard let kind = BrowserToolbarItem.named(item.itemIdentifier.rawValue, in: state) else { return }
         let isHidden = !kind.isShown(state)
         if item.isHidden != isHidden { withoutAnimation { item.isHidden = isHidden } }
-        (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidths)
+        (item.view as? BrowserToolbarLocationHost)?.fit(locationWidths)
         guard item.view == nil else { return }
         let isEnabled = kind.isEnabled(state)
         if item.isEnabled != isEnabled { item.isEnabled = isEnabled }
@@ -177,7 +197,10 @@ final class BrowserWindowToolbar: NSObject {
         guard toolbar.itemIdentifiers.map(\.rawValue) != shown else { return }
         let wasArranging = isArranging
         isArranging = true
-        withoutAnimation { toolbar.itemIdentifiers = shown.map { .init($0) } }
+        withoutAnimation {
+            toolbar.itemIdentifiers = shown.map { .init($0) }
+            toolbar.items.forEach(refresh)
+        }
         isArranging = wasArranging
     }
 
@@ -222,8 +245,15 @@ final class BrowserWindowToolbar: NSObject {
     /// wide for what is left, and go to the overflow menu and back.
     private func fitLocation() {
         guard let page else { return }
+        if state.page != page { flips = 0 }
         state.set(\.page, page)
-        for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(state.locationWidths) }
+        for item in toolbar.items { (item.view as? BrowserToolbarLocationHost)?.fit(locationWidths) }
+    }
+
+    private func itemFlipped() {
+        flips += 1
+        // The toolbar is in the middle of its own layout here.
+        if flips == Self.restlessFlips { Task { fitLocation() } }
     }
 
     @objc private func paneMoved() {
@@ -325,7 +355,12 @@ extension BrowserWindowToolbar: NSToolbarDelegate {
         willBeInsertedIntoToolbar isInserted: Bool
     ) -> NSToolbarItem? {
         let item = BrowserToolbarItem.named(identifier.rawValue, in: state)?.make(for: self, inPalette: !isInserted)
-        if isInserted, let item { refresh(item) }
+        if isInserted, let item {
+            refresh(item)
+            visibility[identifier] = item.observe(\.isVisible) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.itemFlipped() }
+            }
+        }
         return item
     }
 }
