@@ -23,8 +23,7 @@ struct OrbitMobileEmptyView: View {
                         spaceForTab: { browser.core.state.spaceID(forTab: $0) },
                         reopen: { browser.restoreArchivedTab($0) }, openAsk: model.openAskTab
                     ) {
-                        let pins = Array(space.shownPins.prefix(8))
-                        if !pins.isEmpty { favoritesGrid(pins) }
+                        favoritesGrid(space.shownPins)
                     }
                     .id(space.id)
                 }
@@ -49,6 +48,6 @@ struct OrbitMobileEmptyView: View {
                 }
             }
         }
-        .frame(maxWidth: min(368, CGFloat(min(favorites.count, 4)) * 84))
+        .frame(maxWidth: CGFloat(favorites.count) * 92)
     }
 }

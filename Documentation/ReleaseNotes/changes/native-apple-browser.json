@@ -1362,6 +1362,12 @@
       "category": "improved",
       "message": "Chats in a Space know the pages and files you keep there, and open them instead of searching for them.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "start-page-every-favorite",
+      "category": "improved",
+      "message": "The start page shows every pinned site, as many in a row as fit.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
