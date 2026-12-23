@@ -668,7 +668,8 @@ struct OrbitMacShellView: View {
         // with the page, or a sidebar's glass would show it too.
         .background {
             let accent = toolbarAccent
-            (accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? .clear).ignoresSafeArea()
+            (accent.map { Color(red: $0.red, green: $0.green, blue: $0.blue) } ?? .clear)
+                .ignoresSafeArea(.container, edges: .top)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
         }
         .inspector(isPresented: inspector) {
