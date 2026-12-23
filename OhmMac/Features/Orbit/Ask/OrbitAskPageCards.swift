@@ -208,7 +208,9 @@ private struct OrbitAskAppCard: View {
     var body: some View {
         OrbitAskCard(
             title: app.app.name, openLabel: "Go to \(app.app.name)",
-            close: (app.phase == .working ? "Stop Using \(app.app.name)" : "Remove", { OhmUsedApps.shared.remove(app) }),
+            close: (
+                app.phase == .working ? "Stop Using \(app.app.name)" : "Remove", { OhmUsedApps.shared.remove(app) }
+            ),
             open: app.open
         ) {
             OrbitAskAppPicture(app: app, room: CGSize(width: OrbitAskPageCards.width - 24, height: 176))
@@ -258,7 +260,9 @@ struct OrbitAskAppPicture: View {
         .overlay { OhmAgentPointerView(mark: app.mark, size: pointerSize, stays: true) }
         .frame(width: size.width * scale, height: size.height * scale)
         .animation(.easeOut(duration: 0.2), value: app.picture == nil)
-        .task(id: Follow(window: app.window?.id, size: app.window?.bounds.size, phase: app.phase)) { await app.follow() }
+        .task(id: Follow(window: app.window?.id, size: app.window?.bounds.size, phase: app.phase)) {
+            await app.follow()
+        }
     }
 
     private struct Follow: Equatable {
@@ -289,7 +293,8 @@ struct OrbitAskWorkingCard: View {
                     case .page(let page):
                         OrbitAskPagePicture(
                             picture: $picture, model: model, entry: (page.tab, page.space), isLive: true, width: 400,
-                            finishedSteps: thread.runningTurn?.steps.count { $0.isFinished } ?? 0, pointerSize: 11)
+                            finishedSteps: thread.runningTurn?.steps.count { $0.isFinished } ?? 0, pointerSize: 11
+                        )
                         .frame(width: 84, height: 52)
                     case .app(let app):
                         OrbitAskAppPicture(app: app, room: CGSize(width: 84, height: 52), pointerSize: 11)

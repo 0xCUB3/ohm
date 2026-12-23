@@ -2104,8 +2104,10 @@ public actor AgentToolDispatcher {
             let isAtRest = tree == last
             last = tree
             let waited = ContinuousClock.now - began
-            let hasCome = opens ? tree.contains(#""AXWindow""#) : !computerTrees.isShown(tree, of: app, windowID: windowID)
-            if isAtRest && hasCome || waited > (opens && !hasCome ? .seconds(6) : .milliseconds(hasCome ? 1_500 : 350)) {
+            let hasCome =
+                opens ? tree.contains(#""AXWindow""#) : !computerTrees.isShown(tree, of: app, windowID: windowID)
+            if isAtRest && hasCome || waited > (opens && !hasCome ? .seconds(6) : .milliseconds(hasCome ? 1_500 : 350))
+            {
                 break
             }
             try? await Task.sleep(for: .milliseconds(80))

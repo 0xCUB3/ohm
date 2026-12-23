@@ -325,7 +325,8 @@ struct ComputerPermissionTests {
         await mac.show("All done")
         #expect(await waiting.contentJSON.contains("All done"))
 
-        async let stopped = dispatcher.dispatch(call("wait", ["text": "Never", "seconds": 30]), context: person.context)
+        async let stopped = dispatcher.dispatch(
+            call("wait", ["text": "Never", "seconds": 30]), context: person.context)
         try? await Task.sleep(for: .milliseconds(400))
         await dispatcher.stopComputerUse()
         #expect(await stopped.isError)

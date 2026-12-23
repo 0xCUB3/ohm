@@ -109,7 +109,9 @@ public final class ComputerHand<Screen: ComputerScreen> {
             }
         }
         if window == nil { (elements, refs) = ([:], [:]) }
-        openMenu = walk.nodes.first { $0.role == "AXMenu" }.flatMap { node in walk.seen.first { $0.value == node.ref }?.key }
+        openMenu = walk.nodes.first { $0.role == "AXMenu" }.flatMap { node in
+            walk.seen.first { $0.value == node.ref }?.key
+        }
         // What lies in a control of the same name is that control.
         var path: [String] = []
         var windows = 0
@@ -117,7 +119,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
             if node.depth == 0 { windows += 1 }
             let isLabel = node.role == "AXStaticText"
             // A file in a list is a field that holds its name.
-            let name = (isLabel ? node.value : nil) ?? node.name ?? (node.role == "AXTextField" ? node.value : nil) ?? ""
+            let name =
+                (isLabel ? node.value : nil) ?? node.name ?? (node.role == "AXTextField" ? node.value : nil) ?? ""
             let isRepeated = path.prefix(node.depth).contains(name)
             path = Array(path.prefix(node.depth)) + [name]
             return name.isEmpty || isRepeated || node.role == "AXWindow" ? nil : (name, node.ref, isLabel, windows)
@@ -228,10 +231,12 @@ public final class ComputerHand<Screen: ComputerScreen> {
             if found.count == 1 { return try element(found[0].ref) }
             if found.count > 1 {
                 throw BrowserBridgeError.scriptError(
-                    "\(found.count) controls are named \(name): \(found.map(\.ref).joined(separator: ", ")). Use a ref.")
+                    "\(found.count) controls are named \(name): \(found.map(\.ref).joined(separator: ", ")). Use a ref."
+                )
             }
         }
-        throw BrowserBridgeError.scriptError("\(self.name) shows no control named \(name). Read the tree for its controls.")
+        throw BrowserBridgeError.scriptError(
+            "\(self.name) shows no control named \(name). Read the tree for its controls.")
     }
 
     // MARK: - Actions - Weighing

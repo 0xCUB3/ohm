@@ -138,7 +138,9 @@ struct ComputerTreeMemory {
         Report(
             outline: tree.nodes.map { String(repeating: "  ", count: $0.depth) + line($0) }.joined(separator: "\n"),
             truncated: tree.truncated ? true : nil,
-            note: saysLittle(tree) ? "Little of this app can be read. A `screenshot` shows the rest, and `inPicture` clicks a place in it." : nil)
+            note: saysLittle(tree)
+                ? "Little of this app can be read. A `screenshot` shows the rest, and `inPicture` clicks a place in it."
+                : nil)
     }
 
     /// What changed, or nil when so much did that the whole says it better.

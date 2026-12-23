@@ -320,7 +320,8 @@ struct ComputerHandTests {
         screen.controls[21] = Control(role: "AXMenuBarItem", name: "File", isPressable: true, children: [22])
         screen.controls[22] = Control(role: "AXMenu", children: [23, 24, 25], parent: 21)
         screen.controls[23] = Control(role: "AXMenuItem", name: "Save As…", isPressable: true)
-        screen.controls[24] = Control(role: "AXMenuItem", name: "Print", isPressable: true, parent: 22, isEnabled: false)
+        screen.controls[24] = Control(
+            role: "AXMenuItem", name: "Print", isPressable: true, parent: 22, isEnabled: false)
         screen.controls[25] = Control(role: "AXMenuItem", name: "Pay now", isPressable: true)
         let hand = hand(screen)
         #expect(try hand.choose(["File"]).holds == ["Save As…", "Print (off)", "Pay now"])

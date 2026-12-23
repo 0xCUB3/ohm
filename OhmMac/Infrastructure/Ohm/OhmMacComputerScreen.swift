@@ -97,11 +97,14 @@ struct OhmMacComputerScreen: ComputerScreen {
         // The app leaves out windows in another desktop Space, but still says which one it works in.
         let elsewhere = isMenuBar.contains(false) ? nil : Self.element(root, kAXMainWindowAttribute)
         // An app that lives in the menu bar has its icon there.
-        let extras = Self.element(root, kAXExtrasMenuBarAttribute).map { Self.elements($0.native, kAXChildrenAttribute) }
+        let extras = Self.element(root, kAXExtrasMenuBarAttribute).map {
+            Self.elements($0.native, kAXChildrenAttribute)
+        }
         // The window it works in leads, which one opened behind others may be.
         let windows = zip(children, isMenuBar).filter { !$1 }.map(\.0)
         let first = Self.element(root, kAXFocusedWindowAttribute).flatMap(windows.firstIndex) ?? 0
-        return windows.dropFirst(first).prefix(1) + windows.prefix(first) + windows.dropFirst(first + 1) + [elsewhere].compactMap(\.self)
+        return windows.dropFirst(first).prefix(1) + windows.prefix(first) + windows.dropFirst(first + 1)
+            + [elsewhere].compactMap(\.self)
             + zip(children, isMenuBar).filter { $1 }.map(\.0) + (extras ?? [])
     }
 

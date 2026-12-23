@@ -528,7 +528,8 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
         }
         if let value = given["path"] {
             // "File > Save As" says the same as the list.
-            let names = value.arrayValue?.compactMap(\.stringValue) ?? value.stringValue?.split(separator: ">").map(String.init)
+            let names =
+                value.arrayValue?.compactMap(\.stringValue) ?? value.stringValue?.split(separator: ">").map(String.init)
             guard let names else { throw invalid("`path` must list menu names, such as File, Save") }
             out["path"] = .array(names.map { .string($0.trimmingCharacters(in: .whitespaces)) })
         }

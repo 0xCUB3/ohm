@@ -43,7 +43,8 @@ enum ComputerCardNumber {
 
     static func isAskedFor(by name: String) -> Bool {
         name.lowercased().contains(
-            /card.?(number|num|no\b)|credit card|debit card|cvv|cvc|\bcsc\b|security.?code|card.?code|verification.?(code|value)/)
+            /card.?(number|num|no\b)|credit card|debit card|cvv|cvc|\bcsc\b|security.?code|card.?code|verification.?(code|value)/
+        )
     }
 
     /// Whether `text` holds 13 to 19 digits that pass the check every card number does.

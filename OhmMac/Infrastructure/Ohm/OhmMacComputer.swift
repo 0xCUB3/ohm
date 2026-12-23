@@ -502,7 +502,8 @@ actor OhmMacComputer {
         let hand = try acting(arguments)
         return try Self.json(
             hand.drag(
-                from: place(arguments, "ref", "x", "y", in: hand), to: place(arguments, "toRef", "toX", "toY", in: hand),
+                from: place(arguments, "ref", "x", "y", in: hand),
+                to: place(arguments, "toRef", "toX", "toY", in: hand),
                 near: arguments["ref"]?.stringValue.map(hand.element), flags: Self.flags(arguments).rawValue))
     }
 
@@ -574,7 +575,9 @@ actor OhmMacComputer {
     ) throws -> (ComputerHand<OhmMacComputerScreen>, OhmMacComputerScreen.Element?) {
         let hand = try acting(arguments)
         if let ref = arguments["ref"]?.stringValue { return (hand, try hand.element(ref)) }
-        if let window = try window(arguments, of: hand.screen.app) { hand.screen.makeMain(try element(of: window, in: hand)) }
+        if let window = try window(arguments, of: hand.screen.app) {
+            hand.screen.makeMain(try element(of: window, in: hand))
+        }
         return (hand, nil)
     }
 
