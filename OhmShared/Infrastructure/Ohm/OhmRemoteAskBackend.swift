@@ -449,6 +449,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             effortID: summary.effortID, updatedAt: summary.updatedAt, boundTabID: summary.tabID,
             spaceID: summary.spaceID, isPinned: summary.isPinned ?? false, settledAt: summary.settledAt,
             hasUnread: summary.isUnread ?? false)
+        thread.takesUnlocking = summary.takesUnlocking ?? false
         // Reading, pinning or naming a chat leaves its turns as they were.
         thread.remoteVersion =
             "\(summary.messageCount) \(summary.isRunning) \(summary.updatedAt.timeIntervalSinceReferenceDate) "

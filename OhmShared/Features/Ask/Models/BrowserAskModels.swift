@@ -704,6 +704,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var remoteSessionID: UUID?
     /// What the paired Mac said of the thread when its turns were last read there, which changes with them.
     var remoteVersion: String?
+    /// Whether the paired Mac keeps the thread in a Space that takes unlocking, which this device may not know of.
+    var takesUnlocking = false
     /// The folder the agent works in, or nil for browsing only.
     var workspacePath: String?
     var providerID: String?
@@ -911,6 +913,7 @@ extension BrowserAskThread {
         hostDeviceID = try values.decodeIfPresent(UUID.self, forKey: .hostDeviceID)
         remoteSessionID = try values.decodeIfPresent(UUID.self, forKey: .remoteSessionID)
         remoteVersion = try values.decodeIfPresent(String.self, forKey: .remoteVersion)
+        takesUnlocking = try values.decodeIfPresent(Bool.self, forKey: .takesUnlocking) ?? false
         workspacePath = try values.decodeIfPresent(String.self, forKey: .workspacePath)
         providerID = try values.decodeIfPresent(String.self, forKey: .providerID)
         modelID = try values.decodeIfPresent(String.self, forKey: .modelID)
@@ -1086,6 +1089,8 @@ struct BrowserAskTurnRequest: Sendable {
     /// Prior finished turns of this thread (oldest first), used to construct an in-memory
     /// handoff packet whenever a fresh harness or paired Mac takes over mid-conversation.
     var priorTurns: [BrowserAskTurn] = []
+    /// The words `prompt` starts with, when they run one of the agent's commands.
+    var command: String?
     /// What the person wrote in the chat, with no page's text in it.
     var personWords = ""
     /// The last of those words: what the person asks for now.
@@ -1224,6 +1229,8 @@ protocol BrowserAskBackend: AnyObject {
     /// Has a small model name a chat from its first exchange, or returns nil
     /// when it can't.
     func title(for request: ChatTitleRequest, hostDeviceID: UUID?) async -> String?
+    /// Tells `listener` what the agent of each chat offers whoever writes there, whenever that changes.
+    func listenForOffers(_ listener: @escaping @MainActor (UUID, HarnessOffer) -> Void)
 }
 
 extension BrowserAskBackend {
@@ -1258,6 +1265,7 @@ extension BrowserAskBackend {
     func providerSettingsSnapshot(forceRefresh _: Bool) async -> RemoteProviderSettingsSnapshot? { nil }
     func applyProviderSettingsPatch(_: RemoteProviderSettingsPatch) async -> RemoteProviderSettingsSnapshot? { nil }
     func title(for _: ChatTitleRequest, hostDeviceID _: UUID?) async -> String? { nil }
+    func listenForOffers(_: @escaping @MainActor (UUID, HarnessOffer) -> Void) {}
 }
 
 /// Which Mac(s) the Providers settings pane currently targets.

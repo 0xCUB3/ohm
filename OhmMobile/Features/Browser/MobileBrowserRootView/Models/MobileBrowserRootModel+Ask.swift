@@ -120,6 +120,39 @@ extension MobileBrowserRootModel {
         askStore?.selectThread(thread.id, within: askScope)
     }
 
+    /// The chat a notification or the Live Activity asks for, once its Mac's list has it, and whether its Space is
+    /// locked, which the person sees to first.
+    var requestedChat: [String]? {
+        guard let ask = askStore, let chat = ask.requestedChatID.flatMap(ask.chat) else { return nil }
+        return [chat.id.uuidString, String(lockedSpace(of: chat) != nil)]
+    }
+
+    private func lockedSpace(of chat: BrowserAskThread) -> SpaceModel? {
+        chat.referencedSpaceIDs(spaceIDForTab: askScope.spaceIDForTab).lazy.compactMap(browser.spaceModel)
+            .first(where: spaceAccess.isLocked)
+    }
+
+    /// Shows the chat asked for over the page it is about, or in the Ask tab when that page isn't open here.
+    func openRequestedChat() {
+        guard !browser.isPrivateBrowsing, let ask = askStore, let chat = ask.requestedChatID.flatMap(ask.chat) else {
+            return
+        }
+        if let space = lockedSpace(of: chat) { return selectSpace(space.id) }
+        ask.requestedChatID = nil
+        send(.close)
+        if let tabID = chat.boundTabID, let spaceID = browser.core.state.spaceID(forTab: tabID) {
+            selectSpace(spaceID)
+            selectTab(tabID)
+            openChat(chat)
+            send(.ask(attachingPage: nil))
+            // The person came to read.
+            send(.focusChanged(false))
+        } else {
+            openChat(chat)
+            openAskTab()
+        }
+    }
+
     /// Leaves the chat on screen for a new one, which has the page unless the person prefers otherwise.
     func startNewChat() {
         send(.newThread)

@@ -1115,6 +1115,11 @@ public struct HarnessRequest: Sendable {
     public let mcpNonce: String?
     public let resumeSessionID: String?
     public let persistSession: Bool
+    /// The words of the prompt when they run a command of the agent's, which reads one only on its own, and
+    /// everything the prompt says besides.
+    public let command: (words: String, rest: String)?
+    /// Whether someone is there to see what the agent suggests they say next, which costs it a little work.
+    private let showsSuggestions: Bool
     /// Whether the turn only writes text: the agent runs with its own tools
     /// off, no MCP server, and none of the person's instruction files.
     public let forbidsTools: Bool
@@ -1252,6 +1257,17 @@ public struct HarnessRequest: Sendable {
         resumeFallbackPrompt ?? prompt
     }
 
+    /// The person's command, and what Ohm says beside it in a part of its own. Guard has no commands.
+    var commandParts: (words: String, context: String?)? {
+        guard let command, effectivePermissionMode == .fullAccess else { return nil }
+        let context = [dynamicContextPrompt, command.rest]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return (command.words, context.isEmpty ? nil : context.joined(separator: "\n\n"))
+    }
+
+    /// Only a kept session can still say something once its turn is over.
+    var asksForSuggestion: Bool { showsSuggestions && persistSession && !forbidsTools }
+
     func withPrompt(_ newPrompt: String) -> HarnessRequest {
         var request = self
         request.prompt = newPrompt
@@ -1275,6 +1291,8 @@ public struct HarnessRequest: Sendable {
         mcpNonce: String? = nil,
         resumeSessionID: String? = nil,
         persistSession: Bool = false,
+        command: (words: String, rest: String)? = nil,
+        showsSuggestions: Bool = false,
         forbidsTools: Bool = false,
         pack: AskPack = .current,
         isToolCallBusy: (@Sendable () -> Bool)? = nil,
@@ -1296,6 +1314,8 @@ public struct HarnessRequest: Sendable {
         self.mcpNonce = mcpNonce
         self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
         self.persistSession = policyContext.isPrivateSpace ? false : persistSession
+        self.command = command
+        self.showsSuggestions = showsSuggestions
         self.forbidsTools = forbidsTools
         self.pack = pack
         self.isToolCallBusy = isToolCallBusy
@@ -1305,6 +1325,8 @@ public struct HarnessRequest: Sendable {
 
 public protocol HarnessTransport: AnyObject, Sendable {
     var kind: HarnessKind { get }
+    /// What the agent offers the person who writes to it.
+    var offers: HarnessOffers { get }
     var hasWarmSession: Bool { get async }
     var lastSessionID: String? { get async }
     func canResumeSession(sessionID: UUID) async -> Bool
@@ -1315,6 +1337,7 @@ public protocol HarnessTransport: AnyObject, Sendable {
 }
 
 extension HarnessTransport {
+    public var offers: HarnessOffers { HarnessOffers() }
     public var hasWarmSession: Bool {
         get async { false }
     }

@@ -410,6 +410,8 @@ public struct RemoteChatSessionSummary: Identifiable, Codable, Sendable, Equatab
     public var isPinned: Bool?
     public var settledAt: Date?
     public var isUnread: Bool?
+    /// Whether the chat is in a Space that takes unlocking, so its words stay off a locked screen.
+    public var takesUnlocking: Bool?
     /// Whether the chat is there and the host won't show it now, as in a locked Space. Nothing else about it is said.
     public var isWithheld: Bool?
 

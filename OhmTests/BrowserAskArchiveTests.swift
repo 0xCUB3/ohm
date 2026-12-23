@@ -2178,6 +2178,12 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertFalse(
             OhmMacDeviceLinkHost.isShareableThread(
                 lockedSpaceThread, in: fixture.core, spaceAccess: fixture.spaceAccess))
+
+        // Open or locked, a Space that takes unlocking keeps its chats' words off another device's Lock Screen.
+        XCTAssertFalse(OhmMacDeviceLinkHost.takesUnlocking(openThread, in: fixture.core))
+        for thread in [lockedSpaceThread, lockedTurnThread, lockedBoundThread, lockedAttachedThread] {
+            XCTAssertTrue(OhmMacDeviceLinkHost.takesUnlocking(thread, in: fixture.core), thread.title)
+        }
     }
 
     func testDeviceLinkHostReceiveSharedTabRejectsNonWebPrivateAndLocked() {

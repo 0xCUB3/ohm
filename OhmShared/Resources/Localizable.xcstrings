@@ -176,6 +176,9 @@
     "Arrange Tabs By" : {
 
     },
+    "Ask anything, / for commands, @ for tabs and files" : {
+
+    },
     "Ask anything, @ for tabs" : {
 
     },
@@ -5131,6 +5134,9 @@
           }
         }
       }
+    },
+    "Done." : {
+
     },
     "Dots" : {
 

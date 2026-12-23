@@ -385,6 +385,13 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return ownership.spaceIDs.allSatisfy { isShareableSpace($0, in: core, spaceAccess: spaceAccess) }
     }
 
+    /// Whether `thread` touches a Space that takes unlocking, open or not, or one that can't be told.
+    static func takesUnlocking(_ thread: BrowserAskThread, in core: OhmKernel) -> Bool {
+        let ownership = thread.spaceOwnership { core.state.spaceID(forTab: $0) }
+        return ownership.hasUnresolvedReference
+            || ownership.spaceIDs.contains { core.state.space($0)?.settings.requiresAuthentication ?? true }
+    }
+
     private func isShareableThread(_ thread: BrowserAskThread) -> Bool {
         Self.isShareableThread(thread, in: application.browser.core, spaceAccess: application.spaceAccess)
     }
@@ -485,8 +492,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     /// Notes the chat a linked device shows, which is read there as it would be here.
     private func view(_ id: UUID?, on deviceID: UUID) {
         guard let ask = ask() else { return }
-        ask.setViewedThread(
-            id.flatMap(ask.thread).flatMap { isShareableThread($0) ? $0.id : nil }, forSurface: deviceID)
+        ask.setViewedThread(id.flatMap(ask.thread).flatMap { isShareableThread($0) ? $0.id : nil }, onDevice: deviceID)
     }
 
     /// What a step of a chat the device may read ran, changed or found.
@@ -653,6 +659,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         summary.isPinned = thread.isPinned
         summary.settledAt = thread.settledAt
         summary.isUnread = thread.hasUnread
+        summary.takesUnlocking = Self.takesUnlocking(thread, in: application.browser.core)
         return summary
     }
 
