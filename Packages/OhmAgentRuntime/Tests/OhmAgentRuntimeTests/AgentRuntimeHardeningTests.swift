@@ -729,6 +729,23 @@ struct AgentRuntimeHardeningTests {
 
     // MARK: - MCP Socket Ownership
 
+    @Test("The ohm command waits for a slow answer, as when the person has a question to read")
+    func commandOutwaitsItsConnectionLimit() async throws {
+        let dir = URL(fileURLWithPath: "/tmp/ohm-wait-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let server = OhmUnixMCPServer(
+            socketURL: dir.appendingPathComponent("ohm.sock"),
+            dispatcher: AgentToolDispatcher(bridge: SlowListTabsBridge(delay: .milliseconds(3_100))),
+            requireNonceHandshake: true)
+        try await server.start()
+        let client = OhmSocketClient(
+            target: OhmLiveTarget(
+                socketPath: dir.appendingPathComponent("ohm.sock").path, nonce: await server.sessionNonce),
+            timeoutSeconds: 3)
+        #expect(throws: Never.self) { try client.callTool("browser_tabs") }
+        await server.stop()
+    }
+
     @Test("OhmUnixMCPServer.stop does not unlink a conflicting socket it failed to bind")
     func mcpServerStopDoesNotUnlinkConflictingSocket() async throws {
         let dir = URL(fileURLWithPath: "/tmp/ohm-sock-own-\(UUID().uuidString.prefix(8))", isDirectory: true)

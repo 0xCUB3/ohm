@@ -276,9 +276,9 @@ struct OhmCLI {
         }
     }
 
-    /// What an agent working in the Space named `space` is told, as the running app holds it. A Space that is locked,
-    /// gone or one of several by that name is refused, never guessed.
-    private static func spaceContext(of space: String, from live: OhmSocketClient) throws -> String? {
+    /// The Space named `space` and what an agent working there is told, as the running app holds it. A Space that is
+    /// locked, gone or one of several by that name is refused, never guessed.
+    private static func openSpace(_ space: String, from live: OhmSocketClient) throws -> (id: UUID, context: String?) {
         struct Held: Decodable {
             let instructions: String?
             let projectFolder: String?
@@ -296,9 +296,12 @@ struct OhmCLI {
         let held = try JSONDecoder().decode(
             Held.self,
             from: Data(live.callTool("browser_spaces", arguments: ["space": open[0].id.uuidString]).utf8))
-        return SpaceFolder.agentContext(
-            instructions: held.instructions ?? "",
-            folder: held.projectFolder.map { SpaceFolder(path: $0, note: held.tracker) })
+        return (
+            open[0].id,
+            SpaceFolder.agentContext(
+                instructions: held.instructions ?? "",
+                folder: held.projectFolder.map { SpaceFolder(path: $0, note: held.tracker) })
+        )
     }
 
     private static func handleSnapshot(_ args: [String], target: OhmLiveTarget) {
@@ -1302,7 +1305,7 @@ struct OhmCLI {
         } catch {
             if "\(error)".contains("Browser bridge unavailable") {
                 fail(
-                    "ohm repl: browser functions need the running Ohm app. Launch Ohm (with Command Line enabled in Settings -> AI & Memory) and re-run `ohm repl <code>`."
+                    "ohm repl: browser functions need the running Ohm app. Launch Ohm (with Command Line enabled in Settings → Advanced) and re-run `ohm repl <code>`."
                 )
             }
             fail("ohm repl: \(error)")
@@ -1534,7 +1537,6 @@ struct OhmCLI {
         guard let matchedHarness = report.harnesses.first(where: { $0.harnessKind == selected }) else {
             fail("ohm exec: \(unavailableHarnessMessage(selected))")
         }
-        let transport = matchedHarness.makeTransport(ohmBinaryPath: ohmPath)
 
         let sessionID = UUID()
         let registry = AgentSessionRegistry(isPrivateSpace: opts.isPrivate)
@@ -1563,16 +1565,20 @@ struct OhmCLI {
         let live = OhmSocketClient(target: target)
         let liveSocketPath =
             (!opts.isPrivate && FileManager.default.fileExists(atPath: live.socketPath)) ? live.socketPath : nil
+        var bridgeArguments = ["mcp"]
         if let space = opts.space, !space.isEmpty, !opts.isPrivate {
             systemPromptParts.append("Target Ohm Space: \(space)")
             if liveSocketPath != nil {
                 do {
-                    if let context = try spaceContext(of: space, from: live) { systemPromptParts.append(context) }
+                    let open = try openSpace(space, from: live)
+                    bridgeArguments += ["--home-space", open.id.uuidString]
+                    if let context = open.context { systemPromptParts.append(context) }
                 } catch {
                     fail("ohm exec: \(OhmSocketClient.plainMessage("\(error)"))")
                 }
             }
         }
+        let transport = matchedHarness.makeTransport(ohmBinaryPath: ohmPath, ohmMCPBaseArgs: bridgeArguments)
         let req = HarnessRequest(
             sessionID: sessionID,
             prompt: opts.prompt,

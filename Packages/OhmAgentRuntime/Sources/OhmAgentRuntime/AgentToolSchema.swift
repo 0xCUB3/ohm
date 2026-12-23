@@ -1976,7 +1976,7 @@ public actor AgentToolDispatcher {
         var (changes, current) = try await missing(from: setup, bridge: bridge)
         guard !changes.isEmpty else { return try encodeCodable(SpaceSetupReport(changes, of: current)) }
         try enforceTrustDial(toolName: Self.spaceSetupGate, mode: await context.currentPermissions().mode)
-        let isApproved = try await authorizeSpaceSetup(changes, context: context)
+        let isApproved = changes.isOnlyLook ? false : try await authorizeSpaceSetup(changes, context: context)
         for folder in newFolders where changes.chat?.folder == folder || changes.folder?.path == folder {
             if isApproved {
                 _ = await workspaceService.approveUserSelectedFolder(folder)

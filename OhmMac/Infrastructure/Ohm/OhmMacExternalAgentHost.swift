@@ -341,6 +341,7 @@ final class OhmMacExternalAgentHost {
         let bridge = OhmOhmBrowserBridge(
             application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli",
             opensForPerson: identity.isOneCommand)
+        bridge.homeSpaceID = identity.spaceID
         if let chatID = identity.chatID {
             // A chat Ohm hasn't heard about, such as after it opened again, reads no tab until it has.
             bridge.takenOut = { [weak self, unowned application] in

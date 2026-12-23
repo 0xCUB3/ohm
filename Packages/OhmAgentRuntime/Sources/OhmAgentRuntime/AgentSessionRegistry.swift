@@ -421,10 +421,14 @@ public struct OhmLiveTarget: Sendable, Equatable {
     /// The chat an `ohm mcp` works for, when `ohmd` runs it for one.
     public var chatID: UUID?
 
-    public init(socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil) {
+    /// The Space new tabs open in, or nil for the one on screen.
+    public var spaceID: UUID?
+
+    public init(socketPath: String? = nil, nonce: String? = nil, chatID: UUID? = nil, spaceID: UUID? = nil) {
         self.socketPath = socketPath
         self.nonce = nonce
         self.chatID = chatID
+        self.spaceID = spaceID
     }
 
     public var isSpecified: Bool { socketPath != nil || nonce != nil }
@@ -551,7 +555,7 @@ public enum OhmCLIArgParser {
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
-    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat"]
+    private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space"]
     private static let computerStringFlags: [String: String] = [
         "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
     ]
@@ -572,6 +576,7 @@ public enum OhmCLIArgParser {
                 switch args[i] {
                 case "--socket": target.socketPath = args[i + 1]
                 case "--chat": target.chatID = UUID(uuidString: args[i + 1])
+                case "--home-space": target.spaceID = UUID(uuidString: args[i + 1])
                 default: target.nonce = args[i + 1]
                 }
                 i += 2

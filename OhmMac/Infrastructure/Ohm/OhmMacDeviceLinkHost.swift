@@ -660,7 +660,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             dial == .look
             ? String(
                 localized:
-                    "Access granted, but the host Mac lets agents read only. Choose Ask or Full Access in Settings → AI & Memory to run remote Ask."
+                    "Access granted, but the host Mac lets agents read only. Choose Ask or Full Access in Settings → Ask to run remote Ask."
             )
             : nil
         return RemoteAccessUpgradeResponse(approved: true, grantedScope: .approve, message: note)

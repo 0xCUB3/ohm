@@ -1356,6 +1356,24 @@
       "category": "improved",
       "message": "Chats from your iPhone or iPad work in their own Space on your Mac.",
       "platforms": ["ios"]
+    },
+    {
+      "id": "ohm-command-waits-for-answers",
+      "category": "fixed",
+      "message": "When the ohm command asks you something in Ohm, the question now stays until you answer it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ohm-exec-opens-in-its-space",
+      "category": "fixed",
+      "message": "Pages an agent opens with ohm exec --space go to that Space, whichever one is on screen.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "agents-rename-spaces-unasked",
+      "category": "improved",
+      "message": "Ask renames a Space or changes its icon and color right away when you ask, with Undo.",
+      "platforms": ["mac"]
     }
   ]
 }
