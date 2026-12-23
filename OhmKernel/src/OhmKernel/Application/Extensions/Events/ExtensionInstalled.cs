@@ -9,7 +9,7 @@ public sealed record ExtensionInstalled(Guid InstallId, Guid ProfileId) : Extens
     /// The install goes on to its next Space, or ends once none is left.
     internal override void Apply(Extensions extensions, Engine engine, ChangeFeed changes, Action<Engine, EngineCommand> issue) {
         if (extensions.Running(InstallId, engine) is not { } install || install.InstallingProfile != ProfileId) return;
-        install.Installed();
+        extensions.Installed(install, ProfileId);
         extensions.Advance(install, changes, issue);
     }
 

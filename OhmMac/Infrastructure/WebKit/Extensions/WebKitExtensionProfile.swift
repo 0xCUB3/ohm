@@ -12,11 +12,19 @@ final class WebKitExtensionProfile {
 
     private static let manifestName = "extensions.json"
     private static let pageScheme = "webkit-extension"
+    /// WebKit tells an extension it was just installed whenever it loads into
+    /// a controller older than five seconds, and never in a newer one.
+    private static let freshness = Duration.seconds(5)
+    /// How long after it started an extension may still be opening its
+    /// first-run page. Some wait a second or two before they do.
+    private static let firstRunLifetime = Duration.seconds(10)
 
     // MARK: - Variables
 
     let id: UUID
-    let controller: WKWebExtensionController
+    /// Made with the profile's first page, which starts the extensions while
+    /// it is new, so WebKit doesn't take them for just installed.
+    @ObservationIgnored private(set) lazy var controller = makeController()
     private(set) var records: [WebKitExtensionRecord]
     /// The extensions running now, by identifier.
     private(set) var contexts: [String: WKWebExtensionContext] = [:]
@@ -25,6 +33,10 @@ final class WebKitExtensionProfile {
     @ObservationIgnored private(set) var tabs: [UUID: WebKitExtensionTab] = [:]
     @ObservationIgnored private var windows: [UUID: WebKitExtensionWindow] = [:]
     @ObservationIgnored private var activeTabs: [UUID: UUID] = [:]
+    /// When each extension started, other than one the person just added.
+    @ObservationIgnored private var starts: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private let store: WKWebsiteDataStore
+    @ObservationIgnored private weak var delegate: (any WKWebExtensionControllerDelegate)?
     @ObservationIgnored private let folder: URL
     @ObservationIgnored private let packages: WebKitExtensionPackages
     /// The extensions run from the profile's first page on, so a profile no
@@ -43,14 +55,20 @@ final class WebKitExtensionProfile {
         self.id = id
         self.folder = folder
         self.packages = packages
+        self.store = store
+        self.delegate = delegate
         self.pools = pools
+        let manifest = try? Data(contentsOf: folder.appendingPathComponent(Self.manifestName))
+        records = manifest.flatMap { try? JSONDecoder().decode([WebKitExtensionRecord].self, from: $0) } ?? []
+    }
+
+    private func makeController() -> WKWebExtensionController {
         let configuration: WKWebExtensionController.Configuration =
             store.isPersistent ? .init(identifier: id) : .nonPersistent()
         configuration.defaultWebsiteDataStore = store
-        controller = WKWebExtensionController(configuration: configuration)
-        let manifest = try? Data(contentsOf: folder.appendingPathComponent(Self.manifestName))
-        records = manifest.flatMap { try? JSONDecoder().decode([WebKitExtensionRecord].self, from: $0) } ?? []
+        let controller = WKWebExtensionController(configuration: configuration)
         controller.delegate = delegate
+        return controller
     }
 
     // MARK: - Actions - Running
@@ -60,7 +78,9 @@ final class WebKitExtensionProfile {
     func start() async {
         guard !isStarted else { return }
         isStarted = true
-        for record in records where record.enabled { try? await run(record) }
+        _ = controller
+        for record in records where record.enabled && record.isNew != true { try? await run(record) }
+        if records.contains(where: { $0.isNew == true }) { Task { await startNew() } }
         for tab in tabs.values {
             guard let webView = tab.page?.webView, let url = webView.url,
                 contexts.values.contains(where: { $0.hasInjectedContent(for: url) })
@@ -69,7 +89,15 @@ final class WebKitExtensionProfile {
         }
     }
 
-    private func run(_ record: WebKitExtensionRecord) async throws {
+    /// Starts what was added while no page used the profile, once WebKit
+    /// tells it that it was installed.
+    private func startNew() async {
+        try? await Task.sleep(for: Self.freshness + .seconds(1))
+        for record in records where record.isNew == true && record.enabled { try? await run(record) }
+    }
+
+    /// Runs `record`'s extension, which the person just added when `isAdded`.
+    private func run(_ record: WebKitExtensionRecord, isAdded: Bool = false) async throws {
         let web = try await web(of: record)
         // It may have been turned off or removed while its files were read.
         guard contexts[record.id] == nil, let current = self.record(record.id), current.enabled else { return }
@@ -81,8 +109,10 @@ final class WebKitExtensionProfile {
         // WebKit takes a store kept only in memory for private browsing. The
         // browser's private pages never get this controller.
         context.hasAccessToPrivateData = !controller.configuration.isPersistent
+        starts[record.id] = isAdded ? nil : .now
         try controller.load(context)
         contexts[record.id] = context
+        if current.isNew == true { update(record.id) { $0.isNew = nil } }
         if current.options != context.optionsPageURL?.absoluteString {
             update(record.id) { $0.options = context.optionsPageURL?.absoluteString }
         }
@@ -92,6 +122,14 @@ final class WebKitExtensionProfile {
     private func stop(_ extensionID: String) {
         guard let context = contexts.removeValue(forKey: extensionID) else { return }
         try? controller.unload(context)
+    }
+
+    /// Whether what `context`'s extension opens by itself now may be its
+    /// first-run page, though the person has had the extension. One that
+    /// starts again, or reaches WebKit from another engine, can take itself
+    /// for new.
+    func mayRepeatFirstRun(_ context: WKWebExtensionContext) -> Bool {
+        identifier(of: context).flatMap { starts[$0] }.map { $0.duration(to: .now) < Self.firstRunLifetime } ?? false
     }
 
     // MARK: - Actions - Records
@@ -108,9 +146,16 @@ final class WebKitExtensionProfile {
     }
 
     /// Adds `record`, in place of an older version, once WebKit could run it.
-    /// A profile no page uses yet stops it again.
-    func install(_ record: WebKitExtensionRecord) async throws {
+    /// `isAdded` says the person just added it. A profile no page uses yet
+    /// only tries it, and starts it as new with its first page.
+    func install(_ record: WebKitExtensionRecord, isAdded: Bool = false) async throws {
         let former = self.record(record.id)
+        defer {
+            if former?.package == nil, self.record(record.id)?.package != nil {
+                try? FileManager.default.removeItem(at: legacyArchive(of: record.id))
+            }
+        }
+        guard isStarted else { return try await keep(record) }
         stop(record.id)
         if let index = records.firstIndex(where: { $0.id == record.id }) {
             records[index] = record
@@ -118,7 +163,7 @@ final class WebKitExtensionProfile {
             records.append(record)
         }
         do {
-            try await run(record)
+            try await run(record, isAdded: isAdded)
             try save()
         } catch {
             guard let former else {
@@ -129,8 +174,21 @@ final class WebKitExtensionProfile {
             try? await run(former)
             throw error
         }
-        if !isStarted { stop(record.id) }
-        if former?.package == nil { try? FileManager.default.removeItem(at: legacyArchive(of: record.id)) }
+    }
+
+    /// Keeps `record` for the profile's first page to start, once a controller
+    /// that stores nothing could load it.
+    private func keep(_ record: WebKitExtensionRecord) async throws {
+        let trial = WKWebExtensionController(configuration: .nonPersistent())
+        let context = try await WKWebExtensionContext(for: web(of: record))
+        try trial.load(context)
+        try? trial.unload(context)
+        var record = record
+        let index = records.firstIndex { $0.id == record.id }
+        record.isNew = index.map { records[$0].isNew } ?? true
+        if let index { records[index] = record } else { records.append(record) }
+        try save()
+        if isStarted { await startNew() }
     }
 
     func setEnabled(_ enabled: Bool, _ extensionID: String) async {
@@ -175,6 +233,7 @@ final class WebKitExtensionProfile {
         stop(extensionID)
         try? FileManager.default.removeItem(at: legacyArchive(of: extensionID))
         let types = WKWebExtensionController.allExtensionDataTypes
+        let controller = isStarted ? controller : makeController()
         let stored = await controller.dataRecords(ofTypes: types).filter { $0.uniqueIdentifier == extensionID }
         // It may have been added again meanwhile.
         if !stored.isEmpty, record(extensionID) == nil { await controller.removeData(ofTypes: types, from: stored) }

@@ -78,6 +78,7 @@ public sealed partial class BrowserContractsTests {
         public ExtensionKeeper Chromium { get; }
         public Guid Space { get; }
         public Guid Profile { get; }
+        public TestClock Clock { get; } = new(DateTimeOffset.UnixEpoch.AddYears(56));
         private readonly Engine webKit;
         private readonly Engine chromium;
         private readonly Guid workspace, tab, window = Guid.NewGuid();
@@ -85,7 +86,7 @@ public sealed partial class BrowserContractsTests {
 
         public TwoEngineHost(string? directory = null, ExtensionKeeper? keptWebKit = null, ExtensionKeeper? keptChromium = null,
             System.Text.Json.Nodes.JsonNode? session = null) {
-            App = new(new AppConfiguration(directory, DevicePlatform.Desktop));
+            App = new(new AppConfiguration(directory, DevicePlatform.Desktop), Clock, new TestIds());
             session ??= SavedSession().Document["session"]!;
             (Space, tab, Profile) = (SpaceId(session["spaces"]![0]!), TabId(session["spaces"]![0]!, 0), ProfileId(session["spaces"]![0]!));
             WebKit = keptWebKit ?? new(EngineKind.WebKit, Profile);
@@ -124,8 +125,17 @@ public sealed partial class BrowserContractsTests {
             App.Send(new SelectDefaultEngine(EngineKind.Chromium));
             page = Guid.NewGuid();
             App.Send(new OpenPage(page, workspace, Space, tab, window));
+            // Until it made the page it may not run, and would answer from its disk.
+            Assert.IsNotType<ListEngineExtensions>(Chromium.Commands.LastOrDefault(command => command is CreatePage or ListEngineExtensions));
             App.Report(chromium, new PageCreated(page));
             Settle();
+        }
+
+        /// Whether the core takes the page at `url` an extension opened in Chromium by itself.
+        public bool Takes(string url) {
+            var offer = Guid.NewGuid();
+            App.Report(chromium, new PageOffered(offer, Profile, SourcePageId: null, window, SpaceId: null, url, Foreground: true));
+            return !Chromium.Commands.Contains(new RejectOfferedPage(offer));
         }
 
         /// Chromium's last page goes.
@@ -154,6 +164,40 @@ public sealed partial class BrowserContractsTests {
         // From here both follow each change at once.
         host.Send(new ChangeExtension(host.Space, "reader", ExtensionChange.Disable));
         Assert.False(host.WebKit.Kept["reader"].Enabled || host.Chromium.Kept["reader"].Enabled);
+    }
+
+    [Fact]
+    public void AnExtensionThePersonAlreadyHadOpensNoFirstRunPageInTheOtherEngine() {
+        using var host = new TwoEngineHost();
+        host.Install("reader");
+        host.StartChromium();
+        Assert.False(host.Takes("chrome-extension://reader/welcome.html"));
+        Assert.False(host.Takes("https://reader.example/welcome"));
+
+        // Nor when Chromium lost its copy and is given it again.
+        host.StopChromium();
+        host.Chromium.Kept.Remove("reader");
+        host.Clock.Now += TimeSpan.FromMinutes(1);
+        host.StartChromium();
+        Assert.False(host.Takes("chrome-extension://reader/welcome.html"));
+
+        // Another extension's own page opens meanwhile, and so does any once the copy settled.
+        Assert.True(host.Takes("chrome-extension://notes/options.html"));
+        host.Clock.Now += TimeSpan.FromMinutes(1);
+        Assert.True(host.Takes("chrome-extension://reader/options.html"));
+        Assert.True(host.Takes("https://reader.example/"));
+    }
+
+    [Fact]
+    public void AnExtensionAddedWhileBothEnginesRunOpensItsFirstRunPageOnce() {
+        using var host = new TwoEngineHost();
+        host.StartChromium();
+        host.Install("reader");
+        Assert.True(host.Takes("https://reader.example/welcome"));
+        Assert.False(host.Takes("chrome-extension://reader/welcome.html"));
+        // One the other engine's copy already opened stays the only one.
+        host.Install("notes");
+        Assert.False(host.Takes("https://reader.example/start"));
     }
 
     [Fact]

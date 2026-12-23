@@ -63,7 +63,18 @@ final class WebKitExtensionTests: XCTestCase {
         }
     }
 
-    private final class Delegate: NSObject, WKWebExtensionControllerDelegate {}
+    /// Hears which extensions opened a tab, by their stored identifier.
+    private final class Delegate: NSObject, WKWebExtensionControllerDelegate {
+        private(set) var opened: [String] = []
+
+        func webExtensionController(
+            _ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration,
+            for context: WKWebExtensionContext
+        ) async throws -> (any WKWebExtensionTab)? {
+            opened.append(context.uniqueIdentifier)
+            return nil
+        }
+    }
 
     // MARK: - Variables
 
@@ -132,6 +143,38 @@ final class WebKitExtensionTests: XCTestCase {
         let removed = profile("first")
         await removed.start()
         XCTAssertTrue(removed.records.isEmpty)
+    }
+
+    /// WebKit takes any extension that starts late for one just installed,
+    /// which opened every first-run page again.
+    func testOnlyAnExtensionThatNeverRanStartsAsInstalled() async throws {
+        let archive = try archive([
+            "manifest.json":
+                #"{"manifest_version":3,"name":"Sample","version":"1.0","background":{"service_worker":"worker.js"}}"#,
+            "worker.js": #"""
+            chrome.runtime.onInstalled.addListener(() => chrome.tabs.create({url: "https://example.com/"}));
+            """#,
+        ])
+        let (had, added) = (String(repeating: "a", count: 32), String(repeating: "b", count: 32))
+        let web = try await WKWebExtension(resourceBaseURL: archive)
+        func record(_ id: String) -> WebKitExtensionRecord {
+            WebKitExtensionRecord(id: id, granting: web, package: archive.lastPathComponent)
+        }
+        let folder = root.appendingPathComponent("profile")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode([record(had)]).write(to: folder.appendingPathComponent("extensions.json"))
+
+        let profile = profile("profile")
+        try await profile.install(record(added))
+        XCTAssertTrue(profile.contexts.isEmpty)
+        // A Space's first page can come long after its profile was read.
+        try await Task.sleep(for: .seconds(6))
+        await profile.start()
+        XCTAssertEqual(Array(profile.contexts.keys), [had])
+        for _ in 0..<150 where delegate.opened.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertEqual(delegate.opened, [added])
+        XCTAssertTrue(profile.mayRepeatFirstRun(try XCTUnwrap(profile.contexts[added])))
+        XCTAssertNil(profile.record(added)?.isNew)
     }
 
     /// What an earlier release kept still runs: its own copy of the archive,
