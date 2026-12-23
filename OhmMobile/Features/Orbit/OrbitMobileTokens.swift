@@ -55,7 +55,9 @@ enum OrbitMobileTokens {
     static let pageCornerRadius: CGFloat = 52
     static let cardCornerRadius: CGFloat = 18
     /// The space between two pages sliding past each other.
-    static let pageGap: CGFloat = 24
+    static let pageGap: CGFloat = 42
+    /// How soft the tabs are behind a page the finger still has.
+    static let revealBlur: CGFloat = 12
 
     // MARK: - Tab Filtering & Titles
 
