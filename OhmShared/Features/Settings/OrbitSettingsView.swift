@@ -69,11 +69,7 @@ struct OrbitSettingsView: View {
                 #endif
             case .devices: String(localized: "Devices")
             case .passwords:
-                #if os(macOS)
-                    String(localized: "Passwords")
-                #else
-                    String(localized: "Passwords & Vault")
-                #endif
+                String(localized: "Passwords")
             case .privacy: String(localized: "Privacy")
             }
         }
