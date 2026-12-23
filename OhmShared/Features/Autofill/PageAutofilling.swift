@@ -20,6 +20,10 @@ protocol PageAutofilling: AnyObject {
     /// The store whose passwords `request` may be offered now, or nil when
     /// none may.
     func store(offering request: BrowserCredentialFillRequest) -> BrowserStore?
+    /// Follows the page's sign-ins with accounts from elsewhere.
+    var signIn: PageSignIn { get }
+    /// The store that may keep a login for `site` now, or nil when none may.
+    func store(savingFor site: CredentialOrigin) -> BrowserStore?
     /// The store that may keep `candidate` now, or nil when none may.
     func store(saving candidate: BrowserCredentialSaveCandidate) -> BrowserStore?
     /// Asks the person whether to save, over the page. A page no window shows
@@ -40,6 +44,23 @@ extension PageAutofilling {
     ) async -> [CredentialDescriptor] {
         guard let page else { return [] }
         return (try? await browser.credentialSuggestions(for: request.origin, in: page.spaceID)) ?? []
+    }
+
+    /// The accounts from elsewhere that sign in to the site that asks.
+    func providerSignIns(
+        for request: BrowserCredentialFillRequest, from browser: BrowserStore
+    ) async -> [CredentialDescriptor] {
+        guard let page else { return [] }
+        return (try? await browser.providerSignIns(for: request.origin, in: page.spaceID)) ?? []
+    }
+
+    /// Signs in to the site with the account from elsewhere `id` names.
+    func signIn(with id: UUID, for request: BrowserCredentialFillRequest) async throws {
+        guard let page, let browser = store(offering: request),
+            let login = await providerSignIns(for: request, from: browser).first(where: { $0.id == id })
+        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
+        guard await signIn.go(on: login) else { throw BrowserCredentialFillError.formChanged }
+        page.credentialState.dismissFillRequest()
     }
 
     /// The logins for the site that make verification codes, best first.
@@ -67,6 +88,7 @@ extension PageAutofilling {
         try await page.fillCredential(
             credential, for: live.id,
             vaults: try browser.credentialAccess(.fill, in: page.spaceID, origin: live.origin).vaults)
+        try? await browser.noteUse(of: credential)
     }
 
     /// Fills the code the login `id` makes now, by the same rules.

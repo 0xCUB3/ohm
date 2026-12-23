@@ -405,16 +405,18 @@ final class BrowserPageAutofillTests: XCTestCase {
             VaultPasskeyMetadata(
                 spaceID: page.spaceID, credentialID: Data([1]), rpId: origin.host, userHandle: Data([9]),
                 userName: "keyholder", userDisplayName: "", createdAt: .distantPast))
+        var google = login("google", at: origin, used: 4)
+        google.provider = CredentialProvider(name: "google")
         func ranked(hint: String? = nil, chosen: UUID? = nil) -> [String] {
             let request = BrowserCredentialFillRequest(
                 id: UUID(), origin: origin, topLevelOrigin: origin, usernameHint: hint, passwordKind: .current,
                 isCrossOriginFrame: false, requestedAt: .now, chosenCredentialID: chosen)
-            return AutofillAccount.ranked([old, elsewhere, recent, passkey], for: request).map(\.username)
+            return AutofillAccount.ranked([old, elsewhere, recent, google, passkey], for: request).map(\.username)
         }
 
-        XCTAssertEqual(ranked(), ["keyholder", "recent", "old", "elsewhere"])
-        XCTAssertEqual(ranked(hint: "Elsewhere"), ["elsewhere", "keyholder", "recent", "old"])
-        XCTAssertEqual(ranked(hint: "recent", chosen: old.id), ["old", "recent", "keyholder", "elsewhere"])
+        XCTAssertEqual(ranked(), ["keyholder", "google", "recent", "old", "elsewhere"])
+        XCTAssertEqual(ranked(hint: "Elsewhere"), ["elsewhere", "keyholder", "google", "recent", "old"])
+        XCTAssertEqual(ranked(hint: "recent", chosen: old.id), ["old", "recent", "keyholder", "google", "elsewhere"])
     }
 
     // MARK: - Actions - Agents

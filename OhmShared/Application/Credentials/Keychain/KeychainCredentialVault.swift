@@ -56,6 +56,11 @@ actor KeychainCredentialVault: CredentialVault {
             .sorted(by: Self.descriptorOrder)
     }
 
+    func providerSignIns(matching origin: CredentialOrigin, in spaceID: UUID) async throws -> [CredentialDescriptor] {
+        try filling(origin, from: await readableDescriptors(in: spaceID).filter { $0.scope.provider != nil })
+            .sorted(by: Self.descriptorOrder)
+    }
+
     func descriptors(
         matching protectionSpace: BrowserHTTPAuthenticationProtectionSpace,
         in spaceID: UUID

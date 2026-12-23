@@ -21,6 +21,8 @@ protocol CredentialVault: Sendable {
         matching origin: CredentialOrigin,
         in spaceID: UUID
     ) async throws -> [CredentialDescriptor]
+    /// The accounts from elsewhere that sign in to a page at `origin`.
+    func providerSignIns(matching origin: CredentialOrigin, in spaceID: UUID) async throws -> [CredentialDescriptor]
     func descriptors(
         matching protectionSpace: BrowserHTTPAuthenticationProtectionSpace,
         in spaceID: UUID

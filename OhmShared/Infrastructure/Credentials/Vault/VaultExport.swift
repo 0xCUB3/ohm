@@ -120,7 +120,11 @@ final class VaultExport {
     private func batch(from spaceID: UUID, only ids: Set<UUID>?, browser: BrowserStore) async throws -> CXFExportBatch {
         let space = try requireAccess(to: spaceID, browser: browser)
         let logins = try await browser.credentialRecords(in: spaceID)
-            .filter { ids?.contains($0.credential.descriptor.id) ?? true }
+            .filter { record in
+                // An account from elsewhere keeps no password, and no other app could sign in with it.
+                record.credential.descriptor.scope.provider == nil
+                    && ids?.contains(record.credential.descriptor.id) ?? true
+            }
         var passkeys: [VaultPasskeyRecord] = []
         for metadata in try await passkeyStore.passkeys(in: spaceID) where ids?.contains(metadata.id) ?? true {
             guard let record = try await passkeyStore.passkeyRecord(id: metadata.id, in: spaceID) else { continue }

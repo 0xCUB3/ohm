@@ -23,8 +23,10 @@ extension BrowserPageAutofill {
     private func accounts(
         for request: BrowserCredentialFillRequest, from browser: BrowserStore
     ) async -> [AutofillAccount] {
-        let logins = await logins(for: request, from: browser).map { AutofillAccount($0) }
-        return AutofillAccount.ranked(await passkeys(for: request).map(AutofillAccount.init) + logins, for: request)
+        let logins =
+            await logins(for: request, from: browser) + providerSignIns(for: request, from: browser)
+        return AutofillAccount.ranked(
+            await passkeys(for: request).map(AutofillAccount.init) + logins.map { AutofillAccount($0) }, for: request)
     }
 
     /// The row for `account`. It names the site a login came from when it was
@@ -32,10 +34,11 @@ extension BrowserPageAutofill {
     /// frame.
     private func choice(of account: AutofillAccount, on request: BrowserCredentialFillRequest) -> AutofillChoice {
         let isFromHere =
-            account.mark == .passkey || (account.host == request.origin.host && !request.isCrossOriginFrame)
+            account.mark == .passkey || account.mark == .provider
+            || (account.host == request.origin.host && !request.isCrossOriginFrame)
         return AutofillChoice(
             id: account.id.uuidString, title: account.title, mark: account.mark,
-            site: isFromHere ? nil : account.host, icon: siteIcon, opensMenu: true
+            kind: account.detail, site: isFromHere ? nil : account.host, icon: siteIcon, opensMenu: true
         ) { [weak self] request in
             guard let self else { return }
             try await account.mark.use(self, account.id, request)

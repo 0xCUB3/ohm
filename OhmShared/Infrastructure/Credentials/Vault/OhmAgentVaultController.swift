@@ -477,7 +477,7 @@ final class OhmAgentVaultController {
         let unchosen: VaultAgentPolicy = isAsk && isInFullAccess() ? .whileUnlocked : .never
         let filterURL = originFilter.flatMap(URL.init(string:))
         var summaries: [VaultCredentialSummary] = []
-        for descriptor in inventory.descriptors {
+        for descriptor in inventory.descriptors where descriptor.scope.provider == nil {
             let originStr = descriptor.origin.description
             if let originFilter {
                 let matches = descriptor.origins.contains { origin in
@@ -560,11 +560,12 @@ final class OhmAgentVaultController {
         }
         let inventory = try await browser.savedCredentialInventory(in: spaceID)
         return inventory.descriptors.filter { login in
-            login.origins.contains {
-                URL(string: $0.description).map {
-                    VaultOriginMatcher.matchesForAgentFill(credentialURL: $0, pageURL: origin)
-                } ?? false
-            } && (kind != .code || inventory.extras[login.id]?.hasCode == true)
+            login.scope.provider == nil
+                && login.origins.contains {
+                    URL(string: $0.description).map {
+                        VaultOriginMatcher.matchesForAgentFill(credentialURL: $0, pageURL: origin)
+                    } ?? false
+                } && (kind != .code || inventory.extras[login.id]?.hasCode == true)
                 && policyChoice(for: login.id, in: spaceID) != .never
         }.map {
             VaultAccountCandidate(id: $0.id, account: $0.username, lastUsedAt: lastUse(of: $0.id, $0.lastUsedAt))

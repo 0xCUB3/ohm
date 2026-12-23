@@ -128,6 +128,12 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     var credentialEvaluator: BrowserCredentialSession.Evaluate? {
         BrowserCredentialSession.evaluator(in: webView)
     }
+    var credentialMainFrameEvaluator: BrowserCredentialSession.EvaluateInMainFrame? {
+        BrowserCredentialSession.mainFrameEvaluator(in: webView)
+    }
+    /// WebKit presses from a script as the person's own press would.
+    var pressesThroughEngine: Bool { false }
+    func press(at point: CGPoint) async -> Bool { false }
     /// Offers the Space's logins in the page's sign-in fields, on a page that
     /// may use passwords.
     @ObservationIgnored private(set) lazy var autofill = MobilePageAutofill(page: self)

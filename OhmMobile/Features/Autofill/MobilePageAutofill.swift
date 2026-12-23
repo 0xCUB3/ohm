@@ -51,6 +51,7 @@ final class MobilePageAutofill: PageAutofilling {
     var answersInPlace: ((SavePasswordQuestion, @escaping @MainActor (SavePasswordQuestion.Answer) -> Void) -> Void)?
     private(set) var offer: Offer? { didSet { placeBar() } }
     var strongPassword: AutofillStrongPassword?
+    private(set) lazy var signIn = PageSignIn(autofill: self)
     private var requestID: UUID?
     private var candidateID: UUID?
     private var bar: UIView?
@@ -65,13 +66,19 @@ final class MobilePageAutofill: PageAutofilling {
 
     // MARK: - Actions - Following
 
-    /// Follows the page's requests and submitted passwords from now on.
+    /// Follows the page's requests, submitted passwords and sign-ins from now
+    /// on.
     func start() {
+        signIn.start()
+        followState()
+    }
+
+    private func followState() {
         withObservationTracking {
             follow(page?.credentialState.fillRequest)
             follow(page?.credentialState.saveCandidate)
         } onChange: { [weak self] in
-            Task { @MainActor in self?.start() }
+            Task { @MainActor in self?.followState() }
         }
     }
 
@@ -114,7 +121,8 @@ final class MobilePageAutofill: PageAutofilling {
             request.codeFields != nil
             ? await codeAccounts(for: request, from: browser)
             : AutofillAccount.ranked(
-                await logins(for: request, from: browser).map { AutofillAccount($0) }, for: request)
+                (await logins(for: request, from: browser) + providerSignIns(for: request, from: browser))
+                    .map { AutofillAccount($0) }, for: request)
         return accounts.isEmpty ? nil : .accounts(accounts)
     }
 
@@ -160,6 +168,16 @@ final class MobilePageAutofill: PageAutofilling {
         else { return }
         isFilling = true
         defer { isFilling = false }
+        // The provider asks who the person is, so Ohm doesn't.
+        if account.mark == .provider {
+            do {
+                try await signIn(with: account.id, for: request)
+                hide()
+            } catch {
+                postFailure()
+            }
+            return
+        }
         let reason = String(localized: "fill your sign-in for \(request.origin.host)")
         guard (try? await authenticator.authenticate(reason: reason)) == true else { return }
         do {
@@ -173,8 +191,7 @@ final class MobilePageAutofill: PageAutofilling {
             }
             hide()
         } catch {
-            BrowserNoticeCenter.shared.post(
-                BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
+            postFailure()
         }
     }
 
@@ -187,9 +204,13 @@ final class MobilePageAutofill: PageAutofilling {
             try await fillStrongPassword(for: request)
             hide()
         } catch {
-            BrowserNoticeCenter.shared.post(
-                BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
+            postFailure()
         }
+    }
+
+    private func postFailure() {
+        BrowserNoticeCenter.shared.post(
+            BrowserNotice(message: String(localized: "Couldn’t fill this page."), systemImage: "key.fill"))
     }
 
     /// The request of the same form on the same site, which the page may have
@@ -264,7 +285,7 @@ private struct MobileAutofillBar: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(verbatim: account.title).font(.subheadline.weight(.medium))
-                                Text(verbatim: account.mark.name).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: account.detail).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }

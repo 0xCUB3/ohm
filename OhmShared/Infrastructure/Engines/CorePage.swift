@@ -99,6 +99,29 @@ final class CorePage {
         _ = try? core?.send(RecordBlockedRequests(pageID: id, startsDocument: startsDocument, hosts: hosts))
     }
 
+    // MARK: - Actions - Sign-ins
+
+    /// Where the page stands in signing in with an account the person has elsewhere.
+    var signInStage: SignInStage { state?.signIn ?? .none }
+
+    /// Tells the core the person pressed `control` in the document or a frame at `origin`.
+    func pressed(_ control: String?, at origin: CredentialOrigin, showing sight: SignInSight) {
+        guard !isReleased else { return }
+        _ = try? core?.send(PressSignIn(pageID: id, frame: origin, sight: sight, control: control))
+    }
+
+    /// Tells the core what the page shows while it signs in.
+    func saw(_ sight: SignInSight) {
+        guard !isReleased else { return }
+        _ = try? core?.send(SeeSignIn(pageID: id, sight: sight))
+    }
+
+    /// Calls `handler` with each sign-in with an account from elsewhere that
+    /// worked, for as long as `owner` lives.
+    func followProviderSignIns(_ owner: AnyObject, _ handler: @escaping @MainActor (SignedInWithProvider) -> Void) {
+        core?.followProviderSignIns(owner, handler)
+    }
+
     // MARK: - Actions - Engines
 
     /// What the platform hosts for the page now that the core moved it off

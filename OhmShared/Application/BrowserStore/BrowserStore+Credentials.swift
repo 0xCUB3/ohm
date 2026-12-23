@@ -65,6 +65,16 @@ extension BrowserStore {
         }
     }
 
+    /// The accounts from elsewhere that sign in to a page at `origin`, under
+    /// the rules its passwords fill by.
+    func providerSignIns(for origin: CredentialOrigin, in spaceID: UUID) async throws -> [CredentialDescriptor] {
+        _ = try requireSpace(spaceID)
+        guard try credentialAccess(.fill, in: spaceID, origin: origin).refusal == nil else { return [] }
+        return try await groupDescriptors(of: spaceID) {
+            try await credentialVault.providerSignIns(matching: origin, in: $0)
+        }
+    }
+
     /// The password `id` names among the ones the Space's group keeps.
     func credential(id: UUID, in spaceID: UUID) async throws -> BrowserCredential? {
         _ = try requireSpace(spaceID)
@@ -395,6 +405,45 @@ extension BrowserStore {
             in: vaultID
         )
         return descriptor
+    }
+
+    /// Keeps `signIn` as a login of its own, never in a password's entry, or
+    /// notes that the one the site has was used again. A provider that didn't
+    /// say who signed in adds nothing to a site that has several accounts.
+    func rememberProviderSignIn(_ signIn: ProviderSignIn, in spaceID: UUID, now: Date = .now) async throws {
+        let space = try requireSpace(spaceID)
+        if let refusal = try credentialAccess(.offerSave, in: spaceID, origin: signIn.site).refusal {
+            throw CredentialVaultError(refusal)
+        }
+        let kept = try await providerSignIns(for: signIn.site, in: spaceID)
+            .filter { $0.scope.provider?.name == signIn.provider }
+        let known = kept.first {
+            signIn.account.isEmpty || $0.username.isEmpty
+                || $0.username.caseInsensitiveCompare(signIn.account) == .orderedSame
+        }
+        if signIn.account.isEmpty, kept.count > 1 { return }
+        var login =
+            try known
+            ?? CredentialDescriptor(
+                spaceID: credentialVaultID(of: spaceID, keeping: nil), origin: signIn.site, username: "",
+                createdAt: now, isSynchronizable: space.settings.credentialPreferences.syncsOhmPasswordsWithICloud)
+        // A site that sent the person by itself says nothing of the button they pressed before.
+        let way = signIn.page == nil ? login.scope.provider : nil
+        login.scope = .provider(
+            way ?? CredentialProvider(name: signIn.provider, page: signIn.page, control: signIn.control))
+        login.username = signIn.account.nilIfEmpty ?? login.username
+        login.sites = Array(
+            (login.sites + signIn.otherSites.filter { !login.origins.contains($0) })
+                .prefix(CredentialDescriptor.maximumSites))
+        login.lastUsedAt = now
+        try await credentialVault.save(BrowserCredential(descriptor: login, password: ""), in: login.spaceID)
+    }
+
+    /// Notes that `credential` just signed in, so what was used last comes first.
+    func noteUse(of credential: BrowserCredential, now: Date = .now) async throws {
+        var used = credential
+        used.descriptor.lastUsedAt = now
+        try await credentialVault.save(used, in: used.descriptor.spaceID)
     }
 
     /// Deletes the password `id` names from whichever vault of the Space's

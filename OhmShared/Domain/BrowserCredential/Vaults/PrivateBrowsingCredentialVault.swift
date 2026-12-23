@@ -12,6 +12,10 @@ actor PrivateBrowsingCredentialVault: CredentialVault {
         []
     }
 
+    func providerSignIns(matching origin: CredentialOrigin, in spaceID: UUID) async throws -> [CredentialDescriptor] {
+        []
+    }
+
     func descriptors(
         matching protectionSpace: BrowserHTTPAuthenticationProtectionSpace,
         in spaceID: UUID

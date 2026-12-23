@@ -4,8 +4,12 @@ import AppKit
 
 extension BrowserPageAutofill {
     func store(saving candidate: BrowserCredentialSaveCandidate) -> BrowserStore? {
+        store(savingFor: candidate.origin)
+    }
+
+    func store(savingFor site: CredentialOrigin) -> BrowserStore? {
         guard let page, let browser = page.linkDestinationHost.browser ?? page.host?.browser,
-            !page.isSpaceLockedForVault, browser.offersToSaveCredentials(for: candidate.origin, in: page.spaceID)
+            !page.isSpaceLockedForVault, browser.offersToSaveCredentials(for: site, in: page.spaceID)
         else { return nil }
         return browser
     }

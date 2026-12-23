@@ -1362,6 +1362,12 @@
       "category": "improved",
       "message": "Chats in a Space know the pages and files you keep there, and open them instead of searching for them.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "remember-provider-sign-ins",
+      "category": "new",
+      "message": "Ohm remembers when you sign in to a website with Google, Apple, your school or another account, lists it in Passwords, and offers it the next time you sign in.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

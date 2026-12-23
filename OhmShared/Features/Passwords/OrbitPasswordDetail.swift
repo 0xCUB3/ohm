@@ -30,7 +30,7 @@ struct OrbitPasswordsSelection: View {
                 }
                 // It stays for what can't be edited, or the list's buttons would move into its place.
                 ToolbarItem {
-                    let login = selected.count == 1 ? selected.first { !$0.isPasskey } : nil
+                    let login = selected.count == 1 ? selected.first(where: \.hasPassword) : nil
                     Button("Edit") { if let login { Task { await model.edit(login) } } }.disabled(login == nil)
                 }
             }
@@ -56,7 +56,7 @@ struct OrbitPasswordsSelection: View {
     }
 }
 
-/// Everything about a login or passkey on one card. Its password stays dots until the person asks, and
+/// Everything about a login, passkey or account from elsewhere on one card. Its password stays dots until the person asks, and
 /// goes back to dots after a minute; only a code and notes are read by themselves.
 private struct OrbitPasswordDetail: View {
     // MARK: - Static Variables
@@ -84,6 +84,8 @@ private struct OrbitPasswordDetail: View {
                 }
                 if item.isPasskey {
                     LabeledContent("Passkey") { Text("Created \(item.createdAt, format: Self.dateFormat)") }
+                } else if let provider = item.provider {
+                    LabeledContent("Sign In With") { Text(verbatim: provider.title) }
                 } else {
                     passwordRow
                 }
@@ -119,8 +121,12 @@ private struct OrbitPasswordDetail: View {
             if let failure = model.failure {
                 Text(verbatim: failure).font(.subheadline).foregroundStyle(OhmStatusTone.danger.color)
             }
-            if item.isPasskey {
-                Section { Button("Delete Passkey…", role: .destructive) { model.deleting = [item] } }
+            if !item.hasPassword {
+                Section {
+                    Button(item.isPasskey ? "Delete Passkey…" : "Delete…", role: .destructive) {
+                        model.deleting = [item]
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -130,7 +136,7 @@ private struct OrbitPasswordDetail: View {
         #endif
         #if os(iOS)
             .toolbar {
-                if !item.isPasskey {
+                if item.hasPassword {
                     ToolbarItem(placement: .primaryAction) {
                         Button("Edit") { Task { await model.edit(item) } }
                     }

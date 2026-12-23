@@ -365,6 +365,110 @@
     return false;
   };
 
+  // Signing in with an account the person has elsewhere. Nothing here decides
+  // what is remembered: it says what a page shows and what was pressed on it.
+
+  const everyRoot = () => {
+    const roots = [document];
+    const walker = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT);
+    for (let count = 0; count < 20000 && walker.nextNode(); count++) {
+      if (walker.currentNode.shadowRoot) roots.push(walker.currentNode.shadowRoot);
+    }
+    return roots;
+  };
+  const everywhere = (selector) => everyRoot().flatMap((root) => Array.from(root.querySelectorAll(selector)));
+
+  const isShown = (element) => {
+    const rect = element.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0
+      && element.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  };
+
+  const pressable = "a[href], button, input[type='submit'], input[type='button'], input[type='image'], [role='button'], [role='link']";
+  const wayInAddress = /(^|[\/_.?&=-])(log[-_]?in|sign[-_]?in|signon|sso|saml2?|oauth2?|authorize)([\/_.?&=-]|$)/i;
+  const wayOutAddress = /(^|[\/_.?&=-])(log|sign)[-_]?(out|off)([\/_.?&=-]|$)/i;
+  const wayInNames = new Set([
+    "sign in", "signin", "sign on", "log in", "login", "log on", "log in or sign up", "sign in or sign up",
+    "log in / sign up", "sign in / sign up", "sign in / register", "anmelden", "einloggen", "login / registrieren",
+    "se connecter", "connexion", "s'identifier", "iniciar sesión", "inicia sesión", "acceder", "ingresar", "entrar",
+    "iniciar sessão", "fazer login", "accedi", "inloggen", "logga in", "logg inn", "log ind", "kirjaudu sisään",
+    "kirjaudu", "zaloguj się", "zaloguj", "přihlásit se", "přihlásit", "bejelentkezés", "autentificare", "conectare",
+    "вход", "войти", "увійти", "σύνδεση", "giriş yap", "oturum aç", "ログイン", "サインイン", "登录", "登入",
+    "로그인", "đăng nhập", "masuk", "log masuk", "เข้าสู่ระบบ", "تسجيل الدخول", "התחברות", "लॉग इन करें"
+  ]);
+
+  const addressOf = (element) => element.getAttribute("href") || element.getAttribute("formaction")
+    || (element.matches("button, input") && element.form?.getAttribute("action")) || "";
+  const nameOf = (element) => controlLabelOf(element).toLowerCase();
+
+  const isSignInField = (input) => input instanceof HTMLInputElement && isVisible(input) && (isPassword(input)
+    ? !/\bnew-password\b/.test(autocompleteOf(input)) : /\b(username|current-password|webauthn)\b/.test(autocompleteOf(input)));
+
+  // A control that leads to signing in: one named so, or a link to an
+  // address that says so. A long text that links there, such as a news
+  // story's, is none.
+  const isWayIn = (element) => {
+    const name = nameOf(element);
+    return wayInNames.has(name) || (name.length <= 40 && element.hasAttribute("href")
+      && wayInAddress.test(element.getAttribute("href").split(/[?#]/)[0]));
+  };
+
+  const emailIn = (text) => /[^\s<>()"',:;]+@[^\s<>()"',:;]+\.[^\s<>()"',:;.]+/.exec(text || "")?.[0] || null;
+
+  // The account the page names: the one just pressed, the one typed, or the
+  // only one shown on a page as small as a sign-in's.
+  const accountShown = (pressed) => {
+    const row = pressed?.closest(`${pressable}, li, [role='option'], [role='listitem'], [data-identifier]`);
+    const text = row?.textContent || "";
+    if (row && text.length <= 400 && emailIn(text)) return emailIn(text);
+    const typed = Array.from(document.querySelectorAll("input")).find((input) => !isPassword(input) && isVisible(input)
+      && input.value.trim() && (input.type === "email" || /\b(username|email)\b/.test(autocompleteOf(input))));
+    if (typed) return textOf(typed.value);
+    const login = document.querySelector("meta[name='user-login']")?.content;
+    if (login) return textOf(login);
+    if (document.querySelectorAll("*").length > 3000) return null;
+    const emails = new Set((document.body?.innerText || "").split("\n").map(emailIn).filter(Boolean));
+    return emails.size === 1 ? [...emails][0] : null;
+  };
+
+  const signInSight = (pressed) => {
+    const controls = everywhere(`${pressable}, form[action]`);
+    const offersWayOut = controls.some((element) => wayOutAddress.test(element.getAttribute("href") || element.getAttribute("action") || ""));
+    const asks = !offersWayOut && (everywhere("input").some(isSignInField)
+      || controls.some((element) => element.localName !== "form" && isShown(element) && isWayIn(element)));
+    return { asks, offersWayOut, account: accountShown(pressed) };
+  };
+
+  // Presses `element`, or answers where it is for an engine that presses
+  // there itself, as a window may only open from a press of its own.
+  const press = (element, clicks) => {
+    if (!element) return null;
+    element.scrollIntoView({ block: "nearest", behavior: "instant" });
+    const { left, top, width, height } = element.getBoundingClientRect();
+    if (clicks) element.click();
+    return { x: left + width / 2, y: top + height / 2 };
+  };
+
+  const reportPress = (control) => post({
+    event: "press", trusted: true, signIn: signInSight(control), control: controlLabelOf(control) || undefined
+  });
+
+  // The page's button for signing in with a provider: the very one pressed
+  // before, one that leads to the provider, or one that names it anywhere a
+  // page names a button, which needs no translation.
+  const providerButton = (provider) => {
+    const controls = everywhere(pressable).filter(isShown);
+    const named = new RegExp(`(^|[^a-z0-9])(${provider.names.map((name) => name.replace(/[^a-z0-9]/gi, "\\$&")).join("|")})([^a-z0-9]|$)`, "i");
+    const marks = (element) => [element, ...element.querySelectorAll("img, svg, use, i, span")].flatMap((part) =>
+      ["id", "class", "name", "value", "alt", "title", "aria-label", "data-provider", "href"].map((name) => part.getAttribute(name) || "")).join(" ");
+    return [
+      (element) => provider.control && controlLabelOf(element) === provider.control,
+      (element) => provider.addresses.some((address) => addressOf(element).includes(address)),
+      (element) => nameOf(element).length <= 60 && named.test(nameOf(element)),
+      (element) => nameOf(element).length <= 60 && named.test(`${marks(element)} ${addressOf(element)}`)
+    ].reduce((found, test) => found || controls.find(test), null) || null;
+  };
+
   const reportDocumentState = () => post({
     event: "documentState",
     trusted: false,
@@ -652,6 +756,24 @@
           && !/new-password/i.test(field.getAttribute("autocomplete") || ""));
       return input ? reportFocus(input) : false;
     },
+    signInSight() {
+      return document.readyState === "loading" ? null : signInSight(null);
+    },
+    // Presses the page's button for a provider. In the provider's own
+    // frame, which is nothing but its button, that is the one there is.
+    pressProvider(provider, clicks) {
+      return press(provider.isFrame ? everywhere(pressable).find(isShown) : providerButton(provider), clicks);
+    },
+    // Presses the row of a provider's account chooser that names `account`.
+    // A page that only says who is signed in has no other row beside it.
+    pressAccount(account, clicks) {
+      if (location.hostname === "accounts.google.com" && !/choose/i.test(location.pathname)) return null;
+      const rows = everywhere(`${pressable}, li, [role='option'], [data-identifier]`).filter((row) =>
+        isShown(row) && row.textContent.length <= 400);
+      const named = rows.filter((row) => row.textContent.toLowerCase().includes(account.toLowerCase()));
+      const row = named.find((candidate) => !named.some((other) => other !== candidate && candidate.contains(other)));
+      return row && rows.some((other) => !other.contains(row) && !row.contains(other)) ? press(row, clicks) : null;
+    },
     // Sends the focused field's arrow, Return and Escape keys to
     // Ohm's popup while it is open for the form, or gives them back.
     holdKeys(formID, hold, watchFields = false, expectedOrigin = undefined) {
@@ -785,12 +907,15 @@
   document.addEventListener("submit", (event) => {
     if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return;
     capture(event.target, "submit", event.submitter);
+    if (!event.submitter) reportPress(event.target);
   }, true);
 
   document.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
     const target = elementFromEvent(event);
     if (!(target instanceof Element)) return;
+    const pressed = target.closest(`${pressable}, li, [role='option'], [data-identifier]`);
+    if (pressed) reportPress(pressed);
     const control = target.closest(
       "button, input[type='submit'], input[type='image'], input[type='button'], [role='button']"
     );

@@ -432,6 +432,7 @@ enum Change: Sendable {
     case sharedPinsChanged(SharedPinsChanged)
     case shortcutsChanged(ShortcutsChanged)
     case sidebarChanged(SidebarChanged)
+    case signedInWithProvider(SignedInWithProvider)
     case siteContentBlockingChanged(SiteContentBlockingChanged)
     case siteControlTopActionsChanged(SiteControlTopActionsChanged)
     case sitePermissionsChanged(SitePermissionsChanged)
@@ -725,6 +726,11 @@ enum Change: Sendable {
     /// The `SidebarChanged` this change carries, or nil for another member.
     var sidebarChanged: SidebarChanged? {
         if case .sidebarChanged(let value) = self { value } else { nil }
+    }
+
+    /// The `SignedInWithProvider` this change carries, or nil for another member.
+    var signedInWithProvider: SignedInWithProvider? {
+        if case .signedInWithProvider(let value) = self { value } else { nil }
     }
 
     /// The `SiteContentBlockingChanged` this change carries, or nil for another member.
@@ -2643,6 +2649,7 @@ extension Change {
         case .sharedPinsChanged(let change): change.apply(to: state)
         case .shortcutsChanged(let change): change.apply(to: state)
         case .sidebarChanged(let change): change.apply(to: state)
+        case .signedInWithProvider(let change): change.apply(to: state)
         case .siteContentBlockingChanged(let change): change.apply(to: state)
         case .siteControlTopActionsChanged(let change): change.apply(to: state)
         case .sitePermissionsChanged(let change): change.apply(to: state)
@@ -2732,6 +2739,7 @@ extension Change {
         case .sharedPinsChanged(let change): change.apply(to: core, in: &batch)
         case .shortcutsChanged(let change): change.apply(to: core, in: &batch)
         case .sidebarChanged(let change): change.apply(to: core, in: &batch)
+        case .signedInWithProvider(let change): change.apply(to: core, in: &batch)
         case .siteContentBlockingChanged(let change): change.apply(to: core, in: &batch)
         case .siteControlTopActionsChanged(let change): change.apply(to: core, in: &batch)
         case .sitePermissionsChanged(let change): change.apply(to: core, in: &batch)
@@ -2821,6 +2829,7 @@ extension Change {
         case .sharedPinsChanged(let change): change.note(in: &receipts)
         case .shortcutsChanged(let change): change.note(in: &receipts)
         case .sidebarChanged(let change): change.note(in: &receipts)
+        case .signedInWithProvider(let change): change.note(in: &receipts)
         case .siteContentBlockingChanged(let change): change.note(in: &receipts)
         case .siteControlTopActionsChanged(let change): change.note(in: &receipts)
         case .sitePermissionsChanged(let change): change.note(in: &receipts)
@@ -8036,6 +8045,7 @@ struct PageState: Equatable, Sendable, Identifiable {
     let live: PageLiveState
     let siteControlDocument: SiteControlDocument?
     let windowID: UUID?
+    let signIn: SignInStage
 }
 
 struct PageStateChanged: EngineEvent, PageEvent, Equatable, Sendable {
@@ -8599,6 +8609,13 @@ struct PressKeyInPage: PageRequest, Equatable, Sendable {
     let modifiers: KeyModifiers
 }
 
+struct PressSignIn: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+    let frame: CredentialOrigin
+    let sight: SignInSight
+    let control: String?
+}
+
 struct PrimaryCannotJoin: Equatable, Sendable {
     let spaceID: UUID
 
@@ -8782,6 +8799,15 @@ struct ProtectedSpaceExportUnavailable: Equatable, Sendable {
     var message: LocalizedStringResource {
         LocalizedStringResource("Ohm can’t export browser data or bookmarks while a Space is protected.")
     }
+}
+
+struct ProviderSignIn: Equatable, Sendable {
+    let site: CredentialOrigin
+    let otherSites: [CredentialOrigin]
+    let provider: String
+    let account: String
+    let page: String?
+    let control: String?
 }
 
 struct PutAwayTabs: Intent, SessionIntent, Equatable, Sendable {
@@ -9451,6 +9477,11 @@ struct SecureOriginCheck: Query, Equatable, Sendable {
 
 struct SecureOriginVerdict: Equatable, Sendable {
     let allowed: Bool
+}
+
+struct SeeSignIn: Intent, PageIntent, Equatable, Sendable {
+    let pageID: UUID
+    let sight: SignInSight
 }
 
 struct SelectAllSidebarItems: Equatable, Sendable {
@@ -10438,6 +10469,18 @@ struct SignInPrompt: Sendable {
     let display: PromptDisplay
     let usernameLabel: String
     let passwordLabel: String
+}
+
+struct SignInSight: Equatable, Sendable {
+    var asks: Bool
+    var offersWayOut: Bool
+    var account: String?
+}
+
+struct SignedInWithProvider: CoreChange, Equatable, Sendable {
+    let pageID: UUID
+    let spaceID: UUID
+    let signIn: ProviderSignIn
 }
 
 struct SiteConnectionReading: Equatable, Sendable {
@@ -12361,6 +12404,13 @@ enum SidePanelScope: Int, CaseIterable, Sendable {
     case unavailable = 0
     case tab = 1
     case window = 2
+}
+
+enum SignInStage: Int, CaseIterable, Sendable {
+    case none = 0
+    case asked = 1
+    case away = 2
+    case back = 3
 }
 
 enum SitePermissionVerdict: Int, CaseIterable, Sendable {
@@ -36854,6 +36904,106 @@ struct SidebarTabAction: Hashable, Sendable {
     }
 }
 
+/// The members of the core's `SignInProvider`. A member's wire tag is its index in `all`.
+struct SignInProvider: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    var title: String { facts.title }
+    var addresses: [String] { facts.addresses }
+    private let facts: Facts
+
+    private init(tag: Int, name: String, title: String, addresses: [String]) {
+        self.tag = tag
+        facts = Facts(name: name, title: title, addresses: addresses)
+    }
+
+    static let google = SignInProvider(tag: 0, name: "google", title: "Google", addresses: ["accounts.google.com"])
+    static let apple = SignInProvider(tag: 1, name: "apple", title: "Apple", addresses: ["appleid.apple.com/auth"])
+    static let microsoft = SignInProvider(
+        tag: 2,
+        name: "microsoft",
+        title: "Microsoft",
+        addresses: ["login.microsoftonline.com", "login.live.com", "login.microsoft.com"]
+    )
+    static let gitHub = SignInProvider(tag: 3, name: "github", title: "GitHub", addresses: ["github.com/login/oauth"])
+    static let gitLab = SignInProvider(
+        tag: 4,
+        name: "gitlab",
+        title: "GitLab",
+        addresses: ["gitlab.com/oauth/authorize"]
+    )
+    static let facebook = SignInProvider(
+        tag: 5,
+        name: "facebook",
+        title: "Facebook",
+        addresses: ["facebook.com/dialog/oauth"]
+    )
+    static let x = SignInProvider(
+        tag: 6,
+        name: "x",
+        title: "X",
+        addresses: ["x.com/i/oauth2", "twitter.com/i/oauth2", "api.x.com/oauth", "api.twitter.com/oauth"]
+    )
+    static let linkedIn = SignInProvider(tag: 7, name: "linkedin", title: "LinkedIn", addresses: ["linkedin.com/oauth"])
+    static let amazon = SignInProvider(tag: 8, name: "amazon", title: "Amazon", addresses: ["amazon.com/ap/oa"])
+    static let slack = SignInProvider(
+        tag: 9,
+        name: "slack",
+        title: "Slack",
+        addresses: ["slack.com/openid", "slack.com/oauth"]
+    )
+    static let discord = SignInProvider(tag: 10, name: "discord", title: "Discord", addresses: ["discord.com/oauth2"])
+    static let naver = SignInProvider(tag: 11, name: "naver", title: "Naver", addresses: ["nid.naver.com/oauth2"])
+    static let kakao = SignInProvider(
+        tag: 12,
+        name: "kakao",
+        title: "Kakao",
+        addresses: ["kauth.kakao.com/oauth", "accounts.kakao.com/login"]
+    )
+    static let line = SignInProvider(tag: 13, name: "line", title: "LINE", addresses: ["access.line.me/oauth2"])
+
+    static let all: [SignInProvider] = [
+        google,
+        apple,
+        microsoft,
+        gitHub,
+        gitLab,
+        facebook,
+        x,
+        linkedIn,
+        amazon,
+        slack,
+        discord,
+        naver,
+        kakao,
+        line
+    ]
+
+    static func named(_ name: String?) -> SignInProvider? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: SignInProvider, rhs: SignInProvider) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+        let title: String
+        let addresses: [String]
+
+        init(name: String, title: String, addresses: [String]) {
+            self.name = name
+            self.title = title
+            self.addresses = addresses
+        }
+    }
+}
+
 /// The members of the core's `SiteControlAction`. A member's wire tag is its index in `all`.
 /// Core-only behavior, not emitted: `supportedOn`, `perform`, `isAvailable`.
 struct SiteControlAction: Hashable, Sendable {
@@ -45362,6 +45512,10 @@ final class PageStateModel: ObservedModel, Identifiable {
         access(keyPath: \.windowID)
         return windowIDStorage
     }
+    var signIn: SignInStage {
+        access(keyPath: \.signIn)
+        return signInStorage
+    }
 
     @ObservationIgnored private var workspaceIDStorage: UUID
     @ObservationIgnored private var spaceIDStorage: UUID
@@ -45371,6 +45525,7 @@ final class PageStateModel: ObservedModel, Identifiable {
     @ObservationIgnored private var liveStorage: PageLiveState
     @ObservationIgnored private var siteControlDocumentStorage: SiteControlDocument?
     @ObservationIgnored private var windowIDStorage: UUID?
+    @ObservationIgnored private var signInStorage: SignInStage
 
     var value: PageState {
         PageState(
@@ -45382,7 +45537,8 @@ final class PageStateModel: ObservedModel, Identifiable {
             phase: phase,
             live: live,
             siteControlDocument: siteControlDocument,
-            windowID: windowID
+            windowID: windowID,
+            signIn: signIn
         )
     }
 
@@ -45396,6 +45552,7 @@ final class PageStateModel: ObservedModel, Identifiable {
         liveStorage = value.live
         siteControlDocumentStorage = value.siteControlDocument
         windowIDStorage = value.windowID
+        signInStorage = value.signIn
     }
 
     func update(_ value: PageState) {
@@ -45431,6 +45588,10 @@ final class PageStateModel: ObservedModel, Identifiable {
         if windowIDStorage != value.windowID {
             windowIDStorage = value.windowID
             withMutation(keyPath: \.windowID) {}
+        }
+        if signInStorage != value.signIn {
+            signInStorage = value.signIn
+            withMutation(keyPath: \.signIn) {}
         }
     }
 }

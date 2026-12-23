@@ -257,6 +257,12 @@ final class VaultTransferTests: XCTestCase {
             passkey("d.example", key: key.derRepresentation),
         ])
         await fixture.run()
+        // An account from elsewhere has no password another app could take.
+        try await fixture.browser.rememberProviderSignIn(
+            ProviderSignIn(
+                site: try VaultSecrets.site("e.example"), otherSites: [], provider: "google", account: "e", page: nil,
+                control: nil),
+            in: fixture.spaceID)
         let exporter = Exporter()
         await fixture.controller.exports.export(from: fixture.spaceID, browser: fixture.browser, through: exporter)
         XCTAssertEqual(fixture.authenticator.asked, 1)

@@ -99,7 +99,7 @@ struct OrbitPasswordsList: View {
     }
 }
 
-/// An item as the list shows it. A symbol marks a passkey, since one account can have a password too.
+/// An item as the list shows it. A symbol marks one without a password, since one account can have a password too.
 private struct OrbitPasswordRow: View {
     // MARK: - Static Variables
 
@@ -116,8 +116,8 @@ private struct OrbitPasswordRow: View {
             OrbitPasswordSiteIcon(item: item, size: Self.iconSize)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: item.title).lineLimit(1)
-                if !item.username.isEmpty {
-                    Text(verbatim: item.username).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                if !item.account.isEmpty {
+                    Text(verbatim: item.account).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 4)
@@ -125,6 +125,10 @@ private struct OrbitPasswordRow: View {
                 Image(systemName: OrbitPasswordCategory.passkeys.symbol)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Passkey")
+            } else if item.provider != nil {
+                Image(systemName: AutofillMark.provider.symbol)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
             }
         }
         #if os(macOS)
@@ -145,7 +149,7 @@ private struct OrbitPasswordItemMenu: View {
         if !item.username.isEmpty {
             Button("Copy User Name", systemImage: "person") { OrbitSettingsPlatform.copyToPasteboard(item.username) }
         }
-        if !item.isPasskey {
+        if item.hasPassword {
             Button("Copy Password", systemImage: "key") { copy(\.password) }
         }
         if item.hasCode {
@@ -157,7 +161,7 @@ private struct OrbitPasswordItemMenu: View {
                 Button("Open Website", systemImage: "safari") { OrbitSettingsPlatform.openInOhm(url) }
             }
         #endif
-        if !item.isPasskey {
+        if item.hasPassword {
             Button("Edit…", systemImage: "pencil") { Task { await model.edit(item) } }
         }
         Button("Delete…", systemImage: "trash", role: .destructive) {
