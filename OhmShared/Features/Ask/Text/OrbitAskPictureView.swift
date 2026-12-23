@@ -115,11 +115,12 @@ struct OrbitAskPictureView: View {
 
     private func picture(_ image: CGImage) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        let natural = CGSize(width: CGFloat(image.width) / displayScale, height: CGFloat(image.height) / displayScale)
         return Image(image, scale: displayScale, label: Text(verbatim: name))
             .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(maxWidth: natural.width, maxHeight: min(tallest, natural.height), alignment: .leading)
+            .modifier(
+                OrbitAskPictureFrame(
+                    size: CGSize(width: image.width, height: image.height), scale: displayScale, tallest: tallest)
+            )
             .clipShape(shape)
             .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
             .contentShape(shape)
@@ -159,11 +160,7 @@ struct OrbitAskPictureView: View {
     private func video(_ player: AVPlayer, size: CGSize) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
         return VideoPlayer(player: player)
-            .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
-            .frame(
-                maxWidth: size.width / displayScale, maxHeight: min(tallest, size.height / displayScale),
-                alignment: .leading
-            )
+            .modifier(OrbitAskPictureFrame(size: size, scale: displayScale, tallest: tallest))
             .overlay { if !hasStarted { playButton(player) } }
             .onReceive(player.publisher(for: \.timeControlStatus)) { if $0 != .paused { hasStarted = true } }
             .clipShape(shape)
@@ -201,7 +198,11 @@ struct OrbitAskPictureView: View {
         guard !Task.isCancelled else { return }
         switch answer {
         case .file(let file): if file != copy { await show(file, asCopy: true) }
-        case .away: if copy == nil { load = files.macName.map(Load.away) ?? .missing }
+        case .away:
+            if copy == nil { load = files.macName.map(Load.away) ?? .missing }
+            // One that is there may only have been busy. One that isn't is asked once it is back.
+            guard files.isReachable, (try? await Task.sleep(for: .seconds(10))) != nil else { return }
+            await read()
         // The Mac may not have it yet while the reply is still coming.
         case .refused: if !files.isRunning { (copy, load) = (nil, .missing) }
         }
@@ -239,6 +240,22 @@ struct OrbitAskPictureView: View {
         ]
         options[kCGImageSourceThumbnailMaxPixelSize] = pixels
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+}
+
+/// As large as a picture is, in the room there is, and never larger than it on any side.
+private struct OrbitAskPictureFrame: ViewModifier {
+    /// In pixels.
+    let size: CGSize
+    let scale: CGFloat
+    let tallest: CGFloat
+
+    func body(content: Content) -> some View {
+        let shape = size.width / max(size.height, 1)
+        content
+            .aspectRatio(shape, contentMode: .fit)
+            .frame(maxWidth: min(size.width / scale, tallest * shape))
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
