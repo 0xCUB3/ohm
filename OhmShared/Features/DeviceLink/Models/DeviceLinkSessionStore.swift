@@ -145,11 +145,7 @@ final class DeviceLinkSessionStore {
         var retry = Self.firstRetry
         var nudged = nudges.makeAsyncIterator()
         while !Task.isCancelled {
-            // An exchange that takes a moment shows; the usual one is over before anyone could read it.
-            let showing = Task { [weak self] in
-                guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
-                self?.standings[id] = .syncing
-            }
+            var showing: Task<Void, Never>?
             do {
                 let link = try await bridge.link(with: id)
                 if link !== listeningTo {
@@ -162,15 +158,20 @@ final class DeviceLinkSessionStore {
                         if !Task.isCancelled { nudge.yield() }
                     }
                 }
+                // An exchange that takes a moment shows; the usual one is over before anyone could read it.
+                showing = Task { [weak self] in
+                    guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+                    self?.standings[id] = .syncing
+                }
                 try await bridge.exchange(with: id)
-                showing.cancel()
+                showing?.cancel()
                 guard !Task.isCancelled else { return }
                 standings[id] = .upToDate
                 retry = Self.firstRetry
                 _ = await nudged.next()
                 try? await Task.sleep(for: Self.gathering)
             } catch {
-                showing.cancel()
+                showing?.cancel()
                 guard !Task.isCancelled, let mac = paired.first(where: { $0.id == id }) else { return }
                 standings[id] =
                     error as? PeerSyncError == .refused
