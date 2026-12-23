@@ -1189,6 +1189,9 @@ protocol BrowserAskBackend: AnyObject {
     func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn]
     /// What step `workID` of paired Mac `hostDeviceID`'s chat ran, changed or found, or nil when it can't say.
     func work(_ workID: UUID, of sessionID: UUID, on hostDeviceID: UUID) async -> AgentStepWork?
+    /// A piece of a file that a reply of paired Mac `hostDeviceID`'s chat shows, or nil when the Mac says no. Throws
+    /// when it can't be reached.
+    func file(_ request: ChatFileRequest, on hostDeviceID: UUID) async throws -> ChatFilePiece?
     /// Yields whenever paired Mac `hostDeviceID` has other chats to list, until it can't be reached; nil when it
     /// can't be now.
     func chatChanges(on hostDeviceID: UUID) async -> AsyncStream<Void>?
@@ -1243,6 +1246,7 @@ extension BrowserAskBackend {
     func chats(on _: UUID) async throws -> BrowserAskHostedChats { throw CancellationError() }
     func turns(of _: UUID, on _: UUID) async throws -> [BrowserAskTurn] { throw CancellationError() }
     func work(_: UUID, of _: UUID, on _: UUID) async -> AgentStepWork? { nil }
+    func file(_: ChatFileRequest, on _: UUID) async throws -> ChatFilePiece? { nil }
     func chatChanges(on _: UUID) async -> AsyncStream<Void>? { nil }
     func change(_: UUID, _: ChatChange, on _: UUID) async -> Bool { false }
     func changeFolder(_: String, _: ChatFolderSettings, on _: UUID) async -> Bool { false }

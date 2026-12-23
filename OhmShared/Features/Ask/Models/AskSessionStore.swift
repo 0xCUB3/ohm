@@ -223,6 +223,8 @@ final class AskSessionStore {
     @ObservationIgnored let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
     @ObservationIgnored private let works: AskStepWorkArchive
+    /// What chats that run on paired Macs show.
+    @ObservationIgnored let files: AskFileCache
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
     @ObservationIgnored let lastFolders: AskLastFolders
     /// What this Mac's folders say of themselves and what the person chose for each, by path. Only the choices are kept.
@@ -289,7 +291,10 @@ final class AskSessionStore {
         self.lastFolders = lastFolders
         macArchive = OhmLocalArchive(
             url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
-        works = AskStepWorkArchive(folder: archive.url.deletingLastPathComponent().appending(path: "Work"))
+        let folder = archive.url.deletingLastPathComponent()
+        works = AskStepWorkArchive(folder: folder.appending(path: "Work"))
+        let caches = folder.path().replacing(URL.applicationSupportDirectory.path(), with: URL.cachesDirectory.path())
+        files = AskFileCache(folder: URL(filePath: caches).appending(path: "Files"))
         folderArchive = OhmLocalArchive(url: archive.url.deletingLastPathComponent().appending(path: "folders.json"))
         self.reconnectDelays = reconnectDelays
         _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
@@ -2440,8 +2445,11 @@ final class AskSessionStore {
         return work
     }
 
-    /// Removes what the steps of `turns`, which are gone, ran and changed, but what another chat still shows.
+    /// Removes what the steps of `turns`, which are gone, ran and changed, but what another chat still shows, and the
+    /// files kept of chats that are gone.
     func forgetWorks(of turns: [BrowserAskTurn]) {
+        let chats = Set(threads.compactMap(AskFileCache.Chat.init))
+        Task { [files] in await files.keep(only: chats) }
         let kept = Set(threads.flatMap(\.turns).flatMap(\.steps).compactMap(\.workID))
         let gone = Set(turns.flatMap(\.steps).compactMap(\.workID)).subtracting(kept)
         guard !gone.isEmpty else { return }

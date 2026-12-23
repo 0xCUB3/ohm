@@ -426,6 +426,14 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
     }
 
+    func file(_ request: ChatFileRequest, on hostDeviceID: UUID) async throws -> ChatFilePiece? {
+        do {
+            return try await bridge.call(hostDeviceID, retryOnTransportError: true) { try await $0.fetchFile(request) }
+        } catch  where OhmDeviceLinkBridge.wasRefused(error) {
+            return nil
+        }
+    }
+
     func chatChanges(on hostDeviceID: UUID) async -> AsyncStream<Void>? {
         await bridge.subscribeChatsChanged(on: hostDeviceID)
     }

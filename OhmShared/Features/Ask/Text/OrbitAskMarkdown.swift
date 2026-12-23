@@ -44,6 +44,27 @@ enum OrbitAskMarkdown {
         return pieces
     }
 
+    /// The files of the device the chat runs on that `text` shows as pictures, videos and sounds.
+    static func files(in text: String) -> [String] {
+        guard text.contains("![") else { return [] }
+        return pieces(of: text, about: nil).flatMap { piece -> [String] in
+            guard case .blocks(let blocks) = piece else { return [] }
+            return blocks.flatMap { block -> [String] in
+                switch block {
+                case .picture(_, let source): [path(of: source)].compactMap(\.self)
+                case .details(_, let body): files(in: body)
+                default: []
+                }
+            }
+        }
+    }
+
+    /// Where the file `source` names is, or nil when it is an address on the web.
+    static func path(of source: String) -> String? {
+        if source.hasPrefix("/") { return source.removingPercentEncoding ?? source }
+        return URL(string: source).flatMap { $0.isFileURL ? $0.path(percentEncoded: false) : nil }
+    }
+
     private static func read(_ part: String, _ look: String, _ address: URL?, _ seconds: Double?) -> [Piece] {
         let key = (look + part) as NSString
         if let hit = cache.object(forKey: key) { return hit.pieces }
@@ -128,5 +149,13 @@ enum OrbitAskMarkdown {
     private nonisolated static func contains(_ mark: [UInt8], in line: ArraySlice<UInt8>) -> Bool {
         guard line.count >= mark.count else { return false }
         return (line.startIndex...(line.endIndex - mark.count)).contains { line[$0...].starts(with: mark) }
+    }
+}
+
+extension BrowserAskThread {
+    /// The files its replies show, with what the agent said on the way to them.
+    @MainActor
+    var shownFiles: [String] {
+        turns.flatMap { OrbitAskMarkdown.files(in: $0.reply) + OrbitAskMarkdown.files(in: $0.reasoning) }
     }
 }

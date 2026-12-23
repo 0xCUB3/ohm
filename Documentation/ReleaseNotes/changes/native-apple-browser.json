@@ -2072,6 +2072,12 @@
       "category": "fixed",
       "message": "Reading a reply aloud no longer says the marks of a quote in it.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-files-from-the-mac",
+      "category": "new",
+      "message": "Pictures, videos and sounds in a chat on your Mac now show on your iPhone and iPad, and stay there when the Mac is away.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
