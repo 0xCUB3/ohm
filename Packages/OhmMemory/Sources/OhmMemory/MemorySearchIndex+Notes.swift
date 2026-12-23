@@ -149,6 +149,14 @@ extension MemorySearchIndex {
         }
     }
 
+    /// Closes the connection and deletes the index, which the next query starts anew.
+    func discard() {
+        close()
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: databaseURL.path + suffix)
+        }
+    }
+
     // MARK: - Writes
 
     /// Applies file-level changes in one immediate transaction; returns block IDs skipped because another file

@@ -158,6 +158,7 @@ public actor MemoryVault {
     let nowProvider: @Sendable () -> Date
     private var quarantineGates: [String: MemoryQuarantineGate] = [:]
     var indexTail: Task<Void, any Error>?
+    var isRebuildingIndex = false
     /// Approval ledger, loaded on first v2 use and dropped by `relieveMemoryPressure()`.
     var approvalLedger: MemoryApprovalLedger?
 

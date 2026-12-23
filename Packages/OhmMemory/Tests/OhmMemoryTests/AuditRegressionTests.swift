@@ -172,6 +172,31 @@ struct AuditRegressionTests {
         #expect(try await !vault.forgetNote(blockID: "big-note", context: ctx).forgotten)
     }
 
+    @Test("An index that is corrupt is made again from the notes, which stay as they are")
+    func corruptIndexIsRebuilt() async throws {
+        let dir = try tempVaultDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let database = dir.appendingPathComponent(".index/memory.sqlite")
+        let ctx = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        func opened() -> MemoryVault {
+            MemoryVault(rootDirectory: dir, searchIndex: MemorySearchIndex(databaseURL: database))
+        }
+        let note = try #require(
+            await opened().rememberNote(
+                "Prefers aisle seats", kind: .preference, scope: .space(id: "space-a"), context: ctx, id: "seats"))
+        _ = try await opened().proposeNote(
+            "Pending rule draft", kind: .rule, scope: .space(id: "space-a"), context: ctx, id: "pending-rule")
+        let markdown = try text(dir.appendingPathComponent(note.relativePath))
+        for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: database.path + suffix) }
+        try Data(repeating: 0x5A, count: 8192).write(to: database)
+
+        let vault = opened()
+        #expect(try await vault.readNote(blockID: "seats", context: ctx)?.isApproved == true)
+        #expect(try await vault.recall(query: "aisle", context: ctx).count == 1)
+        #expect(try await vault.pendingApprovals(context: ctx).map(\.metadata.id) == ["pending-rule"])
+        #expect(try text(dir.appendingPathComponent(note.relativePath)) == markdown)
+    }
+
     @Test("rejectProposal checks pending state and digest before removing a note")
     func rejectProposalChecksPendingAndDigest() async throws {
         let dir = try tempVaultDir()

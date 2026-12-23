@@ -3,6 +3,12 @@ import SQLite3
 
 public enum MemorySearchIndexError: Error, Sendable, Equatable {
     case sqlite(code: Int32, message: String)
+
+    /// Whether SQLite can't make sense of the file.
+    var isCorruption: Bool {
+        guard case .sqlite(let code, _) = self else { return false }
+        return [SQLITE_CORRUPT, SQLITE_NOTADB].contains(code & 0xFF)
+    }
 }
 
 /// Optional observer hook so tests can assert zero SQLite operations in Private Space.

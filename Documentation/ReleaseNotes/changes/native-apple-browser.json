@@ -193,6 +193,12 @@
       "platforms": ["mac"]
     },
     {
+      "id": "memory-index-rebuilt",
+      "category": "fixed",
+      "message": "Ask finds your memory notes again after their search index is damaged.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "ask-approval-picture",
       "category": "new",
       "platforms": ["mac"],

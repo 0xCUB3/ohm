@@ -634,12 +634,28 @@ extension MemoryVault {
             + MemoryNoteFile.list(fields["routines"]).map { .init(kind: "routine", key: $0) }
     }
 
-    /// Runs an index operation in vault write order and returns its value. Each write suspends at `await`, and
-    /// actor queues run by priority, so without this chain an older snapshot could land after a newer one.
+    /// Runs an index operation and returns its value. The notes on disk are the truth, so an index that is corrupt is
+    /// deleted and made again from them first.
     @discardableResult
     func indexValue<T: Sendable>(_ operation: @escaping @Sendable (MemorySearchIndex) async throws -> T) async throws
         -> T
     {
+        do {
+            return try await orderedIndexValue(operation)
+        } catch let error as MemorySearchIndexError where error.isCorruption && !isRebuildingIndex {
+            isRebuildingIndex = true
+            defer { isRebuildingIndex = false }
+            try await orderedIndexValue { await $0.discard() }
+            try await refreshIndex(context: MemoryAccessContext(isPrivateSpace: false))
+            return try await orderedIndexValue(operation)
+        }
+    }
+
+    /// Runs an index operation in vault write order. Each write suspends at `await`, and actor queues run by priority,
+    /// so without this chain an older snapshot could land after a newer one.
+    private func orderedIndexValue<T: Sendable>(
+        _ operation: @escaping @Sendable (MemorySearchIndex) async throws -> T
+    ) async throws -> T {
         guard let searchIndex else { throw MemoryNoteError.indexUnavailable }
         let previous = indexTail
         let task = Task {
