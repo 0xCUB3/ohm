@@ -7,7 +7,6 @@ import SwiftUI
 struct OrbitVaultTransferControls: View {
     // MARK: - Variables
 
-    let space: SpaceModel
     let browser: BrowserStore
     let vault: OhmAgentVaultController
 
@@ -32,7 +31,7 @@ struct OrbitVaultTransferControls: View {
                     Button("Import from Passwords…") { OrbitSettingsPlatform.openApplePasswordsApp() }
                 #endif
                 OrbitVaultExportButton(
-                    title: "Export Passwords…", space: space, ids: nil, browser: browser, vault: vault
+                    title: "Export Passwords…", ids: nil, browser: browser, vault: vault
                 )
                 .disabled(hasPendingImport)
             }
@@ -227,13 +226,12 @@ struct OrbitVaultTransferControls: View {
     private func error(_ message: String) -> some View { note(Text(verbatim: message), isError: true) }
 }
 
-/// Exports a Space's passwords, or the ones selected, through the system's sheet.
+/// Exports the saved passwords, or the ones selected, through the system's sheet.
 struct OrbitVaultExportButton: View {
     // MARK: - Variables
 
     let title: LocalizedStringKey
-    let space: SpaceModel
-    /// The logins and passkeys to export, or nil for everything the Space keeps.
+    /// The logins and passkeys to export, or nil for everything saved.
     let ids: Set<UUID>?
     let browser: BrowserStore
     let vault: OhmAgentVaultController
@@ -242,7 +240,7 @@ struct OrbitVaultExportButton: View {
         if #available(macOS 26.0, iOS 26.0, *) {
             SystemExportButton(title: title) { exporter in
                 vault.imports.dismiss()
-                Task { await vault.exports.export(from: space.id, only: ids, browser: browser, through: exporter) }
+                Task { await vault.exports.export(only: ids, browser: browser, through: exporter) }
             }
         } else {
             Button(title) {}

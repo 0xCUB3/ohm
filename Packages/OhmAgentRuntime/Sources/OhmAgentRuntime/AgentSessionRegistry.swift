@@ -508,46 +508,12 @@ public struct OhmCLIComputerCommand: Sendable, Equatable {
     }
 }
 
-public enum OhmCLIVaultCommand: Equatable, Sendable {
-    case list(origin: String?, asJSON: Bool)
-    case fill(tabID: UUID?, credentialID: UUID, asJSON: Bool)
-    case totp(tabID: UUID?, credentialID: UUID, asJSON: Bool)
-    case passkey(tabID: UUID?, credentialID: UUID, asJSON: Bool)
-
-    public var toolName: String {
-        switch self {
-        case .list: "vault_list"
-        case .fill: "vault_fill"
-        case .totp: "vault_totp"
-        case .passkey: "vault_passkey"
-        }
-    }
-
-    public var toolArguments: [String: Any] {
-        switch self {
-        case .list(let origin, _):
-            return origin.map { ["origin": $0] } ?? [:]
-        case .fill(let tabID, let credentialID, _),
-            .totp(let tabID, let credentialID, _),
-            .passkey(let tabID, let credentialID, _):
-            var args: [String: Any] = ["credentialID": credentialID.uuidString]
-            if let tabID { args["tabID"] = tabID.uuidString }
-            return args
-        }
-    }
-
-    public var asJSON: Bool {
-        switch self {
-        case .list(_, let j), .fill(_, _, let j), .totp(_, _, let j), .passkey(_, _, let j): j
-        }
-    }
-}
-
 public enum OhmCLIArgParser {
     public static let knownSubcommands: Set<String> = [
         "guide", "skills", "memory", "doctor", "session", "repl", "mcp", "connect", "exec",
         "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync",
-        "service", "computer", "vault", "space",
+        "adblock",
+        "service", "computer", "sign-in", "space",
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
@@ -913,57 +879,19 @@ public enum OhmCLIArgParser {
         }
     }
 
-    public static func parseVault(_ args: [String]) throws -> OhmCLIVaultCommand {
-        let usage = AgentSessionRegistryError.invalidInput(
-            "Usage: ohm vault list [--origin <url>] [--json] | fill|totp|passkey [--tab <id>] --credential <id> [--json]"
-        )
-        guard let action = args.first?.lowercased() else { throw usage }
-        var asJSON = false
-        var origin: String?
-        var tabID: UUID?
-        var credentialID: UUID?
-        var i = 1
-        while i < args.count {
-            let arg = args[i]
-            switch arg {
-            case "--json":
-                asJSON = true
-                i += 1
-            case "--origin":
-                guard i + 1 < args.count else { throw usage }
-                origin = args[i + 1]
-                i += 2
-            case "--tab":
-                guard i + 1 < args.count, let parsed = UUID(uuidString: args[i + 1]) else {
-                    throw AgentSessionRegistryError.invalidInput("Invalid --tab UUID")
-                }
-                tabID = parsed
-                i += 2
-            case "--credential":
-                guard i + 1 < args.count, let parsed = UUID(uuidString: args[i + 1]) else {
-                    throw AgentSessionRegistryError.invalidInput("Invalid --credential UUID")
-                }
-                credentialID = parsed
-                i += 2
-            default:
-                throw AgentSessionRegistryError.invalidInput("Unknown option '\(arg)' for `ohm vault \(action)`")
+    /// The arguments of `ohm sign-in` as `browser_sign_in` takes them.
+    public static func parseSignIn(_ args: [String]) throws -> [String: String] {
+        var arguments: [String: String] = [:]
+        var rest = args[...]
+        while let option = rest.popFirst() {
+            guard let name = ["--tab": "tabID", "--account": "account"][option], let value = rest.popFirst(),
+                name != "tabID" || UUID(uuidString: value) != nil
+            else {
+                throw AgentSessionRegistryError.invalidInput("Usage: ohm sign-in [--tab <id>] [--account <name>]")
             }
+            arguments[name] = value
         }
-        switch action {
-        case "list":
-            return .list(origin: origin, asJSON: asJSON)
-        case "fill":
-            guard let credentialID else { throw usage }
-            return .fill(tabID: tabID, credentialID: credentialID, asJSON: asJSON)
-        case "totp":
-            guard let credentialID else { throw usage }
-            return .totp(tabID: tabID, credentialID: credentialID, asJSON: asJSON)
-        case "passkey":
-            guard let credentialID else { throw usage }
-            return .passkey(tabID: tabID, credentialID: credentialID, asJSON: asJSON)
-        default:
-            throw usage
-        }
+        return arguments
     }
 
     public static func parseDurationSeconds(_ raw: String) -> TimeInterval? {

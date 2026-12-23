@@ -51,9 +51,9 @@ extension BrowserMacApplication {
         )
     }
 
-    /// Shows the passwords of `spaceID`, or of the Space the person is using, in the Passwords window.
-    func openPasswords(of spaceID: UUID? = nil) {
-        OrbitPasswordsWindowController.shared.show(application: self, spaceID: spaceID)
+    /// Shows the saved passwords in the Passwords window.
+    func openPasswords() {
+        OrbitPasswordsWindowController.shared.show(application: self)
     }
 
     func flushPendingPersistenceBeforeQuit() async {

@@ -2,8 +2,8 @@ import Foundation
 import Observation
 import OhmCore
 
-/// Brings the passwords, verification codes and passkeys another app hands over into one Space.
-/// Every incoming item ends with one outcome, nothing the Space keeps is replaced, and an import that
+/// Brings the passwords, verification codes and passkeys another app hands over into the library.
+/// Every incoming item ends with one outcome, nothing saved is replaced, and an import that
 /// stops keeps what it saved and goes on from there.
 @Observable
 @MainActor
@@ -13,7 +13,7 @@ final class VaultImport {
     /// Where the import is, and what the person can do next.
     enum State {
         case empty
-        /// Waiting for the other app's items, or comparing them with what the Space keeps.
+        /// Waiting for the other app's items, or comparing them with what is saved.
         case reading
         /// Waiting for the person. An import they stopped is ready to go on.
         case ready(Preview)
@@ -25,13 +25,11 @@ final class VaultImport {
 
     /// What importing comes to: items already done and what the rest will do.
     struct Preview {
-        let spaceID: UUID
         let completed: Int
         let report: CXFImportReport
     }
 
     struct Progress: Equatable {
-        let spaceID: UUID
         let completed: Int
         let total: Int
     }
@@ -39,7 +37,8 @@ final class VaultImport {
     /// The items still to import. It holds secrets, so it lives in memory only, outside what views see.
     private struct Run {
         let batch: CXFImportBatch
-        var spaceID: UUID
+        /// The Space they are saved in.
+        let spaceID: UUID
         let browser: BrowserStore
         /// What became of the items done so far, which are the batch's first `report.recorded`.
         var report: CXFImportReport
@@ -66,8 +65,8 @@ final class VaultImport {
     // MARK: - Variables
 
     private(set) var state = State.empty
-    /// The Space the items still to import are for.
-    var spaceID: UUID? { run?.spaceID }
+    /// Whether items are still to import.
+    var isPending: Bool { run != nil }
     /// How many times an import saved something, for a list to load again.
     private(set) var savedRevision = 0
     @ObservationIgnored private var run: Run?
@@ -92,34 +91,28 @@ final class VaultImport {
 
     /// Takes the items the system holds for `token`. An import that is running finishes first.
     @available(macOS 26.0, iOS 26.0, *)
-    func receive(token: UUID, into spaceID: UUID, browser: BrowserStore) async {
+    func receive(token: UUID, browser: BrowserStore) async {
         await settled()
         run = nil
         state = .reading
         do {
-            prepare(try await OhmVaultCXFImporter.importFromSystem(token: token), into: spaceID, browser: browser)
+            prepare(try await OhmVaultCXFImporter.importFromSystem(token: token), browser: browser)
             await settled()
         } catch {
             state = .failed(error.localizedDescription, canRetry: false)
         }
     }
 
-    /// Compares `batch` with what the Space keeps, once a running import is done, and waits for the
+    /// Compares `batch` with what is saved, once a running import is done, and waits for the
     /// person. Saves nothing.
-    func prepare(_ batch: CXFImportBatch, into spaceID: UUID, browser: BrowserStore) {
+    func prepare(_ batch: CXFImportBatch, browser: BrowserStore) {
         perform {
+            guard let spaceID = browser.credentialHome else { throw CredentialVaultError.missingSpace }
             self.run = Run(
                 batch: batch, spaceID: spaceID, browser: browser,
                 report: CXFImportReport(exporterDisplayName: batch.exporterDisplayName, total: batch.items.count))
             try await self.preview()
         }
-    }
-
-    /// Points an import nothing was saved from yet at another Space.
-    func retarget(to spaceID: UUID) {
-        guard case .ready(let preview) = state, preview.completed == 0, preview.spaceID != spaceID else { return }
-        run?.spaceID = spaceID
-        perform { try await self.preview() }
     }
 
     // MARK: - Actions - Importing
@@ -189,7 +182,7 @@ final class VaultImport {
             state = .done(report)
             return
         }
-        state = .ready(Preview(spaceID: run.spaceID, completed: run.report.recorded, report: report))
+        state = .ready(Preview(completed: run.report.recorded, report: report))
     }
 
     private func importRemaining() async throws {
@@ -238,7 +231,7 @@ final class VaultImport {
     }
 
     private func progress(of run: Run) -> Progress {
-        Progress(spaceID: run.spaceID, completed: run.report.recorded, total: run.batch.items.count)
+        Progress(completed: run.report.recorded, total: run.batch.items.count)
     }
 
     /// Throws unless the Space takes imported passwords right now.
@@ -253,8 +246,8 @@ final class VaultImport {
     private func plan(_ run: Run) async throws -> CXFImportPlan {
         try requireAccess(to: run)
         try run.browser.requireImportAccess(in: run.spaceID)
-        let records = try await run.browser.credentialRecords(in: run.spaceID)
-        let passkeys = try await passkeyStore.passkeys(in: run.spaceID)
+        let records = try await run.browser.credentialVault.records()
+        let passkeys = try await passkeyStore.passkeys()
         let batch = run.remaining
         // Comparing thousands of items takes long enough to notice, so it happens off the main actor.
         return await Task.detached(priority: .userInitiated) {
@@ -285,7 +278,7 @@ final class VaultImport {
                 hasHMACSecretExtension: passkey.hasHMACSecretExtension,
                 hasLargeBlobExtension: passkey.hasLargeBlobExtension)
             try await passkeyStore.savePasskey(
-                VaultPasskeyRecord(metadata: metadata, privateKeyData: passkey.privateKeyData), in: run.spaceID)
+                VaultPasskeyRecord(metadata: metadata, privateKeyData: passkey.privateKeyData))
         }
     }
 
@@ -308,13 +301,13 @@ final class VaultImport {
     /// Adds what `login` brings to the saved login `id`. When that one is gone, can't be read, or now
     /// holds another password, `login` is saved beside it instead of over it.
     private func update(_ id: UUID, adding login: CXFImportedLogin, in run: Run) async throws {
-        guard let saved = try await run.browser.credential(id: id, in: run.spaceID),
-            let extras = try? await run.browser.credentialExtras(id: id, in: run.spaceID) ?? .empty,
+        guard let saved = try await run.browser.credentialVault.credential(id: id),
+            let extras = try? await run.browser.credentialVault.extras(id: id) ?? .empty,
             let merged = CXFStoredLogin(CredentialVaultRecord(credential: saved, extras: extras))
                 .adding(login, limits: Self.limits)
         else { return try await add(login, id: UUID(), to: run) }
         _ = try await run.browser.editCredential(
-            id: id, in: run.spaceID,
+            id: id,
             edit: BrowserCredentialEdit(
                 title: saved.descriptor.displayName ?? login.title, username: saved.descriptor.username,
                 sites: Self.sites(merged.origins), password: merged.password,

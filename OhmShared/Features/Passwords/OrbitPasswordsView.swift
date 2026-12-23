@@ -20,7 +20,6 @@ struct OrbitPasswordsView: View {
         content
             .task(id: model.loadKey) { await model.load() }
             .task(id: model.unlockedUntil) { await model.lockWhenDue() }
-            .onChange(of: model.isSpaceLocked) { _, isLocked in if isLocked { model.lock() } }
             .onDisappear { model.lock() }
             .sheet(item: $model.draft) { OrbitPasswordEditor(model: model, draft: $0) }
             .confirmationDialog(deletionTitle, isPresented: isDeleting) {
@@ -101,28 +100,20 @@ private struct OrbitPasswordsLockedView: View {
     var body: some View {
         VStack(spacing: 6) {
             tile.padding(.bottom, 18)
-            if let space = model.space, model.isSpaceLocked {
-                Text("“\(space.settings.name)” Is Locked").font(.title.bold())
-                Text("Unlock the Space to see its passwords.")
-                SpaceUnlockButton(space: space, access: model.spaceAccess)
-                    .keyboardShortcut(.defaultAction)
-                    .padding(.top, 14)
-            } else {
-                Text("Passwords Is Locked").font(.title.bold())
-                Text("Unlock to see the passwords saved in Ohm.")
-                Button("Unlock…") { Task { await model.unlock() } }
-                    .keyboardShortcut(.defaultAction)
-                    .padding(.top, 14)
-                if let failure = model.failure {
-                    Text(verbatim: failure).font(.subheadline).foregroundStyle(OhmStatusTone.danger.color)
-                }
+            Text("Passwords Is Locked").font(.title.bold())
+            Text("Unlock to see the passwords saved in Ohm.")
+            Button("Unlock…") { Task { await model.unlock() } }
+                .keyboardShortcut(.defaultAction)
+                .padding(.top, 14)
+            if let failure = model.failure {
+                Text(verbatim: failure).font(.subheadline).foregroundStyle(OhmStatusTone.danger.color)
             }
         }
         .controlSize(.large)
         .multilineTextAlignment(.center)
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: [model.spaceID?.uuidString, String(model.isSpaceLocked)]) { await model.open() }
+        .task { await model.open() }
     }
 
     // MARK: - Actions - Layout

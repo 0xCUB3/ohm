@@ -832,6 +832,14 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
     }
 
+    /// Whether the engine presses the page as the person does. WebKit presses
+    /// from a script instead, which there may open a window too.
+    var pressesThroughEngine: Bool { pageEngine.contentScripting != nil }
+
+    func press(at point: CGPoint) async -> Bool {
+        await enginePage.deliver(.click(at: PagePoint(x: point.x, y: point.y)), timeout: .seconds(5))?.delivered == true
+    }
+
     /// The document whole-page translation rewrites, on the engine the page
     /// is on now.
     var translationDocument: BrowserTranslationDocument? { engineAdapter.translationDocument }

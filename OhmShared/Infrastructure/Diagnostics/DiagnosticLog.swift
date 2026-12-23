@@ -11,6 +11,7 @@ struct DiagnosticLog: Sendable {
     /// The subsystem every category of Ohm's log is written under.
     static let subsystem = ProductIdentity.bundleIdentifier
 
+    static let credentialLibrary = DiagnosticLog(category: "CredentialLibrary")
     static let downloads = DiagnosticLog(category: "Downloads")
     /// Which pages each window shows, the engine told to show or hide a page,
     /// Picture in Picture and what memory pressure takes back. Pages are named

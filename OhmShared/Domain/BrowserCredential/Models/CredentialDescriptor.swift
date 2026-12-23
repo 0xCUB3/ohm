@@ -1,7 +1,8 @@
 import Foundation
 
 /// What a saved login says about itself, without its password: where it signs
-/// in, as whom, and when it was saved, changed and used. `sites` are the other
+/// in, as whom, and when it was saved, changed and used. `spaceID` is the Space
+/// it was saved in, whose lock covers it. `sites` are the other
 /// sites the person added to the login, beside the one it was saved for, and
 /// `passwordChangedAt` is when its password last changed. Both are keys older
 /// builds ignore.
@@ -59,6 +60,19 @@ struct CredentialDescriptor: Codable, Equatable, Identifiable, Sendable {
         self.sites = sites
         self.passwordChangedAt = passwordChangedAt
     }
+
+    // MARK: - Actions - Moving
+
+    /// The login as saved in the Space `spaceID`, under the name `id`, with
+    /// everything else unchanged.
+    func moved(to spaceID: UUID, as id: UUID) -> CredentialDescriptor {
+        CredentialDescriptor(
+            id: id, spaceID: spaceID, origin: origin, scope: scope, username: username, displayName: displayName,
+            createdAt: createdAt, updatedAt: updatedAt, lastUsedAt: lastUsedAt, isSynchronizable: isSynchronizable,
+            sites: sites, passwordChangedAt: passwordChangedAt)
+    }
+
+    // MARK: - Actions - Coding
 
     private enum CodingKeys: String, CodingKey {
         case id

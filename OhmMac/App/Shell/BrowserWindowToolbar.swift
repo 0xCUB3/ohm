@@ -109,6 +109,10 @@ final class BrowserWindowToolbar: NSObject {
     func attach(to window: NSWindow) {
         guard self.window !== window else { return }
         self.window = window
+        observations.append(
+            window.observe(\.effectiveAppearance) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.dressAskItems() }
+            })
         follow()
     }
 
@@ -142,6 +146,7 @@ final class BrowserWindowToolbar: NSObject {
         }
         for item in toolbar.items { refresh(item) }
         limitPage()
+        dressAskItems()
         // What it shows is gone, or its Space has locked.
         if let popover {
             let kind = BrowserToolbarItem.named(popover.name, in: state)
@@ -162,6 +167,22 @@ final class BrowserWindowToolbar: NSObject {
             : NSSplitViewItem.unspecifiedDimension
         if page.minimumThickness != width { page.minimumThickness = width }
         if ask.collapseBehavior != .useConstraints { ask.collapseBehavior = .useConstraints }
+    }
+
+    /// Keeps what is over Ask in the window's own appearance. The rest of the bar follows the page's color.
+    private func dressAskItems() {
+        guard let page, let window, let bar = window.standardWindowButton(.closeButton)?.superview?.superview
+        else { return }
+        func dress(_ view: NSView) {
+            for part in view.subviews {
+                let place = part.convert(part.bounds, to: nil)
+                let isOverAsk = askWidth > 0 && place.minX >= page.upperBound
+                let own = isOverAsk ? window.effectiveAppearance : nil
+                if part.appearance != own { part.appearance = own }
+                if !isOverAsk, place.maxX > page.upperBound { dress(part) }
+            }
+        }
+        dress(bar)
     }
 
     private func refresh(_ item: NSToolbarItem) {

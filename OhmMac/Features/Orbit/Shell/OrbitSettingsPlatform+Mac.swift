@@ -12,7 +12,7 @@ enum OrbitSettingsPlatform {
     static let separatorColor = Color(nsColor: .separatorColor)
 
     /// Shows a Space's passwords in the Passwords window.
-    @MainActor static var openPasswords: (UUID) -> Void = { _ in }
+    @MainActor static var openPasswords: () -> Void = {}
 
     // MARK: - Actions - Images
 

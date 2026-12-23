@@ -13,7 +13,7 @@ final class KeychainCredentialVaultTests: XCTestCase {
         var written = descriptor(id: UUID(), spaceID: spaceID, username: "person")
         written.isSynchronizable = true
         let item = try CredentialKeychainCodec().item(
-            for: BrowserCredential(descriptor: written, password: "secret"), expectedSpaceID: spaceID)
+            for: BrowserCredential(descriptor: written, password: "secret"))
 
         let older = try JSONDecoder().decode(PreS62CredentialDescriptor.self, from: item.metadata)
         XCTAssertEqual(older.spaceID.rawValue, spaceID)
@@ -24,8 +24,8 @@ final class KeychainCredentialVaultTests: XCTestCase {
         let olderItem = CredentialKeychainItem(
             account: item.account, metadata: try JSONEncoder().encode(older), secret: item.secret,
             isSynchronizable: true)
-        let vault = await vault(holding: [olderItem], in: spaceID)
-        let read = try await vault.descriptors(in: spaceID)
+        let vault = await vault(holding: [olderItem])
+        let read = try await vault.descriptors()
         XCTAssertEqual(read, [written])
     }
 
@@ -35,10 +35,10 @@ final class KeychainCredentialVaultTests: XCTestCase {
         let origin = try XCTUnwrap(CredentialOrigin(url: URL(string: "http://[2001:DB8::1]:8001/login")!))
         let written = descriptor(id: UUID(), spaceID: spaceID, username: "person", origin: origin)
         let item = try CredentialKeychainCodec().item(
-            for: BrowserCredential(descriptor: written, password: "secret"), expectedSpaceID: spaceID)
-        let vault = await vault(holding: [item], in: spaceID)
+            for: BrowserCredential(descriptor: written, password: "secret"))
+        let vault = await vault(holding: [item])
 
-        let read = try await vault.descriptors(in: spaceID)
+        let read = try await vault.descriptors()
         XCTAssertEqual(read, [written])
         XCTAssertEqual(read.first?.origin.host, "2001:db8::1")
     }
@@ -53,7 +53,7 @@ final class KeychainCredentialVaultTests: XCTestCase {
 
         XCTAssertThrowsError(
             try CredentialKeychainCodec().item(
-                for: BrowserCredential(descriptor: written, password: "secret"), expectedSpaceID: spaceID)
+                for: BrowserCredential(descriptor: written, password: "secret"))
         ) { error in
             XCTAssertEqual(error as? CredentialVaultError, .malformedStoredCredential)
         }
@@ -69,23 +69,22 @@ final class KeychainCredentialVaultTests: XCTestCase {
             origin: CredentialOrigin(scheme: "https", host: "fe80::1%en0", port: 443))
         let unreadableItem = try keychainItem(descriptor: unreadable, password: "zone-secret")
         let store = InMemoryCredentialKeychainStore()
-        let vault = await vault(over: store, holding: [unreadableItem], in: spaceID)
+        let vault = await vault(over: store, holding: [unreadableItem])
 
-        try await vault.save(BrowserCredential(descriptor: readable, password: "secret"), in: spaceID)
-        let listed = try await vault.descriptors(in: spaceID)
+        try await vault.save(BrowserCredential(descriptor: readable, password: "secret"))
+        let listed = try await vault.descriptors()
         XCTAssertEqual(listed, [readable])
-        let inventory = try await vault.inventory(in: spaceID)
+        let inventory = try await vault.inventory()
         XCTAssertEqual(inventory.descriptors, [readable])
 
-        try await vault.delete(id: readable.id, in: spaceID)
-        let kept = await store.items(in: CredentialKeychainNamespace.service(for: spaceID, prefix: "test.ohm"))
+        try await vault.delete(id: readable.id)
+        let kept = await store.items(in: CredentialKeychainNamespace.service(prefix: "test.ohm"))
         XCTAssertEqual(kept, [unreadableItem])
     }
 
     /// What a login keeps beside its password lives in a companion item: the
     /// login's own item stays as older builds read it, the list says whether
-    /// it keeps notes and a code, and the companion goes with its login, even
-    /// a local one whose login an older build deleted.
+    /// it keeps notes and a code, and the companion goes with its login.
     func testNotesAndCodesLiveBesideTheLoginAndGoWithIt() async throws {
         let spaceID = UUID()
         let store = InMemoryCredentialKeychainStore()
@@ -95,76 +94,31 @@ final class KeychainCredentialVaultTests: XCTestCase {
         let extras = BrowserCredentialExtras(
             notes: "In the safe.", codeLink: "otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP")
         for saved in [login, other] {
-            try await vault.save(BrowserCredential(descriptor: saved, password: "secret"), in: spaceID)
-            try await vault.saveExtras(extras, for: saved, in: spaceID)
+            try await vault.save(BrowserCredential(descriptor: saved, password: "secret"))
+            try await vault.saveExtras(extras, for: saved)
         }
-        let service = CredentialKeychainNamespace.service(for: spaceID, prefix: "test.ohm")
-        let extrasService = CredentialKeychainNamespace.extrasService(for: spaceID, prefix: "test.ohm")
+        let service = CredentialKeychainNamespace.service(prefix: "test.ohm")
+        let extrasService = CredentialKeychainNamespace.extrasService(prefix: "test.ohm")
 
-        let inventory = try await vault.inventory(in: spaceID)
+        let inventory = try await vault.inventory()
         XCTAssertEqual(inventory.extras[login.id], BrowserCredentialExtrasSummary(hasNotes: true, hasCode: true))
         let loginItem = try await store.item(account: login.id.uuidString.lowercased(), in: service)
         XCTAssertEqual(loginItem.map { String(decoding: $0.secret, as: UTF8.self) }, "secret")
-        let read = try await vault.extras(id: login.id, in: spaceID)
+        let read = try await vault.extras(id: login.id)
         XCTAssertEqual(read, extras)
 
-        try await vault.delete(id: login.id, in: spaceID)
-        try await store.delete(account: other.id.uuidString.lowercased(), in: service)
-        _ = try await vault.inventory(in: spaceID)
+        try await vault.delete(id: login.id)
+        try await vault.delete(id: other.id)
         let companions = try await store.items(in: extrasService)
         XCTAssertTrue(companions.isEmpty)
     }
 
-    /// A companion in iCloud is never taken for an orphan, since iCloud may
-    /// bring its login after it and removing it would remove it everywhere; a
-    /// local one whose login is gone goes. A companion whose login keeps the
-    /// other iCloud choice, as after an older build moved the logins alone,
-    /// follows its login.
-    func testCompanionsInICloudOutliveAMissingLoginAndFollowTheirLoginsICloudChoice() async throws {
-        let spaceID = UUID()
-        let store = InMemoryCredentialKeychainStore()
-        let vault = KeychainCredentialVault(store: store, servicePrefix: "test.ohm")
-        let extras = BrowserCredentialExtras(notes: "Kept.", codeLink: "otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP")
-        var arriving = descriptor(id: UUID(), spaceID: spaceID, username: "arriving")
-        arriving.isSynchronizable = true
-        let deleted = descriptor(id: UUID(), spaceID: spaceID, username: "deleted")
-        let moved = descriptor(id: UUID(), spaceID: spaceID, username: "moved")
-        let kept = descriptor(id: UUID(), spaceID: spaceID, username: "kept")
-        for login in [arriving, deleted, moved, kept] {
-            try await vault.save(BrowserCredential(descriptor: login, password: "secret"), in: spaceID)
-            try await vault.saveExtras(extras, for: login, in: spaceID)
-        }
-        let service = CredentialKeychainNamespace.service(for: spaceID, prefix: "test.ohm")
-        let extrasService = CredentialKeychainNamespace.extrasService(for: spaceID, prefix: "test.ohm")
-        // iCloud has brought the companion of `arriving` but not yet its login;
-        // an older build deleted `deleted` and moved `moved` into iCloud alone.
-        try await store.delete(account: arriving.id.uuidString.lowercased(), in: service)
-        try await store.delete(account: deleted.id.uuidString.lowercased(), in: service)
-        var movedInICloud = moved
-        movedInICloud.isSynchronizable = true
-        try await store.upsert(try keychainItem(descriptor: movedInICloud, password: "secret"), in: service)
-
-        _ = try await vault.inventory(in: spaceID)
-
-        let companions = Dictionary(
-            uniqueKeysWithValues: try await store.items(in: extrasService).map { ($0.account, $0.isSynchronizable) })
-        XCTAssertEqual(
-            companions,
-            [
-                arriving.id.uuidString.lowercased(): true,
-                moved.id.uuidString.lowercased(): true,
-                kept.id.uuidString.lowercased(): false,
-            ])
-        let movedExtras = try await vault.extras(id: moved.id, in: spaceID)
-        XCTAssertEqual(movedExtras, extras)
-    }
-
     private func vault(
         over store: InMemoryCredentialKeychainStore = InMemoryCredentialKeychainStore(),
-        holding items: [CredentialKeychainItem], in spaceID: UUID
+        holding items: [CredentialKeychainItem]
     ) async -> KeychainCredentialVault {
         for item in items {
-            await store.upsert(item, in: CredentialKeychainNamespace.service(for: spaceID, prefix: "test.ohm"))
+            await store.upsert(item, in: CredentialKeychainNamespace.service(prefix: "test.ohm"))
         }
         return KeychainCredentialVault(store: store, servicePrefix: "test.ohm")
     }

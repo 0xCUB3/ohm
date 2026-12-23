@@ -17,7 +17,6 @@ Every Space of a group uses the same:
 
 - Sign-ins, cookies, caches and other website data
 - History
-- Ohm Passwords
 - Extensions on Mac
 - Site permissions
 - How long history, archived tabs and the download list are kept
@@ -33,9 +32,9 @@ Each Space of a new group has its own pinned tabs. In a group from an earlier ve
 
 ## Delete a Space in a group
 
-Deleting a Sub-Space deletes its tabs. Its group keeps the sign-ins, history and passwords it shares.
+Deleting a Sub-Space deletes its tabs. Its group keeps the sign-ins and history it shares.
 
-Deleting a primary hands its group to the first of its Sub-Spaces, with the group's sign-ins, history, passwords and pinned tabs. Unlock a locked group before you delete its primary.
+Deleting a primary hands its group to the first of its Sub-Spaces, with the group's sign-ins, history and pinned tabs. Unlock a locked group before you delete its primary.
 
 ## Open a page under another account
 

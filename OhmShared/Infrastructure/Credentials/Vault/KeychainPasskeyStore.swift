@@ -1,139 +1,125 @@
 import Foundation
 import OhmCore
 
-/// Keychain-backed storage for Ohm Vault WebAuthn P-256 passkeys.
-/// Passkey metadata is stored in Keychain attributes (`kSecAttrGeneric`), while
-/// private key bytes live solely in the encrypted Keychain secret payload (`kSecValueData`),
-/// never written to plaintext files or logs.
+/// Keychain-backed storage for Ohm Vault WebAuthn P-256 passkeys, in the one
+/// library every Space uses. Passkey metadata is stored in Keychain attributes
+/// (`kSecAttrGeneric`), while private key bytes live solely in the encrypted
+/// Keychain secret payload (`kSecValueData`), never written to plaintext files
+/// or logs. It answers nothing saved in a Space that is locked now.
 actor KeychainPasskeyStore: VaultPasskeyStoring {
     // MARK: - Variables
 
     private let store: any CredentialKeychainStoring
-    private let servicePrefix: String
-    /// The Spaces whose passkeys a Space may use, itself first, as its passwords are shared.
-    private var sharing: @Sendable (UUID) async -> [UUID] = { [$0] }
-    private let encoder: JSONEncoder = {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        return encoder
-    }()
-    private let decoder = JSONDecoder()
+    private let service: String
+    private let locks: CredentialSpaceLocks
+    /// Brings in what earlier builds filed under Spaces.
+    private let move: CredentialLibraryMove
 
     // MARK: - Initializers
 
     init(
         store: any CredentialKeychainStoring = SecurityCredentialKeychainStore(),
-        servicePrefix: String = CredentialKeychainNamespace.productionPrefix
+        servicePrefix: String = CredentialKeychainNamespace.productionPrefix,
+        locks: @escaping CredentialSpaceLocks
     ) {
         self.store = store
-        self.servicePrefix = servicePrefix
-    }
-
-    func share(_ sharing: @escaping @Sendable (UUID) async -> [UUID]) {
-        self.sharing = sharing
+        self.locks = locks
+        service = CredentialKeychainNamespace.passkeysService(prefix: servicePrefix)
+        move = CredentialLibraryMove(
+            CredentialLibraryMigration(store: store, prefix: servicePrefix, shelf: .passkeys, locks: locks))
     }
 
     // MARK: - Actions - Reading
 
-    func passkeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
-        let items = try await store.descriptorItems(in: service(for: spaceID))
-        return items.compactMap { decodeMetadata(from: $0, expectedSpaceID: spaceID) }
-            .sorted { $0.createdAt < $1.createdAt }
+    func passkeys() async throws -> [VaultPasskeyMetadata] {
+        await move.finish()
+        return await shown(
+            try await store.descriptorItems(in: service).compactMap {
+                VaultPasskeyMetadata(account: $0.account, stored: $0.metadata)
+            }
+        )
+        .sorted { $0.createdAt < $1.createdAt }
     }
 
-    func usablePasskeys(in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
-        var seen: Set<Data> = []
-        var usable: [VaultPasskeyMetadata] = []
-        for vault in await sharing(spaceID) {
-            usable += try await passkeys(in: vault).filter { seen.insert($0.credentialID).inserted }
+    func homes() async throws -> [UUID: UUID] {
+        await move.finish()
+        return try await store.descriptorItems(in: service).reduce(into: [:]) { homes, item in
+            if let passkey = VaultPasskeyMetadata(account: item.account, stored: item.metadata) {
+                homes[passkey.id] = passkey.spaceID
+            }
         }
-        return usable
     }
 
-    func passkeys(matchingRPID rpId: String, in spaceID: UUID) async throws -> [VaultPasskeyMetadata] {
-        let normalized = rpId.lowercased()
-        return try await usablePasskeys(in: spaceID).filter { $0.rpId == normalized }
-    }
-
-    func passkeyRecord(id: UUID, in spaceID: UUID) async throws -> VaultPasskeyRecord? {
-        for vault in await sharing(spaceID) {
-            if let record = try await ownRecord(id: id, in: vault) { return record }
-        }
-        return nil
-    }
-
-    private func ownRecord(id: UUID, in spaceID: UUID) async throws -> VaultPasskeyRecord? {
-        let account = accountKey(for: id)
-        guard let item = try await store.item(account: account, in: service(for: spaceID)),
-            let metadata = decodeMetadata(
-                account: item.account,
-                metadataData: item.metadata,
-                expectedSpaceID: spaceID
-            ),
-            metadata.id == id
-        else {
-            return nil
-        }
+    func passkeyRecord(id: UUID) async throws -> VaultPasskeyRecord? {
+        await move.finish()
+        guard let item = try await store.item(account: id.passkeyAccount, in: service),
+            let metadata = VaultPasskeyMetadata(account: item.account, stored: item.metadata),
+            await !shown([metadata]).isEmpty
+        else { return nil }
         return VaultPasskeyRecord(metadata: metadata, privateKeyData: item.secret)
+    }
+
+    private func shown(_ passkeys: [VaultPasskeyMetadata]) async -> [VaultPasskeyMetadata] {
+        let locks = await locks(Set(passkeys.map(\.spaceID)))
+        return passkeys.filter { locks[$0.spaceID] != .locked }
     }
 
     // MARK: - Actions - Writing
 
-    func savePasskey(_ record: VaultPasskeyRecord, in spaceID: UUID) async throws {
-        // A shared passkey stays where it is kept.
-        let home = record.metadata.spaceID
-        guard await sharing(spaceID).contains(home) else {
-            throw CredentialVaultError.spaceMismatch(expected: spaceID, actual: record.metadata.spaceID)
-        }
-        let metadataData = try encoder.encode(record.metadata)
-        let item = CredentialKeychainItem(
-            account: accountKey(for: record.metadata.id),
-            metadata: metadataData,
-            secret: record.privateKeyData,
-            isSynchronizable: false
-        )
-        try await store.upsert(item, in: service(for: home))
+    func savePasskey(_ record: VaultPasskeyRecord) async throws {
+        await move.finish()
+        try await store.upsert(try CredentialKeychainItem(record), in: service)
     }
 
-    func deletePasskey(id: UUID, in spaceID: UUID) async throws {
-        // Only where it is found first, so a copy another Space keeps stays.
-        for vault in await sharing(spaceID) where try await ownRecord(id: id, in: vault) != nil {
-            return try await store.delete(account: accountKey(for: id), in: service(for: vault))
-        }
+    func deletePasskey(id: UUID) async throws {
+        await move.finish()
+        try await move.migration.forget(id)
+        try await store.delete(account: id.passkeyAccount, in: service)
     }
+}
 
-    func deleteAll(in spaceID: UUID) async throws {
-        try await store.deleteAll(in: service(for: spaceID))
+// MARK: - Library
+
+extension CredentialLibraryShelf {
+    /// The passkeys Spaces kept. Of two copies of one, the one that signed more
+    /// is kept, since sites turn down a count that goes back.
+    static let passkeys = CredentialLibraryShelf(
+        suffix: "-passkeys", companionSuffix: nil,
+        label: { account, metadata in
+            VaultPasskeyMetadata(account: account, stored: metadata).map {
+                Label(
+                    id: $0.id, spaceID: $0.spaceID, subject: Data("\($0.rpId)/\($0.credentialIDBase64URL)".utf8),
+                    updatedAt: $0.lastUsedAt ?? $0.createdAt, progress: $0.signCount)
+            }
+        },
+        renamed: { item, id, spaceID in
+            guard let passkey = VaultPasskeyMetadata(account: item.account, stored: item.metadata) else { return nil }
+            guard passkey.id != id || passkey.spaceID != spaceID else { return item }
+            return try? CredentialKeychainItem(
+                VaultPasskeyRecord(metadata: passkey.moved(to: spaceID, as: id), privateKeyData: item.secret))
+        },
+        companion: { _, _, _ in nil })
+}
+
+extension UUID {
+    fileprivate var passkeyAccount: String { uuidString.lowercased() }
+}
+
+extension VaultPasskeyMetadata {
+    /// What a stored item says of its passkey, or nil when it isn't one.
+    fileprivate init?(account: String, stored: Data) {
+        guard let metadata = try? JSONDecoder().decode(Self.self, from: stored), metadata.id.passkeyAccount == account
+        else { return nil }
+        self = metadata
     }
+}
 
-    // MARK: - Actions - Helpers
-
-    private func service(for spaceID: UUID) -> String {
-        CredentialKeychainNamespace.passkeysService(for: spaceID, prefix: servicePrefix)
-    }
-
-    private func accountKey(for id: UUID) -> String {
-        id.uuidString.lowercased()
-    }
-
-    private func decodeMetadata(
-        from item: CredentialKeychainDescriptorItem,
-        expectedSpaceID: UUID
-    ) -> VaultPasskeyMetadata? {
-        decodeMetadata(account: item.account, metadataData: item.metadata, expectedSpaceID: expectedSpaceID)
-    }
-
-    private func decodeMetadata(
-        account: String,
-        metadataData: Data,
-        expectedSpaceID: UUID
-    ) -> VaultPasskeyMetadata? {
-        guard let metadata = try? decoder.decode(VaultPasskeyMetadata.self, from: metadataData),
-            metadata.spaceID == expectedSpaceID,
-            accountKey(for: metadata.id) == account
-        else {
-            return nil
-        }
-        return metadata
+extension CredentialKeychainItem {
+    fileprivate init(_ passkey: VaultPasskeyRecord) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        self.init(
+            account: passkey.metadata.id.passkeyAccount, metadata: try encoder.encode(passkey.metadata),
+            secret: passkey.privateKeyData, isSynchronizable: false)
     }
 }

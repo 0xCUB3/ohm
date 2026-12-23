@@ -534,6 +534,8 @@ export class CoreStateChanges implements ChangePerformer<ChangeApplication> {
     public releaseNotesDue(): void {}
     public saved(): void {}
     public sessionAdopted(): void {}
+    /** The desktop interface keeps no provider sign-ins yet, and reports nothing that would lead to one. */
+    public signedInWithProvider(): void {}
     /** The Windows interface does not offer Site Control top actions yet. */
     public siteControlTopActionsChanged(): void {}
     public storageFailed(): void {}

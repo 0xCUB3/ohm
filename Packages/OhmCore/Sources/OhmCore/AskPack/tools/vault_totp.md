@@ -1,1 +1,0 @@
-Blindly compute and inject a live TOTP verification code from Ohm Vault into a tab's OTP field after verifying the tab's eTLD+1 origin and the credential's Agent Access Policy. Never returns the code.

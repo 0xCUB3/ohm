@@ -128,6 +128,7 @@ final class BrowserPageAutofill: PageAutofilling {
 
     /// The suggestions for the focused field, best first.
     private(set) var choices: [AutofillChoice] = []
+    private(set) lazy var signIn = PageSignIn(autofill: self)
     private let menu = AutofillMenu()
     private let button = AutofillKeyButton()
     private let pageWatch = AutofillPageWatch()
@@ -158,13 +159,18 @@ final class BrowserPageAutofill: PageAutofilling {
 
     // MARK: - Actions - Following
 
-    /// Follows the page's requests, held keys and submitted passwords from
-    /// now on.
+    /// Follows the page's requests, held keys, submitted passwords and
+    /// sign-ins from now on.
     func start() {
+        signIn.start()
+        followState()
+    }
+
+    private func followState() {
         withObservationTracking {
             follow()
         } onChange: { [weak self] in
-            Task { @MainActor in self?.start() }
+            Task { @MainActor in self?.followState() }
         }
     }
 

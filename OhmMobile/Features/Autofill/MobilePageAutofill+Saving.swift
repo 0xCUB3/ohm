@@ -7,8 +7,12 @@ extension MobilePageAutofill {
     /// is locked or keeps no passwords, or the person asked never to save for
     /// the site.
     func store(saving candidate: BrowserCredentialSaveCandidate) -> BrowserStore? {
-        guard !candidate.isCrossOriginFrame, candidate.origin == candidate.topLevelOrigin, let page,
-            let browser = openStore, browser.offersToSaveCredentials(for: candidate.origin, in: page.spaceID)
+        candidate.isCrossOriginFrame || candidate.origin != candidate.topLevelOrigin
+            ? nil : store(savingFor: candidate.origin)
+    }
+
+    func store(savingFor site: CredentialOrigin) -> BrowserStore? {
+        guard let page, let browser = openStore, browser.offersToSaveCredentials(for: site, in: page.spaceID)
         else { return nil }
         return browser
     }

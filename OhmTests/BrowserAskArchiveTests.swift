@@ -263,7 +263,8 @@ final class BrowserAskArchiveTests: XCTestCase {
         backend.emit(.stepStarted(id: "1", toolName: "browser_read"))
         backend.emit(.stepDetail(id: "1", detail: "example.com/fares"))
         backend.emit(.stepFinished(id: "1", isError: false))
-        backend.emit(.signInUsed(VaultUse(kind: .password, site: "example.com", account: "me@example.com")))
+        backend.emit(
+            .signInUsed(VaultUse(kind: .signIn(method: "password"), site: "example.com", account: "me@example.com")))
         backend.emit(.stepStarted(id: "2", toolName: "browser_act"))
         await waitUntil { store.thread(thread.id)?.turns.last?.steps.count == 3 }
         // Saved while the turn still runs, which is all a crash leaves.
@@ -897,6 +898,28 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(store.chats(in: there).map(\.id), [waiting.id])
         store.spaceWent(there, to: nil)
         XCTAssertEqual(Set(store.threads.map(\.id)), [own.id, quiet.id, old.id])
+    }
+
+    func testTheSidebarOpensEachTabsOwnChatAndANewOneBesideOthers() {
+        let store = makeStore(local: Self.makeReadyEventStreamBackend())
+        store.isSpaceLocked = { _ in false }
+        let (space, other, practice, fresh, asked) = (UUID(), UUID(), UUID(), UUID(), UUID())
+        let elsewhere = store.startThread(in: other)
+        let about = store.startThread(in: space)
+        store.bindThread(about.id, toTab: asked)
+        let chat = store.startThread(in: space)
+        store.show(chat.id)
+        store.keepChat(besideTab: practice, in: space)
+
+        store.showChat(besideTab: fresh, in: space)
+        XCTAssertNil(store.current(in: space), "A page nobody asked about starts a chat of its own.")
+        store.showChat(besideTab: practice, in: space)
+        XCTAssertEqual(store.current(in: space)?.id, chat.id)
+        store.showChat(besideTab: asked, in: space)
+        XCTAssertEqual(store.current(in: space)?.id, about.id)
+        store.chatsBesideTabs[fresh] = elsewhere.id
+        store.showChat(besideTab: fresh, in: space)
+        XCTAssertNil(store.current(in: space), "Another Space's chat stays there.")
     }
 
     func testAChatLeftBlankGoesAwayUnlessItHoldsSomething() {
@@ -2270,7 +2293,7 @@ final class BrowserAskArchiveTests: XCTestCase {
     }
 
     func testALinkedDeviceIsNotToldOfSignInsAndPayments() {
-        let use = VaultUse(kind: .password, site: "example.com", account: "name")
+        let use = VaultUse(kind: .signIn(method: "password"), site: "example.com", account: "name")
         XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .signInUsed(use)))
         XCTAssertNil(OhmMacDeviceLinkHost.streamEvent(from: .paidUnasked(summary: "Pay", site: "example.com")))
         XCTAssertNotNil(OhmMacDeviceLinkHost.streamEvent(from: .textDelta("Hi")))

@@ -2,7 +2,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// The Ad Blocker's settings. Simple is whether it is on, what it blocks and
-/// hides, and updating. Advanced is what's behind that: every list, the
+/// hides, and updating. Advanced is what's behind that: every list and the
 /// person's own filters, the sites it is paused on and a backup. Both show the
 /// same choices, so nothing depends on which one is open.
 struct OrbitAdBlockerSettingsPane: View {
@@ -21,7 +21,7 @@ struct OrbitAdBlockerSettingsPane: View {
 
     #if os(macOS)
         private enum Sheet: Identifiable {
-            case lists, filters, pausedSites
+            case lists, pausedSites
 
             var id: Self { self }
         }
@@ -43,8 +43,6 @@ struct OrbitAdBlockerSettingsPane: View {
     @State private var backupFailure: String?
     #if os(macOS)
         @State private var sheet: Sheet?
-    #else
-        @State private var editsFilters = false
     #endif
 
     private var pausedSites: [SiteContentBlocking] { Self.pausedSites(of: browser, access: spaceAccess) }
@@ -116,7 +114,6 @@ struct OrbitAdBlockerSettingsPane: View {
             .sheet(item: $sheet) { sheet in
                 switch sheet {
                 case .lists: OrbitFilterListsView(core: core)
-                case .filters: myFilters
                 case .pausedSites: pausedSitesSheet
                 }
             }
@@ -164,13 +161,10 @@ struct OrbitAdBlockerSettingsPane: View {
                     }
                 }
                 OrbitSettingsPopUp("Update lists", selection: schedule) { schedules }
-                OrbitSettingsRow("My filters") {
-                    Button("Edit My Filters…") { sheet = .filters }
-                }
-                .orbitSettingsGroup()
                 OrbitSettingsRow("Paused sites") {
                     Button("Manage Paused Sites…") { sheet = .pausedSites }
                 }
+                .orbitSettingsGroup()
                 OrbitSettingsRow("Backup") {
                     HStack {
                         Button("Export…", action: exportBackup)
@@ -224,7 +218,6 @@ struct OrbitAdBlockerSettingsPane: View {
                 }
             }
             .formStyle(.grouped)
-            .sheet(isPresented: $editsFilters) { myFilters }
         }
 
         @ViewBuilder
@@ -266,7 +259,6 @@ struct OrbitAdBlockerSettingsPane: View {
                 Picker("Update Lists", selection: schedule) { schedules }
             }
             Section {
-                Button("Edit My Filters") { editsFilters = true }
                 NavigationLink {
                     pausedSitesPage
                 } label: {
@@ -326,14 +318,6 @@ struct OrbitAdBlockerSettingsPane: View {
 
     private var schedules: some View {
         ForEach(FilterUpdateSchedule.all, id: \.self) { Text($0.title).tag($0) }
-    }
-
-    private var myFilters: some View {
-        OrbitFilterRulesEditor(
-            core: core, title: String(localized: "My Filters"), text: core.state.filterLists.customFilters
-        ) { (text) throws(Rejection) in
-            _ = try core.send(SetCustomFilters(text: text))
-        }
     }
 
     private func binding(for state: FilterKindState) -> Binding<Bool> {

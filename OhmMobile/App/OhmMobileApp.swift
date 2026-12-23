@@ -158,15 +158,16 @@ private final class BrowserMobileApplication {
         self.pages = pages
         self.spaceAccess = spaceAccess
         downloadNotices.open = { [weak pages] download in pages?.openDownload(download.id, in: .quickLook) }
-        let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch)
-        vault.sharePasskeys { [weak browser] in browser?.credentialSpaceIDs(of: $0) ?? [$0] }
+        let vault = OhmAgentVaultController(isolated: usesIsolatedLaunch, locks: core.credentialLocks)
         vault.spaceLockChecker = { [weak browser, weak spaceAccess] spaceID in
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)
         }
         OhmAgentVaultController.active = vault
         self.vault = vault
-        browser.attachAgentVault(vault)
+        Task { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
+            await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
+        }
         shortcuts = BrowserShortcutStore(core: core, legacyOverrides: legacyDevice.shortcuts)
         self.permissionCenter = permissionCenter
         let pageStoreRegistry = MobileBrowserPageStoreRegistry(primary: pages)
@@ -222,11 +223,10 @@ private final class BrowserMobileApplication {
         .environment(ohm)
         .onContinueUserActivity("ASCredentialExchangeActivity") { activity in
             if #available(iOS 26.0, *),
-                let token = OhmVaultCXFImporter.importToken(from: activity),
-                let spaceID = self.browser.shownSpace?.id
+                let token = OhmVaultCXFImporter.importToken(from: activity)
             {
                 Task {
-                    await self.vault.imports.receive(token: token, into: spaceID, browser: self.browser)
+                    await self.vault.imports.receive(token: token, browser: self.browser)
                 }
             }
         }

@@ -5,7 +5,7 @@ import Foundation
 // MARK: - Types
 
 /// Controls whether an AI agent (Ask thread or `ohm` CLI) may use a vault credential.
-public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable {
+public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable, Comparable {
     /// Agents can never fill or sign with this credential.
     case never
     /// Agents must obtain native confirmation (Touch ID / inline approval) before each use.
@@ -31,6 +31,11 @@ public enum VaultAgentPolicy: String, Codable, Hashable, Sendable, CaseIterable 
         case .whileUnlocked: "Agents can use saved passwords while your device is unlocked."
         case .always: "Agents fill passwords, verification codes and passkeys without asking."
         }
+    }
+
+    /// Whether `left` lets agents do less than `right`.
+    public static func < (left: Self, right: Self) -> Bool {
+        (allCases.firstIndex(of: left) ?? 0) < (allCases.firstIndex(of: right) ?? 0)
     }
 
     public var isBlocked: Bool { self == .never }
@@ -100,49 +105,7 @@ public enum OhmVaultError: Error, Equatable, Sendable, LocalizedError {
     }
 }
 
-/// Safe, secret-free metadata returned by `ohm vault list` and UI lists.
-/// Deliberately contains NO passwords, TOTP secrets, or private key bytes.
-public struct VaultCredentialSummary: Codable, Equatable, Hashable, Sendable, Identifiable {
-    public let id: UUID
-    public let spaceID: UUID
-    public let origin: String
-    public let rpId: String?
-    public let username: String
-    public let displayName: String?
-    public let hasPassword: Bool
-    public let hasTOTP: Bool
-    public let hasPasskey: Bool
-    public let policy: VaultAgentPolicy
-    public let passkeyCredentialID: String?
-
-    public init(
-        id: UUID,
-        spaceID: UUID,
-        origin: String,
-        rpId: String? = nil,
-        username: String,
-        displayName: String? = nil,
-        hasPassword: Bool,
-        hasTOTP: Bool,
-        hasPasskey: Bool,
-        policy: VaultAgentPolicy,
-        passkeyCredentialID: String? = nil
-    ) {
-        self.id = id
-        self.spaceID = spaceID
-        self.origin = origin
-        self.rpId = rpId
-        self.username = username
-        self.displayName = displayName
-        self.hasPassword = hasPassword
-        self.hasTOTP = hasTOTP
-        self.hasPasskey = hasPasskey
-        self.policy = policy
-        self.passkeyCredentialID = passkeyCredentialID
-    }
-}
-
-/// Result of a blind password or TOTP injection. Never contains secret text.
+/// Result of a password Ohm made and filled. Never contains it.
 public struct VaultFillResult: Codable, Equatable, Hashable, Sendable {
     public let ok: Bool
     public let filled: [String]
@@ -160,28 +123,7 @@ public struct VaultFillResult: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Result of an Ohm Vault WebAuthn passkey assertion. Contains only public WebAuthn identifiers.
-public struct VaultPasskeyResult: Codable, Equatable, Hashable, Sendable {
-    public let ok: Bool
-    public let rpId: String
-    public let credentialID: String
-    public let signCount: UInt32
-    public let detail: String?
-    public let account: String?
-
-    public init(
-        ok: Bool, rpId: String, credentialID: String, signCount: UInt32, detail: String? = nil, account: String? = nil
-    ) {
-        self.account = account
-        self.ok = ok
-        self.rpId = rpId
-        self.credentialID = credentialID
-        self.signCount = signCount
-        self.detail = detail
-    }
-}
-
-/// Non-secret metadata for an Ohm Vault P-256 passkey.
+/// Non-secret metadata for an Ohm Vault P-256 passkey. `spaceID` is the Space it was saved in, whose lock covers it.
 public struct VaultPasskeyMetadata: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let id: UUID
     public let spaceID: UUID
@@ -229,6 +171,15 @@ public struct VaultPasskeyMetadata: Codable, Equatable, Hashable, Sendable, Iden
         self.agentPolicy = agentPolicy
         self.hasHMACSecretExtension = hasHMACSecretExtension
         self.hasLargeBlobExtension = hasLargeBlobExtension
+    }
+
+    /// The passkey as saved in the Space `spaceID`, under the name `id`.
+    public func moved(to spaceID: UUID, as id: UUID) -> VaultPasskeyMetadata {
+        VaultPasskeyMetadata(
+            id: id, spaceID: spaceID, credentialID: credentialID, rpId: rpId, userHandle: userHandle,
+            userName: userName, userDisplayName: userDisplayName, signCount: signCount, createdAt: createdAt,
+            lastUsedAt: lastUsedAt, agentPolicy: agentPolicy, hasHMACSecretExtension: hasHMACSecretExtension,
+            hasLargeBlobExtension: hasLargeBlobExtension)
     }
 }
 
@@ -577,7 +528,8 @@ public enum VaultOriginMatcher {
 
     public static func isLoopbackHost(_ host: String) -> Bool {
         let normalized = PublicSuffix.normalizedHost(host)
-        return normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1"
+        return normalized == "localhost" || normalized.hasSuffix(".localhost") || normalized == "127.0.0.1"
+            || normalized == "::1"
     }
 }
 
@@ -617,6 +569,7 @@ public struct VaultAuditEntry: Codable, Equatable, Hashable, Sendable, Identifia
         case importCXF = "import_cxf"
         case exportCXF = "export_cxf"
         case savePassword = "save_password"
+        case useAccount = "use_account"
     }
 
     public enum Outcome: String, Codable, Hashable, Sendable {

@@ -15,11 +15,9 @@ final class VaultSecretsTests: XCTestCase {
         let authenticator = DeviceOwner()
         let browser: BrowserStore
         let spaceID: UUID
-        var isLocked = false
         var now = Date()
         private(set) lazy var secrets = VaultSecrets(
-            passkeyStore: InMemoryVaultPasskeyStore(), authenticator: authenticator,
-            isLocked: { [unowned self] _ in isLocked }, now: { [unowned self] in now })
+            passkeyStore: InMemoryVaultPasskeyStore(), authenticator: authenticator, now: { [unowned self] in now })
 
         init() throws {
             browser = BrowserStore(
@@ -33,12 +31,12 @@ final class VaultSecretsTests: XCTestCase {
             let secret = VaultSecret(
                 id: UUID(), title: "Example", username: "alice", password: password,
                 sites: [try VaultSecrets.site(site)], notes: "pin", codeLink: try VaultSecrets.codeLink("JBSW Y3DP"))
-            try await secrets.save(secret, isNew: true, in: spaceID, browser: browser)
+            try await secrets.save(secret, isNew: true, browser: browser)
             return secret.id
         }
 
         func reveal(_ id: UUID) async throws -> VaultSecret {
-            try await secrets.reveal(id, in: spaceID, browser: browser)
+            try await secrets.reveal(id, browser: browser)
         }
 
         func refuses(_ id: UUID) async -> Bool {
@@ -78,36 +76,13 @@ final class VaultSecretsTests: XCTestCase {
         let fixture = try Fixture()
         let id = try await fixture.add()
 
-        let until = try await fixture.secrets.unlock(fixture.spaceID, browser: fixture.browser)
+        let until = try await fixture.secrets.unlock(browser: fixture.browser)
         XCTAssertEqual(until, fixture.now + VaultSecrets.approvalLifetime)
         fixture.now += VaultSecrets.approvalLifetime - 1
         _ = try await fixture.reveal(id)
-        let again = try await fixture.secrets.unlock(fixture.spaceID, browser: fixture.browser)
+        let again = try await fixture.secrets.unlock(browser: fixture.browser)
         XCTAssertEqual(again, until, "Looking again doesn't make an approval last longer.")
         XCTAssertEqual(fixture.authenticator.asked, 1)
-
-        fixture.isLocked = true
-        do {
-            _ = try await fixture.secrets.unlock(fixture.spaceID, browser: fixture.browser)
-            XCTFail("Opened a locked Space's passwords")
-        } catch {}
-    }
-
-    func testALockedSpaceShowsNothingAndForgetsTheApproval() async throws {
-        let fixture = try Fixture()
-        let id = try await fixture.add()
-        _ = try await fixture.reveal(id)
-
-        fixture.isLocked = true
-        let refusedWhileLocked = await fixture.refuses(id)
-        XCTAssertTrue(refusedWhileLocked)
-        XCTAssertEqual(fixture.authenticator.asked, 1, "A locked Space isn't worth asking about.")
-
-        fixture.isLocked = false
-        fixture.authenticator.meanwhile = { fixture.isLocked = true }
-        let refusedWhenItLocksMeanwhile = await fixture.refuses(id)
-        XCTAssertTrue(refusedWhenItLocksMeanwhile)
-        XCTAssertEqual(fixture.authenticator.asked, 2)
     }
 
     // MARK: - Actions - Changing
@@ -119,7 +94,7 @@ final class VaultSecretsTests: XCTestCase {
         secret.password = "changed"
         secret.sites.append(try VaultSecrets.site("https://example.org"))
         secret.codeLink = nil
-        try await fixture.secrets.save(secret, isNew: false, in: fixture.spaceID, browser: fixture.browser)
+        try await fixture.secrets.save(secret, isNew: false, browser: fixture.browser)
         let saved = try await fixture.reveal(id)
         XCTAssertEqual(saved.password, "changed")
         XCTAssertEqual(saved.sites.map(\.description), ["https://example.com", "https://example.org"])
@@ -127,18 +102,18 @@ final class VaultSecretsTests: XCTestCase {
 
         fixture.secrets.forgetApprovals()
         fixture.authenticator.approves = false
-        let descriptors = try await fixture.browser.savedCredentialInventory(in: fixture.spaceID).descriptors
+        let descriptors = try await fixture.browser.credentialVault.inventory().descriptors
         let items = descriptors.map { VaultListItem($0, extras: nil) }
         do {
-            try await fixture.secrets.delete(items, in: fixture.spaceID, browser: fixture.browser)
+            try await fixture.secrets.delete(items, browser: fixture.browser)
             XCTFail("Deleted without approval")
         } catch {}
-        let kept = try await fixture.browser.savedCredentialInventory(in: fixture.spaceID).descriptors
+        let kept = try await fixture.browser.credentialVault.inventory().descriptors
         XCTAssertEqual(kept.count, 1)
 
         fixture.authenticator.approves = true
-        try await fixture.secrets.delete(items, in: fixture.spaceID, browser: fixture.browser)
-        let left = try await fixture.browser.savedCredentialInventory(in: fixture.spaceID).descriptors
+        try await fixture.secrets.delete(items, browser: fixture.browser)
+        let left = try await fixture.browser.credentialVault.inventory().descriptors
         XCTAssertTrue(left.isEmpty)
     }
 
@@ -156,7 +131,7 @@ final class VaultSecretsTests: XCTestCase {
         XCTAssertTrue(offers(other))
         XCTAssertEqual(browser.spaceModel(spaceID)?.settings.credentialPreferences.neverSavedSites, [excluded])
 
-        browser.allowSavingCredentials(for: excluded, in: spaceID)
+        browser.allowSavingCredentials(for: excluded)
         XCTAssertTrue(offers(excluded))
         XCTAssertEqual(browser.spaceModel(spaceID)?.settings.credentialPreferences.neverSavedSites, [])
     }

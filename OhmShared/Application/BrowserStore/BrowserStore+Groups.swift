@@ -27,11 +27,4 @@ extension BrowserStore {
         }
         return groups
     }
-
-    /// The Spaces whose passwords the group of `spaceID` reads, the one that
-    /// keeps its new passwords first: the group's primary, then the Sub-Spaces,
-    /// which keep what they saved before they joined, as the core answers.
-    func credentialSpaceIDs(of spaceID: UUID) -> [UUID] {
-        (try? credentialAccess(.read, in: spaceID).vaults) ?? [spaceID]
-    }
 }

@@ -105,40 +105,50 @@ final class VaultFullAccessTests: XCTestCase {
     func testOnlyAskGainsAndOnlyWhereThePersonChoseNothing() async {
         let vault = vault()
         let login = UUID()
-        func policy(isAsk: Bool = true) async -> VaultAgentPolicy {
-            await vault.agentPolicy(for: login, in: spaceID, isAsk: isAsk)
+        func policy(asker: VaultAsker = .fullAccess) async -> VaultAgentPolicy {
+            await vault.agentPolicy(for: login, asker: asker)
         }
 
-        let others = await policy(isAsk: false)
+        let others = await policy(asker: .agent)
         XCTAssertEqual(others, .never)
         XCTAssertEqual(owner.asked, 0)
         let unchosen = await policy()
         XCTAssertEqual(unchosen, .whileUnlocked)
-        XCTAssertTrue(vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: true))
-        XCTAssertFalse(vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: false))
+        XCTAssertTrue(vault.stillAllows(login, under: .whileUnlocked, asker: .fullAccess))
+        XCTAssertFalse(vault.stillAllows(login, under: .whileUnlocked, asker: .agent))
 
         for choice in [VaultAgentPolicy.never, .ask] {
-            vault.setSpaceDefaultPolicy(choice, for: spaceID)
-            let ofSpace = await policy()
-            XCTAssertEqual(ofSpace, choice, "The Space's own choice")
-            vault.setSpaceDefaultPolicy(nil, for: spaceID)
-            vault.setCredentialPolicy(choice, for: login, in: spaceID)
+            vault.defaultPolicy = choice
+            let ofAll = await policy()
+            XCTAssertEqual(ofAll, choice, "The choice for every login")
+            vault.defaultPolicy = nil
+            vault.setOwnPolicy(choice, of: login)
             let ofLogin = await policy()
             XCTAssertEqual(ofLogin, choice, "The login's own choice")
             XCTAssertFalse(
-                vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: true),
+                vault.stillAllows(login, under: .whileUnlocked, asker: .fullAccess),
                 "Chosen after Ask was let through without asking")
-            XCTAssertEqual(vault.stillAllows(login, in: spaceID, under: .ask, isAsk: true), choice == .ask)
-            vault.setCredentialPolicy(nil, for: login, in: spaceID)
+            XCTAssertEqual(vault.stillAllows(login, under: .ask, asker: .fullAccess), choice == .ask)
+            vault.setOwnPolicy(nil, of: login)
         }
 
+        // A chat whose folder isn't in Full Access gains nothing from the Mac's, only from the person's yes to it.
+        let held = await policy(asker: .ask)
+        XCTAssertEqual(held, .never)
+        XCTAssertFalse(vault.stillAllows(login, under: .whileUnlocked, asker: .ask))
+        let other = UUID()
+        vault.allow(other)
+        let allowed = await vault.agentPolicy(for: other, asker: .ask)
+        XCTAssertEqual(allowed, .whileUnlocked)
+        XCTAssertFalse(vault.stillAllows(other, under: .whileUnlocked, asker: .agent))
+
         vault.isDeviceUnlocked = { false }
-        XCTAssertFalse(vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: true), "A locked Mac")
+        XCTAssertFalse(vault.stillAllows(login, under: .whileUnlocked, asker: .fullAccess), "A locked Mac")
         vault.isDeviceUnlocked = { true }
         isFullAccess = false
         let afterLeaving = await policy()
         XCTAssertEqual(afterLeaving, .never)
-        XCTAssertFalse(vault.stillAllows(login, in: spaceID, under: .whileUnlocked, isAsk: true))
+        XCTAssertFalse(vault.stillAllows(login, under: .whileUnlocked, asker: .fullAccess))
     }
 
     /// The page hears that the person was verified only while their one approval stands.
@@ -148,13 +158,12 @@ final class VaultFullAccessTests: XCTestCase {
             spaceID: spaceID, credentialID: Data([7]), rpId: "example.com", userHandle: Data([1]), userName: "maple",
             userDisplayName: "Maple")
         try await vault.passkeyStore.savePasskey(
-            VaultPasskeyRecord(metadata: passkey, privateKeyData: P256.Signing.PrivateKey().derRepresentation),
-            in: spaceID)
+            VaultPasskeyRecord(metadata: passkey, privateKeyData: P256.Signing.PrivateKey().derRepresentation))
         func signIn() async -> [String: Any] {
             let tab = UUID()
             vault.armPasskeyAssertion(
                 tabID: tab, credentialID: passkey.id, rpId: "example.com", origin: "https://example.com",
-                preAuthorized: true, isAsk: true, under: .whileUnlocked)
+                preAuthorized: true, asker: .fullAccess, under: .whileUnlocked)
             return await vault.handleWebAuthnMessage(
                 [
                     "kind": "get", "rpId": "example.com", "challenge": VaultBase64URL.encode(Data("c".utf8)),

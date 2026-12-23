@@ -407,6 +407,17 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
         if (page.State != before) changes.Publish(new PageChanged(page.State));
     }
 
+    /// Tells the page's sign-in watch what happened, and publishes the pages
+    /// that share it when it moved on. A private page's teaches nothing.
+    internal void Watch(Page page, ChangeFeed changes, Action<SignInWatch> tell) {
+        if (device.Attached(page.WorkspaceId) is not { IsPrivateBrowsing: false }) return;
+        var before = page.SignIn.Stage;
+        tell(page.SignIn);
+        if (page.SignIn.Stage == before) return;
+        foreach (var watched in open.Values.Where(watched => ReferenceEquals(watched.SignIn, page.SignIn)))
+            changes.Publish(new PageChanged(watched.State));
+    }
+
     internal bool Enter(Page page, PagePhase next, ChangeFeed changes) {
         if (!page.Enter(next)) return false;
         changes.Publish(new PageChanged(page.State));

@@ -11,61 +11,36 @@ struct CredentialKeychainCodec {
     }()
     private let decoder = JSONDecoder()
 
-    func item(
-        for credential: BrowserCredential,
-        expectedSpaceID: UUID
-    ) throws -> CredentialKeychainItem {
-        guard credential.descriptor.spaceID == expectedSpaceID else {
-            throw CredentialVaultError.spaceMismatch(
-                expected: expectedSpaceID,
-                actual: credential.descriptor.spaceID
-            )
-        }
+    func item(for credential: BrowserCredential) throws -> CredentialKeychainItem {
         let item = CredentialKeychainItem(
             account: account(for: credential.descriptor.id),
             metadata: try encoder.encode(credential.descriptor),
             secret: Data(credential.password.utf8),
             isSynchronizable: credential.descriptor.isSynchronizable
         )
-        // Reading a Space decodes every item, so an item that would not read
-        // back is refused here instead of making the whole Space unreadable.
-        _ = try descriptor(from: item, expectedSpaceID: expectedSpaceID)
+        // An item that would not read back is refused here instead of being
+        // left out of the library.
+        _ = try descriptor(from: item)
         return item
     }
 
     func descriptor(
-        from item: CredentialKeychainItem,
-        expectedSpaceID: UUID
+        from item: CredentialKeychainItem
     ) throws -> CredentialDescriptor {
-        try descriptor(
-            account: item.account,
-            metadata: item.metadata,
-            isSynchronizable: item.isSynchronizable,
-            expectedSpaceID: expectedSpaceID
-        )
+        try descriptor(account: item.account, metadata: item.metadata, isSynchronizable: item.isSynchronizable)
     }
 
     func descriptor(
-        from item: CredentialKeychainDescriptorItem,
-        expectedSpaceID: UUID
+        from item: CredentialKeychainDescriptorItem
     ) throws -> CredentialDescriptor {
-        try descriptor(
-            account: item.account,
-            metadata: item.metadata,
-            isSynchronizable: item.isSynchronizable,
-            expectedSpaceID: expectedSpaceID
-        )
+        try descriptor(account: item.account, metadata: item.metadata, isSynchronizable: item.isSynchronizable)
     }
 
     func credential(
         from item: CredentialKeychainItem,
-        expectedID: UUID,
-        expectedSpaceID: UUID
+        expectedID: UUID
     ) throws -> BrowserCredential {
-        let descriptor = try descriptor(
-            from: item,
-            expectedSpaceID: expectedSpaceID
-        )
+        let descriptor = try descriptor(from: item)
         guard descriptor.id == expectedID,
             let password = String(data: item.secret, encoding: .utf8)
         else {
@@ -77,14 +52,13 @@ struct CredentialKeychainCodec {
     private func descriptor(
         account: String,
         metadata: Data,
-        isSynchronizable: Bool,
-        expectedSpaceID: UUID
+        isSynchronizable: Bool
     ) throws -> CredentialDescriptor {
         guard
             let descriptor = try? decoder.decode(
                 CredentialDescriptor.self,
                 from: metadata
-            ), descriptor.spaceID == expectedSpaceID,
+            ),
             self.account(for: descriptor.id) == account,
             descriptor.isSynchronizable == isSynchronizable
         else {
@@ -138,10 +112,18 @@ struct CredentialKeychainCodec {
         return (metadata.ownerID, metadata.summary)
     }
 
-    /// The companion item `item` again, under the login's new iCloud choice.
-    func migratedExtrasItem(from item: CredentialKeychainItem, isSynchronizable: Bool) -> CredentialKeychainItem {
-        CredentialKeychainItem(
-            account: item.account, metadata: item.metadata, secret: item.secret, isSynchronizable: isSynchronizable)
+    /// The companion item `item` as the login `id` keeps it.
+    func extrasItem(from item: CredentialKeychainItem, for id: UUID, isSynchronizable: Bool) -> CredentialKeychainItem?
+    {
+        guard let stored = try? decoder.decode(StoredExtrasMetadata.self, from: item.metadata),
+            stored.version <= StoredExtrasMetadata.currentVersion, account(for: stored.ownerID) == item.account,
+            let metadata = stored.ownerID == id
+                ? item.metadata
+                : try? encoder.encode(
+                    StoredExtrasMetadata(version: stored.version, ownerID: id, summary: stored.summary))
+        else { return nil }
+        return CredentialKeychainItem(
+            account: account(for: id), metadata: metadata, secret: item.secret, isSynchronizable: isSynchronizable)
     }
 
     private func extrasSummary(account: String, metadata: Data, expectedID: UUID) -> BrowserCredentialExtrasSummary? {
@@ -151,6 +133,39 @@ struct CredentialKeychainCodec {
         else { return nil }
         return stored.summary
     }
+}
+
+// MARK: - Library
+
+extension CredentialLibraryShelf {
+    /// The logins Spaces kept, with the notes and codes beside them.
+    static let logins = CredentialLibraryShelf(
+        suffix: "", companionSuffix: "-extras",
+        label: { account, metadata in
+            guard let login = try? JSONDecoder().decode(CredentialDescriptor.self, from: metadata),
+                CredentialKeychainCodec().account(for: login.id) == account
+            else { return nil }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            let sites = login.origins.map(\.description).sorted()
+            guard let subject = try? encoder.encode([login.username] + sites),
+                let scope = try? encoder.encode(login.scope)
+            else { return nil }
+            return Label(id: login.id, spaceID: login.spaceID, subject: subject + scope, updatedAt: login.updatedAt)
+        },
+        renamed: { item, id, spaceID in
+            guard let login = try? JSONDecoder().decode(CredentialDescriptor.self, from: item.metadata) else {
+                return nil
+            }
+            guard login.id != id || login.spaceID != spaceID else { return item }
+            return try? CredentialKeychainCodec().item(
+                for: BrowserCredential(
+                    descriptor: login.moved(to: spaceID, as: id),
+                    password: String(decoding: item.secret, as: UTF8.self)))
+        },
+        companion: { item, id, isSynchronizable in
+            CredentialKeychainCodec().extrasItem(from: item, for: id, isSynchronizable: isSynchronizable)
+        })
 }
 
 // MARK: - Types
