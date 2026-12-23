@@ -1,5 +1,6 @@
 import Foundation
 import OhmCore
+import Synchronization
 
 /// A JSON file of Ohm's device-local state, such as Ask threads or paired
 /// devices, under the product's Application Support folder. It is never
@@ -31,7 +32,9 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         url = target
     }
 
+    /// What is saved, with every write asked for before it done.
     func read() -> Value? {
+        flush()
         guard let data = try? Data(contentsOf: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -41,6 +44,25 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     /// Writes `value`, with any credential its strings hold, such as an API token, a bearer header, a private key
     /// or a typed password, replaced by `[REDACTED]`, so none sits on disk in plain text.
     func write(_ value: Value) {
+        OhmLocalArchiveQueue.queue.sync { save(value) }
+    }
+
+    /// Writes `value` while the app goes on, unless a newer one is asked for first.
+    func writeSoon(_ value: Value) {
+        let turn = OhmLocalArchiveQueue.latest.withLock { latest in
+            latest[url, default: 0] += 1
+            return latest[url]
+        }
+        OhmLocalArchiveQueue.queue.async {
+            guard OhmLocalArchiveQueue.latest.withLock({ $0[url] }) == turn else { return }
+            save(value)
+        }
+    }
+
+    /// Waits until everything asked for so far is written, as the app quits.
+    func flush() { OhmLocalArchiveQueue.queue.sync {} }
+
+    private func save(_ value: Value) {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let encoded = try? encoder.encode(value), let data = SecretRedactor.redactStrings(inJSON: encoded)
@@ -48,4 +70,11 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
     }
+}
+
+/// Where archives are written, one after another, so an older value never lands on a newer one.
+private enum OhmLocalArchiveQueue {
+    static let queue = DispatchQueue(label: "ohm.local-archive", qos: .userInitiated)
+    /// How often each file was asked for, which tells the newest value.
+    static let latest = Mutex<[URL: Int]>([:])
 }

@@ -107,6 +107,7 @@ struct PiHarnessTests {
                 .modelResolved("Big"), .reasoningDelta("Hm"), .textDelta("Looking"),
                 .toolCallStarted(name: "browser_open", callID: "c1"),
                 .toolCallDetail(callID: "c1", kind: .browser, target: "https://a.example/", count: nil),
+                .toolCallWork(callID: "c1", AgentStepWork(page: .init(address: "https://a.example/"))),
                 .toolCallFinished(name: "browser_open", callID: "c1", isError: true, failure: "No"),
                 .textDelta("Done"), .usage(inputTokens: 10, outputTokens: 4, costMicros: 2000),
                 .completed(finalText: "Done"),

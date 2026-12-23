@@ -28,7 +28,7 @@ struct OrbitCopyButton: View {
             .foregroundStyle(isHovering ? .primary : .secondary)
             .padding(.horizontal, 4)
             .frame(minHeight: 18)
-            .contentShape(Rectangle())
+            .contentShape(Rectangle().inset(by: OrbitAskStepMetrics.touchInset))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(copied ? "Copied" : "Copy")

@@ -285,6 +285,9 @@ struct RemoteChatRelayTests {
             onFetchChatSession: { id in
                 hostSessions.first { $0.isShareable && $0.detail.session.id == id }?.detail
             },
+            onFetchStepWork: { request in
+                request.sessionID == workID ? AgentStepWork(command: "ls", output: "a\nb", exitCode: 0) : nil
+            },
             onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: false, threadLabel: "Mac", summary: "") }
         )
         let (host, clientSession, serverPipe) = try await connect(scope: .tabsOnly, relay)
@@ -304,6 +307,9 @@ struct RemoteChatRelayTests {
         #expect(detail.messages.last?.isStreaming == true)
         await #expect(throws: (any Error).self) { try await client.fetchChatSession(privateID) }
         await #expect(throws: (any Error).self) { try await client.fetchChatSession(lockedID) }
+        // What a step ran is part of reading its chat, and only of a chat the device may read.
+        #expect(try await client.fetchStepWork(UUID(), in: workID).output == "a\nb")
+        await #expect(throws: (any Error).self) { try await client.fetchStepWork(UUID(), in: lockedID) }
 
         let canaryBytes = Data(canary.utf8)
         let lockedCanaryBytes = Data(lockedCanary.utf8)

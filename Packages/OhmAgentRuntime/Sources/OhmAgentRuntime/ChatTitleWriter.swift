@@ -57,7 +57,9 @@ public struct ChatTitleWriter: Sendable {
                 switch event {
                 case .completed(let text): return text
                 case .failed, .toolCallStarted, .approvalRequired: return nil
-                case .textDelta, .reasoningDelta, .modelResolved, .toolCallDetail, .toolCallFinished, .usage: continue
+                case .textDelta, .reasoningDelta, .modelResolved, .toolCallDetail, .toolCallFinished, .toolCallWork,
+                    .toolCallOutput, .usage:
+                    continue
                 }
             }
             return nil

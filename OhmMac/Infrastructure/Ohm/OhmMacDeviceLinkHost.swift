@@ -171,6 +171,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                     await self?.chats() ?? RemoteChatList([])
                 },
                 onFetchChatSession: { [weak self] id in await self?.detail(id) },
+                onFetchStepWork: { [weak self] request in await self?.work(request) },
                 onSendChatMessage: { [weak self] request, _ in await self?.send(request) },
                 onStopChatSession: { [weak self] id, turnID, _ in await self?.stop(id, turnID: turnID) ?? false },
                 onChangeChat: { [weak self] id, change in await self?.change(id, change) ?? false },
@@ -395,6 +396,9 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return .toolCallDetail(id: id, detail: detail ?? "", kind: kind?.rawValue, intent: intent)
         case .previewTabs: return nil
         case .stepFinished(let id, let isError, _): return .toolCallFinished(id: id, isError: isError)
+        // Past what one frame may carry, the row still says what the step did.
+        case .stepWork(let id, let work): return shared(work).map { .toolCallWork(id: id, $0) }
+        case .stepOutput(let id, let chunk): return .toolCallOutput(id: id, String(chunk.suffix(200_000)))
         case .approval(let approval): return .approvalRequired(Self.approval(approval))
         case .completed(let finalText):
             let wireFinalText = finalText.flatMap { $0.utf8.count > 256_000 ? nil : $0 }
@@ -437,6 +441,22 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         ask.setViewedThread(id.flatMap(ask.thread).flatMap { isShareableThread($0) ? $0.id : nil }, onDevice: deviceID)
     }
 
+    /// What a step of a chat the device may read ran, changed or found.
+    private func work(_ request: RemoteStepWorkRequest) async -> AgentStepWork? {
+        guard let store = ask(), let thread = store.thread(request.sessionID), isShareableThread(thread),
+            let step = thread.turns.lazy.flatMap(\.steps).first(where: { $0.workID == request.workID })
+        else { return nil }
+        return await store.work(of: step, in: thread.id).flatMap(Self.shared)
+    }
+
+    /// `work` for the other device: without the tab, whose ID means nothing there, and only what one frame may carry.
+    private static func shared(_ work: AgentStepWork) -> AgentStepWork? {
+        var shared = work
+        shared.page?.tabID = nil
+        guard let size = try? JSONEncoder().encode(shared).count, size <= 1_500_000 else { return nil }
+        return shared
+    }
+
     private func detail(_ id: UUID) -> RemoteChatSessionDetail? {
         guard let thread = ask()?.thread(id), isShareableThread(thread) else { return nil }
         return detail(thread)
@@ -459,13 +479,20 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             return nil
         }
         let requestedTurnID = request.turnID.flatMap(UUID.init(uuidString:))
-        let page = page(request.activeTabURL, title: request.activeTabTitle)
+        var page = page(request.activeTabURL, title: request.activeTabTitle)
+        if let quotes = request.quotes, !quotes.isEmpty {
+            page = page ?? BrowserAskPageContext(link: nil, title: "")
+            page?.quotes = quotes
+        }
         let out = Set(request.takenOutPages ?? [])
         // Every Space's, a locked one's too: it may open while the agent works.
         let open = out.isEmpty && page == nil ? [] : Self.openPages(in: application.browser.core)
         guard
             let thread = ask()?.hostTurn(
-                sessionID: request.sessionID, prompt: request.prompt, steer: request.steer,
+                // The quotes say themselves what the device wrote out below the prompt.
+                sessionID: request.sessionID,
+                prompt: page?.quotes == nil ? request.prompt : BrowserAskTurn.shown(of: request.prompt),
+                steer: request.steer,
                 workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
                 page: page, turnID: requestedTurnID,
                 providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
@@ -601,6 +628,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         turn.reply = ""
         turn.memoryReceipts = []
         for file in turn.attachments.indices { turn.attachments[file].path = "" }
+        for step in turn.steps.indices { turn.steps[step].page?.tabID = nil }
         return try? JSONEncoder().encode(turn)
     }
 

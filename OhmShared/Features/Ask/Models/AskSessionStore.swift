@@ -31,6 +31,7 @@ struct AskComposer {
     var page: BrowserAskPageContext?
     /// The open tabs it carries beside its page.
     var tabs: [UUID] = []
+    var quotes: [ChatQuote] = []
     var files: [BrowserAskAttachment] = []
     /// What the person took out before there was a chat to keep it.
     var omitsPage = false
@@ -206,6 +207,7 @@ final class AskSessionStore {
     @ObservationIgnored let remote: any BrowserAskBackend
     @ObservationIgnored let deviceLink: DeviceLinkSessionStore
     @ObservationIgnored private let archive: OhmLocalArchive<[BrowserAskThread]>
+    @ObservationIgnored private let works: AskStepWorkArchive
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
     @ObservationIgnored let lastFolders: AskLastFolders
     /// The title being written for each thread. A title lands only while its entry is here.
@@ -265,6 +267,7 @@ final class AskSessionStore {
         self.lastFolders = lastFolders
         macArchive = OhmLocalArchive(
             url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
+        works = AskStepWorkArchive(folder: archive.url.deletingLastPathComponent().appending(path: "Work"))
         self.reconnectDelays = reconnectDelays
         _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()
         // A turn that was running when Ohm last quit didn't finish. Also scrub
@@ -673,7 +676,7 @@ final class AskSessionStore {
 
     /// Starts a chat with what thread `id` holds up to its turn `turnID`, and
     /// shows it. The first one stays as it is, and its agent hears nothing.
-    func branch(_ id: UUID, after turnID: UUID) {
+    func branch(_ id: UUID, after turnID: UUID, quoting quote: ChatQuote? = nil) {
         guard let thread = thread(id), thread.hostDeviceID == nil,
             let end = thread.turns.firstIndex(where: { $0.id == turnID }), !thread.turns[end].state.isRunning
         else { return }
@@ -681,6 +684,20 @@ final class AskSessionStore {
             id: UUID(), title: thread.title, workspacePath: thread.workspacePath, providerID: thread.providerID,
             modelID: thread.modelID, effortID: thread.effortID, turns: thread.turns[...end].map { $0.copied() },
             spaceID: thread.spaceID)
+        // What a prompt quotes is in the copy too.
+        let copies = Dictionary(uniqueKeysWithValues: zip(thread.turns, branch.turns).map { ($0.id, $1.id) })
+        func copied(_ quote: ChatQuote) -> ChatQuote {
+            var quote = quote
+            quote.turnID = copies[quote.turnID] ?? quote.turnID
+            return quote
+        }
+        branch.turns = branch.turns.map {
+            var turn = $0
+            let quotes = turn.quotes.map(copied)
+            if !quotes.isEmpty { turn.attachedPage?.quotes = quotes }
+            return turn
+        }
+        if let quote { setQuotes([copied(quote)], for: branch.id) }
         branch.omitsPage = thread.omitsPage
         branch.takenOut = thread.takenOut
         threads.insert(branch, at: 0)
@@ -843,6 +860,11 @@ final class AskSessionStore {
         composers[id, default: .init()].tabs = tabs
         changeTakenOut(of: id) { $0.tabIDs.subtract(tabs) }
     }
+
+    func quotes(for id: UUID?) -> [ChatQuote] { composers[id]?.quotes ?? [] }
+
+    /// Sets what thread `id`'s next prompt quotes from the chat.
+    func setQuotes(_ quotes: [ChatQuote], for id: UUID?) { composers[id, default: .init()].quotes = quotes }
 
     /// Whether the person took the page out of thread `id`, which then says nothing about it, its title and
     /// address included.
@@ -1131,7 +1153,9 @@ final class AskSessionStore {
         }
         previewTabIDs[id] = nil
         onThreadOver?(id)
+        let turns = thread(id)?.turns ?? []
         threads.removeAll { $0.id == id }
+        forgetWorks(of: turns)
         composers[id] = nil
         offers[id] = nil
         clearedWorkspaces.remove(id)
@@ -1250,7 +1274,7 @@ final class AskSessionStore {
         turnID: UUID? = nil, clearsPendingAttachments: Bool = true, continues: Bool = false
     ) {
         let prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty, let thread = thread(id) else { return }
+        guard Self.saysSomething(prompt, page), let thread = thread(id) else { return }
         askedElsewhere.remove(id)
         if clearsPendingAttachments {
             composers[id] = .init(draft: draft(for: id))
@@ -1302,11 +1326,16 @@ final class AskSessionStore {
                 boundTabID: Self.sharedTab(of: thread),
                 spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
                 command: offer(for: id).commands.contains { $0.isRun(by: prompt) } ? prompt : nil,
-                personWords: (priorTurns.map(\.displayPrompt) + [turn.displayPrompt]).joined(separator: "\n"),
+                personWords: (priorTurns + [turn]).map(\.personWords).joined(separator: "\n"),
                 // Going on with a task is still about what the person asked before.
-                personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [turn.displayPrompt])
+                personRequest: ((continues ? priorTurns.suffix(1) : []) + [turn]).map(\.personWords)
                     .joined(separator: "\n"),
                 takenOutPages: thread.takenOut.pages))
+    }
+
+    /// Whether there is anything to send: words, or a quote, which may say all there is to say.
+    private static func saysSomething(_ prompt: String, _ page: BrowserAskPageContext?) -> Bool {
+        !prompt.isEmpty || page?.quotes?.isEmpty == false
     }
 
     /// Runs `request`, waiting out short outages of this Mac's agents. A paired Mac waits out its own.
@@ -1314,8 +1343,8 @@ final class AskSessionStore {
         let id = request.threadID
         let turnID = request.turnID
         let events = backend(for: request.hostDeviceID).run(request)
-        let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning in
-            self?.applyBufferedDeltas(text: text, reasoning: reasoning, to: turnID, in: id)
+        let batcher = AskDeltaBatcher(interval: Self.deltaBatchInterval) { [weak self] text, reasoning, output in
+            self?.applyBufferedDeltas(text: text, reasoning: reasoning, output: output, to: turnID, in: id)
         }
         activeDeltaBatchers[id] = batcher
         running[turnID] = Task { [weak self] in
@@ -1339,6 +1368,8 @@ final class AskSessionStore {
                     batcher.appendText(text)
                 case .reasoningDelta(let text):
                     batcher.appendReasoning(text)
+                case .stepOutput(let step, let chunk):
+                    batcher.appendOutput(chunk, of: step)
                 case .lost:
                     batcher.flushNow()
                     self?.apply(event, to: turnID, in: id)
@@ -1404,7 +1435,9 @@ final class AskSessionStore {
     /// What an earlier prompt goes with when it is sent again: not the page, once the person took it out.
     private func resentPage(of turn: BrowserAskTurn, in thread: BrowserAskThread) -> BrowserAskPageContext? {
         guard thread.omitsPage, let page = turn.attachedPage, page.selection == nil else { return turn.attachedPage }
-        return page.tabs.isEmpty ? nil : BrowserAskPageContext(link: nil, title: "", sources: page.tabs)
+        var rest = BrowserAskPageContext(link: nil, title: "", sources: page.tabs)
+        rest.quotes = page.quotes
+        return page.tabs.isEmpty && turn.quotes.isEmpty ? nil : rest
     }
 
     /// Goes on with turn `turnID` of thread `id`, which was running when Ohm quit, once the thread can take a prompt.
@@ -1444,7 +1477,7 @@ final class AskSessionStore {
         boundTabID: UUID? = nil
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
+        guard Self.saysSomething(trimmed, page),
             let existing = thread(threadID),
             canSubmit(in: existing, page: page, boundTabID: boundTabID)
         else { return false }
@@ -1481,7 +1514,7 @@ final class AskSessionStore {
         attachments: [BrowserAskAttachment] = []
     ) -> Bool {
         let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let thread = thread(threadID) else { return false }
+        guard Self.saysSomething(trimmed, page), let thread = thread(threadID) else { return false }
         if let waiting = thread.runningTurn?.pendingApprovals, !waiting.isEmpty {
             // Writing something else instead of answering says no, and what to do instead.
             for approval in waiting { answer(approval.id, allowed: false) }
@@ -1503,8 +1536,9 @@ final class AskSessionStore {
     @discardableResult
     func editQueuedFollowUp(_ itemID: UUID, in threadID: UUID, prompt: String) -> Bool {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, let thread = thread(threadID),
+        guard let thread = thread(threadID),
             let index = thread.queue.firstIndex(where: { $0.id == itemID }),
+            Self.saysSomething(text, thread.queue[index].page),
             canSubmit(in: thread, page: thread.queue[index].page)
         else { return false }
         changeQueue(of: threadID) { $0[index].prompt = text }
@@ -1751,6 +1785,7 @@ final class AskSessionStore {
         }
         await local?.shutdown()
         await remote.shutdown()
+        archive.flush()
     }
 
     // MARK: - Actions - Memory
@@ -1990,14 +2025,22 @@ final class AskSessionStore {
 
     // MARK: - Actions - Events
 
-    private func applyBufferedDeltas(text: String, reasoning: String, to turnID: UUID, in id: UUID) {
+    private func applyBufferedDeltas(
+        text: String, reasoning: String, output: [String: String], to turnID: UUID, in id: UUID
+    ) {
         guard thread(id)?.turns.first(where: { $0.id == turnID })?.state.isRunning == true else { return }
         setTurn(turnID, in: id) { turn in
             if !reasoning.isEmpty { turn.reasoning += reasoning }
             if !text.isEmpty { turn.reply += text }
+            for index in turn.steps.indices {
+                guard let chunk = output[turn.steps[index].id] else { continue }
+                turn.steps[index].work = turn.steps[index].work ?? AgentStepWork()
+                turn.steps[index].work?.append(output: chunk)
+            }
         }
         if !reasoning.isEmpty { onTurnEvent?(id, turnID, .reasoningDelta(reasoning)) }
         if !text.isEmpty { onTurnEvent?(id, turnID, .textDelta(text)) }
+        for (step, chunk) in output { onTurnEvent?(id, turnID, .stepOutput(id: step, chunk)) }
     }
 
     private func apply(_ event: BrowserAskEvent, to turnID: UUID, in id: UUID) {
@@ -2040,13 +2083,15 @@ final class AskSessionStore {
                 turn.steps.append(
                     BrowserAskStep(
                         id: callID, toolName: toolName, reasoningOffset: offset,
-                        narrationStart: narration.isEmpty ? nil : offset - narration.count)
+                        narrationStart: narration.isEmpty ? nil : offset - narration.count, startedAt: .now)
                 )
             }
         case .stepDetail(let callID, let detail, let kind, let intent):
             setTurn(turnID, in: id) { turn in
                 guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
-                if let detail, !detail.isEmpty {
+                if let detail, !detail.isEmpty,
+                    turn.steps[index].work?.command == nil || (kind ?? turn.steps[index].kind) != .command
+                {
                     turn.steps[index].detail = detail
                 }
                 if let kind {
@@ -2054,6 +2099,15 @@ final class AskSessionStore {
                 }
                 if let intent { turn.steps[index].intent = intent }
             }
+        case .stepWork(let callID, let work):
+            setTurn(turnID, in: id) { turn in
+                guard let index = turn.steps.firstIndex(where: { $0.id == callID }) else { return }
+                turn.steps[index].add(work)
+                if turn.steps[index].isFinished { keepWork(of: &turn.steps[index]) }
+            }
+        case .stepOutput(let callID, let chunk):
+            applyBufferedDeltas(text: "", reasoning: "", output: [callID: chunk], to: turnID, in: id)
+            return
         case .previewTabs(let ids):
             let previous = previewTabIDs[id, default: []].filter { !ids.contains($0) }
             previewTabIDs[id] = Array((ids.sorted { $0.uuidString < $1.uuidString } + previous).prefix(6))
@@ -2063,6 +2117,8 @@ final class AskSessionStore {
                 turn.steps[index].isFinished = true
                 turn.steps[index].isError = isError
                 turn.steps[index].failure = failure
+                turn.steps[index].finishedAt = .now
+                keepWork(of: &turn.steps[index])
             }
             // A crash loses what isn't saved, and the turn goes on from its finished steps. Quick ones share a save.
             guard stepsSave == nil else { break }
@@ -2075,7 +2131,8 @@ final class AskSessionStore {
             setTurn(turnID, in: id) { turn in
                 turn.steps.append(
                     BrowserAskStep(
-                        id: UUID().uuidString, toolName: "vault_used", detail: use.sentence, isFinished: true))
+                        id: UUID().uuidString, toolName: "vault_used", detail: use.sentence, isFinished: true,
+                        startedAt: .now))
             }
         case .approval(let approval):
             setTurn(turnID, in: id) { turn in
@@ -2153,14 +2210,14 @@ final class AskSessionStore {
             update(id) { $0.remoteSessionID = sessionID }
         case .completed(let text):
             if let text, !text.isEmpty { setTurn(turnID, in: id) { $0.reply = text } }
-            endTurn(turnID, in: id, as: .done, steps: .completed, at: .now)
+            endTurn(turnID, in: id, as: .done, steps: .completed)
             markUnreadIfUnseen(id)
         case .failed(let message):
-            endTurn(turnID, in: id, as: .failed(message), steps: .failed, at: .now)
+            endTurn(turnID, in: id, as: .failed(message), steps: .failed)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
             markUnreadIfUnseen(id)
         case .stopped:
-            endTurn(turnID, in: id, as: .stopped, steps: .interrupted, at: .now)
+            endTurn(turnID, in: id, as: .stopped, steps: .interrupted)
             if thread(id)?.turns.last?.id == turnID { pauseQueue(in: id) }
         case .lost:
             running[turnID] = nil
@@ -2175,7 +2232,7 @@ final class AskSessionStore {
         running[turnID] = nil
         closeTabsWhenIdle(of: id)
         let completedImplicitly = thread(id)?.turns.first { $0.id == turnID }?.state.isRunning == true
-        if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed, at: .now) }
+        if completedImplicitly { endTurn(turnID, in: id, as: .done, steps: .completed) }
         let turnState = thread(id)?.turns.first { $0.id == turnID }?.state
         if turnState == .done { writeTitle(for: id, after: turnID) }
         if let currentThread = thread(id), currentThread.turns.last?.id == turnID, !currentThread.isRunning {
@@ -2214,6 +2271,7 @@ final class AskSessionStore {
     private static func settleUnfinishedSteps(of turn: inout BrowserAskTurn, as outcome: UnfinishedStepOutcome) {
         for index in turn.steps.indices where !turn.steps[index].isFinished {
             turn.steps[index].isFinished = true
+            turn.steps[index].finishedAt = .now
             if outcome.isError {
                 turn.steps[index].isError = true
             }
@@ -2225,15 +2283,16 @@ final class AskSessionStore {
 
     /// Leaves nothing of turn `turnID` waiting, and says how it went.
     private func endTurn(
-        _ turnID: UUID, in id: UUID, as state: BrowserAskTurnState, steps outcome: UnfinishedStepOutcome,
-        at finishedAt: Date? = nil
+        _ turnID: UUID, in id: UUID, as state: BrowserAskTurnState, steps outcome: UnfinishedStepOutcome
     ) {
         setTurn(turnID, in: id) {
             $0.state = state
-            $0.finishedAt = finishedAt ?? $0.finishedAt
+            // One the person stopped or redirected ends here too, or its time would go on.
+            $0.finishedAt = .now
             for approval in $0.pendingApprovals { answerDeliveries[approval.id] = nil }
             $0.approval = nil
             Self.settleUnfinishedSteps(of: &$0, as: outcome)
+            for index in $0.steps.indices where $0.steps[index].workID == nil { keepWork(of: &$0.steps[index]) }
         }
     }
 
@@ -2289,8 +2348,37 @@ final class AskSessionStore {
         change(&threads[index].turns[turn])
     }
 
+    /// Saves what a finished step ran and changed, under one name however often its agent adds to it.
+    private func keepWork(of step: inout BrowserAskStep) {
+        guard let work = step.work, !work.isEmpty else { return }
+        let id = step.workID ?? UUID()
+        step.workID = id
+        Task { await works.write(work, as: id) }
+    }
+
+    /// What `step` of chat `threadID` ran and changed: from its file once Ohm no longer has it at hand, or from the Mac
+    /// that ran it, which it is then kept from too.
+    func work(of step: BrowserAskStep, in threadID: UUID) async -> AgentStepWork? {
+        guard step.work == nil, let id = step.workID else { return step.work }
+        if let kept = await works.read(id) { return kept }
+        guard let thread = thread(threadID), let mac = thread.hostDeviceID, let session = thread.remoteSessionID,
+            let work = await remote.work(id, of: session, on: mac)
+        else { return nil }
+        // The chat may have gone while the Mac answered.
+        if self.thread(threadID) != nil { await works.write(work, as: id) }
+        return work
+    }
+
+    /// Removes what the steps of `turns`, which are gone, ran and changed, but what another chat still shows.
+    func forgetWorks(of turns: [BrowserAskTurn]) {
+        let kept = Set(threads.flatMap(\.turns).flatMap(\.steps).compactMap(\.workID))
+        let gone = Set(turns.flatMap(\.steps).compactMap(\.workID)).subtracting(kept)
+        guard !gone.isEmpty else { return }
+        Task { await works.remove(gone) }
+    }
+
     func save() {
-        archive.write(threads.map(\.archived))
+        archive.writeSoon(threads.map(\.archived))
     }
 
     private func initialModelTitle(providerID: String?, modelID: String?, hostDeviceID: UUID? = nil) -> String? {

@@ -31,9 +31,14 @@ extension MobileBrowserRootModel {
             ?? askStore?.macForNewChat(in: browser.shownSpace?.id)
     }
 
+    /// What the next prompt quotes from the chat.
+    var quotes: [ChatQuote] { askStore?.quotes(for: shownChat?.id) ?? [] }
+    var hasPrompt: Bool {
+        !quotes.isEmpty || !presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var canSendPrompt: Bool {
-        guard let conversation = presentation.conversation, conversation.pending == nil,
-            !presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard let conversation = presentation.conversation, conversation.pending == nil, hasPrompt
         else { return false }
         return askIsReady
     }
@@ -213,7 +218,7 @@ extension MobileBrowserRootModel {
 
     func sendPrompt(steers: Bool = false) {
         guard ohm?.activate() != nil else { return }
-        send(.send(id: UUID(), isReady: askIsReady, steers: steers))
+        send(.send(id: UUID(), isReady: askIsReady, steers: steers, hasQuotes: !quotes.isEmpty))
     }
 
     func ask(_ prompt: BrowserPresentation.Prompt) {
@@ -233,6 +238,11 @@ extension MobileBrowserRootModel {
             context = context ?? BrowserAskPageContext(link: nil, title: "")
             context?.sources = tabs
         }
+        let quotes = askStore.quotes(for: thread.id)
+        if !quotes.isEmpty {
+            context = context ?? BrowserAskPageContext(link: nil, title: "")
+            context?.quotes = quotes
+        }
         let isSubmitted = askStore.submit(
             prompt: prompt.text, steer: prompt.steers, in: thread.id,
             page: context,
@@ -241,6 +251,7 @@ extension MobileBrowserRootModel {
             send(.refused(prompt.id))
             return
         }
+        askStore.setQuotes([], for: thread.id)
         send(.accepted(prompt.id, threadID: thread.id))
         askStore.show(thread.id)
     }

@@ -433,7 +433,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             return false
         }
         if hears(obj) { return false }
-        for event in output.events(from: obj) {
+        for event in output.events(from: obj) + output.work.claude(obj) {
             switch event {
             case .modelResolved(let id):
                 if output.resolvedModel != id {
@@ -601,6 +601,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     /// What a turn has printed so far.
     struct TurnOutput {
         var finalText = ""
+        fileprivate var work = AgentWorkReader()
         fileprivate var sawOutput = false
         fileprivate var resolvedModel: String?
         fileprivate var failure: String?
@@ -612,6 +613,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         private var toolNames: [String: String] = [:]
         private var suppressedToolUseIDs: Set<String> = []
         private var sawThinkingDelta = false
+        /// Whether a thought came before, which the next one starts a paragraph after.
+        private var hasThought = false
 
         mutating func events(from obj: [String: Any]) -> [HarnessEvent] {
             let type = (obj["type"] as? String) ?? ""
@@ -622,6 +625,14 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 !modelID.isEmpty
             {
                 return [.modelResolved(modelID)]
+            }
+
+            if type == "system", obj["subtype"] as? String == "compact_boundary" {
+                let id = obj["uuid"] as? String ?? UUID().uuidString
+                return [
+                    .toolCallStarted(name: "compact", callID: id),
+                    .toolCallFinished(name: "compact", callID: id, isError: false),
+                ]
             }
 
             let deltaObj: [String: Any]? =
@@ -637,8 +648,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 }
             if let deltaObj {
                 if let thinking = deltaObj["thinking"] as? String, !thinking.isEmpty {
-                    sawThinkingDelta = true
-                    return [.reasoningDelta(thinking)]
+                    let starts = hasThought && !sawThinkingDelta
+                    (sawThinkingDelta, hasThought) = (true, true)
+                    return [.reasoningDelta(starts ? "\n\n" + thinking : thinking)]
                 }
                 if let text = deltaObj["text"] as? String, !text.isEmpty {
                     finalText.append(text)

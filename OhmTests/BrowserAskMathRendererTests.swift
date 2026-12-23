@@ -235,6 +235,59 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
     }
 
+    @MainActor
+    func testAReplyReadsTheSameInPartsAsWholeAtEveryLength() {
+        let reply = """
+            Intro, then a list:
+
+            1. One
+
+               with more
+            2. Two
+               - nested
+
+            After it.
+
+            ```swift
+            let a = 1
+
+            let b = 2
+            ```
+
+            $$
+            x = 1
+
+            y = 2
+            $$
+
+            | A | B |
+            |---|---|
+            | 1 | 2 |
+
+            <details><summary>Why</summary>
+
+            Because.
+
+            </details>
+
+            > Quoted
+
+            Done.
+            """
+        XCTAssertGreaterThan(OrbitAskMarkdown.parts(of: reply).count, 5)
+        for length in 1...reply.count {
+            let text = String(reply.prefix(length))
+            XCTAssertEqual(OrbitAskMarkdown.parts(of: text).joined(), text)
+            let blocks = OrbitAskMarkdown.pieces(of: text).flatMap { piece -> [BrowserAskMathParser.Block] in
+                if case .blocks(let blocks) = piece { blocks } else { [] }
+            }
+            let whole = OrbitAskRichBlockParser.parse(text).flatMap { segment -> [BrowserAskMathParser.Block] in
+                if case .markdown(let text) = segment { BrowserAskMathParser.blocks(in: text) } else { [] }
+            }
+            XCTAssertEqual(blocks, whole)
+        }
+    }
+
     func testListsKeepTheirMarkersNestingAndWrappedLines() {
         let markdown = """
             Here is why:

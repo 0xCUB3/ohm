@@ -2,11 +2,18 @@ import SwiftUI
 
 /// One turn of a chat, on the Mac and on iPhone and iPad. What only one of them offers comes in as an optional closure.
 struct OrbitAskTurnView: View {
+    // MARK: - Static Variables
+
+    /// How much of a long prompt shows until it is opened. One not twice as tall shows whole.
+    private static let foldedPromptHeight: CGFloat = 176
+
     // MARK: - Variables
 
     let turn: BrowserAskTurn
     let thread: BrowserAskThread
     let ask: AskSessionStore
+    /// What Find in Chat marks in the turn, its prompt's places first.
+    var found = OrbitAskFound()
     var isCompact = false
     var bodyFontSize: CGFloat = 14
     let onEditAndResend: (String) -> Void
@@ -18,9 +25,14 @@ struct OrbitAskTurnView: View {
     /// one only the system opens, such as a mail address.
     var onOpenLink: ((URL, BrowserAskReadPage?) -> Bool)?
 
+    @Environment(\.orbitAskHoldPlace) private var holdPlace
+    @Environment(\.orbitAskQuoting) private var quoting
     @State private var isHoveringUser = false
     @State private var isHoveringReply = false
     @State private var isUserActionCopied = false
+    @State private var isPromptOpen = false
+    @State private var promptHeight: CGFloat = 0
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isActionCopied = false
     @State private var isHostCommandCopied = false
     @State private var accessRequestNote: String?
@@ -66,8 +78,7 @@ struct OrbitAskTurnView: View {
             userMessageBlock
 
             if showsTimeline {
-                OrbitAskWorkTimelineView(
-                    turn: turn, bodyFontSize: bodyFontSize, onRevealPath: isRemoteTurn ? nil : onRevealPath)
+                OrbitAskWorkTimelineView(turn: turn, bodyFontSize: bodyFontSize, actions: stepActions)
             }
 
             if !turn.actionReceipts.isEmpty {
@@ -83,11 +94,14 @@ struct OrbitAskTurnView: View {
 
             if !turn.reply.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    OrbitAskMarkdownView(
-                        text: turn.linkingPlaces(in: turn.reply),
-                        fontSize: bodyFontSize
-                    )
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    OrbitAskMarkdownView(text: turn.reply, fontSize: bodyFontSize, page: turn.citedPage)
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        .environment(\.orbitAskSource, OrbitAskSource(.reply, of: turn))
+                        .environment(
+                            \.orbitAskFound,
+                            found.current == nil
+                                ? found
+                                : found.after(OrbitAskTextView.places(of: found.words, in: turn.displayPrompt).count))
 
                     #if os(macOS)
                         if !isRemoteTurn {
@@ -120,10 +134,28 @@ struct OrbitAskTurnView: View {
         .environment(
             \.openURL,
             OpenURLAction { url in
-                (onOpenLink ?? ask.openLink)?(url, turn.citedPage) == true ? .handled : .systemAction
+                // A file the reply names is shown where it is, and never run.
+                if url.scheme == nil || url.isFileURL, url.path.hasPrefix("/") {
+                    onRevealPath?(url.path.replacing(/:\d+(?:[:-]\d+)?$/, with: ""))
+                    return .handled
+                }
+                return (onOpenLink ?? ask.openLink)?(url, turn.citedPage) == true ? .handled : .systemAction
             }
         )
         .environment(\.orbitAskVisualHost, visualHost)
+    }
+
+    private var stepActions: OrbitAskStepActions {
+        let openLink = onOpenLink ?? ask.openLink
+        return OrbitAskStepActions(
+            folder: thread.workspacePath,
+            work: { [ask, id = thread.id] in await ask.work(of: $0, in: id) },
+            openPage: { [spaceID = turn.spaceID ?? thread.spaceID] page in
+                guard let address = page.address, let url = URL(string: address) else { return }
+                _ = openLink?(url, BrowserAskReadPage(address: address, tabID: page.tabID, spaceID: spaceID))
+            },
+            openLink: { _ = openLink?($0, nil) },
+            revealPath: isRemoteTurn ? nil : onRevealPath)
     }
 
     private var visualHost: OrbitAskVisualHost {
@@ -148,8 +180,16 @@ struct OrbitAskTurnView: View {
             if let page = turn.attachedPage {
                 userAttachedContextPill(page)
             }
-            if !turn.attachments.isEmpty {
-                Label(turn.attachments.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
+            // Where the files are, their pictures show as pictures.
+            let pictures = isRemoteTurn ? [] : turn.attachments.filter(\.isImage)
+            let files = turn.attachments.filter { !pictures.contains($0) }
+            if !pictures.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(pictures) { OrbitAskPictureView(name: $0.filename, source: $0.path, tallest: 96) }
+                }
+            }
+            if !files.isEmpty {
+                Label(files.map(\.filename).joined(separator: ", "), systemImage: "paperclip")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -160,22 +200,36 @@ struct OrbitAskTurnView: View {
             }
 
             OrbitAskUserBubbleWidthLayout {
-                Text(verbatim: turn.displayPrompt)
-                    .font(.system(size: bodyFontSize))
-                    .foregroundStyle(.primary)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(12)
-                    .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .contextMenu {
-                        Button("Copy", systemImage: "doc.on.doc") {
-                            OrbitAskMarkdownView.copyString(turn.displayPrompt)
-                        }
-                        Button("Edit & Resend", systemImage: "arrow.uturn.backward") {
-                            onEditAndResend(turn.displayPrompt)
-                        }
+                let isLong = promptHeight >= Self.foldedPromptHeight * 2
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(turn.quotes) { quote in OrbitAskQuoteCard(quote: quote) { quoting?.go(to: quote) } }
+                    if !turn.displayPrompt.isEmpty {
+                        OrbitAskText(parts: [prose.plain(turn.displayPrompt)], shape: .hug, found: found)
+                            .environment(\.orbitAskSource, OrbitAskSource(.prompt, of: turn))
+                            .environment(\.orbitAskTextActions, [resend])
+                            .onGeometryChange(for: CGFloat.self, of: \.size.height) { promptHeight = $0 }
+                            .frame(height: isLong && !isPromptOpen ? Self.foldedPromptHeight : nil, alignment: .top)
+                            .clipped()
                     }
+                    if isLong {
+                        Button(isPromptOpen ? "Show Less" : "Show More") {
+                            holdPlace()
+                            withAnimation(.smooth(duration: 0.22)) { isPromptOpen.toggle() }
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .background(.fill.tertiary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .contextMenu {
+                    Button("Copy", systemImage: "doc.on.doc") { OrbitAskMarkdownView.copyString(turn.promptMarkdown) }
+                    Button(resend.title, systemImage: resend.symbol, action: resend.perform)
+                }
+                .onChange(of: quoting?.leads(to: OrbitAskSource(.prompt, of: turn)) == true, initial: true) {
+                    if $1 { isPromptOpen = true }
+                }
             }
 
             userActionRow
@@ -187,6 +241,17 @@ struct OrbitAskTurnView: View {
         #endif
     }
 
+    private var prose: OrbitAskProse {
+        OrbitAskProse(metrics: OrbitAskTextMetrics(size: bodyFontSize), colorScheme: colorScheme)
+    }
+
+    private var resend: OrbitAskTextAction {
+        OrbitAskTextAction(title: String(localized: "Edit & Resend"), symbol: "arrow.uturn.backward") {
+            ask.setQuotes(turn.quotes, for: thread.id)
+            onEditAndResend(turn.displayPrompt)
+        }
+    }
+
     private var userActionRow: some View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
@@ -194,7 +259,7 @@ struct OrbitAskTurnView: View {
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
-            OrbitCopyButton(text: turn.displayPrompt) { isUserActionCopied = $0 }
+            OrbitCopyButton(text: turn.promptMarkdown) { isUserActionCopied = $0 }
         }
         .opacity(showsUserActions ? 1 : 0.001)
         .animation(.easeOut(duration: 0.14), value: showsUserActions)
@@ -285,10 +350,23 @@ struct OrbitAskTurnView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Share")
             #endif
-            Text(verbatim: (turn.finishedAt ?? turn.startedAt).formatted(date: .omitted, time: .shortened))
+            let speaker = OrbitAskSpeaker.shared
+            Button {
+                speaker.toggle(turn.id, reading: turn.reply)
+            } label: {
+                actionSymbol(speaker.turnID == turn.id ? "stop.fill" : "speaker.wave.2")
+            }
+            .buttonStyle(.plain)
+            .help(speaker.turnID == turn.id ? "Stop Reading" : "Read Aloud")
+            .accessibilityLabel(speaker.turnID == turn.id ? "Stop Reading" : "Read Aloud")
+            let end = turn.finishedAt ?? turn.startedAt
+            Text(verbatim: end.formatted(date: .omitted, time: .shortened))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.tertiary)
                 .monospacedDigit()
+                .help(
+                    [turn.modelTitle, end.formatted(date: .abbreviated, time: .standard)].compactMap(\.self)
+                        .joined(separator: " · "))
             Spacer(minLength: 0)
         }
         .padding(.top, 2)

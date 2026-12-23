@@ -17,6 +17,12 @@ extension OhmOhmBrowserBridge {
         return BrowserAskReadPage(address: address, tabID: tabID, spaceID: spaceID)
     }
 
+    /// The page tab `tabID` shows, as a step that worked in it names it.
+    func stepPage(ofTab tabID: UUID?, in spaceID: UUID?) -> AgentStepWork.Page? {
+        guard let tabID, let page = readPage(address: nil, tabID: tabID, spaceID: spaceID) else { return nil }
+        return .init(title: tabMetadata(for: tabID, in: spaceID).title, address: page.address, tabID: tabID)
+    }
+
     /// `page` with how long its media runs, while its tab still shows it.
     func measuringMedia(of page: BrowserAskReadPage) async -> BrowserAskReadPage {
         guard let tabID = page.tabID, let address = URL(string: page.address),

@@ -525,8 +525,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         host.activeTurn = (request.turnID, policy)
         host.hand.begin()
         host.hand.homeSpaceID = origin.spaceID
+        var working: UUID?
         if !origin.access.isPrivateSpace {
-            var working: UUID?
             host.hand.onWork = { tabID in
                 guard tabID != working else { return }
                 working = tabID
@@ -700,6 +700,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if let readPage { continuation.yield(.pageRead(await browser.measuringMedia(of: readPage))) }
         var sawOutput = false
         var savedSession = false
+        /// The tab each running browser step named, or nil for the one it is at work in.
+        var pageSteps: [String: UUID?] = [:]
         for await event in await active.transport.start(request: harnessRequest) {
             guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else { break }
             if !savedSession {
@@ -724,8 +726,18 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 continuation.yield(
                     .stepDetail(
                         id: callID, detail: target, kind: BrowserAskStepKind(rawValue: kind.rawValue), intent: intent))
+                if kind == .browser, pageSteps[callID] == nil { pageSteps[callID] = .some(nil) }
             case .toolCallFinished(_, let callID, let isError, let failure):
                 continuation.yield(.stepFinished(id: callID, isError: isError, failure: failure))
+                if !origin.access.isPrivateSpace, let named = pageSteps.removeValue(forKey: callID),
+                    let page = browser.stepPage(ofTab: named ?? working, in: origin.spaceID)
+                {
+                    continuation.yield(.stepWork(id: callID, AgentStepWork(page: page)))
+                }
+            case .toolCallWork(let callID, let work):
+                if let tabID = work.page?.tabID { pageSteps[callID] = tabID }
+                continuation.yield(.stepWork(id: callID, work))
+            case .toolCallOutput(let callID, let chunk): continuation.yield(.stepOutput(id: callID, chunk))
             case .approvalRequired(let approval): continuation.yield(.approval(OhmAskApprovalRouter.approval(approval)))
             case .usage: break
             case .completed(let text):
@@ -1052,14 +1064,19 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     /// What a finished step worked on, as a fresh session hears it. Which account signed in stays on this Mac.
     private static func handoffDetail(of step: BrowserAskStep) -> String? {
-        OrbitAskWorkSummary.category(for: step.toolName, kind: step.kind) == .login
-            ? nil : OrbitAskWorkSummary.scrubbedDetail(for: step)
+        let detail = OrbitAskWorkSummary.scrubbedDetail(for: step)
+        return switch OrbitAskWorkSummary.category(for: step.toolName, kind: step.kind) {
+        case .login: nil
+        // A command may hold a secret, and its program says enough.
+        case .command: detail.flatMap(HarnessToolKind.firstProgramToken)
+        default: detail
+        }
     }
 
     static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
         var out: [HarnessHandoffTurn] = []
         for turn in priorTurns {
-            let cleanPrompt = turn.displayPrompt
+            let cleanPrompt = turn.promptMarkdown
             if !cleanPrompt.isEmpty {
                 out.append(HarnessHandoffTurn(id: turn.id, role: .user, text: cleanPrompt))
             }

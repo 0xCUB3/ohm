@@ -49,6 +49,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onRunRemoteAsk: @Sendable (RemoteAskRequest, PeerContext) async -> RemoteAskResponse
     private let onListChatSessions: @Sendable () async -> RemoteChatList
     private let onFetchChatSession: @Sendable (UUID) async -> RemoteChatSessionDetail?
+    private let onFetchStepWork: @Sendable (RemoteStepWorkRequest) async -> AgentStepWork?
     private let onSendChatMessage: @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail?
     private let onStopChatSession: @Sendable (UUID, String?, PeerContext) async -> Bool
     private let onChangeChat: @Sendable (UUID, ChatChange) async -> Bool
@@ -62,6 +63,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     public init(
         onListChatSessions: @escaping @Sendable () async -> RemoteChatList = { RemoteChatList([]) },
         onFetchChatSession: @escaping @Sendable (UUID) async -> RemoteChatSessionDetail? = { _ in nil },
+        onFetchStepWork: @escaping @Sendable (RemoteStepWorkRequest) async -> AgentStepWork? = { _ in nil },
         onSendChatMessage: @escaping @Sendable (RemoteChatSendRequest, PeerContext) async -> RemoteChatSessionDetail? =
             { _, _ in nil },
         onStopChatSession: @escaping @Sendable (UUID, String?, PeerContext) async -> Bool = { _, _, _ in false },
@@ -86,6 +88,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onRunRemoteAsk = onRunRemoteAsk
         self.onListChatSessions = onListChatSessions
         self.onFetchChatSession = onFetchChatSession
+        self.onFetchStepWork = onFetchStepWork
         self.onSendChatMessage = onSendChatMessage
         self.onStopChatSession = onStopChatSession
         self.onChangeChat = onChangeChat
@@ -98,7 +101,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
-        case "list", "sessions", "session", "settings", "requestAccess", "view": return .tabsOnly
+        case "list", "sessions", "session", "work", "settings", "requestAccess", "view": return .tabsOnly
         case "send", "stop", "change", "updateSettings", "title": return .approve
         default: return .fullControl
         }
@@ -116,6 +119,12 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "session":
             let req = try JSONDecoder().decode(RemoteChatSessionRequest.self, from: call.payload)
             return try Self.detailReply(call, await onFetchChatSession(req.sessionID))
+        case "work":
+            let request = try JSONDecoder().decode(RemoteStepWorkRequest.self, from: call.payload)
+            guard let work = await onFetchStepWork(request) else {
+                return .failure(callID: call.callID, message: Self.unavailable)
+            }
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(work))
         case "send":
             let req = try JSONDecoder().decode(RemoteChatSendRequest.self, from: call.payload)
             return try Self.detailReply(call, await onSendChatMessage(req, peer))

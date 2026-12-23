@@ -1,6 +1,7 @@
+import OhmCore
 import SwiftUI
 
-/// The tabs a prompt goes with, each with a way to take it out, and while the
+/// The tabs and quotes a prompt goes with, each with a way to take it out, and while the
 /// person writes `@`, the ones they could mean.
 struct OrbitMobileAskTabs: View {
     // MARK: - Static Variables
@@ -46,10 +47,12 @@ struct OrbitMobileAskTabs: View {
             .padding(.vertical, 6)
             .glassEffect(.regular, in: .rect(cornerRadius: 22))
         }
-        if !attached.isEmpty {
+        let quotes = model.quotes
+        if !attached.isEmpty || !quotes.isEmpty {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(attached) { tab in chip(tab) }
+                    ForEach(quotes) { quote in chip(quote) }
                 }
             }
             .scrollClipDisabled()
@@ -57,6 +60,39 @@ struct OrbitMobileAskTabs: View {
     }
 
     // MARK: - Actions - Subviews
+
+    private func chip(_ quote: ChatQuote) -> some View {
+        let quoting = model.askQuoting
+        return Menu {
+            Group {
+                Button(quote.comment == nil ? "Add Comment" : "Edit Comment", systemImage: "pencil") {
+                    quoting.edit(quote)
+                }
+                Button("Go to Quote", systemImage: "text.quote") { quoting.go(to: quote) }
+                Button("Remove", systemImage: "xmark", role: .destructive) {
+                    model.askStore?.setQuotes(
+                        model.quotes.filter { $0.id != quote.id }, for: model.shownChat?.id)
+                }
+            }
+            .labelStyle(.titleAndIcon)
+        } label: {
+            Label {
+                Text(verbatim: quote.label).lineLimit(1).frame(maxWidth: 180).fixedSize(
+                    horizontal: true, vertical: false)
+            } icon: {
+                Image(systemName: "text.quote")
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 34)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .popover(isPresented: quoting.isCommenting(on: quote.id)) {
+            OrbitAskQuoteCommentView(quoting: quoting).presentationCompactAdaptation(.popover)
+        }
+    }
 
     private func chip(_ tab: TabStateModel) -> some View {
         HStack(spacing: 6) {

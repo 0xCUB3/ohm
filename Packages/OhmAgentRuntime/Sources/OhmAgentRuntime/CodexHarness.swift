@@ -316,6 +316,8 @@ public actor CodexHarness: WarmSessionHarness {
 
         await recordSpawn(pid: pid)
         var finalText = ""
+        var work = AgentWorkReader()
+        var hasThought = false
         var threadID: String?
         var rawTail = ""
         var sawFailure = false
@@ -336,9 +338,15 @@ public actor CodexHarness: WarmSessionHarness {
                     return false
                 }
                 if let id = Self.threadID(from: obj) { threadID = id }
-                for event in Self.events(from: obj, finalText: &finalText) {
+                for event in Self.events(from: obj, finalText: &finalText) + work.codexExec(obj) {
                     if case .failed = event { sawFailure = true }
-                    continuation.yield(event)
+                    if case .reasoningDelta(let thought) = event {
+                        // Each thought is a paragraph of its own.
+                        continuation.yield(.reasoningDelta(hasThought ? "\n\n" + thought : thought))
+                        hasThought = true
+                    } else {
+                        continuation.yield(event)
+                    }
                 }
                 return (obj["type"] as? String) == "turn.completed"
             })
@@ -905,6 +913,7 @@ public actor CodexHarness: WarmSessionHarness {
 
         var turnState = AppServerTurnState()
         var fileChanges: [String: [String: Any]] = [:]
+        var work = AgentWorkReader()
         var usage: HarnessEvent?
         var sawFailure = false
         var sawTurnCompleted = false
@@ -984,11 +993,12 @@ public actor CodexHarness: WarmSessionHarness {
                     continuation.yield(.modelResolved(model))
                 }
             case "item/started", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
-                "item/agentMessage/delta", "item/completed":
+                "item/agentMessage/delta", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated":
                 if let item = params?["item"] as? [String: Any], let id = item["id"] as? String {
                     fileChanges[id] = method == "item/started" ? item["changes"].map { ["changes": $0] } : nil
                 }
-                for event in turnState.processNotification(method: method, params: params) {
+                for event in turnState.processNotification(method: method, params: params) + work.codex(method, params)
+                {
                     continuation.yield(event)
                 }
             case "thread/tokenUsage/updated":
@@ -1110,8 +1120,9 @@ public actor CodexHarness: WarmSessionHarness {
             case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
                 let itemID = (params?["itemId"] as? String) ?? ""
-                if !itemID.isEmpty { streamedReasoningItemIDs.insert(itemID) }
-                var out = delta
+                let isNew = itemID.isEmpty ? false : streamedReasoningItemIDs.insert(itemID).inserted
+                // Each thought is a paragraph of its own, or its title runs into the last one's.
+                var out = isNew && hasEmittedReasoning && !reasoningEndsWithNewline ? "\n\n" + delta : delta
                 if method == "item/reasoning/summaryTextDelta",
                     let summaryIndex = (params?["summaryIndex"] as? Int) ?? (params?["summary_index"] as? Int)
                 {
@@ -1163,7 +1174,9 @@ public actor CodexHarness: WarmSessionHarness {
                             intent: HarnessToolKind.intent(in: item)),
                     ]
                 } else if itemType == "reasoning" {
-                    if !streamedReasoningItemIDs.contains(itemID), let text = CodexHarness.reasoningText(from: item) {
+                    if !streamedReasoningItemIDs.contains(itemID), let thought = CodexHarness.reasoningText(from: item)
+                    {
+                        let text = hasEmittedReasoning && !reasoningEndsWithNewline ? "\n\n" + thought : thought
                         hasEmittedReasoning = true
                         reasoningEndsWithNewline = text.hasSuffix("\n")
                         return [.reasoningDelta(text)]
@@ -1795,6 +1808,17 @@ public actor CodexHarness: WarmSessionHarness {
                     nil
                 }
             return (tool, kind, target.map(HarnessToolKind.scrubURLTarget), extracted.count)
+
+        case "collabAgentToolCall":
+            let prompt = (item["prompt"] as? String)?.split(whereSeparator: \.isNewline).first.map(String.init)
+            switch item["tool"] as? String {
+            case "spawnAgent", "sendInput", "sendMessage", "followupTask": return ("agent", .agent, prompt, nil)
+            case "wait": return ("agent_wait", .agent, nil, nil)
+            default: return nil
+            }
+
+        case "contextCompaction": return ("compact", .other, nil, nil)
+        case "imageView": return ("read", .read, item["path"] as? String, nil)
 
         default:
             return nil

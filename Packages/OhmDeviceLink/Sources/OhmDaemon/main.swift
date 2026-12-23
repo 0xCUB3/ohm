@@ -831,6 +831,12 @@ private actor HeadlessAgentRunner {
                 await emit(
                     .toolCallFinished(id: callID, isError: isError),
                     sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+            case .toolCallWork(let callID, let work):
+                await emit(
+                    .toolCallWork(id: callID, work), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+            case .toolCallOutput(let callID, let chunk):
+                await emit(
+                    .toolCallOutput(id: callID, chunk), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .approvalRequired, .usage:
                 break
             case .completed(let finalText):
