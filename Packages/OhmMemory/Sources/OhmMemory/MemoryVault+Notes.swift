@@ -408,8 +408,8 @@ extension MemoryVault {
             throw MemoryNoteError.invalidNote("a note with ID \(blockID) already exists")
         }
         let metadata = MemoryBlockMetadata(
-            id: blockID, kind: kind, scope: scope, confidence: confidence, source: source, sourceRef: sourceRef,
-            pin: pin,
+            id: blockID, kind: kind, scope: scope, confidence: confidence, source: source,
+            sourceRef: sourceRef.map(Self.redactedSource), pin: pin,
             ttlDays: ttlDays, tags: tags, updatedAt: nowProvider(), hitCount: 0, muted: false
         )
         let data = MemoryNoteFile.render(metadata: metadata, owner: owner, body: body, extraFields: extraFields)

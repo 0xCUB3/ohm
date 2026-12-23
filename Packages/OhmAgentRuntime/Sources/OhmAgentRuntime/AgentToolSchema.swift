@@ -195,7 +195,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
 public struct AgentPolicyContext: Sendable {
     public let isPrivateSpace: Bool
     public let trustDialMode: TrustDialMode
-    public let keepOnThisMac: Bool
     public let allowUnattendedPurchases: Bool
     public let autoStartDriving: Bool
     public let isHumanDirectAction: Bool
@@ -215,7 +214,6 @@ public struct AgentPolicyContext: Sendable {
     public init(
         isPrivateSpace: Bool = false,
         trustDialMode: TrustDialMode = .ask,
-        keepOnThisMac: Bool = false,
         allowUnattendedPurchases: Bool = false,
         autoStartDriving: Bool = true,
         isHumanDirectAction: Bool = false,
@@ -230,7 +228,6 @@ public struct AgentPolicyContext: Sendable {
     ) {
         self.isPrivateSpace = isPrivateSpace
         self.trustDialMode = trustDialMode
-        self.keepOnThisMac = keepOnThisMac
         self.allowUnattendedPurchases = allowUnattendedPurchases
         self.autoStartDriving = autoStartDriving
         self.isHumanDirectAction = isHumanDirectAction
@@ -716,11 +713,6 @@ public actor AgentToolDispatcher {
         drivingSessionGeneration &+= 1
     }
 
-    public func hardwareKill() {
-        drivingSession.hardwareKill()
-        dispatchGrantGate.revokeByStop()
-    }
-
     /// Ends this chat's use of other apps before its next action, until the person asks for something new.
     public func stopComputerUse() { computerUse.stop() }
 
@@ -748,7 +740,7 @@ public actor AgentToolDispatcher {
     /// `personRequest` is the last thing they asked, which alone says whether they want to see a tab, and with it the
     /// agent keeps to its own tabs and the ones they let it use.
     public func resetScopeForNewRun(
-        isPrivate: Bool = false, keepOnThisMac: Bool = false, personWords: String = "", personRequest: String? = nil,
+        isPrivate: Bool = false, personWords: String = "", personRequest: String? = nil,
         attachedTabs: Set<UUID> = []
     ) {
         self.personRequest = personRequest
@@ -764,7 +756,7 @@ public actor AgentToolDispatcher {
         computerTrees.beginTask()
         scopeTaintGate = ScopeTaintGate()
         let count = isPrivate ? 0 : (attachedTabIDs.isEmpty ? (attachedTabID == nil ? 0 : 1) : attachedTabIDs.count)
-        scopeTaintGate.configure(attachedTabs: count, isPrivate: isPrivate, keepOnThisMac: keepOnThisMac)
+        scopeTaintGate.configure(attachedTabs: count, isPrivate: isPrivate)
     }
 
     public func setAttachedTabID(_ id: UUID?) {
@@ -1963,7 +1955,6 @@ public actor AgentToolDispatcher {
 
     private func runComputerAction(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
-        guard !drivingSession.killRevoked else { throw AgentDispatchError.sessionStopped }
         guard let action = (args["action"] as? String).flatMap({ BrowserComputerAction(rawValue: $0.lowercased()) })
         else {
             let known = BrowserComputerAction.allCases.map(\.rawValue).joined(separator: ", ")
@@ -2018,7 +2009,6 @@ public actor AgentToolDispatcher {
         if found.missing == nil { computerUse.permit() }
         await bridge.showComputerUse(
             ComputerUse(app: found.app, chatID: computerUse.chatID) { [weak self] in await self?.stopComputerTask() })
-        if drivingSession.killRevoked { computerUse.stop() }
         try computerUse.act()
         let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
         scopeTaintGate.markReadUntrusted()
@@ -2221,8 +2211,7 @@ public actor AgentToolDispatcher {
         }
         scopeTaintGate.configure(
             attachedTabs: context.isPrivateSpace ? 0 : scopedTabs.count,
-            isPrivate: context.isPrivateSpace,
-            keepOnThisMac: context.keepOnThisMac
+            isPrivate: context.isPrivateSpace
         )
         if inScopeOrigins.isEmpty && !context.isPrivateSpace {
             for tab in scopedTabs {
@@ -2261,7 +2250,6 @@ public actor AgentToolDispatcher {
             "browser_navigate", Self.scriptEvaluationGate, Self.computerControlGate,
         ]
         guard mutatingTools.contains(toolName) else { return }
-        if drivingSession.killRevoked { throw AgentDispatchError.sessionStopped }
         if drivingSession.humanDriving { throw AgentDispatchError.humanDriving }
         if !drivingSession.sessionActive {
             guard context.autoStartDriving && drivingSession.stopGeneration == 0 else {
@@ -2283,7 +2271,6 @@ public actor AgentToolDispatcher {
             drivingSessionGeneration &+= 1
         }
         if !drivingSession.agentCanDispatch {
-            if drivingSession.killRevoked { throw AgentDispatchError.sessionStopped }
             if drivingSession.humanDriving { throw AgentDispatchError.humanDriving }
             throw AgentDispatchError.sessionStopped
         }
@@ -2311,10 +2298,6 @@ public actor AgentToolDispatcher {
         } catch {
             dispatchGrantGate.expire()
             throw error
-        }
-        if drivingSession.killRevoked {
-            dispatchGrantGate.revokeByStop()
-            throw AgentDispatchError.sessionStopped
         }
         if drivingSession.humanDriving {
             dispatchGrantGate.revokeByStop()
@@ -2435,7 +2418,6 @@ public actor AgentToolDispatcher {
     private func checkStillAllowed(_ toolName: String, context: AgentPolicyContext) async throws {
         try enforceTrustDial(toolName: toolName, mode: await context.currentPermissions().mode)
         try Task.checkCancellation()
-        if drivingSession.killRevoked { throw AgentDispatchError.sessionStopped }
         if drivingSession.humanDriving { throw AgentDispatchError.humanDriving }
     }
 
@@ -2507,7 +2489,7 @@ public actor AgentToolDispatcher {
     {
         var effectiveTaint = scopeTaintGate
         if context.isPrivateSpace && !effectiveTaint.isPrivateSpace {
-            effectiveTaint.configure(attachedTabs: 0, isPrivate: true, keepOnThisMac: effectiveTaint.keepOnThisMac)
+            effectiveTaint.configure(attachedTabs: 0, isPrivate: true)
         }
         let candidateSource =
             effectiveTaint.readCredentialed

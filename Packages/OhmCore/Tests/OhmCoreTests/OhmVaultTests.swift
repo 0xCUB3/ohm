@@ -7,6 +7,15 @@ import Testing
 
 @Suite("Ohm Vault: CXF import, origin policy, TOTP, WebAuthn passkeys, and secret redaction")
 struct OhmVaultTests {
+    /// Whether the site that holds `publicKey` would accept `response`.
+    private static func verifies(_ response: WebAuthnAssertionResponse, publicKey: P256.Signing.PublicKey) throws
+        -> Bool
+    {
+        let signed = response.authenticatorData + Data(SHA256.hash(data: response.clientDataJSON))
+        return publicKey.isValidSignature(
+            try P256.Signing.ECDSASignature(derRepresentation: response.signature), for: signed)
+    }
+
     // MARK: - 1. Apple Passwords / FIDO CXF Decoding
 
     @Test(
@@ -367,7 +376,7 @@ struct OhmVaultTests {
         #expect(assertion1.authenticatorData[32] == 0x01)
         #expect(assertion1.credentialID == credID)
         #expect(assertion1.userHandle == userHandle)
-        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(assertion1, publicKey: privateKey.publicKey))
+        #expect(try Self.verifies(assertion1, publicKey: privateKey.publicKey))
 
         // Second assertion increments signCount again to 7.
         let assertion2 = try await authenticator.assert(
@@ -382,7 +391,7 @@ struct OhmVaultTests {
         )
         #expect(assertion2.signCount == 7)
         #expect(assertion2.authenticatorData[32] == 0x01)
-        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(assertion2, publicKey: privateKey.publicKey))
+        #expect(try Self.verifies(assertion2, publicKey: privateKey.publicKey))
 
         // 4e. Policy `.never` denies assertion.
         var neverRecord = try #require(await store.passkeyRecord(id: metadata.id, in: spaceID))
@@ -418,7 +427,7 @@ struct OhmVaultTests {
             context: VirtualAuthenticatorContext(spaceID: spaceID, requestConfirmation: { _, _ in true })
         )
         #expect(approvedAssertion.signCount == 8)
-        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(approvedAssertion, publicKey: privateKey.publicKey))
+        #expect(try Self.verifies(approvedAssertion, publicKey: privateKey.publicKey))
 
         // Verify audit entries exist and contain zero private key bytes.
         let entries = await audit.recent(limit: 20)
@@ -726,7 +735,7 @@ struct OhmVaultTests {
         #expect(assertion.signCount == 11)
         #expect(assertion.authenticatorData[32] == 0x01)
         #expect(await prompts.count == 1)
-        #expect(try OhmVirtualPasskeyAuthenticator.verifyAssertion(assertion, publicKey: privateKey.publicKey))
+        #expect(try Self.verifies(assertion, publicKey: privateKey.publicKey))
 
         // With userVerification == "required" and preAuthorizedUserVerified == false, real verification is required.
         await #expect(throws: OhmVaultError.userDeclined) {

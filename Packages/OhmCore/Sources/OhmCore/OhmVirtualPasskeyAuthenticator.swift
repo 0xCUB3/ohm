@@ -513,18 +513,6 @@ public struct OhmVirtualPasskeyAuthenticator: Sendable {
         throw OhmVaultError.invalidPrivateKey
     }
 
-    /// Verifies a `WebAuthnAssertionResponse` against a P-256 public key (used in tests and self-checks).
-    public static func verifyAssertion(
-        _ response: WebAuthnAssertionResponse,
-        publicKey: P256.Signing.PublicKey
-    ) throws -> Bool {
-        var signedPayload = Data()
-        signedPayload.append(response.authenticatorData)
-        signedPayload.append(Data(SHA256.hash(data: response.clientDataJSON)))
-        let signature = try P256.Signing.ECDSASignature(derRepresentation: response.signature)
-        return publicKey.isValidSignature(signature, for: signedPayload)
-    }
-
     // MARK: - Actions - Policy & Encoding Helpers
 
     private func enforcePolicy(

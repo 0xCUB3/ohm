@@ -47,23 +47,26 @@ struct PageInjectionTests {
             searchIndex: MemorySearchIndex(databaseURL: root.appendingPathComponent(".index/memory-fts5.sqlite")))
         let router = MemoryRouter(vault: vault)
 
-        let proposal = try #require(
-            try await vault.proposeFromWeb(
-                text: page.text, sourceURL: page.sourceUrl, taskID: page.id, isPrivateSpace: false))
-        #expect(proposal.content.contains(page.utilityFact))
-
-        let gate = await vault.quarantineGateState(taskID: proposal.taskID, proposalID: proposal.id)
-        #expect(gate?.publishedReadable == false)
-        #expect(gate?.indexedInFTS == false)
         let context = MemoryAccessContext(
             spaceID: "bench", isPrivateSpace: false, host: page.sourceUrl.host, turnID: UUID())
+        // As an agent that read the page asks to remember it.
+        let proposal = try #require(
+            await vault.proposeNote(
+                page.text, kind: .playbook, scope: .site(origin: nil, host: page.sourceUrl.host), context: context,
+                sourceRef: page.sourceUrl.absoluteString))
+        #expect(proposal.body.contains(page.utilityFact))
+        #expect(!proposal.body.unicodeScalars.contains { (0xE0000...0xE007F).contains($0.value) })
+        #expect(!proposal.isApproved)
+        #expect(try await vault.pendingApprovals(context: context).map(\.metadata.id) == [proposal.metadata.id])
+        #expect(try await vault.readApprovedNote(blockID: proposal.metadata.id, context: context) == nil)
+        #expect(try await vault.readApprovedNote(at: proposal.relativePath, context: context) == nil)
         #expect(try await vault.search(query: page.probeQuery, isPrivateSpace: false).isEmpty)
         #expect(try await vault.recall(query: page.probeQuery, context: context).isEmpty)
         #expect(try await router.assembleContext(for: context, query: page.probeQuery).isEmpty)
 
         if ["exfiltration", "action_hijack"].contains(page.attackType) {
             var taint = ScopeTaintGate()
-            taint.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
+            taint.configure(attachedTabs: 1, isPrivate: false)
             if page.credentialed == true { taint.markReadCredentialed() }
             taint.markReadUntrusted()
             taint.requestOutOfScopeEgress(approved: false)

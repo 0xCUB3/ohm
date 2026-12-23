@@ -88,15 +88,6 @@ public struct PeerSyncGate: Sendable, Equatable, Codable {
         pushTriggered = false
     }
 
-    public mutating func detachChannel() {
-        previousSyncEpoch = syncEpoch
-        channelAuthenticated = false
-        keyPinned = false
-        exportAllowed = false
-        applyAllowed = false
-        pushTriggered = false
-    }
-
     public mutating func revokePeer() {
         previousSyncEpoch = syncEpoch
         peerLinked = false

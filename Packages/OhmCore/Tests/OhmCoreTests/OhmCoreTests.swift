@@ -65,7 +65,7 @@ struct PublicSuffixTests {
 
 @Suite("StateMachinesAndOhmTokens")
 struct StateMachinesAndOhmTokensTests {
-    @Test("DrivingSession enforces session, human takeover, kill switch, and attached tab invariants")
+    @Test("DrivingSession enforces session, human takeover, and attached tab invariants")
     func drivingSession() {
         var session = DrivingSession()
         #expect(!session.sessionActive && !session.agentCanDispatch)
@@ -83,8 +83,8 @@ struct StateMachinesAndOhmTokensTests {
         #expect(!session.humanDriving && session.agentCanDispatch)
 
         let prevGen = session.stopGeneration
-        session.hardwareKill()
-        #expect(session.killRevoked && !session.agentCanDispatch && !session.sessionActive)
+        session.stop()
+        #expect(!session.sessionActive && !session.agentCanDispatch && session.attachedTabCount == 0)
         #expect(session.stopGeneration == prevGen + 1)
 
         session.handBack(attachedTabs: 1)
@@ -92,22 +92,16 @@ struct StateMachinesAndOhmTokensTests {
 
         session.start(attachedTabs: 1)
         #expect(session.agentCanDispatch)
-        session.stop()
-        #expect(!session.sessionActive && !session.agentCanDispatch && session.attachedTabCount == 0)
     }
 
-    @Test("ScopeTaintGate isolates Private Spaces, keepOnThisMac, and tainted credentialed egress")
+    @Test("ScopeTaintGate isolates Private Spaces and tainted credentialed egress")
     func scopeTaintGate() {
         var gate = ScopeTaintGate()
-        gate.configure(attachedTabs: 3, isPrivate: true, keepOnThisMac: true)
+        gate.configure(attachedTabs: 3, isPrivate: true)
         #expect(gate.isPrivateSpace && gate.readGrants == 0)
-        gate.requestCloudDispatch()
-        #expect(!gate.cloudDispatchAllowed)
 
-        gate.configure(attachedTabs: 2, isPrivate: false, keepOnThisMac: false)
+        gate.configure(attachedTabs: 2, isPrivate: false)
         #expect(gate.readGrants == 2)
-        gate.requestCloudDispatch()
-        #expect(gate.cloudDispatchAllowed)
         gate.requestOutOfScopeEgress(approved: true)
         #expect(gate.egressAllowed)
 
@@ -127,14 +121,9 @@ struct StateMachinesAndOhmTokensTests {
         gate.requestOutOfScopeEgress(approved: false)
         #expect(!gate.egressAllowed)
 
-        // Taint persists across configure until resetForNewRun
-        gate.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
+        // Taint persists across configure.
+        gate.configure(attachedTabs: 1, isPrivate: false)
         #expect(gate.readUntrusted && gate.readCredentialed)
-
-        gate.resetForNewRun(isPrivate: false, keepOnThisMac: true)
-        #expect(!gate.readUntrusted && !gate.readCredentialed && !gate.egressAllowed)
-        gate.requestCloudDispatch()
-        #expect(!gate.cloudDispatchAllowed)
     }
 
     @Test("DispatchGrantGate enforces single-use dispatch, mutation invalidation, expiry, and stop revocation")
@@ -171,29 +160,6 @@ struct StateMachinesAndOhmTokensTests {
         gate.revokeByStop()
         let revokedAttempt = gate.attemptDispatch()
         #expect(!revokedAttempt)
-    }
-
-    @Test("MemoryQuarantineGate enforces Private Space silence, exact-hash gating, risk chips, and FTS invariance")
-    func memoryQuarantineGate() {
-        var gate = MemoryQuarantineGate()
-        gate.propose(isPrivate: true, webDerived: true, riskChip: true)
-        #expect(!gate.bulkKeepAllowed && !gate.publishedReadable && !gate.indexedInFTS)
-        gate.acceptExactHash()
-        gate.indexIfPublished()
-        #expect(!gate.publishedReadable && !gate.indexedInFTS)
-
-        gate.propose(isPrivate: false, webDerived: true, riskChip: true)
-        #expect(!gate.bulkKeepAllowed && !gate.publishedReadable && !gate.indexedInFTS)
-        gate.indexIfPublished()
-        #expect(!gate.indexedInFTS)
-
-        gate.acceptExactHash()
-        #expect(gate.hashAccepted && gate.publishedReadable)
-        gate.indexIfPublished()
-        #expect(gate.indexedInFTS)
-
-        gate.reject()
-        #expect(!gate.hashAccepted && !gate.publishedReadable && !gate.indexedInFTS)
     }
 
     @Test("TrustDialMode.strictest picks the most restrictive authority level")

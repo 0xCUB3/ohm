@@ -3,30 +3,6 @@ import Darwin
 import Foundation
 import OhmCore
 
-public enum MemoryCategory: Sendable, Equatable, Hashable, Codable {
-    case general
-    case user
-    case site
-    case person(slug: String)
-    case project(slug: String)
-    case org(slug: String)
-    case episodic(month: String?)
-}
-
-public struct QuarantineProposal: Sendable, Equatable, Codable, Identifiable {
-    public let id: String
-    public let taskID: String
-    public let sourceURL: URL
-    public let host: String?
-    public let category: MemoryCategory
-    public let content: String
-    public let contentSHA256: String
-    public let createdAt: Date
-    public let expiresAt: Date
-    public let riskReport: MemoryRiskReport
-    public let relativePath: String
-}
-
 public struct MemorySearchHit: Sendable, Equatable, Codable {
     public let relativePath: String
     public let section: String
@@ -150,19 +126,16 @@ public struct DiskMemoryVaultIO: MemoryVaultIO {
 }
 
 /// Sovereign Markdown Memory Vault with the v1 files' `^block-id` cards, read only, v2 notes,
-/// 14-day quarantined web proposals, a SHA-256 approval ledger, and a Private Space zero-I/O wall.
+/// proposals that wait for the person, a SHA-256 approval ledger, and a Private Space zero-I/O wall.
 public actor MemoryVault {
     public let rootDirectory: URL
     let io: any MemoryVaultIO
     let searchIndex: MemorySearchIndex?
     let nowProvider: @Sendable () -> Date
-    private var quarantineGates: [String: MemoryQuarantineGate] = [:]
     var indexTail: Task<Void, any Error>?
     var isRebuildingIndex = false
     /// Approval ledger, loaded on first v2 use and dropped by `relieveMemoryPressure()`.
     var approvalLedger: MemoryApprovalLedger?
-
-    public static let quarantineRetentionSeconds: TimeInterval = 14 * 24 * 60 * 60
 
     public static var defaultRootDirectory: URL {
         let base =
@@ -190,81 +163,6 @@ public actor MemoryVault {
         }
         self.searchIndex = searchIndex
         self.nowProvider = nowProvider
-    }
-
-    // MARK: - Quarantine Workflow
-
-    /// Writes web-derived memory ONLY to `quarantine/<task-id>/<proposal-id>.md`.
-    /// Never indexed or searchable until explicitly accepted by exact SHA-256 content hash.
-    public func proposeFromWeb(
-        text: String,
-        sourceURL: URL,
-        taskID: String,
-        host: String? = nil,
-        category: MemoryCategory = .site,
-        isPrivateSpace: Bool
-    ) throws -> QuarantineProposal? {
-        var gate = MemoryQuarantineGate()
-        if isPrivateSpace {
-            gate.propose(isPrivate: true, webDerived: true, riskChip: false)
-            return nil
-        }
-
-        let safeTaskID = sanitizeComponent(taskID)
-        guard !safeTaskID.isEmpty else {
-            throw MemoryVaultError.invalidRelativePath(taskID)
-        }
-        let sourceURL = Self.redactedSourceURL(sourceURL)
-        let proposalID = UUID().uuidString.lowercased()
-        let rawReport = MemoryRiskScanner.scan(text)
-        gate.propose(isPrivate: false, webDerived: true, riskChip: !rawReport.chips.isEmpty)
-        let report = MemoryRiskReport(
-            chips: rawReport.chips,
-            scrubbedText: rawReport.scrubbedText,
-            bulkKeepAllowed: gate.bulkKeepAllowed,
-            reasons: rawReport.reasons,
-            scrubbedSecretKinds: rawReport.scrubbedSecretKinds
-        )
-        let normalizedContent = normalizeCardText(report.scrubbedText)
-        let createdAt = nowProvider()
-        let expiresAt = createdAt.addingTimeInterval(Self.quarantineRetentionSeconds)
-        let effectiveHost = normalizeHost(host ?? sourceURL.host)
-        let contentHash = try Self.proposalApprovalDigest(
-            id: proposalID,
-            taskID: safeTaskID,
-            sourceURL: sourceURL,
-            host: effectiveHost,
-            category: category,
-            expiresAt: expiresAt,
-            content: normalizedContent
-        )
-        let relativePath = "quarantine/\(safeTaskID)/\(proposalID).md"
-
-        let proposal = QuarantineProposal(
-            id: proposalID,
-            taskID: safeTaskID,
-            sourceURL: sourceURL,
-            host: effectiveHost,
-            category: category,
-            content: normalizedContent,
-            contentSHA256: contentHash,
-            createdAt: createdAt,
-            expiresAt: expiresAt,
-            riskReport: report,
-            relativePath: relativePath
-        )
-
-        let targetURL = rootDirectory.appendingPathComponent(relativePath)
-        try Self.assertNoSymlinks(under: rootDirectory, to: targetURL)
-        quarantineGates[gateKey(taskID: safeTaskID, proposalID: proposalID)] = gate
-        let fileData = try encodeProposalMarkdown(proposal, gate: gate)
-        try io.writeData(fileData, to: targetURL)
-        return proposal
-    }
-
-    public func quarantineGateState(taskID: String, proposalID: String) -> MemoryQuarantineGate? {
-        let key = gateKey(taskID: sanitizeComponent(taskID), proposalID: sanitizeComponent(proposalID))
-        return quarantineGates[key]
     }
 
     // MARK: - Reading & Searching Verified Memories
@@ -298,10 +196,6 @@ public actor MemoryVault {
         return try await searchIndex.search(query: query, limit: limit, isPrivateSpace: false)
     }
 
-    private func gateKey(taskID: String, proposalID: String) -> String {
-        "\(taskID)/\(proposalID)"
-    }
-
     public static func isExcludedPath(_ relativePath: String) -> Bool {
         if relativePath.contains("\0") || relativePath.contains("\\") {
             return true
@@ -319,63 +213,26 @@ public actor MemoryVault {
             || (normalized.count == 1 && first == "manifest.sig.json")
     }
 
-    /// Drops URL userinfo and secret-looking query values so quarantine files never persist credentials.
-    static func redactedSourceURL(_ url: URL) -> URL {
-        guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+    /// `source` without a web address's user, password and secret-looking query values, so no note keeps them.
+    static func redactedSource(_ source: String) -> String {
+        guard var parts = URLComponents(string: source), parts.host != nil else { return source }
         let isSecret: (URLQueryItem) -> Bool = { item in
             let name = item.name.lowercased()
             return ["token", "secret", "password"].contains(where: name.contains)
                 || ["key", "apikey", "api_key", "sig", "signature", "code"].contains(name)
         }
         guard parts.user != nil || parts.password != nil || parts.queryItems?.contains(where: isSecret) == true else {
-            return url
+            return source
         }
         parts.user = nil
         parts.password = nil
         parts.queryItems = parts.queryItems?.map { isSecret($0) ? URLQueryItem(name: $0.name, value: "REDACTED") : $0 }
-        return parts.url ?? url
+        return parts.string ?? source
     }
 
     public static func sha256Hex(_ data: Data) -> String {
         let digest = SHA256.hash(data: data)
         return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
-    private struct ProposalApprovalPayload: Codable {
-        let id: String
-        let taskID: String
-        let sourceURL: String
-        let host: String
-        let category: MemoryCategory
-        let expiresAt: String
-        let content: String
-    }
-
-    public static func proposalApprovalDigest(
-        id: String,
-        taskID: String,
-        sourceURL: URL,
-        host: String?,
-        category: MemoryCategory,
-        expiresAt: Date,
-        content: String
-    ) throws -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.formatOptions = [.withInternetDateTime]
-        let payload = ProposalApprovalPayload(
-            id: id,
-            taskID: taskID,
-            sourceURL: sourceURL.absoluteString,
-            host: host ?? "",
-            category: category,
-            expiresAt: formatter.string(from: expiresAt),
-            content: content
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        let data = try encoder.encode(payload)
-        return sha256Hex(data)
     }
 
     public static func assertNoSymlinks(under rootDirectory: URL, to targetURL: URL) throws {
@@ -476,75 +333,5 @@ public actor MemoryVault {
             return String(filePath.dropFirst(rootPath.count))
         }
         return url.lastPathComponent
-    }
-
-    /// Lowercases and strips trailing dots; rejects anything that is not a hostname (spaces, newlines, `/`, `#`)
-    /// so a model-supplied host can never break out of its `## host:` heading into new Markdown lines.
-    private func normalizeHost(_ host: String?) -> String? {
-        guard var h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !h.isEmpty else {
-            return nil
-        }
-        while h.hasSuffix(".") { h.removeLast() }
-        guard !h.isEmpty, h.unicodeScalars.allSatisfy(Self.hostScalars.contains) else { return nil }
-        return h
-    }
-
-    private static let hostScalars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-_:[]"))
-
-    /// Folds every Unicode line break (CR, LF, NEL, U+2028/9) into spaces so a card stays one Markdown line.
-    private func normalizeCardText(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
-    }
-
-    private func sanitizeComponent(_ raw: String) -> String {
-        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
-        let mapped = lower.unicodeScalars.map { allowed.contains($0) ? Character($0) : "-" }
-        let collapsed = String(mapped).replacingOccurrences(of: "-{2,}", with: "-", options: .regularExpression)
-        return collapsed.trimmingCharacters(in: CharacterSet(charactersIn: ".-"))
-    }
-
-    // MARK: - Quarantine Serialization
-
-    private struct ProposalFrontmatter: Codable {
-        let id: String
-        let taskID: String
-        let sourceURL: String
-        let host: String?
-        let category: MemoryCategory
-        let contentSHA256: String
-        let createdAt: Date
-        let expiresAt: Date
-        let riskChips: [MemoryRiskChip]
-        let bulkKeepAllowed: Bool
-        let reasons: [String]
-        let scrubbedSecretKinds: [String]
-        let quarantineGate: MemoryQuarantineGate?
-    }
-
-    private func encodeProposalMarkdown(_ proposal: QuarantineProposal, gate: MemoryQuarantineGate? = nil) throws
-        -> Data
-    {
-        let frontmatter = ProposalFrontmatter(
-            id: proposal.id,
-            taskID: proposal.taskID,
-            sourceURL: proposal.sourceURL.absoluteString,
-            host: proposal.host,
-            category: proposal.category,
-            contentSHA256: proposal.contentSHA256,
-            createdAt: proposal.createdAt,
-            expiresAt: proposal.expiresAt,
-            riskChips: proposal.riskReport.chips,
-            bulkKeepAllowed: proposal.riskReport.bulkKeepAllowed,
-            reasons: proposal.riskReport.reasons,
-            scrubbedSecretKinds: proposal.riskReport.scrubbedSecretKinds,
-            quarantineGate: gate
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let metaJSON = String(decoding: try encoder.encode(frontmatter), as: UTF8.self)
-        let doc = "---\n\(metaJSON)\n---\n\n\(proposal.content)\n"
-        return Data(doc.utf8)
     }
 }

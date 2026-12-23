@@ -99,9 +99,8 @@ struct MemoryVaultTests {
 
         // Every single vault & index method with isPrivateSpace == true must emit ZERO I/O events.
         #expect(
-            try await vault.proposeFromWeb(
-                text: "Web fact", sourceURL: URL(string: "https://example.com")!, taskID: "t1", isPrivateSpace: true)
-                == nil)
+            try await vault.proposeNote(
+                "Web fact", kind: .note, scope: .global, context: MemoryAccessContext(isPrivateSpace: true)) == nil)
         #expect(try await vault.listFiles(isPrivateSpace: true).isEmpty)
         #expect(try await vault.readFile(relativePath: "MEMORY.md", isPrivateSpace: true) == nil)
         #expect(try await vault.search(query: "Public", isPrivateSpace: true).isEmpty)

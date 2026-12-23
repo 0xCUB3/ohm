@@ -1270,10 +1270,6 @@ public final class ProviderAuthController {
         return trimmed.contains(where: \.isWhitespace) ? nil : trimmed
     }
 
-    func shouldAutoOpenAuthorizationURL() -> Bool {
-        !didOpenAuthorizationURL
-    }
-
     @discardableResult
     func recordAuthorizationURL(_ url: URL, generation: UInt64? = nil) -> Bool {
         if let generation, flowGeneration != generation { return false }

@@ -112,9 +112,7 @@ struct OhmPageProbeTests {
         #expect(snap.annotatedOverlays.first?.shortRef == "f1e3")
 
         let actScript = ProbeScript.actOnRefScript(ref: "f1e3", action: .click)
-        let verifyScript = ProbeScript.verifyRefScript(ref: "f1e3", expectedGeneration: 4)
         #expect(actScript.contains("resolveProbeEntry"))
-        #expect(verifyScript.contains("resolveProbeEntry"))
     }
 
     @Test("ProbeScript computeLineDiff computes line-level additions and removals")
@@ -339,11 +337,6 @@ struct OhmPageProbeTests {
         func act(_ ref: String, _ action: PageActionKind, prepareOnly: Bool = false) async -> PageActionResult {
             ProbeScript.decodeActionResult(
                 from: await run(ProbeScript.actOnRefScript(ref: ref, action: action, prepareOnly: prepareOnly)))
-        }
-
-        func verify(_ ref: String, requireFocused: Bool = false) async -> PageActionResult {
-            ProbeScript.decodeActionResult(
-                from: await run(ProbeScript.verifyRefScript(ref: ref, requireFocused: requireFocused)))
         }
 
         func readBlocks(maxChars: Int = 14_000) async -> String {
@@ -1316,7 +1309,7 @@ struct OhmPageProbeTests {
             #expect(!submitted.contains("textbox \"Name\" required invalid=\"\""), "\(submitted)")
         }
 
-        @Test("Shadow roots inside same-origin iframes and iframes inside shadow roots snapshot, act, verify, and read")
+        @Test("Shadow roots inside same-origin iframes and iframes inside shadow roots snapshot, act and read")
         func shadowDOMAndIframeNesting() async {
             let page = await LiveProbePage(
                 html: """
@@ -1343,7 +1336,7 @@ struct OhmPageProbeTests {
             ]
             .map { liveRef($0, in: tree) }
             #expect(refs.allSatisfy { $0.hasPrefix("f") }, "\(refs)\n\(tree)")
-            for ref in refs { #expect(await page.verify(ref).succeeded, "\(ref)") }
+            for ref in refs { #expect(await page.act(ref, .hover, prepareOnly: true).succeeded, "\(ref)") }
             #expect(await page.act(refs[0], .click).succeeded)
             #expect(await page.act(refs[2], .click).succeeded)
             #expect(await page.page("log.join(',')") == "frame-in-shadow,shadow-in-frame")
@@ -1352,7 +1345,6 @@ struct OhmPageProbeTests {
                 (refs[3], "sr2.querySelector('input')"),
             ] {
                 #expect(await page.act(ref, .type(text: "ab", clearFirst: true)).succeeded)
-                #expect(await page.verify(ref, requireFocused: true).succeeded, "\(ref)")
                 #expect(await page.act(ref, .press(keys: "c")).succeeded)
                 #expect(await page.page("\(field).value") == "abc", "\(ref)")
             }
@@ -1525,7 +1517,7 @@ struct OhmPageProbeTests {
             #expect(await page.act(name, .type(text: "Ada", clearFirst: true)).succeeded)
             #expect(await page.page("document.getElementById('name').value") == "Ada")
             #expect(await page.page("String(window.applied)") == "undefined")
-            #expect(await page.verify(pw).succeeded)
+            #expect(await page.act(pw, .hover, prepareOnly: true).succeeded)
             #expect(await page.act(apply, .click).succeeded)
             #expect(await page.page("window.applied") == "1")
 

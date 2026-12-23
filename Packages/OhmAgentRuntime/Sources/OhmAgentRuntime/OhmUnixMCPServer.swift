@@ -316,13 +316,6 @@ public actor OhmUnixMCPServer {
         return stored
     }
 
-    /// Replaces the persistent key so every external client must re-read it (for "reset access").
-    @discardableResult
-    public static func rotatePersistentKey(at url: URL = OhmUnixMCPServer.defaultKeyURL) throws -> String {
-        unlink(url.path)
-        return try loadOrCreatePersistentKey(at: url)
-    }
-
     static func isValidKey(_ key: String) -> Bool {
         key.utf8.count == 64 && key.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
     }

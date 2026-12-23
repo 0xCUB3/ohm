@@ -383,7 +383,6 @@ struct ExternalClientAccessTests {
         #expect(OhmUnixMCPServer.readPersistentKey(at: keyURL) == nil, "a world-readable key is never used")
         let replaced = try OhmUnixMCPServer.loadOrCreatePersistentKey(at: keyURL)
         #expect(replaced != key)
-        #expect(try OhmUnixMCPServer.rotatePersistentKey(at: keyURL) != replaced)
 
         let link = root.appendingPathComponent("run/link.key")
         symlink(keyURL.path, link.path)

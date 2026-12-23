@@ -1254,7 +1254,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
         // Untainted read is allowed under hands-free / trusted site (including canonical URL origin).
         var cleanTaint = ScopeTaintGate()
-        cleanTaint.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
+        cleanTaint.configure(attachedTabs: 1, isPrivate: false)
         XCTAssertEqual(trust.decision(for: readAction, taint: cleanTaint, sourceOrigin: "https://bank.example"), .allow)
         var askTrusted = OhmAskTrust(dial: .ask, trustedSites: [])
         askTrusted.trust("bank.example")
@@ -1263,7 +1263,7 @@ final class OhmAgentVaultControllerTests: XCTestCase {
 
         // A submit after a signed-in page runs in Full Access, and waits for the person even on a trusted site in Ask.
         var tainted = ScopeTaintGate()
-        tainted.configure(attachedTabs: 1, isPrivate: false, keepOnThisMac: false)
+        tainted.configure(attachedTabs: 1, isPrivate: false)
         tainted.markReadUntrusted()
         tainted.markReadCredentialed()
         XCTAssertEqual(

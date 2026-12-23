@@ -183,27 +183,28 @@ struct SkillsAndScrubberHardeningTests {
         #expect(kinds.contains("private_key") && kinds.contains("assigned_secret") && !scrubbed.contains("hunter2"))
     }
 
-    @Test("Quarantine proposals never persist URL credentials or secret query values")
-    func quarantineRedactsSourceURL() async throws {
+    @Test("A note never keeps the password or secret query values of the address it came from")
+    func noteRedactsItsSource() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-scrub-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let vault = MemoryVault(rootDirectory: dir)
-        let source = try #require(
-            URL(string: "https://alice:hunter2@docs.example.com/cb?access_token=abc123xyz&page=2#top"))
-        let proposal = try #require(
-            await vault.proposeFromWeb(
-                text: "Settings live under the header menu",
-                sourceURL: source,
-                taskID: "task-url",
-                isPrivateSpace: false
-            ))
-        let stored = proposal.sourceURL.absoluteString
-        #expect(stored == "https://docs.example.com/cb?access_token=REDACTED&page=2#top")
-        #expect(proposal.host == "docs.example.com")
-        let file = try String(contentsOf: dir.appendingPathComponent(proposal.relativePath), encoding: .utf8)
-        #expect(!file.contains("hunter2") && !file.contains("abc123xyz"))
-        let clean = try #require(URL(string: "https://example.com/a?q=swift+testing"))
-        #expect(MemoryVault.redactedSourceURL(clean) == clean)
+        let vault = MemoryVault(
+            rootDirectory: dir, searchIndex: MemorySearchIndex(databaseURL: dir.appendingPathComponent("index.sqlite")))
+        let context = MemoryAccessContext(spaceID: "space-a", isPrivateSpace: false)
+        for (source, kept) in [
+            (
+                "https://alice:hunter2@docs.example.com/cb?access_token=abc123xyz&page=2#top",
+                "https://docs.example.com/cb?access_token=REDACTED&page=2#top"
+            ),
+            ("https://example.com/a?q=swift+testing", "https://example.com/a?q=swift+testing"),
+            ("turn/0f3a", "turn/0f3a"),
+        ] {
+            let note = try #require(
+                await vault.proposeNote(
+                    "Settings live under the header menu", kind: .note, scope: .space(id: "space-a"), context: context,
+                    sourceRef: source))
+            #expect(note.metadata.sourceRef == kept)
+            let file = try String(contentsOf: dir.appendingPathComponent(note.relativePath), encoding: .utf8)
+            #expect(!file.contains("hunter2") && !file.contains("abc123xyz"))
+        }
     }
 }

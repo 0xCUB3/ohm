@@ -299,15 +299,13 @@ struct ACPAuthAndEnvironmentTests {
     func authURLNotReopenedAfterSubmit() throws {
         let controller = ProviderAuthController()
         let url = try #require(URL(string: "https://claude.ai/oauth/authorize?code=true"))
-        #expect(controller.shouldAutoOpenAuthorizationURL())
         #expect(controller.recordAuthorizationURL(url))
-        #expect(!controller.shouldAutoOpenAuthorizationURL())
         #expect(!controller.recordAuthorizationURL(url))
         controller.resetUI(phase: .verifying, status: "Completing sign-in…")
         #expect(controller.authorizationURL == nil)
-        #expect(!controller.shouldAutoOpenAuthorizationURL())
+        #expect(!controller.recordAuthorizationURL(url))
         controller.cancel()
-        #expect(controller.shouldAutoOpenAuthorizationURL())
+        #expect(controller.recordAuthorizationURL(url))
     }
 
     @Test("LocalProviderSettingsService keeps API keys out of JSON, migrates legacy keys, and throws on write failure")

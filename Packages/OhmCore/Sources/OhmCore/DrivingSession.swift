@@ -7,7 +7,6 @@ public struct DrivingSession: Sendable, Equatable, Codable {
     public var sessionActive: Bool = false
     public var humanDriving: Bool = false
     public var agentCanDispatch: Bool = false
-    public var killRevoked: Bool = false
     public var stopGeneration: Int = 0
     public var attachedTabCount: Int = 0
 
@@ -15,14 +14,12 @@ public struct DrivingSession: Sendable, Equatable, Codable {
 
     // gdp: law Inactive session never dispatches: !sessionActive implies !agentCanDispatch
     // gdp: law Human takeover blocks agent dispatch: humanDriving implies !agentCanDispatch
-    // gdp: law Kill switch blocks agent dispatch: killRevoked implies !agentCanDispatch
     // gdp: law Active dispatch requires attached tabs: agentCanDispatch implies attachedTabCount > 0
 
     public mutating func start(attachedTabs: Int) {
         let tabs = attachedTabs > 0 ? attachedTabs : 0
         sessionActive = true
         humanDriving = false
-        killRevoked = false
         attachedTabCount = tabs
         agentCanDispatch = tabs > 0
     }
@@ -36,24 +33,16 @@ public struct DrivingSession: Sendable, Equatable, Codable {
         let tabs = attachedTabs > 0 ? attachedTabs : 0
         attachedTabCount = tabs
         humanDriving = false
-        if sessionActive && !killRevoked && tabs > 0 {
+        if sessionActive && tabs > 0 {
             agentCanDispatch = true
         } else {
             agentCanDispatch = false
         }
     }
 
-    public mutating func hardwareKill() {
-        killRevoked = true
-        agentCanDispatch = false
-        sessionActive = false
-        stopGeneration += 1
-    }
-
     public mutating func stop() {
         sessionActive = false
         humanDriving = false
-        killRevoked = false
         agentCanDispatch = false
         attachedTabCount = 0
         stopGeneration += 1

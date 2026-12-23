@@ -297,7 +297,6 @@ public final class REPLEvaluationToken: Sendable {
             AgentPolicyContext(
                 isPrivateSpace: policy.isPrivateSpace,
                 trustDialMode: policy.trustDialMode,
-                keepOnThisMac: policy.keepOnThisMac,
                 autoStartDriving: policy.autoStartDriving,
                 isHumanDirectAction: policy.isHumanDirectAction,
                 computerUseEnabled: policy.computerUseEnabled,

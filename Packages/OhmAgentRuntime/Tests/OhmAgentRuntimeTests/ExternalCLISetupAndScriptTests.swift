@@ -435,8 +435,8 @@ struct ComputerToolGateTests {
         #expect(request.domain.isEmpty)
 
         // Stop ends computer use too.
-        await dispatcher.hardwareKill()
-        #expect(await dispatcher.dispatch(call(["action": "windows"]), context: context(true)).isError)
+        await dispatcher.stopComputerUse()
+        #expect(await dispatcher.dispatch(call(["action": "tree", "app": "Notes"]), context: context(true)).isError)
         #expect(await bridge.computerCalls.count == 2)
     }
 
@@ -501,7 +501,7 @@ struct ComputerToolGateTests {
         #expect(failed.contentJSON.contains("Step 2 of 4"))
         #expect(await bridge.computerCalls.count == 5)
 
-        await bridge.setOnComputer { _ in await dispatcher.hardwareKill() }
+        await bridge.setOnComputer { _ in await dispatcher.stopComputerUse() }
         #expect(await dispatcher.dispatch(steps(Array(list.reversed())), context: context).isError)
         #expect(await bridge.computerCalls.count == 6)
     }

@@ -10,7 +10,7 @@ struct AgentPermissionTests {
         signedInText: String? = nil, isSwitchedOff: Bool = false, isPrivate: Bool = false
     ) -> BlastRadiusDisposition {
         var taint = ScopeTaintGate()
-        taint.configure(attachedTabs: 1, isPrivate: isPrivate, keepOnThisMac: false)
+        taint.configure(attachedTabs: 1, isPrivate: isPrivate)
         taint.markReadUntrusted()
         taint.markReadCredentialed()
         return ActionBlastRadiusGate.evaluate(
