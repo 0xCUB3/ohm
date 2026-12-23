@@ -1194,6 +1194,24 @@
       "category": "improved",
       "message": "Reload and the other buttons in the address field light up under the pointer and when pressed.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-pictures",
+      "category": "improved",
+      "message": "Choose the appearance, what the command bar opens with and what agents may do from small pictures in Settings, as you choose a tab layout.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-ask-page",
+      "category": "improved",
+      "message": "Ask settings fit in one place, with General and your providers in a list. A provider’s name, folders and command line are under Details.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "mac-settings-simpler-pages",
+      "category": "improved",
+      "message": "Privacy, Devices and Advanced settings are shorter. Clearing data, the command line and the apps Ask can use each open on their own.",
+      "platforms": ["mac"]
     }
   ]
 }
