@@ -1,15 +1,6 @@
 import AppKit
 import SwiftUI
 
-extension BrowserAskInlineMathCache {
-    // MARK: - Actions
-
-    @MainActor
-    static func renderImage<Content: View>(from renderer: ImageRenderer<Content>) -> Image? {
-        renderer.nsImage.map(Image.init(nsImage:))
-    }
-}
-
 extension OrbitAskMarkdownView {
     // MARK: - Actions
 

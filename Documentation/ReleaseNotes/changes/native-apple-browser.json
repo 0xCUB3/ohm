@@ -1536,6 +1536,12 @@
       "category": "improved",
       "message": "Send Now, Edit and Remove are one click away on a message waiting its turn in Ask.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-inline-math-sharp",
+      "category": "fixed",
+      "message": "Formulas within a sentence in Ask are as sharp as the text around them.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
