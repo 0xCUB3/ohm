@@ -55,14 +55,23 @@ public final class ComputerHand<Screen: ComputerScreen> {
         ]
     }
 
+    /// Parts of a window's frame that say nothing `scroll` and `set` don't do better.
+    private static var fittings: Set<String> {
+        ["AXScrollBar", "AXRuler", "AXRulerMarker", "AXSplitter", "AXGrowArea", "AXValueIndicator"]
+    }
+
     // MARK: - Variables
 
     public let screen: Screen
-    private let name: String
+    let name: String
     private let pid: Int32
     private let nextRef: () -> String
     private var elements: [String: Element] = [:]
     private var refs: [Element: String] = [:]
+    /// What the last read showed, by name. A label comes after the controls, which it often only repeats.
+    private var named: [(name: String, ref: String, isLabel: Bool, window: Int)] = []
+    /// The menu open at the last read, which takes no keys while its app is behind.
+    private var openMenu: Element?
     /// What the last read showed, for telling a checkout from another window.
     private var shown = ""
     /// Whether the app was asked for its fuller description, and so is not asked again.
@@ -82,7 +91,9 @@ public final class ComputerHand<Screen: ComputerScreen> {
 
     /// The app's controls, or those of `window`. A control keeps its ref from one read to the next. The fuller
     /// description, which costs the app work, is asked for only when the first says almost nothing.
-    public func read(window: Element?, maxDepth: Int, maxNodes: Int, refsExpireInSeconds: Int) throws -> ComputerTree {
+    public func read(
+        window: Element?, maxDepth: Int = 40, maxNodes: Int = 800, refsExpireInSeconds: Int
+    ) throws -> ComputerTree {
         var walk = try walk(window, maxDepth: maxDepth, maxNodes: maxNodes, named: refs)
         if walk.isThin, !isDescribedFully {
             isDescribedFully = true
@@ -98,6 +109,19 @@ public final class ComputerHand<Screen: ComputerScreen> {
             }
         }
         if window == nil { (elements, refs) = ([:], [:]) }
+        openMenu = walk.nodes.first { $0.role == "AXMenu" }.flatMap { node in walk.seen.first { $0.value == node.ref }?.key }
+        // What lies in a control of the same name is that control.
+        var path: [String] = []
+        var windows = 0
+        named = walk.nodes.compactMap { node in
+            if node.depth == 0 { windows += 1 }
+            let isLabel = node.role == "AXStaticText"
+            // A file in a list is a field that holds its name.
+            let name = (isLabel ? node.value : nil) ?? node.name ?? (node.role == "AXTextField" ? node.value : nil) ?? ""
+            let isRepeated = path.prefix(node.depth).contains(name)
+            path = Array(path.prefix(node.depth)) + [name]
+            return name.isEmpty || isRepeated || node.role == "AXWindow" ? nil : (name, node.ref, isLabel, windows)
+        }
         shown = walk.nodes.lazy.compactMap { [$0.name, $0.value].compactMap(\.self).joined(separator: " ") }
             .joined(separator: "\n")
         for (element, ref) in walk.seen {
@@ -131,14 +155,22 @@ public final class ComputerHand<Screen: ComputerScreen> {
             return
         }
         walk.visited += 1
-        guard let reading = screen.read(element) else { return }
+        guard var reading = screen.read(element), !Self.fittings.contains(reading.role) else { return }
+        if reading.role == "AXMenuBar" {
+            // One line names the menus, which `menu` opens by those names.
+            let menus = reading.children.compactMap { child in screen.read(child).map { (child, $0) } }
+            reading.name = menus.compactMap(\.1.name).filter { !$0.isEmpty }.joined(separator: ", ")
+            // The bar of an app's own icon has no names, and the icon is read by itself.
+            if reading.name == "" { return }
+            reading.children = menus.filter(\.1.isOpen).map(\.0)
+        }
         let value =
             reading.isSecure || Self.valueless.contains(reading.role)
             ? nil : reading.value ?? screen.value(of: element).flatMap { $0.isEmpty ? nil : $0 }
         // A cell is what its label says, but an empty one is a place to click.
         let isSilentGroup =
             reading.name == nil
-            && (["AXGroup", "AXUnknown"].contains(reading.role)
+            && (["AXGroup", "AXUnknown", "AXMenuItem"].contains(reading.role)
                 || reading.role == "AXCell" && !reading.children.isEmpty)
         let isEcho = reading.role == "AXStaticText" && container != nil && (value ?? reading.name) == container
         if isEcho { return }
@@ -150,7 +182,8 @@ public final class ComputerHand<Screen: ComputerScreen> {
                     ref: ref, depth: depth, role: reading.role, name: reading.name.map { String($0.prefix(200)) },
                     value: value.map { String($0.prefix(300)) }, enabled: reading.isEnabled ? nil : false,
                     focused: reading.isFocused ? true : nil, secure: reading.isSecure ? true : nil,
-                    bounds: reading.frame.map(ComputerBounds.init)))
+                    bounds: reading.frame.map(ComputerBounds.init),
+                    hiddenRows: reading.hiddenRows > 0 ? reading.hiddenRows : nil))
             let isMenu = reading.role.hasPrefix("AXMenu")
             if !isMenu, !reading.isWindowControl, reading.role != "AXWindow", reading.name != nil || value != nil {
                 walk.spoken += 1
@@ -162,7 +195,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
             walk.hasEmptyPage = true
         }
         // A closed menu holds hundreds of items nobody sees.
-        if reading.role == "AXMenuBarItem", !reading.isOpen { return }
+        if ["AXMenuBarItem", "AXMenuItem"].contains(reading.role), !reading.isOpen { return }
         for child in reading.children {
             visit(
                 child, depth: isSilentGroup ? depth : depth + 1, level: level + 1,
@@ -170,8 +203,9 @@ public final class ComputerHand<Screen: ComputerScreen> {
         }
     }
 
-    /// The control `ref` names, which must still be on screen.
+    /// The control `ref` names, which must still be on screen. A name the app shows for one control alone is as good.
     public func element(_ ref: String) throws -> Element {
+        if elements[ref] == nil, ref.wholeMatch(of: /c\d+/) == nil { return try element(named: ref) }
         guard let element = elements[ref] else {
             throw BrowserBridgeError.scriptError("Ref \(ref) is unknown or expired. Read the tree again for new refs.")
         }
@@ -181,6 +215,23 @@ public final class ComputerHand<Screen: ComputerScreen> {
             throw BrowserBridgeError.scriptError("Ref \(ref) is no longer on screen. Read the tree again for new refs.")
         }
         return element
+    }
+
+    private func element(named name: String) throws -> Element {
+        for isFresh in [false, true] {
+            if isFresh { _ = try read(window: nil, refsExpireInSeconds: 0) }
+            let same = named.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            // The closest there are: a control, then one in the very same letters, then in the window that leads.
+            let controls = same.contains { !$0.isLabel } ? same.filter { !$0.isLabel } : same
+            let exact = controls.contains { $0.name == name } ? controls.filter { $0.name == name } : controls
+            let found = exact.filter { $0.window == exact.first?.window }
+            if found.count == 1 { return try element(found[0].ref) }
+            if found.count > 1 {
+                throw BrowserBridgeError.scriptError(
+                    "\(found.count) controls are named \(name): \(found.map(\.ref).joined(separator: ", ")). Use a ref.")
+            }
+        }
+        throw BrowserBridgeError.scriptError("\(self.name) shows no control named \(name). Read the tree for its controls.")
     }
 
     // MARK: - Actions - Weighing
@@ -232,36 +283,58 @@ public final class ComputerHand<Screen: ComputerScreen> {
 
     /// Clicks `element`: presses it, or what it lies in, selects its row or gives it the keyboard, and only then
     /// brings the app forward for the pointer.
-    public func click(_ element: Element) throws -> ComputerOutcome {
-        if act(on: element) { return outcome(.accessibility) }
+    public func click(_ element: Element, _ click: ComputerClick = .init()) throws -> ComputerOutcome {
+        show(.press, on: element)
+        if act(on: element, click) { return outcome(.accessibility) }
         // Browsers offer presses only in their fuller description.
-        if !isDescribedFully {
+        if click.isPlain, !isDescribedFully {
             isDescribedFully = true
             if screen.describeFully() {
                 for _ in 0..<Self.patience {
                     screen.pause(0.12)
-                    if act(on: element) { return outcome(.accessibility) }
+                    if act(on: element, click) { return outcome(.accessibility) }
                 }
             }
         }
         try screen.bringForward(for: element)
-        guard let frame = screen.read(element)?.frame, !frame.isEmpty else {
-            throw BrowserBridgeError.scriptError("That control has no place on screen to click.")
-        }
-        try screen.click(at: CGPoint(x: frame.midX, y: frame.midY))
-        return outcome(.front)
+        return try clickInFront(at: place(of: element), click)
     }
 
     /// Clicks a place in the app, through the control there when it takes that.
-    public func click(at point: CGPoint) throws -> ComputerOutcome {
+    public func click(at point: CGPoint, _ click: ComputerClick = .init()) throws -> ComputerOutcome {
+        screen.show(.press, at: CGRect(origin: point, size: .zero))
         let hit = screen.element(at: point)
-        if let hit, act(on: hit) { return outcome(.accessibility) }
+        if let hit, act(on: hit, click) { return outcome(.accessibility) }
         try screen.bringForward(for: hit)
-        try screen.click(at: point)
+        return try clickInFront(at: point, click)
+    }
+
+    /// Clicks with the pointer, and gives the front back unless that would close what the click opened.
+    private func clickInFront(at point: CGPoint, _ click: ComputerClick) throws -> ComputerOutcome {
+        try screen.click(at: point, click)
+        screen.pause(0.1)
+        if !click.isRight, !screen.hasOpenedSomething { screen.stepBack() }
         return outcome(.front)
     }
 
-    private func act(on element: Element) -> Bool {
+    /// The middle of `element`, once it shows.
+    public func place(of element: Element) throws -> CGPoint {
+        guard let frame = screen.read(element)?.frame, !frame.isEmpty else {
+            throw BrowserBridgeError.scriptError("That control has no place on screen to click.")
+        }
+        return CGPoint(x: frame.midX, y: frame.midY)
+    }
+
+    func show(_ gesture: ComputerGesture, on element: Element?) {
+        if let frame = element.flatMap({ screen.read($0)?.frame }), !frame.isEmpty { screen.show(gesture, at: frame) }
+    }
+
+    private func act(on element: Element, _ click: ComputerClick) -> Bool {
+        guard click.isPlain else {
+            // Only the pointer holds keys or clicks three times.
+            guard click.flags == 0, click.isRight ? click.count == 1 : click.count == 2 else { return false }
+            return offer(click.isRight ? .showMenu : .open, on: element)
+        }
         var candidate: Element? = element
         // A label inside a button is not the button, but a click on it is.
         for _ in 0..<4 {
@@ -277,13 +350,31 @@ public final class ComputerHand<Screen: ComputerScreen> {
         return screen.focus(element) && hasKeyboard(element)
     }
 
+    /// Whether `element`, or what it lies in, took `action`.
+    private func offer(_ action: ComputerControlAction, on element: Element) -> Bool {
+        var candidate: Element? = element
+        for _ in 0..<4 {
+            guard let current = candidate, screen.read(current)?.role != "AXWindow" else { break }
+            if screen.perform(action, on: current) { return true }
+            candidate = screen.parent(of: current)
+        }
+        return false
+    }
+
     // MARK: - Actions - Typing
 
-    /// Types `text` into `element`, or where the app has the keyboard.
-    public func type(_ text: String, into element: Element?, inFront: Bool) throws -> ComputerOutcome {
+    /// Types `text` into `element`, or where the app has the keyboard, in place of what is there when it `replaces`.
+    public func type(
+        _ text: String, into element: Element?, inFront: Bool, replaces: Bool = false
+    ) throws -> ComputerOutcome {
         try refuseSecure(element)
+        show(.type, on: element ?? screen.focused)
         if inFront { try screen.bringForward(for: element) }
         if let element { _ = screen.focus(element) }
+        if replaces {
+            _ = try select(nil, in: element)
+            if text.isEmpty { return try press(.delete, on: element, inFront: inFront) }
+        }
         let takesLines = (element ?? screen.focused).flatMap { screen.read($0)?.role } == "AXTextArea"
         var method: ComputerOutcome.Method = inFront ? .front : .accessibility
         var isCertain = true
@@ -366,7 +457,9 @@ public final class ComputerHand<Screen: ComputerScreen> {
         if !inFront, element == nil, stroke.character != nil, screen.pressMenuItem(for: stroke) {
             return outcome(.menu)
         }
+        if stroke == .escape, let menu = openMenu, screen.perform(.cancel, on: menu) { return outcome(.menu) }
         try refuseSecure(element)
+        show(.type, on: element ?? screen.focused)
         if inFront { try screen.bringForward(for: element) }
         let cameForward = try element.map(takeKeyboard) ?? false
         try refuseSecure(screen.focused)
@@ -385,7 +478,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
         guard let frame = screen.read(element)?.frame, !frame.isEmpty else {
             throw BrowserBridgeError.scriptError("That control has no place on screen to click.")
         }
-        try screen.click(at: CGPoint(x: frame.midX, y: frame.midY))
+        try screen.click(at: CGPoint(x: frame.midX, y: frame.midY), ComputerClick())
         screen.pause(0.05)
         return true
     }
@@ -399,7 +492,7 @@ public final class ComputerHand<Screen: ComputerScreen> {
         return false
     }
 
-    private func refuseSecure(_ element: Element?) throws {
+    func refuseSecure(_ element: Element?) throws {
         guard let element, screen.isSecure(element) else { return }
         throw BrowserBridgeError.unsupportedAction(
             "A password field has the keyboard. Computer use never types there; ask the user to.")
@@ -408,14 +501,11 @@ public final class ComputerHand<Screen: ComputerScreen> {
     // MARK: - Actions - Answers
 
     private static var uncertain: String {
-        "Sent without bringing the app forward; it doesn't show whether that arrived. Read the tree to check, and only if it didn't, repeat with `front` true."
+        "Sent without bringing the app forward, and it doesn't say whether that arrived. Only if nothing changed, repeat with `front` true."
     }
 
-    private func outcome(_ method: ComputerOutcome.Method, note: String? = nil) -> ComputerOutcome {
-        var outcome = ComputerOutcome(method: method, note: note)
-        outcome.app = name
-        outcome.pid = pid
-        return outcome
+    func outcome(_ method: ComputerOutcome.Method, note: String? = nil) -> ComputerOutcome {
+        ComputerOutcome(method: method, note: note)
     }
 
     /// `text` in the parts it is entered in. Return and Tab are keys, except in a field of several lines, where they

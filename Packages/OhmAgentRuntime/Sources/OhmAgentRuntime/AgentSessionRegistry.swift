@@ -556,10 +556,15 @@ public enum OhmCLIArgParser {
     private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space"]
     private static let computerStringFlags: [String: String] = [
         "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
+        "--to-ref": "toRef", "--button": "button", "--direction": "direction", "--path": "path",
     ]
     private static let computerNumberFlags: [String: String] = [
         "--pid": "pid", "--window-id": "windowId", "--x": "x", "--y": "y", "--depth": "depth",
-        "--max-nodes": "maxNodes",
+        "--max-nodes": "maxNodes", "--to-x": "toX", "--to-y": "toY", "--count": "count", "--pages": "pages",
+        "--seconds": "seconds",
+    ]
+    private static let computerSwitchFlags: [String: String] = [
+        "--front": "front", "--replace": "replace", "--gone": "gone", "--picture": "picture", "--full": "full",
     ]
 
     /// Removes every `--socket <path>` / `--nonce <key>` pair so a pasted Connect Terminal Tools command works
@@ -751,8 +756,8 @@ public enum OhmCLIArgParser {
             } else if flag == "--modifiers" {
                 arguments["modifiers"] = .array(
                     value.split(whereSeparator: { $0 == "," || $0 == "+" }).map { .string(String($0)) })
-            } else if flag == "--front" {
-                arguments["front"] = .bool(value == "true")
+            } else if let name = computerSwitchFlags[flag] {
+                arguments[name] = .bool(value == "true")
             } else if flag == "--steps" {
                 guard let steps = try? JSONDecoder().decode(JSONValue.self, from: Data(value.utf8)) else {
                     throw AgentSessionRegistryError.invalidInput("Invalid --steps (expected a JSON array)")

@@ -443,7 +443,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "computer",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000},"front":{"type":"boolean","description":"Bring the app forward first."},"full":{"type":"boolean"},"picture":{"type":"boolean","description":"For `screenshot`: what matters is only in the picture."},"steps":{"type":"array","maxItems":20,"description":"For `steps`: objects with `action` and that action's own arguments. The app is named once, outside.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","tree"]},"ref":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string"}},"front":{"type":"boolean"}},"required":["action"]}}},"required":["action"]}"#,
+                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","open","tree","click","type","key","scroll","drag","set","select","menu","read","wait","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes"},"bundleId":{"type":"string"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"From the outline, or the control's exact name"},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","description":"2 double-clicks"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"text":{"type":"string"},"replace":{"type":"boolean"},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s"},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"direction":{"type":"string","enum":["up","down","left","right","top","bottom"]},"pages":{"type":"integer"},"path":{"type":"array","items":{"type":"string"},"description":"Menu names, e.g. File, Save"},"gone":{"type":"boolean"},"seconds":{"type":"number"},"front":{"type":"boolean"},"full":{"type":"boolean"},"picture":{"type":"boolean"},"inPicture":{"type":"boolean","description":"x and y are pixels of the last screenshot"},"region":{"type":"array","items":{"type":"number"},"description":"x, y, width, height in the last screenshot, to see it closer"},"steps":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}}},"required":["action"]}"#,
             isReadOnly: false,
             isDestructive: true,
             isIdempotent: false
@@ -2076,17 +2076,60 @@ public actor AgentToolDispatcher {
         }
         await withCheckedContinuation { computerUse.enter($0) }
         defer { computerUse.leave() }
-        if action == .steps { return try await runComputerSteps(arguments, bridge: bridge, context: context) }
         var allowed: ComputerApp?
-        return try await useComputer(action, arguments, allowed: &allowed, bridge: bridge, context: context)
+        let payload =
+            action == .steps
+            ? try await runComputerSteps(arguments, allowed: &allowed, bridge: bridge, context: context)
+            : try await useComputer(action, arguments, allowed: &allowed, bridge: bridge, context: context)
+        guard !action.isReadOnly, let allowed else { return payload }
+        return await addingWhatChanged(to: payload, in: allowed, after: action, arguments, bridge: bridge)
+    }
+
+    /// `payload` with what its action left on screen, so an agent that has the app's outline needn't ask again. It
+    /// waits for the app to come to rest, as a person does before they look.
+    private func addingWhatChanged(
+        to payload: String, in app: ComputerApp, after action: BrowserComputerAction, _ arguments: [String: JSONValue],
+        bridge: any OhmBrowserBridge
+    ) async -> String {
+        let opens = action == .open || BrowserComputerAction.steps(in: arguments).contains { $0.action == .open }
+        let windowID = arguments["windowId"]?.intValue
+        guard opens || computerTrees.knows(app, windowID: windowID), arguments["nodes"]?.boolValue != true,
+            var reply = OhmJSON.parseObject(payload), reply["items"] == nil
+        else { return payload }
+        let target = arguments.filter { ["app", "bundleId", "windowId"].contains($0.key) }
+        let began = ContinuousClock.now
+        var last: String?
+        while computerUse.gate.acts, !Task.isCancelled {
+            guard let tree = try? await bridge.computerAction(action: "tree", arguments: target) else { break }
+            let isAtRest = tree == last
+            last = tree
+            let waited = ContinuousClock.now - began
+            let hasCome = opens ? tree.contains(#""AXWindow""#) : !computerTrees.isShown(tree, of: app, windowID: windowID)
+            if isAtRest && hasCome || waited > (opens && !hasCome ? .seconds(6) : .milliseconds(hasCome ? 1_500 : 350)) {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        guard let last else { return payload }
+        let hasChanged = !computerTrees.isShown(last, of: app, windowID: windowID)
+        scopeTaintGate.markReadUntrusted()
+        scopeTaintGate.markReadCredentialed()
+        let seen = computerTrees.answer(last, of: app, windowID: windowID, isFull: false)
+        reply.merge(OhmJSON.parseObject(seen) ?? [:]) { $1 }
+        // What changed says that it arrived, and how is only news when the app came forward.
+        if hasChanged { reply["note"] = nil }
+        if reply["method"] as? String != ComputerOutcome.Method.front.rawValue { reply["method"] = nil }
+        reply["unchanged"] = nil
+        return encodeJSON(reply)
     }
 
     /// Runs one action on an app, once the person allows it and macOS does. `allowed` is the app they already allowed
     /// in this call, and `call` the call the action is a step of.
     private func useComputer(
-        _ action: BrowserComputerAction, _ arguments: [String: JSONValue], of call: [String: JSONValue]? = nil,
+        _ action: BrowserComputerAction, _ given: [String: JSONValue], of call: [String: JSONValue]? = nil,
         allowed: inout ComputerApp?, bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws -> String {
+        let arguments = try computerTrees.placingOnScreen(given)
         // The names the agent gave can be refused before anything looks for the app.
         try computerUse.propose(ComputerTarget(arguments))
         if !action.isReadOnly { try await enforceDrivingSession(for: Self.computerControlGate, context: context) }
@@ -2116,18 +2159,43 @@ public actor AgentToolDispatcher {
         await bridge.showComputerUse(
             ComputerUse(app: found.app, chatID: computerUse.chatID) { [weak self] in await self?.stopComputerTask() })
         try computerUse.act()
-        let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
+        let payload =
+            action == .wait
+            ? try await waitForComputer(arguments, in: found.app, bridge: bridge)
+            : try await bridge.computerAction(action: action.rawValue, arguments: arguments)
         scopeTaintGate.markReadUntrusted()
-        if action == .tree || action == .screenshot { markPrivate(found.app.name) }
-        if !action.isReadOnly { invalidatePendingGrantsOnMutation() }
-        if action == .screenshot { return try saveComputerScreenshot(payload) }
-        guard action == .tree else { return payload }
+        if action.isReadOnly { markPrivate(found.app.name) } else { invalidatePendingGrantsOnMutation() }
+        if action == .screenshot {
+            computerTrees.keepPicture(payload, of: arguments)
+            return try saveComputerScreenshot(payload)
+        }
+        guard action == .tree || action == .wait else { return payload }
         // A script reads the nodes itself, so its agent hasn't seen them.
         let isScript = arguments["nodes"]?.boolValue == true
         let outline = computerTrees.answer(
             payload, of: found.app, windowID: arguments["windowId"]?.intValue,
             isFull: arguments["full"]?.boolValue == true, isShown: !isScript)
         return isScript ? payload : outline
+    }
+
+    /// The app's controls once `text` shows in them, or is `gone`, or once anything changed, looking a few times a
+    /// second. Time running out is no failure: the agent sees what is there.
+    private func waitForComputer(
+        _ arguments: [String: JSONValue], in app: ComputerApp, bridge: any OhmBrowserBridge
+    ) async throws -> String {
+        let target = arguments.filter { ["app", "bundleId", "windowId"].contains($0.key) }
+        let text = arguments["text"]?.stringValue
+        let isGone = arguments["gone"]?.boolValue == true
+        let deadline = ContinuousClock.now + .seconds(max(0, arguments["seconds"]?.doubleValue ?? 10))
+        while true {
+            let tree = try await bridge.computerAction(action: "tree", arguments: target)
+            let isThere =
+                text.map { ComputerTreeMemory.shows($0, in: tree) != isGone }
+                ?? !computerTrees.isShown(tree, of: app, windowID: arguments["windowId"]?.intValue)
+            if isThere || ContinuousClock.now >= deadline { return tree }
+            try await Task.sleep(for: .milliseconds(300))
+            guard computerUse.gate.acts else { throw AgentDispatchError.sessionStopped }
+        }
     }
 
     /// Asks whether agents may use the app of `target` at all, or for what macOS wants for it. What the person answered
@@ -2160,7 +2228,7 @@ public actor AgentToolDispatcher {
     ) async throws {
         let app = target.app.name
         let texts = BrowserComputerAction.texts(typedBy: arguments) + (call.map(BrowserComputerAction.texts) ?? [])
-        let carried = action == .type ? signedInTextCarried(by: texts, to: nil, target: target.app.bundleID) : nil
+        let carried = action.entersText ? signedInTextCarried(by: texts, to: nil, target: target.app.bundleID) : nil
         // Terminal and the like run commands, which the person allows or not with a switch of its own.
         let runsCommands = target.protection == .alwaysAsk
         guard runsCommands || target.pays || carried != nil else { return }
@@ -2179,16 +2247,19 @@ public actor AgentToolDispatcher {
 
     /// Runs the steps of `call` in order, up to the first that fails. A stop ends them before the next one.
     private func runComputerSteps(
-        _ call: [String: JSONValue], bridge: any OhmBrowserBridge, context: AgentPolicyContext
+        _ call: [String: JSONValue], allowed: inout ComputerApp?, bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
     ) async throws -> String {
         let steps = BrowserComputerAction.steps(in: call)
-        var allowed: ComputerApp?
         var results: [Any] = []
         for (index, step) in steps.enumerated() {
             do {
                 let payload = try await useComputer(
                     step.action, step.arguments, of: call, allowed: &allowed, bridge: bridge, context: context)
-                results.append(OhmJSON.parseObject(payload) ?? ["reply": payload])
+                // Only what a step has to tell is worth its words, and the outline that follows tells what opened.
+                if step.action == .open { continue }
+                let result = OhmJSON.parseObject(payload) ?? ["reply": payload]
+                if result.count > 2 || result["ok"] == nil { results.append(result.filter { $0.key != "ok" }) }
             } catch AgentDispatchError.sessionStopped {
                 throw AgentDispatchError.sessionStopped
             } catch {
@@ -2199,7 +2270,7 @@ public actor AgentToolDispatcher {
                 ])
             }
         }
-        return encodeJSON(["ok": true, "results": results])
+        return encodeJSON(results.isEmpty ? ["ok": true] : ["ok": true, "results": results])
     }
 
     private func saveComputerScreenshot(_ payload: String) throws -> String {

@@ -13,14 +13,18 @@ struct ComputerTreeMemory {
     }
 
     private struct Report: Encodable {
-        let app: String
-        let pid: Int32
         let outline: String
         /// Only given when the outline leaves out what stayed as it was.
         var changesOnly: Bool?
         var unchanged: Int?
         var truncated: Bool?
         var note: String?
+    }
+
+    /// Where a picture's pixels lie on screen.
+    private struct Picture: Decodable {
+        let bounds: ComputerBounds
+        let pixelsPerPoint: Double
     }
 
     // MARK: - Static Variables
@@ -34,15 +38,74 @@ struct ComputerTreeMemory {
     // MARK: - Variables
 
     private var seen: [Seen] = []
+    /// The last picture of each app, by the name the agent calls it.
+    private var pictures: [JSONValue: Picture] = [:]
 
     // MARK: - Actions
+
+    /// Whether the agent has the outline of `app`, and so can be told what changed.
+    func knows(_ app: ComputerApp, windowID: Int?) -> Bool { last(app, windowID)?.isKnown == true }
+
+    /// Whether `payload` is the tree the agent already has.
+    func isShown(_ payload: String, of app: ComputerApp, windowID: Int?) -> Bool {
+        guard let last = last(app, windowID), let tree = Self.tree(payload) else { return false }
+        return last.tree.pid == tree.pid && last.tree.nodes.map(Self.line) == tree.nodes.map(Self.line)
+    }
+
+    /// Whether a control in the tree `payload` says `text`.
+    static func shows(_ text: String, in payload: String) -> Bool {
+        tree(payload)?.nodes.contains { node in
+            [node.name, node.value].contains { $0?.localizedCaseInsensitiveContains(text) == true }
+        } == true
+    }
+
+    private func last(_ app: ComputerApp, _ windowID: Int?) -> Seen? {
+        seen.first { $0.bundleID == app.bundleID && $0.windowID == windowID }
+    }
+
+    private static func tree(_ payload: String) -> ComputerTree? {
+        try? JSONDecoder().decode(ComputerTree.self, from: Data(payload.utf8))
+    }
+
+    // MARK: - Actions - Pictures
+
+    /// Keeps where the picture in `payload` lies, for places in it.
+    mutating func keepPicture(_ payload: String, of arguments: [String: JSONValue]) {
+        guard let app = arguments["bundleId"] ?? arguments["app"] else { return }
+        pictures[app] = try? JSONDecoder().decode(Picture.self, from: Data(payload.utf8))
+    }
+
+    /// `arguments` with places in the last picture as places on screen.
+    func placingOnScreen(_ arguments: [String: JSONValue]) throws -> [String: JSONValue] {
+        guard arguments["inPicture"]?.boolValue == true || arguments["region"] != nil else { return arguments }
+        guard let picture = (arguments["bundleId"] ?? arguments["app"]).flatMap({ pictures[$0] }) else {
+            throw AgentDispatchError.invalidArguments("computer: take a `screenshot` of the app first")
+        }
+        var placed = arguments
+        func place(_ value: Double, from origin: Int) -> Double { Double(origin) + value / picture.pixelsPerPoint }
+        for (name, origin) in [
+            ("x", picture.bounds.x), ("toX", picture.bounds.x), ("y", picture.bounds.y), ("toY", picture.bounds.y),
+        ] {
+            placed[name] = arguments[name]?.doubleValue.map { .number(place($0, from: origin)) }
+        }
+        if let region = arguments["region"]?.arrayValue?.compactMap(\.doubleValue), region.count == 4 {
+            placed["region"] = .array(
+                [
+                    place(region[0], from: picture.bounds.x), place(region[1], from: picture.bounds.y),
+                    region[2] / picture.pixelsPerPoint, region[3] / picture.pixelsPerPoint,
+                ].map(JSONValue.number))
+        }
+        return placed
+    }
+
+    // MARK: - Actions - Answers
 
     /// The answer for a tree just read, or `payload` as it is when it holds none.
     /// `isShown` is false when the agent doesn't get this answer itself.
     mutating func answer(
         _ payload: String, of app: ComputerApp, windowID: Int?, isFull: Bool, isShown: Bool = true
     ) -> String {
-        guard let tree = try? JSONDecoder().decode(ComputerTree.self, from: Data(payload.utf8)) else { return payload }
+        guard let tree = Self.tree(payload) else { return payload }
         let last = seen.first { $0.bundleID == app.bundleID && $0.windowID == windowID && $0.tree.pid == tree.pid }
         seen.removeAll { $0.bundleID == app.bundleID && $0.windowID == windowID }
         seen.insert(Seen(bundleID: app.bundleID, windowID: windowID, tree: tree, isKnown: isShown), at: 0)
@@ -73,10 +136,9 @@ struct ComputerTreeMemory {
 
     private static func whole(_ tree: ComputerTree) -> Report {
         Report(
-            app: tree.app, pid: tree.pid,
             outline: tree.nodes.map { String(repeating: "  ", count: $0.depth) + line($0) }.joined(separator: "\n"),
             truncated: tree.truncated ? true : nil,
-            note: saysLittle(tree) ? "Little of this app can be read. A `screenshot` shows the rest." : nil)
+            note: saysLittle(tree) ? "Little of this app can be read. A `screenshot` shows the rest, and `inPicture` clicks a place in it." : nil)
     }
 
     /// What changed, or nil when so much did that the whole says it better.
@@ -99,7 +161,7 @@ struct ComputerTreeMemory {
         if changed + gone.count > max(12, new.nodes.count / 2) { return nil }
         if !gone.isEmpty { lines.append("- " + gone.joined(separator: " ")) }
         return Report(
-            app: new.app, pid: new.pid, outline: lines.isEmpty ? "Nothing changed." : lines.joined(separator: "\n"),
+            outline: lines.isEmpty ? "Nothing changed." : lines.joined(separator: "\n"),
             changesOnly: true, unchanged: new.nodes.count - changed, truncated: new.truncated ? true : nil)
     }
 
@@ -114,6 +176,7 @@ struct ComputerTreeMemory {
         if placedRoles.contains(node.role), let place = node.bounds {
             parts.append("@\(place.x),\(place.y) \(place.width)x\(place.height)")
         }
+        if let rows = node.hiddenRows { parts.append("(\(rows) more rows out of view)") }
         return parts.joined(separator: " ")
     }
 

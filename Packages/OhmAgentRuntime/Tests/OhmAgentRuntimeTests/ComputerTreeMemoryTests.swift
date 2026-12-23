@@ -81,4 +81,18 @@ struct ComputerTreeMemoryTests {
         _ = memory.answer(try payload([node(1, "Only")]), of: app, windowID: nil, isFull: false)
         #expect(memory.reasonAgainstPicture(of: app) == nil)
     }
+
+    @Test("Places in the last picture are places on screen, and there are none before one")
+    func picturePlaces() throws {
+        var memory = ComputerTreeMemory()
+        let click: [String: JSONValue] = [
+            "app": .string("Notes"), "x": .number(50), "y": .number(20), "inPicture": .bool(true),
+        ]
+        #expect(throws: AgentDispatchError.self) { try memory.placingOnScreen(click) }
+        memory.keepPicture(
+            #"{"bounds":{"x":100,"y":200,"width":400,"height":300},"pixelsPerPoint":2}"#, of: click)
+        let placed = try memory.placingOnScreen(click)
+        #expect(placed["x"] == .number(125) && placed["y"] == .number(210))
+        #expect(try memory.placingOnScreen(["app": .string("Notes"), "x": .number(50)])["x"] == .number(50))
+    }
 }

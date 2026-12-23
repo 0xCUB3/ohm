@@ -2,11 +2,10 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import OhmAgentRuntime
-@preconcurrency import ScreenCaptureKit
 
 /// Runs the `computer` tool on this Mac's other apps through public macOS
 /// APIs: a `ComputerHand` for each app reads and works its controls, and
-/// ScreenCaptureKit captures one window.
+/// `OhmWindowPictures` captures one window.
 ///
 /// The dispatcher has already checked that computer use is on and asked the
 /// person. This type checks the app it actually resolved: Ohm itself, password
@@ -43,10 +42,19 @@ actor OhmMacComputer {
         let pid: pid_t
         let title: String?
         let bounds: ComputerBounds
+        /// Only given for one that is minimized, hidden or in another desktop Space.
+        let isHidden: Bool?
+    }
+
+    /// What an action has to say besides that it worked.
+    private struct TextReport: Encodable {
+        var ok = true
+        var text: String?
+        var items: [String]?
     }
 
     private struct ScreenshotReport: Encodable {
-        let base64PNG: String
+        let base64JPEG: String
         let width: Int
         let height: Int
         let windowId: CGWindowID
@@ -59,6 +67,39 @@ actor OhmMacComputer {
     private struct Kept {
         let hand: ComputerHand<OhmMacComputerScreen>
         var lastUse: ContinuousClock.Instant
+    }
+
+    /// What the person's clipboard held before Ohm copies something out of an app, to put back after.
+    private struct HeldClipboard: Sendable {
+        private let items: [[NSPasteboard.PasteboardType: Data]]
+        private let count: Int
+
+        @MainActor
+        init() {
+            let clipboard = NSPasteboard.general
+            count = clipboard.changeCount
+            items = (clipboard.pasteboardItems ?? []).map { item in
+                item.types.reduce(into: [:]) { $0[$1] = item.data(forType: $1) }
+            }
+        }
+
+        /// The text that comes, but never one marked secret, with everything the clipboard held back in place.
+        @MainActor
+        func takeCopied() async -> String? {
+            let clipboard = NSPasteboard.general
+            for _ in 0..<20 where clipboard.changeCount == count { try? await Task.sleep(for: .milliseconds(25)) }
+            guard clipboard.changeCount != count else { return nil }
+            let isSecret = clipboard.types?.contains(.init("org.nspasteboard.ConcealedType")) == true
+            let text = isSecret ? nil : clipboard.string(forType: .string)
+            clipboard.clearContents()
+            clipboard.writeObjects(
+                items.map { held in
+                    let item = NSPasteboardItem()
+                    for (type, data) in held { item.setData(data, forType: type) }
+                    return item
+                })
+            return text
+        }
     }
 
     private typealias Arguments = [String: JSONValue]
@@ -76,7 +117,8 @@ actor OhmMacComputer {
 
     /// How long an app's refs stay good after its last action.
     private static let refLifetime: Duration = .seconds(300)
-    private static let maximumImageSide: CGFloat = 2_400
+    /// Large enough to read a window by, and no larger: `region` shows the rest.
+    private static let imageSide: CGFloat = 1_280
 
     private static let keyCodes: [String: Int] = [
         "return": kVK_Return, "enter": kVK_Return, "tab": kVK_Tab, "space": kVK_Space, "escape": kVK_Escape,
@@ -133,8 +175,7 @@ actor OhmMacComputer {
         }
         switch action {
         case .apps:
-            return try Self.json(
-                NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.map(App.init))
+            return try Self.json(NSWorkspace.shared.runningApplications.filter(Self.isForPeople).map(App.init))
         case .open:
             return try await open(arguments)
         case .windows:
@@ -148,10 +189,28 @@ actor OhmMacComputer {
         case .key:
             let stroke = try await Self.stroke(arguments)
             return try press(stroke, arguments)
+        case .scroll:
+            return try scroll(arguments)
+        case .drag:
+            return try drag(arguments)
+        case .set:
+            let hand = try acting(arguments)
+            return try Self.json(
+                hand.set(
+                    hand.element(arguments["ref"]?.stringValue ?? ""), to: arguments["text"]?.stringValue ?? "",
+                    inFront: arguments["front"]?.boolValue ?? false))
+        case .select:
+            let (hand, element) = try keyboard(arguments)
+            return try Self.json(hand.select(arguments["text"]?.stringValue, in: element))
+        case .menu:
+            let (outcome, items) = try acting(arguments).choose(Self.path(arguments))
+            return items.isEmpty ? try Self.json(outcome) : try Self.json(TextReport(items: items))
+        case .read:
+            return try await read(arguments)
         case .screenshot:
             return try await screenshot(arguments)
-        case .steps:
-            // The dispatcher runs each step as an action of its own.
+        case .steps, .wait:
+            // The dispatcher runs each step as an action of its own, and waits between two looks.
             throw BrowserBridgeError.unsupportedAction("computer(\(name))")
         }
     }
@@ -227,20 +286,36 @@ actor OhmMacComputer {
                 // One that is gone fails as the click it is.
                 return (try? hand.element(ref)).map { hand.weigh(clicking: $0) } ?? ([], false)
             }
-            guard let x = arguments["x"]?.doubleValue, let y = arguments["y"]?.doubleValue else { return ([], false) }
-            return hand.weigh(clicking: hand.screen.element(at: CGPoint(x: x, y: y)))
+            guard let point = Self.point(arguments) else { return ([], false) }
+            return hand.weigh(clicking: hand.screen.element(at: point))
         case .key:
             let key = arguments["key"]?.stringValue?.lowercased() ?? ""
             return ["return", "enter", "space", " "].contains(key) ? hand.weighKey() : ([], false)
         case .type:
             let presses = arguments["text"]?.stringValue?.contains(where: \.isNewline) == true
             return presses ? hand.weighKey() : ([], false)
-        case .apps, .windows, .tree, .open, .screenshot, .steps:
+        case .set, .drag:
+            guard let ref = arguments["ref"]?.stringValue else {
+                return hand.weigh(clicking: Self.point(arguments).flatMap(hand.screen.element))
+            }
+            return (try? hand.element(ref)).map { hand.weigh(clicking: $0) } ?? ([], false)
+        case .menu:
+            return hand.weigh(choosing: Self.path(arguments))
+        case .apps, .windows, .tree, .open, .scroll, .select, .read, .wait, .screenshot, .steps:
             return ([], false)
         }
     }
 
     // MARK: - Actions - Apps
+
+    /// Whether the person sees `app`: in the Dock, or as an icon in the menu bar.
+    private static func isForPeople(_ app: NSRunningApplication) -> Bool {
+        app.activationPolicy == .regular
+            || app.activationPolicy == .accessory
+                && (app.bundleIdentifier == "com.apple.controlcenter"
+                    || app.bundleURL?.path.hasPrefix("/System/") == false && app.bundleURL?.pathExtension == "app"
+                        && app.bundleURL?.path.contains(".app/") == false)
+    }
 
     /// The running app the arguments name, by every name they give.
     private func resolve(_ arguments: Arguments, changes: Bool = false) throws -> NSRunningApplication {
@@ -355,8 +430,10 @@ actor OhmMacComputer {
         let pid = target.map { Int($0.processIdentifier) } ?? arguments["pid"]?.intValue
         var apps: [pid_t: NSRunningApplication] = [:]
         for app in NSWorkspace.shared.runningApplications { apps[app.processIdentifier] = app }
-        let reports = OhmMacComputerWindow.onScreen().compactMap { window -> WindowReport? in
-            guard window.layer == 0, pid.map({ Int(window.pid) == $0 }) ?? true, let app = apps[window.pid],
+        // One app shows all its windows, and all apps what is in sight.
+        let windows = pid.map { OhmMacComputerWindow.windows(of: pid_t($0)) } ?? OhmMacComputerWindow.onScreen()
+        let reports = windows.compactMap { window -> WindowReport? in
+            guard window.layer == 0, let app = apps[window.pid],
                 // What a password manager or a private Ohm window is titled stays with the person.
                 (try? Self.allow(
                     bundleID: app.bundleIdentifier, names: Self.names(of: app), pid: window.pid, arguments: arguments,
@@ -364,7 +441,7 @@ actor OhmMacComputer {
             else { return nil }
             return WindowReport(
                 windowId: window.id, app: app.localizedName ?? "", bundleId: app.bundleIdentifier, pid: window.pid,
-                title: window.title, bounds: ComputerBounds(window.bounds))
+                title: window.title, bounds: ComputerBounds(window.bounds), isHidden: window.isOnScreen ? nil : true)
         }
         return try Self.json(reports)
     }
@@ -372,7 +449,7 @@ actor OhmMacComputer {
     /// The window `windowId` names, or nil when the arguments give none.
     private func window(_ arguments: Arguments, of app: NSRunningApplication) throws -> OhmMacComputerWindow? {
         guard let id = arguments["windowId"]?.intValue else { return nil }
-        let found = OhmMacComputerWindow.onScreen().first { Int($0.id) == id && $0.pid == app.processIdentifier }
+        let found = OhmMacComputerWindow.windows(of: app.processIdentifier).first { Int($0.id) == id }
         guard let found else {
             throw BrowserBridgeError.scriptError(
                 "windowId \(id) is not a window \(app.localizedName ?? "the app") shows now. Use computer windows.")
@@ -386,38 +463,103 @@ actor OhmMacComputer {
         try Self.requireAccessibility()
         let app = try resolve(arguments)
         let hand = hand(for: app)
+        // What the last action opened is what the person sees next.
+        let working = hand.screen.workingWindow
+        DispatchQueue.main.async { OhmUsedApps.shared.attend(to: working) }
         return try Self.json(
             hand.read(
                 window: try window(arguments, of: app).map { try element(of: $0, in: hand) },
-                maxDepth: arguments["depth"]?.intValue ?? 12, maxNodes: arguments["maxNodes"]?.intValue ?? 400,
+                maxDepth: arguments["depth"]?.intValue ?? 40, maxNodes: arguments["maxNodes"]?.intValue ?? 800,
                 refsExpireInSeconds: Int(Self.refLifetime.components.seconds)))
     }
 
-    private func click(_ arguments: Arguments) throws -> String {
+    /// The hand for an action that changes the app the arguments name.
+    private func acting(_ arguments: Arguments) throws -> ComputerHand<OhmMacComputerScreen> {
         try Self.requireAccessibility()
-        let app = try resolve(arguments, changes: true)
-        let hand = hand(for: app)
-        if let ref = arguments["ref"]?.stringValue { return try Self.json(hand.click(hand.element(ref))) }
-        guard let x = arguments["x"]?.doubleValue, let y = arguments["y"]?.doubleValue else {
-            throw BrowserBridgeError.scriptError("A click needs a ref, or x and y.")
+        return hand(for: try resolve(arguments, changes: true))
+    }
+
+    private func click(_ arguments: Arguments) throws -> String {
+        let hand = try acting(arguments)
+        let click = ComputerClick(
+            isRight: arguments["button"]?.stringValue == "right", count: arguments["count"]?.intValue ?? 1,
+            flags: Self.flags(arguments).rawValue)
+        if let ref = arguments["ref"]?.stringValue { return try Self.json(hand.click(hand.element(ref), click)) }
+        return try Self.json(hand.click(at: place(arguments, "ref", "x", "y", in: hand), click))
+    }
+
+    private func scroll(_ arguments: Arguments) throws -> String {
+        let hand = try acting(arguments)
+        return try Self.json(
+            hand.scroll(
+                arguments["ref"]?.stringValue.map(hand.element)
+                    ?? Self.point(arguments).flatMap(hand.screen.element),
+                arguments["direction"]?.stringValue.flatMap(ComputerDirection.init),
+                pages: arguments["pages"]?.intValue ?? 1))
+    }
+
+    private func drag(_ arguments: Arguments) throws -> String {
+        let hand = try acting(arguments)
+        return try Self.json(
+            hand.drag(
+                from: place(arguments, "ref", "x", "y", in: hand), to: place(arguments, "toRef", "toX", "toY", in: hand),
+                near: arguments["ref"]?.stringValue.map(hand.element), flags: Self.flags(arguments).rawValue))
+    }
+
+    private static func point(_ arguments: Arguments, _ x: String = "x", _ y: String = "y") -> CGPoint? {
+        guard let x = arguments[x]?.doubleValue, let y = arguments[y]?.doubleValue else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    private static func path(_ arguments: Arguments) -> [String] {
+        arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
+    }
+
+    /// The place on screen `ref`, or `x` and `y`, name, which must be inside a window of the app.
+    private func place(
+        _ arguments: Arguments, _ ref: String, _ x: String, _ y: String, in hand: ComputerHand<OhmMacComputerScreen>
+    ) throws -> CGPoint {
+        if let ref = arguments[ref]?.stringValue { return try hand.place(of: hand.element(ref)) }
+        guard let point = Self.point(arguments, x, y) else {
+            throw BrowserBridgeError.scriptError("That needs a `\(ref)`, or `\(x)` and `\(y)`.")
         }
-        let point = CGPoint(x: x, y: y)
-        let window = try window(arguments, of: app)
-        let under = OhmMacComputerWindow.onScreen().first {
-            $0.pid == app.processIdentifier && $0.bounds.contains(point) && (window == nil || $0.id == window?.id)
+        let window = try window(arguments, of: hand.screen.app)
+        let under = OhmMacComputerWindow.onScreen().contains {
+            $0.pid == hand.screen.app.processIdentifier && $0.bounds.contains(point)
+                && (window == nil || $0.id == window?.id)
         }
-        guard under != nil else {
-            let place = "\(window == nil ? "a window" : "that window") of \(app.localizedName ?? "the app")"
-            throw BrowserBridgeError.scriptError("\(Int(x)), \(Int(y)) is not inside \(place).")
+        guard under else {
+            let place = "\(window == nil ? "a window" : "that window") of \(hand.screen.app.localizedName ?? "the app")"
+            throw BrowserBridgeError.scriptError("\(Int(point.x)), \(Int(point.y)) is not inside \(place).")
         }
-        return try Self.json(hand.click(at: point))
+        return point
+    }
+
+    /// All the text of a control, or what is selected. An app that doesn't tell copies it, and the person's clipboard
+    /// comes back as it was.
+    private func read(_ arguments: Arguments) async throws -> String {
+        try Self.requireAccessibility()
+        let hand = hand(for: try resolve(arguments))
+        let element = try arguments["ref"]?.stringValue.map(hand.element)
+        var text = try hand.text(of: element)
+        if element == nil, text?.isEmpty != false {
+            let clipboard = await HeldClipboard()
+            // A Copy that is off says that nothing is selected, and a read never brings the app forward.
+            if hand.screen.pressMenuItem(for: .copy) { text = await clipboard.takeCopied() }
+        }
+        guard let text, !text.isEmpty else {
+            throw BrowserBridgeError.scriptError(
+                element == nil ? "Nothing is selected, or the app doesn't say what." : "That control holds no text.")
+        }
+        return try Self.json(TextReport(text: text))
     }
 
     private func type(_ arguments: Arguments) throws -> String {
         let (hand, element) = try keyboard(arguments)
         return try Self.json(
             hand.type(
-                arguments["text"]?.stringValue ?? "", into: element, inFront: arguments["front"]?.boolValue ?? false))
+                arguments["text"]?.stringValue ?? "", into: element, inFront: arguments["front"]?.boolValue ?? false,
+                replaces: arguments["replace"]?.boolValue ?? false))
     }
 
     private func press(_ stroke: ComputerStroke, _ arguments: Arguments) throws -> String {
@@ -430,11 +572,9 @@ actor OhmMacComputer {
     private func keyboard(
         _ arguments: Arguments
     ) throws -> (ComputerHand<OhmMacComputerScreen>, OhmMacComputerScreen.Element?) {
-        try Self.requireAccessibility()
-        let app = try resolve(arguments, changes: true)
-        let hand = hand(for: app)
+        let hand = try acting(arguments)
         if let ref = arguments["ref"]?.stringValue { return (hand, try hand.element(ref)) }
-        if let window = try window(arguments, of: app) { hand.screen.makeMain(try element(of: window, in: hand)) }
+        if let window = try window(arguments, of: hand.screen.app) { hand.screen.makeMain(try element(of: window, in: hand)) }
         return (hand, nil)
     }
 
@@ -449,15 +589,18 @@ actor OhmMacComputer {
 
     // MARK: - Actions - Keyboard
 
+    private static func flags(_ arguments: Arguments) -> CGEventFlags {
+        (arguments["modifiers"]?.arrayValue ?? []).reduce(into: []) { flags, modifier in
+            flags.formUnion(modifier.stringValue.flatMap { modifierFlags[$0] } ?? [])
+        }
+    }
+
     /// The key the arguments name on the person's keyboard layout, which
     /// macOS answers only on the main thread.
     @MainActor
     private static func stroke(_ arguments: [String: JSONValue]) throws -> ComputerStroke {
         let name = arguments["key"]?.stringValue ?? ""
-        var flags: CGEventFlags = []
-        for modifier in arguments["modifiers"]?.arrayValue ?? [] {
-            flags.formUnion(modifier.stringValue.flatMap { modifierFlags[$0] } ?? [])
-        }
+        let flags = flags(arguments)
         if let code = keyCodes[name.lowercased()] {
             return ComputerStroke(keyCode: UInt16(code), flags: flags.rawValue)
         }
@@ -501,35 +644,25 @@ actor OhmMacComputer {
             )
         }
         let app = try resolve(arguments)
-        let front = OhmMacComputerWindow.onScreen().first {
-            $0.pid == app.processIdentifier && $0.layer == 0 && $0.bounds.width > 40 && $0.bounds.height > 40
-        }
-        guard let window = try window(arguments, of: app) ?? front else {
+        guard let window = try window(arguments, of: app) ?? OhmMacComputerScreen(app).workingWindow else {
             throw BrowserBridgeError.scriptError("\(app.localizedName ?? "The app") shows no window to capture.")
         }
+        let sides = arguments["region"]?.arrayValue?.compactMap(\.doubleValue)
+        let region = sides.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }?.intersection(window.bounds)
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            let shared = content.windows.first {
-                $0.windowID == window.id && $0.owningApplication?.processID == app.processIdentifier
-            }
-            guard let shared else { throw BrowserBridgeError.scriptError("That window is no longer on screen.") }
-            let filter = SCContentFilter(desktopIndependentWindow: shared)
-            let size = filter.contentRect.size
-            let scale = min(
-                CGFloat(filter.pointPixelScale), Self.maximumImageSide / max(size.width, size.height, 1))
-            let configuration = SCStreamConfiguration()
-            configuration.width = max(1, Int(size.width * scale))
-            configuration.height = max(1, Int(size.height * scale))
-            configuration.showsCursor = false
-            configuration.ignoreShadowsSingleWindow = true
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-            guard let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-                throw BrowserBridgeError.scriptError("The capture could not be saved as a PNG.")
+            let pictures = try await OhmWindowPictures(window, side: region == nil ? Self.imageSide : .infinity)
+            guard let (image, scale) = try await pictures.picture(of: region),
+                let jpeg = NSBitmapImageRep(cgImage: image).representation(
+                    using: .jpeg, properties: [.compressionFactor: 0.75])
+            else {
+                throw BrowserBridgeError.scriptError(
+                    "That window doesn't say what in it is secret, so there is no picture of it.")
             }
             return try Self.json(
                 ScreenshotReport(
-                    base64PNG: png.base64EncodedString(), width: image.width, height: image.height,
-                    windowId: window.id, bounds: ComputerBounds(shared.frame), pixelsPerPoint: Double(scale)))
+                    base64JPEG: jpeg.base64EncodedString(), width: image.width, height: image.height,
+                    windowId: window.id, bounds: ComputerBounds(region ?? window.bounds),
+                    pixelsPerPoint: Double(scale)))
         } catch let error as BrowserBridgeError {
             throw error
         } catch {

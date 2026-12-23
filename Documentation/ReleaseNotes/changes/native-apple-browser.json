@@ -1592,6 +1592,36 @@
       "category": "fixed",
       "message": "An agent's page and its chat open together in one step, instead of the page filling the window first.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-app-cards",
+      "category": "new",
+      "message": "When Ask uses another app, you see its window live beside the chat, with where Ask points, clicks and types. Click it to go to the app. In the sidebar it shows above the message field.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-pointer",
+      "category": "new",
+      "message": "Ask has its own pointer, which glides over the page or app it works in and never moves yours.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-more",
+      "category": "improved",
+      "message": "Ask can do more in other apps: choose from menus, open shortcut menus, double-click, scroll, drag, set sliders and pop-up menus, select and read text, wait for something to finish, and use menu bar apps.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-faster",
+      "category": "improved",
+      "message": "Ask works in other apps in fewer steps, and gives the front back to the app you were using.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-computer-secrets",
+      "category": "improved",
+      "message": "Pictures of other apps' windows cover passwords and card numbers, for you and for Ask.",
+      "platforms": ["mac"]
     }
   ]
 }

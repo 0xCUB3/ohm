@@ -401,6 +401,21 @@ public enum BrowserBridgeError: Error, Sendable, Equatable {
     case scriptError(String)
 }
 
+extension BrowserBridgeError: LocalizedError, CustomStringConvertible {
+    /// What an agent is told, in words it can act on.
+    public var description: String {
+        switch self {
+        case .tabNotFound(let id): "There is no tab \(id.uuidString)."
+        case .noActiveTab: "No tab is open."
+        // Some name only the action.
+        case .unsupportedAction(let detail) where !detail.contains(" "): "Ohm can't do \(detail) here."
+        case .unsupportedAction(let detail), .navigationFailed(let detail), .scriptError(let detail): detail
+        }
+    }
+
+    public var errorDescription: String? { description }
+}
+
 /// Any JSON value, for tool arguments whose shape varies by action.
 public enum JSONValue: Sendable, Codable, Hashable {
     case null
@@ -449,48 +464,73 @@ public enum JSONValue: Sendable, Codable, Hashable {
 
 /// What the `computer` tool can do with apps outside Ohm.
 public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIterable {
-    case apps, windows, tree, click, type, key, open, screenshot, steps
+    case apps, windows, open, tree, click, type, key, scroll, drag, set, select, menu, read, wait, screenshot, steps
 
     /// Reads never change another app, so they run without asking once computer use is on.
     public var isReadOnly: Bool {
         switch self {
-        case .apps, .windows, .tree, .screenshot: true
-        case .click, .type, .key, .open, .steps: false
+        case .apps, .windows, .tree, .read, .wait, .screenshot: true
+        case .open, .click, .type, .key, .scroll, .drag, .set, .select, .menu, .steps: false
         }
     }
 
-    /// The known arguments of `raw`, checked and normalized: `depth` and `maxNodes` clamped, and `modifiers` as
-    /// `command`, `shift`, `option`, `control` or `fn`. Every action on one app must name it by `app` or `bundleId`,
-    /// so approvals and refusals say which app they cover.
+    /// Whether its `text` ends up in the app.
+    var entersText: Bool { self == .type || self == .set }
+
+    /// The known arguments of `raw`, checked and normalized: `modifiers` as `command`, `shift`, `option`, `control` or
+    /// `fn`. Every action on one app must name it by `app` or `bundleId`, so approvals and refusals say which app they
+    /// cover.
     public func validatedArguments(_ raw: [String: JSONValue]) throws -> [String: JSONValue] {
         // No apostrophes: Swift escapes them in the error text, and clients then show the raw enum case.
         func invalid(_ message: String) -> AgentDispatchError { .invalidArguments("computer \(rawValue): \(message)") }
         var out: [String: JSONValue] = [:]
         let given = raw.filter { $0.value != .null }
 
-        for name in ["app", "bundleId", "ref", "key", "text"] {
+        for name in ["app", "bundleId", "ref", "toRef", "key", "text"] {
             guard let value = given[name] else { continue }
-            guard let string = value.stringValue, string.count <= 8_000 else {
-                throw invalid("`\(name)` must be a string of at most 8000 characters")
-            }
+            guard let string = value.stringValue else { throw invalid("`\(name)` must be a string") }
             let kept = name == "text" ? string : string.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !kept.isEmpty { out[name] = .string(kept) }
+            // Setting a field to nothing empties it.
+            if !kept.isEmpty || name == "text" && (self == .set || given["replace"]?.boolValue == true) {
+                out[name] = .string(kept)
+            }
         }
-        for (name, range) in [
-            ("pid", 1...Int(Int32.max)), ("windowId", 1...Int(UInt32.max)), ("depth", 1...30), ("maxNodes", 1...2_000),
+        for (name, known) in [
+            ("button", ["left", "right"]), ("direction", ["up", "down", "left", "right", "top", "bottom"]),
         ] {
             guard let value = given[name] else { continue }
-            guard let number = value.intValue, number >= range.lowerBound else {
-                throw invalid("`\(name)` must be a positive integer")
+            guard let string = value.stringValue?.lowercased(), known.contains(string) else {
+                throw invalid("`\(name)` must be one of \(known.joined(separator: ", "))")
             }
-            let limits = name == "depth" || name == "maxNodes"
-            guard limits || range.contains(number) else { throw invalid("`\(name)` is out of range") }
-            out[name] = .number(Double(min(number, range.upperBound)))
+            out[name] = .string(string)
         }
-        for name in ["x", "y"] {
+        for (name, range) in [
+            ("pid", 1...Int(Int32.max)), ("windowId", 1...Int(UInt32.max)), ("depth", 1...Int.max),
+            ("maxNodes", 1...Int.max), ("count", 1...3),
+        ] {
+            guard let value = given[name] else { continue }
+            guard let number = value.intValue, range.contains(number) else {
+                throw invalid("`\(name)` must be a whole number from \(range.lowerBound)")
+            }
+            out[name] = .number(Double(number))
+        }
+        for name in ["x", "y", "toX", "toY", "pages", "seconds"] {
             guard let value = given[name] else { continue }
             guard let number = value.doubleValue, number.isFinite else { throw invalid("`\(name)` must be a number") }
             out[name] = .number(number)
+        }
+        if let value = given["region"] {
+            let sides = value.arrayValue?.compactMap(\.doubleValue).filter(\.isFinite) ?? []
+            guard sides.count == 4, sides[2] > 0, sides[3] > 0 else {
+                throw invalid("`region` must be x, y, width and height in the last picture")
+            }
+            out["region"] = .array(sides.map(JSONValue.number))
+        }
+        if let value = given["path"] {
+            // "File > Save As" says the same as the list.
+            let names = value.arrayValue?.compactMap(\.stringValue) ?? value.stringValue?.split(separator: ">").map(String.init)
+            guard let names else { throw invalid("`path` must list menu names, such as File, Save") }
+            out["path"] = .array(names.map { .string($0.trimmingCharacters(in: .whitespaces)) })
         }
         if let value = given["modifiers"] {
             let names = value.arrayValue?.map { $0.stringValue?.lowercased() ?? "" } ?? [""]
@@ -503,7 +543,7 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
                 })
         }
 
-        for name in ["front", "full", "nodes", "picture"] {
+        for name in ["front", "full", "nodes", "picture", "inPicture", "replace", "gone"] {
             guard let value = given[name] else { continue }
             guard value.boolValue != nil else { throw invalid("`\(name)` must be true or false") }
             out[name] = value
@@ -513,10 +553,16 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
             throw invalid("needs `app` or `bundleId`")
         }
         switch self {
-        case .click where out["ref"] == nil && (out["x"] == nil || out["y"] == nil):
+        case .click where !Self.hasPlace(out), .drag where !Self.hasPlace(out):
             throw invalid("needs `ref`, or both `x` and `y`")
-        case .type where out["text"] == nil:
+        case .drag where !Self.hasPlace(out, "toRef", "toX", "toY"):
+            throw invalid("needs `toRef`, or both `toX` and `toY`")
+        case .type where out["text"] == nil, .set where out["text"] == nil:
             throw invalid("needs `text`")
+        case .set where out["ref"] == nil:
+            throw invalid("needs `ref`")
+        case .scroll where out["ref"] == nil && out["direction"] == nil:
+            throw invalid("needs a `ref` to bring into view, or a `direction`")
         case .key where out["key"] == nil:
             throw invalid("needs `key`")
         case .steps:
@@ -527,20 +573,37 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
         }
     }
 
+    private static func hasPlace(
+        _ arguments: [String: JSONValue], _ ref: String = "ref", _ x: String = "x", _ y: String = "y"
+    ) -> Bool {
+        arguments[ref] != nil || arguments[x] != nil && arguments[y] != nil
+    }
+
     /// What the person is asked to allow, from validated arguments.
     /// `name` is what the control says that a click presses.
     func approvalSummary(_ arguments: [String: JSONValue], pressing name: String? = nil) -> String {
         func string(_ name: String) -> String? { arguments[name]?.stringValue }
         // Both names when both are given, so a misleading `app` can't hide the bundle the action reaches.
         let app = [string("app"), string("bundleId")].compactMap { $0 }.joined(separator: " – ")
+        let point = [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }
+        let place = name.map { "“\($0.prefix(80))”" } ?? string("ref") ?? point.joined(separator: ", ")
+        let text = string("text").map { "“\($0.prefix(200))\($0.count > 200 ? "…" : "")”" } ?? ""
         switch self {
         case .click:
-            let point = [arguments["x"], arguments["y"]].compactMap { $0?.doubleValue }.map { String(format: "%g", $0) }
-            return
-                "Click \(name.map { "“\($0.prefix(80))”" } ?? string("ref") ?? point.joined(separator: ", ")) in \(app)"
+            return "Click \(place) in \(app)"
+        case .drag:
+            return "Drag \(place) in \(app)"
         case .type:
-            let text = string("text") ?? ""
-            return "Type “\(text.prefix(200))\(text.count > 200 ? "…" : "")” in \(app)"
+            return "Type \(text) in \(app)"
+        case .set:
+            return "Set \(place) to \(text) in \(app)"
+        case .select:
+            return "Select \(text.isEmpty ? place : text) in \(app)"
+        case .scroll:
+            return "Scroll in \(app)"
+        case .menu:
+            let path = arguments["path"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            return path.isEmpty ? "Read the menus of \(app)" : "Choose \(path.joined(separator: " > ")) in \(app)"
         case .key:
             let modifiers = arguments["modifiers"]?.arrayValue?.compactMap(\.stringValue) ?? []
             return "Press \((modifiers + [string("key") ?? ""]).joined(separator: "+")) in \(app)"
@@ -548,7 +611,7 @@ public enum BrowserComputerAction: String, Sendable, Codable, Hashable, CaseIter
             return "Open \(app)"
         case .steps:
             return "Take \(arguments["steps"]?.arrayValue?.count ?? 0) steps in \(app)"
-        case .apps, .windows, .tree, .screenshot:
+        case .apps, .windows, .tree, .read, .wait, .screenshot:
             return "Read \(app.isEmpty ? "open apps" : app)"
         }
     }
