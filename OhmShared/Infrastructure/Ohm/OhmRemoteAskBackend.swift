@@ -185,7 +185,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
             turnID: turnID.uuidString,
             providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
-            takenOutPages: request.takenOutPages.sorted())
+            takenOutPages: request.takenOutPages.sorted(), spaceID: request.spaceID)
         let sendStartEpoch = liveApprovalEpoch
         var detail: RemoteChatSessionDetail
         do {
@@ -269,6 +269,9 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             if let workspace = snapshot.session.workspacePath, workspace != knownWorkspacePath {
                 knownWorkspacePath = workspace
                 continuation.yield(.workspacePathSynced(workspace))
+            }
+            if request.spaceID == nil, let spaceID = snapshot.session.spaceID {
+                continuation.yield(.spaceSynced(spaceID))
             }
             return (last, isStreaming)
         }

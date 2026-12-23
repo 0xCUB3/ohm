@@ -7,11 +7,33 @@ extension BrowserStore {
         agentVault = controller
     }
 
-    /// Adds a Space and shows it in this window, in a house's look, which the
-    /// core gives it. Throws the rule that refused it, such as the Space limit.
-    func addSpace() throws(Rejection) {
+    /// Adds a Space in a house's look, which the core gives it, and shows it in
+    /// this window unless `shows` is false. With `partnerID` it is a Sub-Space
+    /// right after that Space and shares its session, but not its pinned tabs,
+    /// unless they are a group that shares them already. Throws the rule that
+    /// refused it, such as the Space limit.
+    func addSpace(_ id: UUID = UUID(), sharingWith partnerID: UUID? = nil, shows: Bool = true) throws(Rejection) {
+        let (workspaceID, windowID) = (family.workspaceID, shows ? self.windowID : UUID())
+        guard let partnerID else {
+            try family.commit(
+                CreateSpace(workspaceID: workspaceID, windowID: windowID, spaceID: id), from: self)
+            return
+        }
+        let primary = spaceModel(partnerID).map(primary)
+        let startsGroup = spaceModels.count { self.primary(of: $0) === primary } == 1
         try family.commit(
-            CreateSpace(workspaceID: family.workspaceID, windowID: windowID, spaceID: UUID()), from: self)
+            AddSubSpace(workspaceID: workspaceID, windowID: windowID, spaceID: id, fromSpaceID: partnerID), from: self)
+        guard startsGroup else { return }
+        try family.commit(
+            SetSeparatePinnedTabs(workspaceID: workspaceID, spaceID: id, separates: true), from: self)
+    }
+
+    /// Sets what every chat in a Space is told; blank text clears it.
+    func setInstructions(_ text: String, in spaceID: UUID) throws(Rejection) {
+        let owner = profileSettingsBrowser
+        try owner.family.commit(
+            SetSpaceInstructions(workspaceID: owner.family.workspaceID, spaceID: spaceID, instructions: text),
+            from: owner)
     }
 
     /// Deletes a Space in two steps the core saves before each returns: the
@@ -61,6 +83,8 @@ extension BrowserStore {
                 workspaceID: family.workspaceID, windowID: windowID, spaceID: id,
                 operationID: operationID),
             from: self)
+        // Only where the folder is goes, never the folder.
+        BrowserSpaceFolders.shared[id] = nil
     }
 
     func resumePendingSpaceDeletions(dataDeleter: any BrowserSpaceDataDeleting) async {

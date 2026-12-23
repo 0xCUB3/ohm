@@ -1,11 +1,17 @@
 import AppKit
 import OhmAgentRuntime
+import OhmCore
 
-/// An agent setting up a Space: its tabs, folders, chat and note. Each part is a core intent of the person's own that
+/// An agent setting up a Space: its tabs, folders, chat, note, instructions and project folder. Each part is a core intent of the person's own that
 /// names no window, so none moves to what is made, and a locked Space or a private window is out of reach as in the rest
 /// of the bridge.
 extension OhmOhmBrowserBridge {
     // MARK: - Actions - Finding
+
+    func spaceToShare() async -> AgentSpaceSummary? {
+        guard let space = workingSpace, spaces().contains(where: { $0 === space }) else { return nil }
+        return AgentSpaceSummary(id: space.id, name: space.settings.name)
+    }
 
     func spaceContents(of name: String, includingChats: Bool) async throws -> AgentSpaceContents? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -43,7 +49,7 @@ extension OhmOhmBrowserBridge {
             },
             chats: chats.filter { $0.spaceID == space.id && $0.hostDeviceID == nil && !$0.isArchived }.map {
                 AgentSpaceContents.Chat(id: $0.id, folder: $0.workspacePath, messages: $0.turns.map(\.prompt))
-            })
+            }, instructions: space.settings.instructions, folder: BrowserSpaceFolders.shared[space.id])
     }
 
     // MARK: - Actions - Setting Up
@@ -57,8 +63,7 @@ extension OhmOhmBrowserBridge {
         let undo = OhmAgentUndo()
         let spaceID = changes.spaceID ?? UUID()
         if changes.spaceID == nil {
-            try store.family.commit(
-                CreateSpace(workspaceID: workspaceID, windowID: UUID(), spaceID: spaceID), from: store)
+            try store.addSpace(spaceID, sharingWith: changes.partner?.id, shows: false)
             undo.add { [application] in
                 // What the person put there since keeps the Space.
                 guard store.spaceModel(spaceID)?.tabs.models.allSatisfy(\.isStartPage) == true else { return }
@@ -69,6 +74,16 @@ extension OhmOhmBrowserBridge {
             throw AgentDispatchError.blockedByPolicy("The Space is locked, and only the person can unlock it.")
         }
         try dress(space, as: changes, in: store, undo: undo)
+        if let instructions = changes.instructions {
+            let old = space.settings.instructions
+            try store.setInstructions(instructions, in: spaceID)
+            undo.add { try? store.setInstructions(old, in: spaceID) }
+        }
+        if let folder = changes.folder {
+            let old = BrowserSpaceFolders.shared[spaceID]
+            BrowserSpaceFolders.shared[spaceID] = folder
+            undo.add { BrowserSpaceFolders.shared[spaceID] = old }
+        }
 
         var report = SpaceSetupReport(changes, in: spaceID)
         for page in changes.added {

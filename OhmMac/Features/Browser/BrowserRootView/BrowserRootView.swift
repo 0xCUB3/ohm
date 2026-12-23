@@ -38,6 +38,7 @@ struct BrowserRootView: View {
             transientBrowsing: transientBrowsing,
             shortcuts: shortcuts
         )
+        .sheet(item: $model.spaceSheet) { SpaceSheet($0, browser: model.browser, access: model.spaceAccess) }
         .preferredColorScheme(BrowserDeviceAppearanceStore.shared.colorScheme)
         .modifier(BrowserRootLifecycleModifier(model: model))
         .environment(model.extensionSidePanel)

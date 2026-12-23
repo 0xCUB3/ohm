@@ -19,12 +19,12 @@ final class BrowserAskArchiveTests: XCTestCase {
     private func makeStore(
         local: (any BrowserAskBackend)? = nil, remote: any BrowserAskBackend = StubRemoteAskBackend(receipts: [:]),
         deviceLink: DeviceLinkSessionStore = DeviceLinkSessionStore(bridge: OhmDeviceLinkBridge(), hosting: nil),
-        archive: OhmLocalArchive<[BrowserAskThread]>? = nil,
+        archive: OhmLocalArchive<[BrowserAskThread]>? = nil, folders: BrowserSpaceFolders = .shared,
         reconnectDelays: [Duration] = AskSessionStore.reconnectDelays
     ) -> AskSessionStore {
         AskSessionStore(
             local: local, remote: remote, deviceLink: deviceLink, archive: archive ?? self.archive,
-            reconnectDelays: reconnectDelays)
+            folders: folders, reconnectDelays: reconnectDelays)
     }
 
     func testAnAttachedPassageGoesWithTheNextPromptOnlyAndIsKept() throws {
@@ -1720,6 +1720,53 @@ final class BrowserAskArchiveTests: XCTestCase {
 
         XCTAssertFalse(emittedTurnIDs.isEmpty)
         XCTAssertTrue(emittedTurnIDs.allSatisfy { $0 == clientTurnID })
+    }
+
+    /// A new chat works in its Space's folder, however it was started, unless the person chose another or none. A chat
+    /// that has begun keeps what it has, and an untouched one still counts as blank.
+    func testANewChatStartsInItsSpacesFolder() throws {
+        let folders = BrowserSpaceFolders(archive: OhmLocalArchive(url: dir.appending(path: "folders.json")))
+        let store = makeStore(local: StubEventStreamBackend(), folders: folders)
+        store.isSpaceLocked = { _ in false }
+        store.spaceIDForTab = { _ in nil }
+        let (space, other) = (UUID(), UUID())
+        folders[space] = SpaceFolder(path: "/tmp/gone-trip", note: "Tracker.md")
+        func started(in spaceID: UUID?) -> UUID {
+            let id = store.startThread(select: false, adoptsUnsavedComposer: false).id
+            store.bindThread(id, toTab: nil, spaceID: spaceID)
+            return id
+        }
+
+        let chat = started(in: space)
+        XCTAssertEqual(store.thread(chat)?.workspacePath, "/tmp/gone-trip")
+        store.setWorkspace(nil, for: chat)
+        XCTAssertTrue(store.submit(prompt: "Hello", in: chat, spaceID: space))
+        XCTAssertNil(store.thread(chat)?.workspacePath)
+
+        let blank = started(in: space)
+        store.bindThread(blank, toTab: nil, spaceID: other)
+        XCTAssertNil(store.thread(blank)?.workspacePath)
+        store.bindThread(blank, toTab: nil, spaceID: space)
+        store.discardIfBlank(blank, leaving: UUID())
+        XCTAssertNil(store.thread(blank))
+
+        // From a paired device, which names the Space alone; the Mac's folder is gone, and the chat goes on.
+        func host(_ id: UUID?, path: String?) -> BrowserAskThread? {
+            store.hostTurn(
+                sessionID: id, prompt: "Hi", steer: false, workspacePath: path, clearWorkspace: false, page: nil,
+                spaceID: space)
+        }
+        let hosted = try XCTUnwrap(host(nil, path: nil))
+        XCTAssertEqual(hosted.spaceID, space)
+        XCTAssertEqual(hosted.workspacePath, "/tmp/gone-trip")
+        XCTAssertEqual(host(hosted.id, path: "/tmp/gone-trip")?.turns.count, 2)
+        XCTAssertNil(host(nil, path: "/tmp/gone-trip"))
+
+        folders[space] = SpaceFolder(path: "/tmp/elsewhere")
+        XCTAssertEqual(store.thread(hosted.id)?.workspacePath, "/tmp/gone-trip")
+        XCTAssertEqual(
+            BrowserSpaceFolders(archive: OhmLocalArchive(url: dir.appending(path: "folders.json")))[space]?.path,
+            "/tmp/elsewhere")
     }
 
     func testDeleteThreadForgetsBackendAndClearsPerThreadState() {

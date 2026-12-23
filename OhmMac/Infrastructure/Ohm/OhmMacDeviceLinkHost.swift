@@ -419,7 +419,8 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         case .failed(let message): return .failed(message: message)
         case .stopped: return .stopped
         case .reply, .approvalResolved, .approvalExpired, .approvalsSynced, .actionReceiptsSynced,
-            .workspacePathSynced, .workspaceBound, .paidUnasked, .signInUsed, .memoryUsed, .pageRead, .remoteSession:
+            .workspacePathSynced, .spaceSynced, .workspaceBound, .paidUnasked, .signInUsed, .memoryUsed, .pageRead,
+            .remoteSession:
             return nil
         }
     }
@@ -433,8 +434,20 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         return detail(thread)
     }
 
-    private func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
+    func send(_ request: RemoteChatSendRequest) -> RemoteChatSessionDetail? {
         installEventForwarderIfNeeded()
+        let core = application.browser.core
+        if let spaceID = request.spaceID {
+            guard Self.isShareableSpace(spaceID, in: core, spaceAccess: application.spaceAccess) else {
+                return refusal(of: request)
+            }
+            // A chat whose Space is gone goes on in the one the device now has it in.
+            if let id = request.sessionID, let chat = ask()?.thread(id), let own = chat.spaceID,
+                core.state.space(own) == nil
+            {
+                ask()?.bindThread(id, toTab: chat.boundTabID, spaceID: spaceID)
+            }
+        }
         if let existingID = request.sessionID, let existing = ask()?.thread(existingID), !isShareableThread(existing) {
             return nil
         }
@@ -449,11 +462,27 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 workspacePath: request.workspacePath, clearWorkspace: request.clearWorkspace,
                 page: page, turnID: requestedTurnID,
                 providerID: request.providerID, modelID: request.modelID, effortID: request.effortID,
+                spaceID: request.spaceID,
                 takenOutTabs: Set(
                     open.filter { out.contains(BrowserAskPageContext.fingerprint(of: $0.address)) }.map(\.id)),
                 putBackTabs: Set(open.filter { $0.address == page?.address }.map(\.id)))
         else { return nil }
         return detail(thread)
+    }
+
+    /// An answer that says why nothing ran, for a prompt in a Space this Mac has locked or doesn't have. It never says
+    /// which, and nothing of it is kept.
+    private func refusal(of request: RemoteChatSendRequest) -> RemoteChatSessionDetail {
+        var chat = BrowserAskThread(id: request.sessionID ?? UUID(), title: ChatTitle.local(for: request.prompt))
+        var turn = BrowserAskTurn(
+            id: request.turnID.flatMap(UUID.init(uuidString:)) ?? UUID(), prompt: request.prompt,
+            host: .init(deviceID: nil))
+        turn.state = .failed(
+            String(
+                localized:
+                    "Your Mac can’t use this Space. Unlock it there, or sync Spaces with your Mac, then try again."))
+        chat.turns = [turn]
+        return detail(chat)
     }
 
     /// This Mac's open web pages, by the address a paired device would give them.
@@ -540,7 +569,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
             preview: String((thread.turns.last?.reply ?? "").prefix(160)),
             modelLabel: thread.turns.last?.modelTitle, workspaceName: thread.workspaceName,
             workspacePath: thread.workspacePath, updatedAt: thread.updatedAt, isRunning: thread.isRunning,
-            messageCount: thread.turns.count * 2)
+            messageCount: thread.turns.count * 2, spaceID: thread.spaceID)
     }
 
     /// The thread as the paired device reads it: each turn's prompt, then its

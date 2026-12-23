@@ -438,7 +438,8 @@ final class OhmMacExternalAgentHost {
             agentName: askingAgent,
             summary: request.computer?.agentPrompt
                 ?? [request.actionSummary, request.reason].compactMap(\.self).joined(separator: "\n\n"),
-            site: request.domain, isUndoable: request.proposedAction.tier < .tier2Irreversible)
+            text: request.steersLaterChats ? request.detail : nil, site: request.domain,
+            isUndoable: request.proposedAction.tier < .tier2Irreversible)
         let question = Question()
         let isAllowed = await withTaskCancellationHandler {
             await approvals.allows(action, for: ObjectIdentifier(question)) { [weak self] in

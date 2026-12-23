@@ -30,7 +30,8 @@ struct OrbitEmptyWebView: View {
                                 },
                                 openAsk: {
                                     if model.browser.openAsk() != nil { model.pages.select() }
-                                }
+                                },
+                                editSpace: { model.spaceSheet = .edit(space.id) }
                             ) {
                                 let pins = Array(space.shownPins.prefix(8))
                                 if !pins.isEmpty { OrbitStartFavoritesGrid(tabs: pins, model: model) }

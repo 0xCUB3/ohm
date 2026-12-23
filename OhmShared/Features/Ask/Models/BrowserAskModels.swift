@@ -1044,6 +1044,8 @@ enum BrowserAskEvent: Sendable {
     case actionReceiptsSynced([BrowserAskActionReceipt])
     /// Syncs the bound workspace path from a paired Mac without synthesizing a duplicate receipt.
     case workspacePathSynced(String)
+    /// The Space the paired Mac keeps the chat in.
+    case spaceSynced(UUID)
     /// A workspace folder was created or bound mid-turn by Ohm's host tools.
     case workspaceBound(path: String, created: Bool)
     /// The Space the turn runs in and the memory notes its agent received,
