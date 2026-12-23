@@ -124,6 +124,12 @@ final class OhmAgentVaultController {
         self.deviceAuthenticator = deviceAuthenticator ?? SystemBrowserDeviceAuthenticator()
     }
 
+    /// Has each Space use the passkeys of the Spaces it shares sign-ins with, as it uses their passwords.
+    func sharePasskeys(among spaces: @escaping @MainActor (UUID) -> [UUID]) {
+        guard let store = passkeyStore as? KeychainPasskeyStore else { return }
+        Task { await store.share { id in await MainActor.run { spaces(id) } } }
+    }
+
     // MARK: - Actions - Policies
 
     private static func spacePolicyKey(for spaceID: UUID) -> String {
@@ -471,7 +477,7 @@ final class OhmAgentVaultController {
     ) async throws -> [VaultCredentialSummary] {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         let inventory = try await browser.savedCredentialInventory(in: spaceID)
-        let passkeys = try await passkeyStore.passkeys(in: spaceID)
+        let passkeys = try await passkeyStore.usablePasskeys(in: spaceID)
 
         // What an agent may do where the person chose nothing.
         let unchosen: VaultAgentPolicy = isAsk && isInFullAccess() ? .whileUnlocked : .never
@@ -550,7 +556,7 @@ final class OhmAgentVaultController {
             [known, uses.first { $0.credentialID == id }?.timestamp].compactMap { $0 }.max()
         }
         if case .passkey = kind {
-            return try await passkeyStore.passkeys(in: spaceID).filter { passkey in
+            return try await passkeyStore.usablePasskeys(in: spaceID).filter { passkey in
                 (try? VaultOriginMatcher.validateRPID(passkey.rpId, forTabOrigin: origin.absoluteString)) != nil
                     && policyChoice(for: passkey.id, in: spaceID, kept: passkey.agentPolicy) != .never
             }.map {
@@ -583,7 +589,7 @@ final class OhmAgentVaultController {
     func listItems(in spaceID: UUID, browser: BrowserStore) async throws -> [VaultListItem] {
         guard !browser.isPrivateBrowsing else { throw OhmVaultError.privateSpaceBlocked }
         let inventory = try await browser.savedCredentialInventory(in: spaceID)
-        let passkeys = try await passkeyStore.passkeys(in: spaceID)
+        let passkeys = try await passkeyStore.usablePasskeys(in: spaceID)
         return await Task.detached(priority: .userInitiated) {
             let logins = inventory.descriptors.map { VaultListItem($0, extras: inventory.extras[$0.id]) }
             return (logins + passkeys.map(VaultListItem.init)).sorted { $0.precedes($1) }

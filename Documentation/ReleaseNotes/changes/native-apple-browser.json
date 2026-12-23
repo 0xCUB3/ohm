@@ -1458,6 +1458,24 @@
       "category": "fixed",
       "message": "Linking an iPhone or another Mac is all it takes to sync with it.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "mac-compact-pin-opens",
+      "category": "improved",
+      "message": "In Compact, a pinned tab opens into the address where it is, as in Safari, instead of moving every tab.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "passwords-outlive-spaces",
+      "category": "fixed",
+      "message": "Your passwords and passkeys stay when a Space is deleted, on this device or another.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "passkeys-shared-like-passwords",
+      "category": "fixed",
+      "message": "Spaces that share sign-ins share passkeys as well as passwords.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
