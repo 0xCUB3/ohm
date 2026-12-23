@@ -12,8 +12,9 @@ struct OrbitAskPictureView: View {
     private enum Load {
         case waiting, loading, missing
         case shown(CGImage)
-        /// A video as large as its picture, or a sound, which has none.
-        case playable(AVPlayer, CGSize?)
+        case video(AVPlayer, CGSize)
+        /// A sound and how many seconds it lasts.
+        case sound(AVPlayer, Double)
     }
 
     // MARK: - Variables
@@ -25,6 +26,7 @@ struct OrbitAskPictureView: View {
     @Environment(\.displayScale) private var displayScale
     @State private var load = Load.waiting
     @State private var previewed: URL?
+    @State private var hasStarted = false
 
     private var url: URL? {
         source.hasPrefix("/") ? URL(fileURLWithPath: source.removingPercentEncoding ?? source) : URL(string: source)
@@ -44,7 +46,8 @@ struct OrbitAskPictureView: View {
         Group {
             switch load {
             case .shown(let image): picture(image)
-            case .playable(let player, let size): self.player(player, size: size)
+            case .video(let player, let size): video(player, size: size)
+            case .sound(let player, let seconds): OrbitAskSoundView(player: player, seconds: seconds, title: title)
             case .waiting where isRemote:
                 let host = url?.host() ?? ""
                 Button(isPlayable ? "Load \(title) from \(host)" : "Load Image from \(host)", systemImage: symbol) {
@@ -86,39 +89,43 @@ struct OrbitAskPictureView: View {
             #endif
     }
 
-    private func player(_ player: AVPlayer, size: CGSize?) -> some View {
+    /// The player's own controls hide until they are reached for.
+    private func playButton(_ player: AVPlayer) -> some View {
+        Button("Play", systemImage: "play.fill") { player.play() }
+            .labelStyle(.iconOnly)
+            .font(.title2)
+            .buttonStyle(.plain)
+            .frame(width: 56, height: 56)
+            .contentShape(Circle())
+            .background(.regularMaterial, in: Circle())
+    }
+
+    private func video(_ player: AVPlayer, size: CGSize) -> some View {
         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-        #if os(macOS)
-            let bar: CGFloat = 44
-        #else
-            let bar: CGFloat = 88
-        #endif
-        let screen = VideoPlayer(player: player)
-        return Group {
-            if let size {
-                screen.aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
-                    .frame(
-                        maxWidth: size.width / displayScale, maxHeight: min(tallest, size.height / displayScale),
-                        alignment: .leading)
-            } else {
-                screen.frame(maxWidth: 420).frame(height: bar)
-            }
-        }
-        .clipShape(shape)
-        .overlay { shape.strokeBorder(.separator, lineWidth: 0.5) }
-        .accessibilityLabel(Text(verbatim: title))
-        .onDisappear { player.pause() }
+        return VideoPlayer(player: player)
+            .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
+            .frame(
+                maxWidth: size.width / displayScale, maxHeight: min(tallest, size.height / displayScale),
+                alignment: .leading
+            )
+            .overlay { if !hasStarted { playButton(player) } }
+            .onReceive(player.publisher(for: \.timeControlStatus)) { if $0 != .paused { hasStarted = true } }
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.separator, lineWidth: 0.5).allowsHitTesting(false) }
+            .accessibilityLabel(Text(verbatim: title))
+            .onDisappear { player.pause() }
     }
 
     // MARK: - Actions
 
     private func readPlayable(at url: URL) async -> Load {
         let asset = AVURLAsset(url: url)
-        guard (try? await asset.load(.isPlayable)) == true else { return .missing }
-        let track = try? await asset.loadTracks(withMediaType: .video).first
-        let (size, turn) = (try? await track?.load(.naturalSize, .preferredTransform)) ?? (.zero, .identity)
-        let shown = CGRect(origin: .zero, size: size).applying(turn).size
-        return .playable(AVPlayer(playerItem: AVPlayerItem(asset: asset)), shown == .zero ? nil : shown)
+        guard let (canPlay, length) = try? await asset.load(.isPlayable, .duration), canPlay else { return .missing }
+        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+            let (size, turn) = try? await track.load(.naturalSize, .preferredTransform)
+        else { return .sound(player, length.seconds) }
+        return .video(player, CGRect(origin: .zero, size: size).applying(turn).size)
     }
 
     private func read() async {
@@ -148,5 +155,68 @@ struct OrbitAskPictureView: View {
             return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         }.value
         load = image.map(Load.shown) ?? .missing
+    }
+}
+
+/// A sound in a reply, in one row.
+private struct OrbitAskSoundView: View {
+    // MARK: - Variables
+
+    let player: AVPlayer
+    let seconds: Double
+    let title: String
+
+    @State private var isPlaying = false
+
+    // MARK: - Body
+
+    var body: some View {
+        #if os(macOS)
+            VideoPlayer(player: player)
+                .frame(maxWidth: 420)
+                .frame(height: 44)
+                .clipShape(.rect(cornerRadius: 10, style: .continuous))
+                .accessibilityLabel(Text(verbatim: title))
+                .onDisappear { player.pause() }
+        #else
+            // The system's player has no such row here, only a black screen.
+            TimelineView(.animation(minimumInterval: 0.2, paused: !isPlaying)) { _ in
+                HStack(spacing: 12) {
+                    Button(
+                        isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill", action: turn
+                    )
+                    .labelStyle(.iconOnly)
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 24, height: 44)
+                    Slider(value: place, in: 0...max(seconds, 0.1)).accessibilityLabel(Text(verbatim: title))
+                    Text(
+                        Duration.seconds(isPlaying ? place.wrappedValue : seconds),
+                        format: .time(pattern: .minuteSecond)
+                    )
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .background(.fill.tertiary, in: .rect(cornerRadius: 14, style: .continuous))
+            .onReceive(player.publisher(for: \.timeControlStatus)) { isPlaying = $0 != .paused }
+            .onDisappear { player.pause() }
+        #endif
+    }
+
+    // MARK: - Actions
+
+    private var place: Binding<Double> {
+        Binding {
+            min(player.currentTime().seconds, seconds)
+        } set: {
+            player.seek(to: CMTime(seconds: $0, preferredTimescale: 600))
+        }
+    }
+
+    private func turn() {
+        if isPlaying { return player.pause() }
+        if place.wrappedValue >= seconds - 0.05 { player.seek(to: .zero) }
+        player.play()
     }
 }
