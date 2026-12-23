@@ -38,17 +38,4 @@ struct ProviderSettingsMatchTests {
         #expect(base.patches(toMatch: base).isEmpty)
         #expect(other.with(nil).patches(toMatch: base).allSatisfy { $0 == $0.withoutPermissions })
     }
-
-    @Test("Any step that lets agents do more counts as widening, even beside one that narrows")
-    func widening() {
-        let current = AskPermissions(dial: .ask, editsFiles: false)
-        func widens(_ patch: RemoteProviderSettingsPatch) -> Bool {
-            patch.permissions(from: current).exceeds(current)
-        }
-        #expect(widens(.init(trustDial: .handsFree)))
-        #expect(widens(.init(editsFiles: true)))
-        #expect(widens(.init(trustDial: .look, editsFiles: true)))
-        #expect(!widens(.init(trustDial: .look)))
-        #expect(!widens(.init(trustDial: .ask, editsFiles: false)))
-    }
 }

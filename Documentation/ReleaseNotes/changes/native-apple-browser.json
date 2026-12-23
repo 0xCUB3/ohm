@@ -1754,6 +1754,18 @@
       "category": "fixed",
       "message": "ohm exec --cwd works in that folder, with its AGENTS.md or CLAUDE.md.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ad-blocker-simple-and-advanced",
+      "category": "improved",
+      "message": "Ad Blocker settings open on a few simple switches, with lists, your own filters and backups under Advanced.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "linked-devices-change-permissions",
+      "category": "fixed",
+      "message": "Change what Ask may do on another Mac from any device you let run Ask there, with nothing to approve on that Mac.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
