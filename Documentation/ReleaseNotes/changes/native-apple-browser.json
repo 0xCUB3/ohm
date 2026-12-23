@@ -1892,6 +1892,12 @@
       "category": "new",
       "message": "Manage the Ad Blocker from the command line with `ohm adblock`. Add filter lists by address or file, turn lists on or off, write your own filters, and pause a site.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "computer-use-checks-itself",
+      "category": "fixed",
+      "message": "Ask and the ohm command work in apps behind other windows, check that each click, key and text did something, and say so when it didn't.",
+      "platforms": ["mac"]
     }
   ]
 }

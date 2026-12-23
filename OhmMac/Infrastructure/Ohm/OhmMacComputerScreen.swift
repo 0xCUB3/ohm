@@ -28,6 +28,8 @@ struct OhmMacComputerScreen: ComputerScreen {
     private static let describing = Mutex<Set<pid_t>>([])
 
     private static let secureField = "AXSecureTextField"
+    /// How long the person does nothing before an app comes forward over theirs.
+    private static let personPause = 0.6
     private static let windowControls: Set<String> = [
         kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole,
     ]
@@ -55,8 +57,29 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     private var name: String { app.localizedName ?? "The app" }
 
-    var isInFront: Bool {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier
+    var isInFront: Bool { Self.frontApp?.processIdentifier == app.processIdentifier }
+
+    /// The app that has the keyboard at this moment, as Accessibility says. `NSWorkspace` hears of a change only through
+    /// the main thread, seconds late while that is busy, and serves for an app in front with nothing to focus.
+    private static var frontApp: NSRunningApplication? {
+        var pid: pid_t = 0
+        guard let front = element(AXUIElementCreateSystemWide(), kAXFocusedApplicationAttribute),
+            AXUIElementGetPid(front.native, &pid) == .success
+        else { return NSWorkspace.shared.frontmostApplication }
+        return NSRunningApplication(processIdentifier: pid)
+    }
+
+    /// A window behind others in every one of these places is as good as covered.
+    var isInSight: Bool {
+        guard let window = workingWindow, window.isOnScreen else { return false }
+        let windows = OhmMacComputerWindow.onScreen()
+        return [0.05, 0.5, 0.95].contains { x in
+            [0.05, 0.5, 0.95].contains { y in
+                let box = window.bounds
+                let place = CGPoint(x: box.minX + box.width * x, y: box.minY + box.height * y)
+                return window.isInSight(at: place, among: windows)
+            }
+        }
     }
 
     var focused: Element? { Self.element(root, kAXFocusedUIElementAttribute) }
@@ -298,6 +321,14 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     func selectedText(in element: Element) -> String? { Self.string(element.native, kAXSelectedTextAttribute) }
 
+    func selectedRange(in element: Element) -> NSRange? {
+        var range = CFRange()
+        guard let value = Self.attribute(element.native, kAXSelectedTextRangeAttribute),
+            CFGetTypeID(value) == AXValueGetTypeID(), AXValueGetValue(value as! AXValue, .cfRange, &range)
+        else { return nil }
+        return NSRange(location: range.location, length: range.length)
+    }
+
     func parent(of element: Element) -> Element? { Self.element(element.native, kAXParentAttribute) }
 
     func focus(_ element: Element) -> Bool { Self.set(element.native, kAXFocusedAttribute, kCFBooleanTrue) }
@@ -315,16 +346,14 @@ struct OhmMacComputerScreen: ComputerScreen {
             : insertAtCaret(text, in: element) || replaceValue(of: element, with: text)
     }
 
+    /// Whether the app took it. One that only draws in sight shows it later, and another that doesn't isn't asked twice.
     private func insertAtCaret(_ text: String, in element: Element) -> Bool {
         let before = value(of: element)
         guard Self.isSettable(element.native, kAXSelectedTextAttribute),
             Self.set(element.native, kAXSelectedTextAttribute, text as CFString)
         else { return false }
-        for _ in 0..<10 {
-            if value(of: element) != before { return true }
-            pause(0.01)
-        }
-        return false
+        for _ in 0..<10 where value(of: element) == before { pause(0.01) }
+        return value(of: element) != before || !isInSight
     }
 
     /// Gives the field a whole value: what it holds, with `text` where the caret is.
@@ -332,19 +361,11 @@ struct OhmMacComputerScreen: ComputerScreen {
         guard let before = value(of: element) as NSString?, Self.isSettable(element.native, kAXValueAttribute) else {
             return false
         }
-        var range = CFRange(location: before.length, length: 0)
-        if let selected = Self.attribute(element.native, kAXSelectedTextRangeAttribute),
-            CFGetTypeID(selected) == AXValueGetTypeID()
-        {
-            AXValueGetValue(selected as! AXValue, .cfRange, &range)
-        } else if before.length > 0 {
-            return false
-        }
+        guard let range = selectedRange(in: element) ?? (before.length == 0 ? NSRange() : nil) else { return false }
         guard range.location >= 0, range.length >= 0, range.location + range.length <= before.length else {
             return false
         }
-        let whole = before.replacingCharacters(
-            in: NSRange(location: range.location, length: range.length), with: text)
+        let whole = before.replacingCharacters(in: range, with: text)
         return Self.set(element.native, kAXValueAttribute, whole as CFString)
     }
 
@@ -422,33 +443,57 @@ struct OhmMacComputerScreen: ComputerScreen {
     /// Makes `window` the one keys go to, without bringing the app forward.
     func makeMain(_ window: Element) { _ = Self.set(window.native, kAXMainAttribute, kCFBooleanTrue) }
 
-    /// Brings the app to the front and waits until macOS says it is there.
+    /// Brings the app to the front, once the person pauses, and waits until macOS says it is there.
     func bringForward(for element: Element?) throws {
+        earlier.windows = windowCount
+        if !isInFront {
+            try waitForPause()
+            earlier.app = Self.frontApp
+        }
         if let element, let window = Self.element(element.native, kAXWindowAttribute) ?? Self.asWindow(element) {
             AXUIElementPerformAction(window.native, kAXRaiseAction as CFString)
         }
-        earlier.windows = windowCount
-        if !isInFront {
-            earlier.app = NSWorkspace.shared.frontmostApplication
-            Self.activate(app)
+        guard isInFront || activate(app) else {
+            throw BrowserBridgeError.scriptError(
+                "\(name) did not come to the front, so nothing was done. Ask the user to.")
         }
-        for _ in 0..<75 where !isInFront { pause(0.02) }
-        guard isInFront else {
-            throw BrowserBridgeError.scriptError("\(name) did not come to the front, so nothing was sent.")
+    }
+
+    /// Waits until the person neither types, clicks nor scrolls, so none of it lands in the app that comes forward.
+    private func waitForPause() throws {
+        let kinds: [CGEventType] = [
+            .keyDown, .flagsChanged, .leftMouseDown, .leftMouseDragged, .rightMouseDown, .scrollWheel,
+        ]
+        for _ in 0..<100 {
+            let quiet = kinds.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 1
+            if quiet > Self.personPause { return }
+            try Task.checkCancellation()
+            pause(0.1)
         }
+        throw BrowserBridgeError.scriptError(
+            "The user is typing or clicking, and \(name) takes this only in front, so nothing was done. Try again later."
+        )
     }
 
     func stepBack() {
         guard isInFront, let app = earlier.app, !app.isTerminated else { return }
         earlier.app = nil
-        // The keys just sent are still on their way.
-        pause(0.1)
-        Self.activate(app)
+        _ = activate(app)
     }
 
-    private static func activate(_ app: NSRunningApplication) {
-        app.activate()
-        _ = set(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute, kCFBooleanTrue)
+    /// Gives `app` the front, and says whether it has it. Accessibility does it at once, where the app listens; macOS
+    /// does it for any app, as a click in the Dock would.
+    private func activate(_ app: NSRunningApplication) -> Bool {
+        func isThere() -> Bool { Self.frontApp?.processIdentifier == app.processIdentifier }
+        _ = Self.set(AXUIElementCreateApplication(app.processIdentifier), kAXFrontmostAttribute, kCFBooleanTrue)
+        for _ in 0..<15 where !isThere() { pause(0.02) }
+        if !isThere(), let url = app.bundleURL {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = true
+            NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+            for _ in 0..<75 where !isThere() { pause(0.02) }
+        }
+        return isThere()
     }
 
     /// Clicks with the pointer, and puts it back where the person had it.
@@ -480,9 +525,14 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     private func checkReach(_ point: CGPoint) throws {
+        // Its windows come up a moment after the app does.
+        for _ in 0..<20 where isInFront && !lies(under: point) { pause(0.02) }
         guard isInFront, lies(under: point) else {
+            let window = OhmMacComputerWindow.onScreen().first { $0.bounds.contains(point) && !$0.isPointer }
+            let cover = window.flatMap { NSRunningApplication(processIdentifier: $0.pid)?.localizedName }
             throw BrowserBridgeError.scriptError(
-                "Something else covers that point of \(name), so nothing was clicked.")
+                "\(cover == name ? "Another window" : cover ?? "Something else") covers that point of \(name), so nothing was clicked."
+            )
         }
     }
 
@@ -533,13 +583,14 @@ struct OhmMacComputerScreen: ComputerScreen {
         {
             if pid == app.processIdentifier { return true }
             let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-            guard owner.hasPrefix("com.apple.WebKit.") else { return false }
+            // Ohm's own pointer may answer first, and what is under it decides.
+            guard owner.hasPrefix("com.apple.WebKit.") || pid == getpid() else { return false }
         }
         // The Dock and the window server keep clear windows over the whole screen.
         let passed = Set(
             NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").map(\.processIdentifier))
         let top = OhmMacComputerWindow.onScreen().first {
-            $0.bounds.contains(point) && !passed.contains($0.pid)
+            $0.bounds.contains(point) && !passed.contains($0.pid) && !$0.isPointer
                 && ($0.pid == app.processIdentifier || NSRunningApplication(processIdentifier: $0.pid) != nil)
         }
         return top?.pid == app.processIdentifier
@@ -639,9 +690,12 @@ struct OhmMacComputerWindow: Equatable {
 
     // MARK: - Actions
 
-    /// Whether nothing covers it at `point`, a place on screen, but the window numbered `other`.
-    func isInSight(at point: CGPoint, through other: Int?) -> Bool {
-        Self.onScreen().first { $0.layer == 0 && $0.bounds.contains(point) && Int($0.id) != other }?.id == id
+    /// Whether it is the clear window the agent's pointer is drawn in, which covers nothing and takes no click.
+    var isPointer: Bool { Int(id) == OhmPointerPanel.number.withLock(\.self) }
+
+    /// Whether nothing covers it at `point`, a place on screen.
+    func isInSight(at point: CGPoint, among windows: [OhmMacComputerWindow] = onScreen()) -> Bool {
+        windows.first { $0.layer == 0 && $0.bounds.contains(point) && !$0.isPointer }?.id == id
     }
 
     /// Every visible window, frontmost first.

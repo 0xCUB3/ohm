@@ -53,7 +53,7 @@ public struct ComputerOutcome: Codable, Sendable, Equatable {
     // MARK: - Types
 
     /// How an action reached the app, from the least to the most noticeable.
-    public enum Method: String, Codable, Sendable {
+    public enum Method: String, Codable, Sendable, Comparable, CaseIterable {
         /// Through the control itself, which moves nothing.
         case accessibility
         case menu
@@ -61,13 +61,18 @@ public struct ComputerOutcome: Codable, Sendable, Equatable {
         case keys
         /// The app came to the front.
         case front
+
+        public static func < (one: Self, other: Self) -> Bool {
+            allCases.firstIndex(of: one)! < allCases.firstIndex(of: other)!
+        }
     }
 
     // MARK: - Variables
 
+    /// False when nothing shows that it happened.
     public var ok = true
     public let method: Method
-    /// Only given when the app doesn't show whether the action arrived.
+    /// Only given when the app doesn't show that the action happened.
     public var note: String?
 
     // MARK: - Initializers

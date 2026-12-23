@@ -3,9 +3,7 @@ import Foundation
 import OhmCore
 
 /// Reads and works one app for the `computer` tool, trying what the person notices least first: the control itself,
-/// then keys sent to the app's process, and the front only when neither did it.
-///
-/// It checks that text arrived before it tries another way, and never sends the same text twice when it can't tell.
+/// then keys sent to the app's process, and the front only when neither did it. `carryOut` decides, for every action.
 public final class ComputerHand<Screen: ComputerScreen> {
     // MARK: - Types
 
@@ -37,17 +35,13 @@ public final class ComputerHand<Screen: ComputerScreen> {
         case key(ComputerStroke)
     }
 
-    private enum Arrival {
-        case arrived, missing, unknown
-    }
-
     // MARK: - Static Variables
 
     /// How many times to look for a fuller description, about 0.12 seconds apart.
     private static var patience: Int { 27 }
 
     /// Roles that hold other controls or say everything in their name, so asking for a value is a wasted wait.
-    private static var valueless: Set<String> {
+    static var valueless: Set<String> {
         [
             "AXWindow", "AXSheet", "AXGroup", "AXButton", "AXScrollArea", "AXSplitGroup", "AXToolbar", "AXTable",
             "AXOutline", "AXList", "AXRow", "AXColumn", "AXCell", "AXImage", "AXMenuBar", "AXMenuBarItem", "AXMenu",
@@ -76,6 +70,13 @@ public final class ComputerHand<Screen: ComputerScreen> {
     private var shown = ""
     /// Whether the app was asked for its fuller description, and so is not asked again.
     public private(set) var isDescribedFully = false
+    /// What the app was seen to do while another had the front.
+    var behind = Behind.unknown
+    /// Whether each kind of action does what it should without the last resort, once known.
+    var works: [Kind: Bool] = [.menu: true]
+    /// Whether the app is in front because of what goes on now, and how many actions deep that is.
+    var hasComeForward = false
+    var depth = 0
 
     // MARK: - Initializers
 
@@ -286,40 +287,46 @@ public final class ComputerHand<Screen: ComputerScreen> {
 
     // MARK: - Actions - Clicking
 
-    /// Clicks `element`: presses it, or what it lies in, selects its row or gives it the keyboard, and only then
-    /// brings the app forward for the pointer.
+    /// Clicks `element`: presses it, or what it lies in, selects its row or gives it the keyboard, and only then with the
+    /// pointer, where it is by then.
     public func click(_ element: Element, _ click: ComputerClick = .init()) throws -> ComputerOutcome {
         show(.press, on: element)
-        if act(on: element, click) { return outcome(.accessibility) }
-        // Browsers offer presses only in their fuller description.
-        if click.isPlain, !isDescribedFully {
-            isDescribedFully = true
-            if screen.describeFully() {
-                for _ in 0..<Self.patience {
-                    screen.pause(0.12)
-                    if act(on: element, click) { return outcome(.accessibility) }
-                }
-            }
-        }
-        try screen.bringForward(for: element)
-        return try clickInFront(at: place(of: element), click)
+        return try self.click(on: element, click) { try self.place(of: element) }
     }
 
     /// Clicks a place in the app, through the control there when it takes that.
     public func click(at point: CGPoint, _ click: ComputerClick = .init()) throws -> ComputerOutcome {
         screen.show(.press, at: CGRect(origin: point, size: .zero))
-        let hit = screen.element(at: point)
-        if let hit, act(on: hit, click) { return outcome(.accessibility) }
-        try screen.bringForward(for: hit)
-        return try clickInFront(at: point, click)
+        return try self.click(on: screen.element(at: point), click) { point }
     }
 
-    /// Clicks with the pointer, and gives the front back unless that would close what the click opened.
-    private func clickInFront(at point: CGPoint, _ click: ComputerClick) throws -> ComputerOutcome {
-        try screen.click(at: point, click)
-        screen.pause(0.1)
-        if !click.isRight, !screen.hasOpenedSomething { screen.stepBack() }
-        return outcome(.front)
+    private func click(
+        on element: Element?, _ click: ComputerClick, at place: @escaping () throws -> CGPoint
+    ) throws -> ComputerOutcome {
+        let pays = weigh(clicking: element).pays
+        let press = Way(.accessibility) {
+            element.map { self.act(on: $0, click) || self.actDescribed($0, click) } ?? false
+        }
+        let point = Way(.front) {
+            try self.screen.click(at: place(), click)
+            return true
+        }
+        guard let outcome = try carryOut(.press, on: element, [press, point], mayRepeat: { !pays }) else {
+            throw BrowserBridgeError.scriptError("\(name) takes no click there.")
+        }
+        return outcome
+    }
+
+    /// Browsers offer presses only in their fuller description.
+    private func actDescribed(_ element: Element, _ click: ComputerClick) -> Bool {
+        guard click.isPlain, !isDescribedFully else { return false }
+        isDescribedFully = true
+        guard screen.describeFully() else { return false }
+        for _ in 0..<Self.patience {
+            screen.pause(0.12)
+            if act(on: element, click) { return true }
+        }
+        return false
     }
 
     /// The middle of `element`, once it shows.
@@ -369,123 +376,108 @@ public final class ComputerHand<Screen: ComputerScreen> {
     // MARK: - Actions - Typing
 
     /// Types `text` into `element`, or where the app has the keyboard, in place of what is there when it `replaces`.
-    public func type(
-        _ text: String, into element: Element?, inFront: Bool, replaces: Bool = false
-    ) throws -> ComputerOutcome {
+    public func type(_ text: String, into element: Element?, replaces: Bool = false) throws -> ComputerOutcome {
         try refuseSecure(element)
         show(.type, on: element ?? screen.focused)
-        if inFront { try screen.bringForward(for: element) }
-        if let element { _ = screen.focus(element) }
-        if replaces {
-            _ = try select(nil, in: element)
-            if text.isEmpty { return try press(.delete, on: element, inFront: inFront) }
-        }
-        let takesLines = (element ?? screen.focused).flatMap { screen.read($0)?.role } == "AXTextArea"
-        var method: ComputerOutcome.Method = inFront ? .front : .accessibility
-        var isCertain = true
-        var target = element ?? screen.focused
-        for piece in Self.pieces(of: text, takesLines: takesLines) {
-            try Task.checkCancellation()
-            try refuseSecure(target)
-            switch piece {
-            case .key(let stroke):
-                if let target, try takeKeyboard(target) { method = .front }
-                try screen.send(stroke)
-                if method == .accessibility { method = .keys }
-                screen.pause(0.05)
+        return try inOneGo {
+            if replaces {
+                let selected = try select(nil, in: element)
+                if text.isEmpty { return try press(.delete, on: element) }
+                guard selected.ok else { return selected }
+            }
+            var target = element ?? screen.focused
+            let takesLines = target.flatMap { screen.read($0)?.role } == "AXTextArea"
+            var last = outcome(.accessibility)
+            for piece in Self.pieces(of: text, takesLines: takesLines) {
+                try Task.checkCancellation()
+                let next =
+                    switch piece {
+                    case .key(let stroke): try press(stroke, on: target)
+                    case .text(let part): try enter(part, into: target)
+                    }
+                last = ComputerOutcome(method: max(last.method, next.method), note: next.note)
+                last.ok = next.ok
+                // What comes after text that didn't arrive isn't sent, a Return least of all.
+                guard next.ok else { break }
                 // Return and Tab may have moved the keyboard, to a password field included.
-                target = screen.focused
-            case .text(let part):
-                let (used, arrival) = try enter(part, into: target, method: method)
-                method = used
-                if arrival == .unknown { isCertain = false }
+                if case .key = piece { target = screen.focused }
             }
+            return last
         }
-        if method == .front, !inFront { screen.stepBack() }
-        return outcome(method, note: isCertain ? nil : Self.uncertain)
     }
 
-    /// Enters `part`, moving on to a more noticeable way only when the last one surely did nothing.
-    private func enter(
-        _ part: String, into target: Element?, method: ComputerOutcome.Method
-    ) throws -> (ComputerOutcome.Method, Arrival) {
+    /// Enters `part`, never twice when `target` doesn't say what it holds.
+    private func enter(_ part: String, into target: Element?) throws -> ComputerOutcome {
+        try refuseSecure(target)
         let before = target.flatMap { screen.value(of: $0) }
-        if method == .front {
-            try screen.send(part)
-            return (.front, .arrived)
+        let isField = before != nil || target.flatMap { screen.read($0)?.role }?.hasPrefix("AXText") == true
+        let insert = Way(.accessibility) {
+            guard let target, isField else { return false }
+            _ = self.screen.focus(target)
+            return self.screen.insert(part, into: target)
         }
-        if let target, before != nil || screen.read(target)?.role.hasPrefix("AXText") == true,
-            screen.insert(part, into: target)
-        {
-            let arrival = arrival(of: part, in: target, since: before)
-            if arrival != .missing { return (method, arrival) }
-        }
-        if let target, before != nil, try takeKeyboard(target) {
-            try screen.send(part)
-            return (.front, .arrived)
-        }
-        try screen.send(part)
-        let sent = arrival(of: part, in: target, since: before)
-        if sent != .missing { return (.keys, sent) }
-        try screen.bringForward(for: target)
-        // It may only have been slow.
-        if arrival(of: part, in: target, since: before) != .missing { return (.keys, .arrived) }
-        if let target, !hasKeyboard(target) { _ = screen.focus(target) }
-        try refuseSecure(screen.focused)
-        try screen.send(part)
-        return (.front, .arrived)
-    }
-
-    /// Whether `part` shows in `target`. A control that says nothing of what it holds leaves that unknown, and so does
-    /// one that changed to something else.
-    private func arrival(of part: String, in target: Element?, since before: String?) -> Arrival {
-        guard let target else { return .unknown }
-        for _ in 0..<30 {
-            if let now = screen.value(of: target), now != before, Self.plain(now).contains(Self.plain(part)) {
-                return .arrived
-            }
-            // One that holds nothing to read never will.
-            if before == nil, screen.value(of: target) == nil { break }
-            screen.pause(0.01)
-        }
-        let now = screen.value(of: target)
-        guard now != before || (before ?? "").contains(part) else {
-            return now == nil && !["AXTextField", "AXTextArea", "AXComboBox"].contains(screen.read(target)?.role ?? "")
-                ? .unknown : .missing
-        }
-        return .unknown
+        let shows = before.map { before in { target.flatMap { self.screen.value(of: $0) } != before } }
+        return try carryOut(
+            .text, on: target, [insert] + keys(to: target) { try self.screen.send(part) },
+            mayRepeat: { before.map { !Self.plain($0).contains(Self.plain(part)) } ?? false }, shows: shows)
+            ?? refused("the text")
     }
 
     /// Presses a key where the app has the keyboard, or first gives it to `element`. A shortcut goes to the menu item
     /// it stands for.
-    public func press(_ stroke: ComputerStroke, on element: Element?, inFront: Bool) throws -> ComputerOutcome {
-        if !inFront, element == nil, stroke.character != nil, screen.pressMenuItem(for: stroke) {
-            return outcome(.menu)
+    public func press(_ stroke: ComputerStroke, on element: Element?) throws -> ComputerOutcome {
+        if element == nil, stroke.character != nil,
+            let chosen = try carryOut(.menu, on: nil, [Way(.menu) { self.screen.pressMenuItem(for: stroke) }])
+        {
+            return chosen
         }
         if stroke == .escape, let menu = openMenu, screen.perform(.cancel, on: menu) { return outcome(.menu) }
         try refuseSecure(element)
         show(.type, on: element ?? screen.focused)
-        if inFront { try screen.bringForward(for: element) }
-        let cameForward = try element.map(takeKeyboard) ?? false
-        try refuseSecure(screen.focused)
-        try screen.send(stroke)
-        if cameForward { screen.stepBack() }
-        return inFront || cameForward ? outcome(.front) : outcome(.keys, note: Self.uncertain)
+        let pays = [ComputerStroke.returnKey, .space].contains(stroke) && weighKey().pays
+        return try carryOut(
+            stroke.character == nil ? .key : .shortcut, on: element, keys(to: element) { try self.screen.send(stroke) },
+            mayRepeat: { !pays })
+            ?? refused("the key")
     }
 
-    /// Gives `element` the keyboard inside its app. True when that took bringing the app forward, as a web page needs,
-    /// which has no keyboard while its app is behind.
-    private func takeKeyboard(_ element: Element) throws -> Bool {
-        if screen.focused == element { return false }
-        if screen.focus(element), hasKeyboard(element) { return false }
-        try screen.bringForward(for: element)
-        if screen.focus(element), hasKeyboard(element) { return true }
-        guard let frame = screen.read(element)?.frame, !frame.isEmpty else {
-            throw BrowserBridgeError.scriptError("That control has no place on screen to click.")
+    /// The ways to `send` keys to `target`: where the app is, and in front unless they were just sent there.
+    private func keys(to target: Element?, send: @escaping () throws -> Void) -> [Way] {
+        var wasInFront = false
+        return [
+            Way(.keys) {
+                guard try target.map(self.takesKeyboard) ?? true else { return false }
+                try self.refuseSecure(self.screen.focused)
+                wasInFront = self.screen.isInFront
+                try send()
+                return true
+            },
+            Way(.front) {
+                guard !wasInFront else { return false }
+                if let target, !self.takesKeyboard(target) {
+                    try self.screen.click(at: self.place(of: target), ComputerClick())
+                    self.screen.pause(0.05)
+                    // Keys that would land elsewhere aren't sent.
+                    if let focused = self.screen.focused, !self.isSame(focused, target) { return false }
+                }
+                try self.refuseSecure(self.screen.focused)
+                try send()
+                return true
+            },
+        ]
+    }
+
+    /// Whether `element` has the keyboard inside its app, or takes it. A web page has none while its app is behind.
+    private func takesKeyboard(_ element: Element) -> Bool {
+        screen.focused == element || screen.focus(element) && hasKeyboard(element)
+    }
+
+    /// Whether one is the other, or lies in it, as the text of an editor does.
+    private func isSame(_ one: Element, _ other: Element) -> Bool {
+        func lies(_ inner: Element, in outer: Element) -> Bool {
+            sequence(first: inner, next: screen.parent).prefix(6).contains(outer)
         }
-        try screen.click(at: CGPoint(x: frame.midX, y: frame.midY), ComputerClick())
-        screen.pause(0.05)
-        return true
+        return lies(one, in: other) || lies(other, in: one) && screen.read(one)?.role != "AXWindow"
     }
 
     private func hasKeyboard(_ element: Element) -> Bool {
@@ -505,8 +497,12 @@ public final class ComputerHand<Screen: ComputerScreen> {
 
     // MARK: - Actions - Answers
 
-    private static var uncertain: String {
-        "Sent without bringing the app forward, and it doesn't say whether that arrived. Only if nothing changed, repeat with `front` true."
+    /// The answer when no way was open, which did nothing.
+    func refused(_ what: String) -> ComputerOutcome {
+        var outcome = outcome(
+            .accessibility, note: "\(name) took \(what) nowhere, so nothing was sent. Name the field by `ref`.")
+        outcome.ok = false
+        return outcome
     }
 
     func outcome(_ method: ComputerOutcome.Method, note: String? = nil) -> ComputerOutcome {

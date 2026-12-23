@@ -197,8 +197,7 @@ actor OhmMacComputer {
             let hand = try acting(arguments)
             return try Self.json(
                 hand.set(
-                    hand.element(arguments["ref"]?.stringValue ?? ""), to: arguments["text"]?.stringValue ?? "",
-                    inFront: arguments["front"]?.boolValue ?? false))
+                    hand.element(arguments["ref"]?.stringValue ?? ""), to: arguments["text"]?.stringValue ?? ""))
         case .select:
             let (hand, element) = try keyboard(arguments)
             return try Self.json(hand.select(arguments["text"]?.stringValue, in: element))
@@ -476,7 +475,9 @@ actor OhmMacComputer {
     /// The hand for an action that changes the app the arguments name.
     private func acting(_ arguments: Arguments) throws -> ComputerHand<OhmMacComputerScreen> {
         try Self.requireAccessibility()
-        return hand(for: try resolve(arguments, changes: true))
+        let hand = hand(for: try resolve(arguments, changes: true))
+        if arguments["front"]?.boolValue == true { hand.worksOnlyInFront() }
+        return hand
     }
 
     private func click(_ arguments: Arguments) throws -> String {
@@ -559,14 +560,14 @@ actor OhmMacComputer {
         let (hand, element) = try keyboard(arguments)
         return try Self.json(
             hand.type(
-                arguments["text"]?.stringValue ?? "", into: element, inFront: arguments["front"]?.boolValue ?? false,
-                replaces: arguments["replace"]?.boolValue ?? false))
+                arguments["text"]?.stringValue ?? "", into: element, replaces: arguments["replace"]?.boolValue ?? false)
+        )
     }
 
     private func press(_ stroke: ComputerStroke, _ arguments: Arguments) throws -> String {
         let (hand, element) = try keyboard(arguments)
         return try Self.json(
-            hand.press(stroke, on: element, inFront: arguments["front"]?.boolValue ?? false))
+            hand.press(stroke, on: element))
     }
 
     /// The hand and the control, or window, the keyboard is for.
