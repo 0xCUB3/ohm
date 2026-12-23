@@ -166,8 +166,10 @@ public enum AntigravityProfileSupport {
         gcpProject: String? = nil,
         gcpLocation: String? = nil
     ) -> Data? {
+        // Ohm answers what the agent asks, in Full Access too. Asking outranks any rule that would allow without it.
+        let asked = ["command", "unsandboxed", "write_file", "read_url", "execute_url", "mcp"].map { "\($0)(*)" }
         var root: [String: Any] = [
-            "auth": ["type": authMethod]
+            "auth": ["type": authMethod], "permissions": ["ask": asked], "toolPermission": "request-review",
         ]
         var gcp: [String: String] = [:]
         if let project = gcpProject?.trimmingCharacters(in: .whitespacesAndNewlines), !project.isEmpty {
@@ -782,6 +784,9 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 }
             }
 
+            // fx only runs in Full Access. Set in the session instead, the mode would be saved as the person's own.
+            if effectiveBaseKindID == "fx" { resolvedExtraEnv["FX_PERMISSION_MODE"] = "full-access" }
+
             return ACPHarness(
                 executablePath: executablePath,
                 arguments: args,
@@ -791,7 +796,7 @@ public struct DiscoveredHarness: Sendable, Codable, Equatable, Identifiable {
                 authMethodID: resolvedAuthMethod,
                 extraEnvironment: resolvedExtraEnv,
                 strippedEnvironmentKeys: resolvedStrippedEnv,
-                accessOption: HarnessProviderDescriptor.descriptor(forIDOrBinary: effectiveBaseKindID)?.accessOption
+                guardSetup: ACPGuard.byAgent[effectiveBaseKindID]
             )
         }
     }

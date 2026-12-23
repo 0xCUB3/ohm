@@ -82,19 +82,6 @@ public enum HarnessKind: String, Codable, Sendable, Hashable, CaseIterable {
 
 /// Static descriptor for every built-in CLI provider Ohm supports (matching T3 Code's full provider lineup).
 public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
-    /// The setting an ACP agent has for acting without asking, and its value in Guard and in Full Access.
-    public struct AccessOption: Sendable, Hashable {
-        public let id: String
-        public let guarded: String
-        public let full: String
-
-        public init(id: String, guarded: String, full: String) {
-            self.id = id
-            self.guarded = guarded
-            self.full = full
-        }
-    }
-
     public let id: String
     public let displayName: String
     public let subtitle: String
@@ -106,7 +93,6 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
     public let symbolName: String
     public let accentHex: UInt32
     public let supportsCustomArguments: Bool
-    public let accessOption: AccessOption?
 
     public init(
         id: String,
@@ -119,8 +105,7 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
         signInHint: String? = nil,
         symbolName: String,
         accentHex: UInt32,
-        supportsCustomArguments: Bool = true,
-        accessOption: AccessOption? = nil
+        supportsCustomArguments: Bool = true
     ) {
         self.id = id
         self.displayName = displayName
@@ -133,7 +118,6 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
         self.symbolName = symbolName
         self.accentHex = accentHex
         self.supportsCustomArguments = supportsCustomArguments
-        self.accessOption = accessOption
     }
 
     /// Canonical built-in provider registry in T3 Code's display order.
@@ -222,8 +206,7 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             installHint: "Install fx CLI and sign in with fx login",
             signInHint: "fx login",
             symbolName: "fx",
-            accentHex: 0x8B5CF6,
-            accessOption: AccessOption(id: "mode", guarded: "ask", full: "full-access")
+            accentHex: 0x8B5CF6
         ),
         HarnessProviderDescriptor(
             id: "kiro",
@@ -235,8 +218,7 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             installHint: "Install kiro-cli and sign in",
             signInHint: "kiro-cli login",
             symbolName: "diamond.fill",
-            accentHex: 0x7C3AED,
-            accessOption: AccessOption(id: "autopilot", guarded: "off", full: "on")
+            accentHex: 0x7C3AED
         ),
         HarnessProviderDescriptor(
             id: "muse",

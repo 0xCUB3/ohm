@@ -47,6 +47,8 @@ public actor PiHarness: WarmSessionHarness {
         }
     }
 
+    private struct Models: Decodable { let models: [Model] }
+
     struct State: Decodable, Sendable {
         let model: Model?
         let thinkingLevel: String?
@@ -265,8 +267,9 @@ public actor PiHarness: WarmSessionHarness {
         }
     }
 
-    /// The person's own Pi extensions load in every mode, since a model can come from one. Guard gives them no tool to
-    /// be called by, and Pi decides on its own whether it trusts a project.
+    /// The person's own Pi extensions load, since a model can come from one, but not in a Private Space, where their
+    /// code would run on what it says. Guard gives them no tool to be called by, and Pi decides on its own whether it
+    /// trusts a project.
     static func buildArguments(
         executablePath: String, request: HarnessRequest, extensionPath: String, resumeID: String?
     ) -> [String] {
@@ -276,6 +279,7 @@ public actor PiHarness: WarmSessionHarness {
         } else {
             args.append("--no-session")
         }
+        if request.policyContext.isPrivateSpace { args += ["--no-extensions", "--extension", "builtin:mcp"] }
         let isGuard = request.effectivePermissionMode == .guardMode
         if isGuard {
             args += request.hasOhmMCP ? ["--tools", "\(toolPrefix)*"] : ["--no-tools"]
@@ -314,6 +318,17 @@ public actor PiHarness: WarmSessionHarness {
             session.model = state.model
         }
         let named = request.model.flatMap { $0.isEmpty || $0 == "default" ? nil : $0 }
+        if request.policyContext.isPrivateSpace {
+            let models: Models = try decoded(try call("get_available_models", on: &session, clock: clock))
+            guard named.map({ name in models.models.contains { $0.reference == name } }) ?? !models.models.isEmpty
+            else {
+                throw CallError(
+                    message: models.models.isEmpty
+                        ? "Pi can't be used in a Private Space here: without its extensions, which stay off there, it has no model."
+                        : "That model comes from a Pi extension, which stays off in a Private Space. Choose another model."
+                )
+            }
+        }
         if let target = named ?? session.state?.model?.reference, target != session.model?.reference {
             let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { throw CallError(message: "Pi has no model called \(target).") }
