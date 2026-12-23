@@ -192,14 +192,20 @@ internal sealed partial class FilterLibrary {
     /// as the reader scrolls on. YouTube holds a video back when its ads never
     /// play, so its player asks for videos as its previews do, and asks for the
     /// player's answer apart from the page's, whose stream the lists' own
-    /// scriptlets would hold until it ends.
+    /// scriptlets would hold until it ends. A watch page brings the answer for
+    /// its first video along, asked for with ads, so its player gets the
+    /// video's ID and start alone and asks again: at once on the full site,
+    /// which plays by itself, and as a video to tap on the phone one. A video
+    /// that can't play, or was asked for without ads, keeps the page's answer.
     private const string BaselineRules = """
         ! Title: Ohm baseline
         ##.jw-flag-floating .jw-wrapper
         www.youtube.com##+js(ohm-youtube-player-request)
         www.youtube.com##+js(set, ytcfg.data_.EXPERIMENT_FLAGS.web_streaming_watch, false)
+        www.youtube.com##+js(trusted-rpnt, script, '{raw_player_response:window.ytplayer.bootstrapPlayerResponse}', '(r=>location.pathname==="/watch"&&r?.playabilityStatus?.status==="OK"&&r.videoDetails?.videoId&&!/"yt_ad","value":"0"/.test(JSON.stringify(r.responseContext))?{video_id:r.videoDetails.videoId,start:r.playerConfig?.playbackStartConfig?.startSeconds}:{raw_player_response:r})(window.ytplayer.bootstrapPlayerResponse)')
         m.youtube.com##+js(ohm-youtube-player-request)
         m.youtube.com##+js(set, ytcfg.data_.EXPERIMENT_FLAGS.mweb_streaming_watch, false)
+        m.youtube.com##+js(trusted-rpnt, script, '(function playerBootstrap()', '{const r=window.ytplayer.bootstrapPlayerResponse;if(location.pathname==="/watch"&&r?.playabilityStatus?.status==="OK"&&r.videoDetails?.videoId&&!/"yt_ad","value":"0"/.test(JSON.stringify(r.responseContext))){window.ytplayer.bootstrapPlayerResponse=void 0;queueMicrotask(()=>{window.ytplayer.bootstrapPlayerResponse=r;document.getElementById("movie_player")?.cueVideoByPlayerVars?.({video_id:r.videoDetails.videoId,start:r.playerConfig?.playbackStartConfig?.startSeconds})})}}(function playerBootstrap()')
         ||doubleclick.net^$third-party
         ||googleadservices.com^$third-party
         ||googlesyndication.com^$third-party
