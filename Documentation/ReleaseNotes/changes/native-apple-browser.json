@@ -1670,6 +1670,12 @@
       "category": "fixed",
       "message": "A chat that finishes while Ohm is behind another app or the screen is locked stays unread until you’re back.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-stays-at-its-end-on-resize",
+      "category": "fixed",
+      "message": "A chat keeps its latest answer in view when you resize it.",
+      "platforms": ["mac"]
     }
   ]
 }
