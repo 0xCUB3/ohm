@@ -73,7 +73,11 @@ final class OhmDeviceLinkBridge {
     private static let connectTimeout: Duration = .seconds(6)
     /// A device that took the connection answers at once, unless its Ohm is held up.
     private static let handshakeTimeout: Duration = .seconds(4)
+    /// How long a link that may have died in its sleep gets to answer. Dialing again takes no longer.
+    private static let wakeTimeout: Duration = .seconds(1)
     private static let presenceInterval: Duration = .seconds(15)
+    /// A Mac at full load takes a while to answer, and is there all the same.
+    private static let presenceTimeout: Duration = .seconds(10)
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")
 
     // MARK: - Variables
@@ -89,6 +93,8 @@ final class OhmDeviceLinkBridge {
     private var reachable: Set<UUID> = []
     private var unreachable: Set<UUID> = []
     private var links: [UUID: Link] = [:]
+    /// The links that may have died while the app was suspended, which iOS tells nobody of.
+    private var doubted: Set<UUID> = []
     private var dials: [UUID: (id: UUID, task: Task<Link, Error>)] = [:]
     private var dialGenerations: [UUID: UInt64] = [:]
     private var closeEpoch: UInt64 = 0
@@ -199,6 +205,26 @@ final class OhmDeviceLinkBridge {
 
     static func scope(for access: BrowserDeviceLinkAccess) -> DeviceLinkScope {
         access == .askAndTabs ? .approve : .tabsOnly
+    }
+
+    // MARK: - Actions - Answers
+
+    /// This device's answer to question `id`, signed as only it can.
+    func sign(_ id: UUID, isAllowed: Bool) async -> AgentAnswer? {
+        let identity = await identity()
+        var answer = AgentAnswer(questionID: id, isAllowed: isAllowed, deviceID: identity.deviceID)
+        guard let signature = try? identity.sign(answer.signedWords) else { return nil }
+        answer.signature = signature
+        return answer
+    }
+
+    /// Whether `answer` is from a linked device that may run Ask here, by the key it was linked with.
+    func hasSigned(_ answer: AgentAnswer) -> Bool {
+        guard reloadDevices(), let device = devices.first(where: { $0.id == answer.deviceID }),
+            device.grantedScope >= .approve
+        else { return false }
+        return DeviceIdentity.verify(
+            signature: answer.signature, over: answer.signedWords, publicKeyData: device.publicKeyData)
     }
 
     // MARK: - Actions - Linking
@@ -537,7 +563,7 @@ final class OhmDeviceLinkBridge {
         let changes = await DeviceLinkClient(session: link.session).subscribeChatsChanged()
         return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
             let watch = Task { @MainActor [weak self] in
-                while await link.session.answersPing(within: Self.handshakeTimeout) {
+                while await link.session.answersPing(within: Self.presenceTimeout) {
                     self?.seen(id)
                     do { try await Task.sleep(for: Self.presenceInterval) } catch { return }
                 }
@@ -553,6 +579,11 @@ final class OhmDeviceLinkBridge {
                 relay.cancel()
             }
         }
+    }
+
+    /// Has each open link show that it is still there before it is used again, as the app may be suspended now.
+    func doubtLinks() {
+        doubted = Set(links.keys)
     }
 
     /// Closes every link, as the app quits.
@@ -594,7 +625,14 @@ final class OhmDeviceLinkBridge {
                 throw DeviceLinkError.peerRevoked
             }
             if isOpen {
-                return link
+                let isThere =
+                    doubted.contains(device.id) ? await link.session.answersPing(within: Self.wakeTimeout) : true
+                guard isCurrentDial(device.id, epoch: epoch, generation: generation) else { throw CancellationError() }
+                doubted.remove(device.id)
+                if isThere { return link }
+                if links[device.id]?.session === link.session { links[device.id] = nil }
+                await link.session.close()
+                return try await connect(device)
             }
             links.removeValue(forKey: device.id)
             reachable.remove(device.id)

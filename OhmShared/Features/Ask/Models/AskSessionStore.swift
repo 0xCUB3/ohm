@@ -35,6 +35,12 @@ struct AskComposer {
     var takenOut = BrowserAskTakenOut()
 }
 
+/// What a chat's agent offers whoever writes there, as it last said.
+struct AskOffer {
+    var suggestion: String?
+    var commands: [HarnessCommand] = []
+}
+
 /// Which chats a window may show: the Spaces it can't, and the Space of each tab a chat names.
 struct AskScope {
     let isSpaceLocked: (UUID) -> Bool
@@ -84,6 +90,7 @@ final class AskSessionStore {
     var selectedThreadID: UUID?
     /// What each thread's next prompt carries, under nil before a thread exists.
     var composers: [UUID?: AskComposer] = [:]
+    private var offers: [UUID: AskOffer] = [:]
     /// The agents this Mac can run, empty on a device that only asks Macs.
     private(set) var providers: [BrowserAskProvider] = []
     /// What each paired Mac last said it offers, this launch or an earlier one, and what was chosen of it.
@@ -215,6 +222,17 @@ final class AskSessionStore {
     /// Threads currently visible on screen per Ask surface (full tab, drawer), so
     /// completions mark unread iff no surface is showing the thread.
     @ObservationIgnored private var viewedThreadBySurface: [UUID: UUID] = [:]
+    /// The thread each linked device has on its screen, which is read there as it would be here.
+    @ObservationIgnored private var viewedThreadByDevice: [UUID: UUID] = [:]
+    /// Whether the person can see this device's windows. What they show isn't read while Ohm is behind another app or
+    /// the screen is off, and is once they are back.
+    var isPersonHere = true {
+        didSet { if isPersonHere { for id in Set(viewedThreadBySurface.values) { markRead(id) } } }
+    }
+    /// The paired Macs whose chats are here as they are now, rather than as they last were.
+    var heardMacs: Set<UUID> = []
+    /// The chat a notification or a link asks for, by its Mac's ID, until a window shows it.
+    var requestedChatID: UUID?
     /// Pending thread UUID reserved by an unsaved draft composer pre-warm so
     /// `startThread` adopts the exact pre-warmed socket and harness session.
     @ObservationIgnored private var reservedDraft: (threadID: UUID, spaceID: UUID?)?
@@ -285,6 +303,12 @@ final class AskSessionStore {
         macModels = macArchive.read() ?? [:]
         if scrubbedLegacyExcerpts { save() }
         for thread in threads where thread.lifecycleState == .unreachable { rejoin(thread.id) }
+        local?.listenForOffers { [weak self] id, offer in
+            switch offer {
+            case .suggestion(let text): self?.offers[id, default: .init()].suggestion = text
+            case .commands(let commands): self?.offers[id, default: .init()].commands = commands
+            }
+        }
     }
 
     // MARK: - Actions - Providers
@@ -544,7 +568,10 @@ final class AskSessionStore {
     func saveMacModels() {
         let paired = Set(deviceLink.pairedMacs.map(\.id))
         macArchive.write(
-            macModels.filter { paired.contains($0.key) && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil) })
+            macModels.filter {
+                paired.contains($0.key)
+                    && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil)
+            })
     }
 
     static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
@@ -793,6 +820,14 @@ final class AskSessionStore {
         composers[id, default: .init()].draft = draft
     }
 
+    /// What chat `id`'s agent offers, or before there is a chat, the one started ahead for it.
+    func offer(for id: UUID?) -> AskOffer {
+        let offers = offers
+        return (id ?? reservedDraft?.threadID).flatMap { offers[$0] } ?? .init()
+    }
+
+    func dismissSuggestion(for id: UUID) { offers[id]?.suggestion = nil }
+
     func attachedPage(for id: UUID?) -> BrowserAskPageContext? {
         guard let page = composers[id]?.page, hasAuthorizedPage(page) else { return nil }
         return page
@@ -938,7 +973,10 @@ final class AskSessionStore {
             if thread.title.lowercased().contains(trimmed) { return true }
             if let context = thread.contextLabel?.lowercased(), context.contains(trimmed) { return true }
             if let host = hostNamesByID[thread.hostDeviceID], host.contains(trimmed) { return true }
-            return false
+            return thread.turns.contains { turn in
+                turn.visualStates?.values.contains { $0.text?.localizedStandardContains(trimmed) == true } == true
+                    || turn.prompt.localizedStandardContains(trimmed) || turn.reply.localizedStandardContains(trimmed)
+            }
         }
 
         var buckets = TriageBuckets()
@@ -1006,7 +1044,7 @@ final class AskSessionStore {
         let left = viewedThreadBySurface.removeValue(forKey: surfaceID).flatMap(thread)
         if let threadID {
             viewedThreadBySurface[surfaceID] = threadID
-            markRead(threadID)
+            if isPersonHere { markRead(threadID) }
         }
         guard !runsLocally else { return }
         let shown = threadID.flatMap(thread)
@@ -1016,11 +1054,15 @@ final class AskSessionStore {
         }
     }
 
+    /// Notes the thread linked device `deviceID` has on screen, or that it has none.
+    func setViewedThread(_ threadID: UUID?, onDevice deviceID: UUID) {
+        viewedThreadByDevice[deviceID] = threadID
+        if let threadID { markRead(threadID) }
+    }
+
+    /// Whether the person has thread `id` in front of them, here or on a linked device.
     func isViewedOnScreen(_ id: UUID) -> Bool {
-        if !viewedThreadBySurface.isEmpty {
-            return viewedThreadBySurface.values.contains(id)
-        }
-        return id == selectedThreadID
+        viewedThreadByDevice.values.contains(id) || isPersonHere && viewedThreadBySurface.values.contains(id)
     }
 
     /// Threads that should surface in the browser shell's compact status pill
@@ -1118,6 +1160,7 @@ final class AskSessionStore {
         onThreadOver?(id)
         threads.removeAll { $0.id == id }
         composers[id] = nil
+        offers[id] = nil
         clearedWorkspaces.remove(id)
         leaseGates.removeValue(forKey: id)
         titleTasks.removeValue(forKey: id)?.cancel()
@@ -1248,6 +1291,7 @@ final class AskSessionStore {
             activeDeltaBatchers.removeValue(forKey: id)?.flushNow()
             endTurn(replaced.id, in: id, as: .redirected, steps: .interrupted)
         }
+        dismissSuggestion(for: id)
         let priorTurns = thread.turns.filter { !$0.state.isRunning }
         let hostDefaults = defaultSelection(for: thread.hostDeviceID)
         let turnProviderID = thread.providerID ?? hostDefaults.providerID
@@ -1280,6 +1324,7 @@ final class AskSessionStore {
                 remoteSessionID: thread.remoteSessionID, page: page,
                 boundTabID: Self.sharedTab(of: thread),
                 spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
+                command: offer(for: id).commands.contains { $0.isRun(by: prompt) } ? prompt : nil,
                 personWords: (priorTurns.map(\.displayPrompt) + [turn.displayPrompt]).joined(separator: "\n"),
                 // Going on with a task is still about what the person asked before.
                 personRequest: ((continues ? priorTurns.suffix(1).map(\.displayPrompt) : []) + [turn.displayPrompt])
@@ -1352,6 +1397,7 @@ final class AskSessionStore {
             history.state = .stopped
             history.endedByQuit = true
             request.prompt = BrowserAskTurn.reconnectPrompt
+            request.command = nil
             request.priorTurns = request.priorTurns.filter { $0.id != turn.id } + [history]
         }
         setTurn(turn.id, in: request.threadID) {
@@ -2264,6 +2310,15 @@ final class AskSessionStore {
         if touch {
             threads[index].updatedAt = Date()
             if index != 0 { threads.insert(threads.remove(at: index), at: 0) }
+        }
+        save()
+    }
+
+    /// Keep controls with their reply, subject to the chat's own retention and deletion.
+    func rememberVisual(_ state: OrbitAskVisualState, key: String, turnID: UUID, threadID: UUID) {
+        setTurn(turnID, in: threadID) { turn in
+            if turn.visualStates == nil { turn.visualStates = [:] }
+            turn.visualStates?[key] = state
         }
         save()
     }

@@ -55,7 +55,11 @@ internal static partial class StoredSessionCodec {
     private static SpaceMembership? DecodeMembership(JsonObject value) => OptionalDate(value[Key.MembershipModifiedAt]) is { } modifiedAt
         ? new(OptionalIdentity(value[Key.PrimarySpaceId]), OptionalIdentity(value[Key.SharedProfileId]), modifiedAt) : null;
 
-    internal static JsonObject Encode(SpaceState space) {
+    internal static JsonObject Encode(SpaceState space) => Encode(space, keepsAgentTabs: false);
+
+    /// A Space. The tabs agents opened never sync; `keepsAgentTabs` is for this
+    /// device's own file, from which a launch brings back the one on screen.
+    private static JsonObject Encode(SpaceState space, bool keepsAgentTabs) {
         var settings = space.Settings;
         var value = new JsonObject {
             [Key.Id] = WrappedIdentity(space.Id),
@@ -66,8 +70,7 @@ internal static partial class StoredSessionCodec {
         };
         if (settings.Branding is { } branding) value[Key.Branding] = Encode(branding);
         value[Key.Folders] = EncodeAll(space.Folders, Encode);
-        // The tabs agents opened last while Ohm runs, and never sync.
-        value[Key.Tabs] = EncodeAll([.. space.Tabs.Where(tab => tab.Placement.IsPersons)], Encode);
+        value[Key.Tabs] = EncodeAll([.. space.Tabs.Where(tab => keepsAgentTabs || tab.Placement.IsPersons)], Encode);
         value[Key.SplitGroups] = EncodeAll(space.SplitGroups, Encode);
         value[Key.ArchivedTabs] = EncodeAll(space.ArchivedTabs, Encode);
         value[Key.History] = EncodeHistory(space.History);
@@ -118,8 +121,8 @@ internal static partial class StoredSessionCodec {
             value[Key.AppPreferences] is JsonObject preferences ? DecodeAppPreferences(preferences) : null);
     }
 
-    internal static JsonObject Encode(SessionState session) {
-        var value = new JsonObject { [Key.Spaces] = EncodeAll(session.Spaces, Encode) };
+    internal static JsonObject Encode(SessionState session, bool keepsAgentTabs = false) {
+        var value = new JsonObject { [Key.Spaces] = EncodeAll(session.Spaces, space => Encode(space, keepsAgentTabs)) };
         if (session.DefaultSpaceId is { } defaultSpace) value[Key.DefaultSpaceId] = WrappedIdentity(defaultSpace);
         if (session.DisposableSeedMarker is { } marker) value[Key.DisposableSeedMarker] = BareIdentity(marker);
         if (session.SpaceDeletions.Count > 0) value[Key.SpaceDeletions] = EncodeAll(session.SpaceDeletions, Encode);

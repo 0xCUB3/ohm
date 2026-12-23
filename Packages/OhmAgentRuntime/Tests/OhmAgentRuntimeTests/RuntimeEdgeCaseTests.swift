@@ -311,6 +311,30 @@ struct RuntimeEdgeCaseTests {
         #expect(line.map { String(decoding: $0, as: UTF8.self) } == "open")
     }
 
+    @Test("Codex plugins that stand in for Ohm's own tools are off in its chats, and the others stay")
+    func rivalCodexPluginsAreOff() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-codex-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: home) }
+        let served = home.appendingPathComponent("plugins/cache/shop/mailer/1.0")
+        try FileManager.default.createDirectory(at: served, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: served.appendingPathComponent(".mcp.json"))
+        try """
+        [plugins."unified-computer-use@openai-bundled"]
+        enabled = true
+
+        [plugins."browser@openai-bundled"]
+        enabled = true
+        [plugins."pdf@openai-primary-runtime"]
+        enabled = true
+        [plugins."mailer@shop"]
+        [plugins."mailer@shop".mcp_servers.mail]
+        """.write(to: home.appendingPathComponent("config.toml"), atomically: true, encoding: .utf8)
+
+        #expect(
+            CodexHarness.rivalPlugins(codexHome: home)
+                == ["unified-computer-use@openai-bundled", "browser@openai-bundled", "mailer@shop"])
+    }
+
     @Test("isRunning after leader exit leaves the zombie unreaped so terminateProcessGroup kills grandchildren")
     func isRunningPreservesProcessGroupCleanupAfterLeaderExit() throws {
         let child = try SubprocessLifecycle.spawnChild(
