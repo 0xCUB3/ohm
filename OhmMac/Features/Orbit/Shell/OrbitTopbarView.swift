@@ -170,7 +170,7 @@ struct OrbitTopbarView: View {
         let beside = CGFloat(pins) * 37 + (agentGroups.isEmpty ? 0 : OrbitAgentTabsButton.width)
         return BrowserToolbarState.stripSpan(
             in: room, around: (page.lowerBound + page.upperBound) / 2,
-            comfortable: beside + 260 + (count - 1) * 160, most: beside + count * 624)
+            comfortable: beside + 420 + (count - 1) * 160, most: beside + count * 624)
     }
 
     private func strip(
