@@ -2048,6 +2048,12 @@
       "category": "fixed",
       "message": "Ask shows the pictures Codex makes, and a chat with a large one in it keeps working.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-keeps-the-cursor",
+      "category": "fixed",
+      "message": "Ask keeps the cursor in the message field after a chat's first message.",
+      "platforms": ["mac"]
     }
   ]
 }

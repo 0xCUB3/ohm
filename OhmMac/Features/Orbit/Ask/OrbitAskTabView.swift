@@ -239,6 +239,10 @@ private struct OrbitAskTabContent: View {
             {
                 scrollToBottomTrigger &+= 1
             }
+            // The first message moves the field from the middle to the bottom, where it is another one.
+            if lastObservedTurnState.turnCount == 0, next.turnCount == 1, thread?.isRunning == true {
+                requestComposerFocus()
+            }
             lastObservedTurnState = next
         }
         .onChange(of: model?.lockedSpaceIDs) {
