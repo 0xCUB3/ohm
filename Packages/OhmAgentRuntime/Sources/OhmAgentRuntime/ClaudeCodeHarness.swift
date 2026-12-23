@@ -104,6 +104,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 return nil
             }
             await harness.countSpawn()
+            if resumeID == nil { await harness.noteTold(request) }
             return session
         }
     }
@@ -161,8 +162,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         while var session = candidate {
             candidate = nil
             let pid = session.child.pid
+            let told = await telling(request)
             let message: [String: Any] = [
-                "type": "user", "message": ["role": "user", "content": Self.content(of: request)],
+                "type": "user", "message": ["role": "user", "content": Self.content(of: told)],
             ]
             guard SubprocessLifecycle.writeJSONLine(message, to: session.child.inWriteFD) else {
                 session.end()
@@ -216,6 +218,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             }
 
             await clearTurn(turn)
+            await noteTold(request, ifHeard: sawResult && output.failure == nil)
             let canPark = sawResult && (output.failure == nil || wasInterrupted) && !Task.isCancelled
             if canPark, !isSaved { await markSessionSaved(request.sessionID) }
             if let name = output.nextSessionID { await markSessionSaved(request.sessionID, as: name) }
@@ -349,6 +352,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     ) async throws -> WarmSession? {
         guard let session = try spawnSession(for: request, key: key, resumeID: resumeID) else { return nil }
         await recordSpawn(pid: session.child.pid)
+        // Claude Code goes on in a saved session with the instructions it first had.
+        if (resumeID ?? "").isEmpty { await noteTold(request) }
         return session
     }
 
@@ -479,24 +484,12 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             args.append(contentsOf: ["--model", model])
         }
         let hasMCP = !(mcpConfigPath ?? "").isEmpty
-        if request.isGuardBrowserTurn && hasMCP {
-            let instructions =
-                inputFormatStreamJSON ? request.staticLeanBrowserInstructions : request.leanBrowserInstructions
-            args.append(contentsOf: ["--system-prompt", instructions])
-        } else {
-            let instructions =
-                hasMCP
-                ? (inputFormatStreamJSON
-                    ? request.staticResolvedSystemInstructions : request.resolvedSystemInstructions)
-                : (inputFormatStreamJSON ? request.systemPrompt : request.combinedSystemPrompt)
-            // Claude Code reads CLAUDE.md by itself.
-            let told = [instructions, request.folderNote(besides: ["CLAUDE.md"])].compactMap(\.self)
-                .joined(separator: "\n\n")
-            if !told.isEmpty {
-                args.append(contentsOf: [
-                    request.forbidsTools ? "--system-prompt" : "--append-system-prompt", told,
-                ])
-            }
+        let instructions =
+            inputFormatStreamJSON ? request.staticResolvedSystemInstructions : request.resolvedSystemInstructions
+        if let instructions, !instructions.isEmpty {
+            args.append(contentsOf: [
+                request.usesLeanProfile ? "--system-prompt" : "--append-system-prompt", instructions,
+            ])
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
             args.append(contentsOf: ["--mcp-config", mcpConfigPath, "--strict-mcp-config"])
@@ -530,6 +523,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     /// and no hook runs what nobody was asked about.
     private static func settings(for request: HarnessRequest) -> String {
         var settings: [String: Any] = ["fastMode": request.fastMode, "showThinkingSummaries": true]
+        // Its own instructions have these, and more of them than Claude Code reads.
+        if let files = request.folderInstructions?.ruleFiles, !files.isEmpty { settings["claudeMdExcludes"] = files }
         if [.readFolder, .askInFolder].contains(request.effectivePermissionMode) {
             settings["disableAllHooks"] = true
             settings["permissions"] = ["ask": changingTools]

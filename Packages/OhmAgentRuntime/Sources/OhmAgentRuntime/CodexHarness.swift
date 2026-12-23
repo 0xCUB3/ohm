@@ -282,13 +282,16 @@ public actor CodexHarness: WarmSessionHarness {
 
     /// Runs the turn in a `codex exec` process that ends with it.
     private nonisolated func runExecTurn(
-        _ request: HarnessRequest, resumeID: String?, generation: Int,
+        _ original: HarnessRequest, resumeID: String?, generation: Int,
         continuation: AsyncStream<HarnessEvent>.Continuation
     ) async {
         if Task.isCancelled {
             await finishTurn(generation: generation, with: nil, on: continuation)
             return
         }
+        // `codex exec` goes on in a saved thread with the instructions it first had.
+        if resumeID == nil { await noteTold(original) }
+        let request = await telling(original)
         var profile: CodexLeanProfile?
         if request.usesLeanProfile,
             let (directory, written) = try? Self.writeLeanProfile(
@@ -353,6 +356,7 @@ public actor CodexHarness: WarmSessionHarness {
 
         await saveThread(threadID ?? resumeID, for: request)
         let completed = sawTurnCompleted && !Task.isCancelled && !sawFailure
+        await noteTold(request, ifHeard: completed)
         if completed {
             continuation.yield(.completed(finalText: finalText))
         } else if !Task.isCancelled, !sawFailure {
@@ -1251,6 +1255,11 @@ public actor CodexHarness: WarmSessionHarness {
         return request.prompt
     }
 
+    /// Its instructions have the folder's files, and more of them than Codex reads, so Codex leaves them out.
+    private static func appendFolderFilesOff(to args: inout [String], for request: HarnessRequest) {
+        if request.folderInstructions != nil, !request.usesLeanProfile { args += ["-c", "project_doc_max_bytes=0"] }
+    }
+
     private static func appendLeanGuardOverrides(
         to args: inout [String],
         modelCatalogPath: String?,
@@ -1346,6 +1355,7 @@ public actor CodexHarness: WarmSessionHarness {
                 isAppServer: true
             )
         }
+        appendFolderFilesOff(to: &args, for: request)
         if request.forbidsTools {
             appendExternalMCPServersOff(to: &args, codexHome: resolvedCodexHome)
         } else if let socketPath = request.mcpSocketPath, !socketPath.isEmpty {
@@ -1380,6 +1390,7 @@ public actor CodexHarness: WarmSessionHarness {
             args.append(contentsOf: ["-c", "service_tier=\"\(request.fastTierID ?? "priority")\""])
         }
         if !request.persistSession && !isResuming { args.append("--ephemeral") }
+        appendFolderFilesOff(to: &args, for: request)
         if request.effectivePermissionMode == .fullAccess {
             args.append("--dangerously-bypass-approvals-and-sandbox")
         } else {

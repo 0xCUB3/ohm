@@ -1349,6 +1349,21 @@ struct OhmCLI {
         }
     }
 
+    /// What the person should know of the folder before the agent starts, or nil when it gets all of it.
+    private static func folderWarning(for request: HarnessRequest) -> String? {
+        guard let folder = request.folderInstructions else {
+            let here = URL(filePath: FileManager.default.currentDirectoryPath, directoryHint: .isDirectory)
+            return FolderInstructions(of: here).isEmpty
+                ? nil
+                : "the agent isn't working in this folder and doesn't have its instructions. Add --folder . for that."
+        }
+        if request.policyContext.isPrivateSpace {
+            return "with --incognito the agent has this folder's instructions but can't open its files."
+        }
+        return folder.leftOut.isEmpty
+            ? nil : "the agent doesn't get \(folder.leftOut.joined(separator: ", ")): secret, not text or too long."
+    }
+
     private static func handleExec(_ args: [String], target: OhmLiveTarget) async {
         let opts: OhmCLIExecOptions
         do {
@@ -1357,6 +1372,12 @@ struct OhmCLI {
             fail("ohm exec: \(error). Run `ohm exec --help` for usage.", code: 2)
         }
         guard !opts.prompt.isEmpty else { fail(usage(for: "exec"), code: 2) }
+        let folder = opts.workingDirectoryPath.map {
+            URL(filePath: $0, directoryHint: .isDirectory).standardizedFileURL
+        }
+        if let folder, (try? folder.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true {
+            fail("ohm exec: there's no folder at \(folder.path).", code: 2)
+        }
 
         let report = HarnessDiscovery.scan(checkAuth: false)
         let selected: HarnessKind
@@ -1388,17 +1409,10 @@ struct OhmCLI {
             status: .running
         )
 
-        let workingDirectoryURL: URL = {
-            if let cwd = opts.workingDirectoryPath, !cwd.isEmpty {
-                return URL(fileURLWithPath: cwd, isDirectory: true).standardizedFileURL
-            }
-            return URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-        }()
-
         var systemPromptParts = [
             OhmContextLayer.execPrompt(
                 isPrivateSpace: opts.isPrivate, permissionMode: opts.permissionMode,
-                workingDirectory: workingDirectoryURL)
+                workingDirectory: folder)
         ]
         systemPromptParts.append("Reasoning Effort: \(opts.effortLabel)")
         let live = OhmSocketClient(target: target)
@@ -1425,7 +1439,7 @@ struct OhmCLI {
             model: opts.model,
             reasoningEffort: opts.effort,
             fastMode: opts.fastMode,
-            workingDirectory: workingDirectoryURL,
+            workingDirectory: folder,
             policyContext: AgentPolicyContext(
                 isPrivateSpace: opts.isPrivate,
                 trustDialMode: opts.trustDialMode
@@ -1434,6 +1448,8 @@ struct OhmCLI {
             mcpSocketPath: liveSocketPath,
             mcpNonce: liveSocketPath == nil ? nil : live.resolvedNonce()
         )
+
+        if let warning = folderWarning(for: req) { fputs("ohm exec: \(warning)\n", stderr) }
 
         let emitJSON = opts.asJSON
         let failedFlag = ManagedExitCode()

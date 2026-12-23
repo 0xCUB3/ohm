@@ -2140,10 +2140,40 @@
       "platforms": ["ios"]
     },
     {
+      "id": "ad-blocker-panel-leads-with-its-switch",
+      "category": "improved",
+      "message": "The Ad Blocker’s panel leads with the switch for the site, and names what it blocked right there.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "covered-safari-stays-behind",
+      "category": "fixed",
+      "message": "Ask fills in a web page in Safari without bringing Safari to the front.",
+      "platforms": ["mac"]
+    },
+    {
       "id": "ask-files-from-the-mac",
       "category": "new",
       "message": "Pictures, videos and sounds in a chat on your Mac now show on your iPhone and iPad, and stay there when the Mac is away.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-every-agent-follows-the-folder",
+      "category": "fixed",
+      "message": "Every agent now gets a folder's instructions before your first message, whichever permission mode or model you use. That covers CLAUDE.md, AGENTS.md and any files they import.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-says-when-a-folder-is-unusable",
+      "category": "fixed",
+      "message": "If a chat's folder was moved or can't be used, Ask now tells you instead of working somewhere else.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ohm-exec-says-what-the-agent-gets",
+      "category": "improved",
+      "message": "ohm exec tells you when the agent doesn't have the folder you're in, or can't open its files.",
+      "platforms": ["mac"]
     },
     {
       "id": "ask-links-show-their-site",

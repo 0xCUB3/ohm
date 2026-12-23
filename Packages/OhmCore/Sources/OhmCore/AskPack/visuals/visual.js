@@ -1197,7 +1197,7 @@ class Shader {
   constructor(canvas, source, names) {
     this.#canvas = canvas;
     // What Ohm declares itself, which shaders from elsewhere often declare again.
-    this.#source = source.replace(/^\s*(#version.*|precision\s.*;|uniform\s+\w+\s+\w+\s*;)\s*$/gm, "");
+    this.#source = source.replace(/^[ \t]*(#version.*|precision\s.*;|uniform\s+\w+\s+\w+\s*;)[ \t]*$/gm, "");
     this.#names = names;
     this.#average = canvas.hasAttribute("data-average");
     this.#gl = canvas.getContext("webgl2", { antialias: false, alpha: false, powerPreference: "high-performance" });
