@@ -145,6 +145,7 @@ private struct OrbitAskTabContent: View {
     @State private var quoting = OrbitAskQuoting()
     @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
+    @State private var railPlace = OrbitAskRailPlace()
     @State private var undoClearTask: Task<Void, Never>?
     @State private var surfaceID = UUID()
     @State private var threadPendingDeletion: BrowserAskThread?
@@ -692,6 +693,7 @@ private struct OrbitAskTabContent: View {
                 finder: finder,
                 quoting: quoting,
                 pace: pace,
+                onMove: isDrawer ? nil : { railPlace.move(to: $0) { places.tops } },
                 places: places
             ) {
                 OrbitAskTurns(turns: thread.turns, places: places, spacing: 16) { index, turn in
@@ -774,6 +776,13 @@ private struct OrbitAskTabContent: View {
                 }
                 .environment(\.orbitAskQuoting, quoting)
                 .environment(\.orbitAskPace, pace)
+            }
+            .overlay {
+                if !isDrawer, thread.turns.count > 1, railPlace.isLong {
+                    OrbitAskRail(
+                        turns: thread.turns, place: railPlace, textWidth: contentWidth - 2 * OrbitTokens.inset,
+                        go: quoting.go(to:))
+                }
             }
             .modifier(
                 OrbitAskFinding(finder: finder, turns: thread.turns, isEnabled: !isDrawer || isComposerFocused))

@@ -316,6 +316,8 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     var finder: OrbitAskFinder?
     var quoting: OrbitAskQuoting?
     var pace: OrbitAskPace?
+    /// Hears where the chat is each time that changes.
+    var onMove: ((OrbitAskScrollFollow.Metrics) -> Void)?
     /// Which of the chat's turns are there, which `OrbitAskTurns` in the content lays out.
     let places: OrbitAskTurnPlaces
     @ViewBuilder let content: Content
@@ -360,6 +362,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                     contentOffsetY: geometry.contentOffset.y + insets.top,
                     contentHeight: geometry.contentSize.height, viewportHeight: height)
             } action: { oldMetrics, newMetrics in
+                onMove?(newMetrics)
                 keeper.isAtEnd = newMetrics.distanceFromBottom <= OrbitAskScrollFollow.threshold
                 let scrolls = OrbitAskScrollFollow.scrollsWithoutPhase
                 if scrolls { places.arrive() }

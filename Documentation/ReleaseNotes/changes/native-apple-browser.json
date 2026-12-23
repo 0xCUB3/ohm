@@ -1922,6 +1922,12 @@
       "category": "fixed",
       "message": "Find in Chat takes what you type at once, even with the chat list open, and Tab no longer stops at every paragraph of a chat.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-message-rail",
+      "category": "new",
+      "message": "A long chat in a wide window has a mark for each of your messages at its side. Point at one to see what it says, and click to go there.",
+      "platforms": ["mac"]
     }
   ]
 }
