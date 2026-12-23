@@ -13,7 +13,6 @@ struct BrowserStartPage<Favorites: View>: View {
 
     // MARK: - Variables
 
-    @Environment(\.colorScheme) private var colorScheme
     let space: SpaceModel
     let access: BrowserSpaceAccessController
     let reopen: (UUID) -> Void
@@ -192,21 +191,27 @@ struct BrowserStartPage<Favorites: View>: View {
     }
 
     private func row(@ViewBuilder content: () -> some View, action: @escaping () -> Void) -> some View {
+        Button(action: action) { content().modifier(BrowserStartPageCard()) }.buttonStyle(.plain)
+    }
+}
+
+/// What everything to click on a start page lies on.
+struct BrowserStartPageCard: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
         // Half a one-line row, so that one is a capsule and a taller one keeps its corners.
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return Button(action: action) {
-            content()
-                .padding(.horizontal, 16)
-                .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-                #if os(macOS)
-                    .background(
-                        Color(nsColor: colorScheme == .dark ? .quaternaryLabelColor : .controlBackgroundColor),
-                        in: shape)
-                #else
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
-                #endif
-                .contentShape(shape)
-        }
-        .buttonStyle(.plain)
+        content
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+            #if os(macOS)
+                .background(
+                    Color(nsColor: colorScheme == .dark ? .quaternaryLabelColor : .controlBackgroundColor),
+                    in: shape)
+            #else
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: shape)
+            #endif
+            .contentShape(shape)
     }
 }
