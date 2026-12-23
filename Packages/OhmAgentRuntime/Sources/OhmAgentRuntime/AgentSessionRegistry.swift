@@ -886,15 +886,17 @@ public enum OhmCLIArgParser {
         return opts
     }
 
-    /// Maps a `--harness` value to one of Ohm's 3 CLI harnesses; `auto` returns nil.
+    /// Maps a `--harness` value to one of Ohm's CLI harnesses; `auto` returns nil.
     public static func harnessKind(forFlag raw: String) throws -> HarnessKind? {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "auto": return nil
         case "claude": return .claudeCode
         case "codex": return .codex
         case "acp", "antigravity", "agy": return .acp
+        case "pi": return .pi
         default:
-            throw AgentSessionRegistryError.invalidInput("Invalid --harness '\(raw)' (expected auto|claude|codex|acp)")
+            throw AgentSessionRegistryError.invalidInput(
+                "Invalid --harness '\(raw)' (expected auto|claude|codex|acp|pi)")
         }
     }
 

@@ -390,18 +390,12 @@ public actor ACPHarness: WarmSessionHarness {
             session.appliedEffortValue = nil
         }
         guard let configID = session.effortConfigID else { return }
-        let isPi = displayName == "Pi"
-        let effort = isPi ? request.reasoningEffort.rawValue : Self.acpEffortValue(for: request.reasoningEffort)
+        let effort = Self.acpEffortValue(for: request.reasoningEffort)
         guard effort != session.appliedEffortValue else { return }
-        do throws(CallError) {
-            _ = try await call(
-                "session/set_config_option",
-                ["sessionId": session.sessionID, "configId": configID, "value": effort],
-                on: &session.connection, in: turn)
-            session.appliedEffortValue = effort
-        } catch {
-            if isPi { throw error }
-        }
+        let reply = try? await call(
+            "session/set_config_option", ["sessionId": session.sessionID, "configId": configID, "value": effort],
+            on: &session.connection, in: turn)
+        if reply != nil { session.appliedEffortValue = effort }
     }
 
     // MARK: - Actions - ACP Protocol & Stream Helpers
@@ -569,12 +563,6 @@ public actor ACPHarness: WarmSessionHarness {
 
             switch kind {
             case "agent_message_chunk":
-                if let meta = update["_meta"] as? [String: Any],
-                    let pi = meta["pi"] as? [String: Any],
-                    pi["event"] as? String == "turn_stats"
-                {
-                    return []
-                }
                 if let text = ACPHarness.extractChunkText(from: update), !text.isEmpty {
                     finalText.append(text)
                     return [.textDelta(text)]

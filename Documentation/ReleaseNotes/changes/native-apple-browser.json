@@ -1128,6 +1128,12 @@
       "platforms": ["mac", "ios"]
     },
     {
+      "id": "ask-plain-pi",
+      "category": "fixed",
+      "message": "Ask works with Pi as you installed it, with nothing to add, and offers the models Pi itself has. An agent that is installed but can't run now says why in Settings, instead of \"Not installed\".",
+      "platforms": ["mac", "ios"]
+    },
+    {
       "id": "ask-offers-every-listed-model",
       "category": "fixed",
       "message": "Ask and its settings offer every model your provider lists, new ones included, and drop the ones it no longer has.",

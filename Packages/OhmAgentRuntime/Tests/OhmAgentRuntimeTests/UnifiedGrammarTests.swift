@@ -215,22 +215,6 @@ struct UnifiedGrammarTests {
         }
     }
 
-    @Test("Pi turn statistics are not answer text")
-    func piStatistics() {
-        var updates = ACPHarness.SessionUpdates()
-        for isStat in [true, false] {
-            let update: [String: Any] = [
-                "sessionUpdate": "agent_message_chunk",
-                "content": ["type": "text", "text": "42 tok/s"],
-                "_meta": ["pi": ["event": isStat ? "turn_stats" : "other"]],
-            ]
-            let message: [String: Any] = update
-            let events = updates.events(update: message)
-            #expect(events == (isStat ? [] : [.textDelta("42 tok/s")]))
-        }
-        #expect(updates.finalText == "42 tok/s")
-    }
-
     @Test(
         "ACPHarness emits reasoningDelta from agent_thought_chunk and toolCallDetail from tool_call / tool_call_update")
     func acpReasoningAndToolDetails() {

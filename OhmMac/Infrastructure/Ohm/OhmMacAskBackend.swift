@@ -171,14 +171,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
             harnesses = nextHarnesses
             // Evict cached transports when a provider's auth status, binary, arguments,
             // profile/home directory, credential epoch, or environment inputs changed.
-            // Ignore transitions to/from `.unknown` so a transient probe timeout never kills warm sessions.
+            // Ignore states that are no answer so a transient probe timeout never kills warm sessions.
             let invalidatedIDs = Set(previousHarnesses.keys).filter { id in
                 guard let old = previousHarnesses[id], let current = nextHarnesses[id] else { return true }
                 let epoch = ProviderAuthController.credentialEpoch(for: id)
                 let authChanged =
-                    old.authStatus != current.authStatus
-                    && old.authStatus != .unknown
-                    && current.authStatus != .unknown
+                    old.authStatus != current.authStatus && old.authStatus.isAnswer && current.authStatus.isAnswer
                 return authChanged
                     || old.runtimeFingerprint(credentialEpoch: epoch)
                         != current.runtimeFingerprint(credentialEpoch: epoch)
@@ -190,7 +188,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 let userConfig = config.providers[harness.providerID]
                 let baseKindID = userConfig?.baseKindID ?? harness.providerID
                 let descriptor = HarnessProviderDescriptor.builtIn.first(where: { $0.id == baseKindID })
-                if let descriptor, ![.claudeCode, .codex, .acp].contains(descriptor.harnessKind) {
+                if let descriptor, !HarnessKind.agents.contains(descriptor.harnessKind) {
                     return nil
                 }
                 let models: [BrowserAskModel]
@@ -213,13 +211,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 } else {
                     models = []
                 }
-                let isReady =
-                    harness.authStatus == .authenticated || harness.authStatus == .configured
-                    || harness.authStatus == .unknown
                 let title = harness.displayNameOverride ?? descriptor?.displayName ?? harness.name
                 return BrowserAskProvider(
                     id: harness.providerID, title: title,
-                    symbol: descriptor?.symbolName ?? "terminal", models: models, isReady: isReady)
+                    symbol: descriptor?.symbolName ?? "terminal", models: models, isReady: harness.authStatus.isReady)
             }
         }
         inFlightProvidersScan = scan
@@ -452,8 +447,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     private func preferredProviderID() -> String? {
         HarnessProviderDescriptor.builtIn.first(where: {
             guard let h = harnesses[$0.id] else { return false }
-            return [.claudeCode, .codex, .acp].contains($0.harnessKind)
-                && (h.authStatus == .authenticated || h.authStatus == .configured || h.authStatus == .unknown)
+            return HarnessKind.agents.contains($0.harnessKind) && h.authStatus.isReady
         })?.id
             ?? HarnessProviderDescriptor.builtIn.first(where: { harnesses[$0.id] != nil })?.id
             ?? harnesses.keys.sorted().first
@@ -868,7 +862,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
 
     /// Marks non-natively-resuming cached transports as needing a fresh handoff
     /// packet before stopping them, so the next cold-started turn keeps full
-    /// context without duplicating prior turns on Claude Code or Codex.
+    /// context without duplicating prior turns on Claude Code, Codex or Pi.
     private func stopCachedTransport(for threadID: UUID, matching expected: (any HarnessTransport)? = nil) async {
         guard let entry = transports[threadID], expected == nil || entry.transport === expected else { return }
         transportLastUsed.removeValue(forKey: threadID)
@@ -992,15 +986,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         let transport = harness.makeTransport(ohmBinaryPath: ohmPath)
         if let replaced = transports[threadID]?.transport {
             transportLastUsed.removeValue(forKey: threadID)
-            // Another account or setup starts Claude Code and Codex over. Only a restart of Ohm resumes them.
+            // Another account or setup starts these agents over. Only a restart of Ohm resumes them.
             if Self.resumesNatively(replaced.kind), savedSessions.removeValue(forKey: threadID) != nil {
                 sessionArchive.write(savedSessions)
             }
             Task { await replaced.stop() }
         }
-        // Claude Code names its session as Ohm does, so a resumed one keeps its name.
+        // Claude Code and Pi name their sessions as Ohm does, so a resumed one keeps its name.
         let savedID =
-            transport.kind == .claudeCode
+            transport.kind == .claudeCode || transport.kind == .pi
             ? savedSessionID(
                 for: threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
             : nil
@@ -1145,7 +1139,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private static func resumesNatively(_ kind: HarnessKind) -> Bool {
-        kind == .claudeCode || kind == .codex
+        kind == .claudeCode || kind == .codex || kind == .pi
     }
 
     /// Resets per-turn taint scope and loop breaker on the thread's dispatcher

@@ -80,7 +80,7 @@ struct OhmCLI {
           ohm service install [--binary <path>] | uninstall | status [--json]
           ohm skills install | list | show <name> | status [--json]
           ohm status [--json]
-          ohm exec [--model <m>] [--harness auto|claude|codex|acp]
+          ohm exec [--model <m>] [--harness auto|claude|codex|acp|pi]
                    [--effort low|medium|high|max] [--timeout <duration>]
                    [--permission ask|guard|full-access] [--cwd <path>]
                    [--space <name|id>] [--json] [--incognito] <prompt>
@@ -1475,7 +1475,8 @@ struct OhmCLI {
         case .codex: "--harness codex needs the `codex` CLI on your login-shell PATH (see `ohm doctor`)."
         case .acp:
             "--harness acp needs an ACP agent (antigravity/agy, opencode, or cursor-agent) on your PATH (see `ohm doctor`)."
-        case .foundationModels, .swiftLite: "Only claude, codex, and acp harnesses are supported."
+        case .pi: "--harness pi needs the `pi` CLI on your login-shell PATH (see `ohm doctor`)."
+        case .foundationModels, .swiftLite: "Only claude, codex, acp, and pi harnesses are supported."
         }
     }
 
@@ -1489,19 +1490,18 @@ struct OhmCLI {
         guard !opts.prompt.isEmpty else { fail(usage(for: "exec"), code: 2) }
 
         let report = HarnessDiscovery.scan(checkAuth: false)
-        let preferredOrder: [HarnessKind] = [.claudeCode, .codex, .acp]
         let selected: HarnessKind
         if let requested = opts.harness {
             guard report.harnesses.contains(where: { $0.harnessKind == requested }) else {
                 fail("ohm exec: \(unavailableHarnessMessage(requested))")
             }
             selected = requested
-        } else if let first = preferredOrder.first(where: { kind in
+        } else if let first = HarnessKind.agents.first(where: { kind in
             report.harnesses.contains(where: { $0.harnessKind == kind })
         }) {
             selected = first
         } else {
-            fail("ohm exec: no supported CLI harness found (install claude, codex, or antigravity).")
+            fail("ohm exec: no supported CLI harness found (install claude, codex, antigravity, or pi).")
         }
 
         let ohmPath = OhmCLIArgParser.currentExecutablePath()

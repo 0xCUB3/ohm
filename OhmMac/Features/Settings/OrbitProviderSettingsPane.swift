@@ -43,23 +43,14 @@ private enum ProviderField: Hashable {
     }
 }
 
-private enum ProviderAuthState: String {
-    case authenticated
-    case configured
-    case unauthenticated
-    case unknown
-
-    init(_ raw: String) {
-        self = ProviderAuthState(rawValue: raw) ?? .unknown
-    }
-
-    func dotColor(isInstalled: Bool, isEnabled: Bool) -> Color {
-        if !isInstalled { return OhmStatusTone.danger.color.opacity(0.85) }
-        if !isEnabled { return .secondary.opacity(0.55) }
-        switch self {
+extension RemoteProviderStatus {
+    fileprivate var dotColor: Color {
+        if isInstalled, !isEnabled { return .secondary.opacity(0.55) }
+        switch state {
         case .authenticated: return OhmStatusTone.success.color
         case .configured, .unauthenticated: return OhmStatusTone.warning.color
-        case .unknown: return .secondary.opacity(0.65)
+        case .unavailable, .broken: return OhmStatusTone.danger.color.opacity(0.85)
+        case .unknown, .timedOut: return .secondary.opacity(0.65)
         }
     }
 }
@@ -357,7 +348,7 @@ struct OrbitProviderSettingsPane: View {
 
         if supportsInAppAuth {
             providerAuthRows(provider)
-        } else if provider.authStatus == "unauthenticated", let command = provider.signInHint {
+        } else if provider.state == .unauthenticated, let command = provider.signInHint {
             Text("To sign in, run “\(command)” in Terminal.").foregroundStyle(.secondary)
         }
 
@@ -498,10 +489,7 @@ struct OrbitProviderSettingsPane: View {
 
     private func statusDot(for provider: RemoteProviderStatus, size: CGFloat) -> some View {
         Circle()
-            .fill(
-                ProviderAuthState(provider.authStatus).dotColor(
-                    isInstalled: provider.isInstalled, isEnabled: provider.isEnabled)
-            )
+            .fill(provider.dotColor)
             .frame(width: size, height: size)
     }
 
@@ -511,9 +499,8 @@ struct OrbitProviderSettingsPane: View {
     private func providerAuthRows(_ provider: RemoteProviderStatus) -> some View {
         let isActiveHere = authController.activeProviderID == provider.id
         let isBusyHere = isActiveHere && authController.isBusy
-        let authState = ProviderAuthState(provider.authStatus)
-        let isSignedIn = authState == .authenticated
-        let hasCredential = isSignedIn || authState == .configured
+        let isSignedIn = provider.state == .authenticated
+        let hasCredential = isSignedIn || provider.state == .configured
         let agyMethod = AntigravityAuthMethod(rawValue: draft.antigravityMethod) ?? .oauthPersonal
 
         authMethodPicker(for: provider, disabled: isAuthBusy)

@@ -264,6 +264,10 @@ public enum SubprocessLifecycle {
 
     struct SpawnError: Error {
         let status: Int32
+
+        var reason: String {
+            status == ENOENT ? "the program it runs with is missing" : String(cString: strerror(status))
+        }
     }
 
     static func withCStringArray<R>(
@@ -727,6 +731,7 @@ final class StderrTail: Sendable {
         while !state.withLock({ $0.closed }), Date() < deadline { usleep(5_000) }
         let text = state.withLock { String(decoding: $0.tail, as: UTF8.self) }
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let program = HarnessDiscovery.missingProgram(in: text) { return "\(message): \(program) is missing" }
         return text.isEmpty ? message : "\(message). stderr: \(text.suffix(1_000))"
     }
 }

@@ -708,7 +708,7 @@ struct OhmCLIErgonomicsTests {
     @Test("CLI-facing errors read as sentences, not Swift enum dumps")
     func errorDescriptionsArePlain() {
         let messages = [
-            "\(AgentSessionRegistryError.invalidInput("Invalid --harness 'claud' (expected auto|claude|codex|acp)"))",
+            "\(AgentSessionRegistryError.invalidInput("Invalid --harness 'claud' (expected auto|claude|codex|acp|pi)"))",
             "\(OhmSocketClientError.notRunning)",
             "\(OhmSocketClientError.needsSessionKey)",
         ]
@@ -716,7 +716,7 @@ struct OhmCLIErgonomicsTests {
             #expect(!message.contains("invalidInput("))
             #expect(!message.contains("errno"))
         }
-        #expect(messages[0] == "Invalid --harness 'claud' (expected auto|claude|codex|acp)")
+        #expect(messages[0] == "Invalid --harness 'claud' (expected auto|claude|codex|acp|pi)")
 
         let bare = #"{"error":"invalidArguments(\"Browser bridge unavailable\")"}"#
         #expect("\(OhmJSREPLError.bridgeFailed(bare))" == "Browser bridge unavailable")
@@ -772,7 +772,7 @@ struct OhmCLIErgonomicsTests {
     func probeDrainsLargeOutput() {
         let clock = ContinuousClock()
         let start = clock.now
-        let result = HarnessDiscovery.runProbeWithStatus(
+        let result = try? HarnessDiscovery.probe(
             executable: "/bin/sh",
             arguments: ["-c", "dd if=/dev/zero bs=1024 count=160 2>/dev/null | tr '\\0' 'a'"],
             timeoutSeconds: 5.0
@@ -791,7 +791,7 @@ struct OhmCLIErgonomicsTests {
 
         let clock = ContinuousClock()
         let start = clock.now
-        let result = HarnessDiscovery.runProbeWithStatus(
+        let result = try? HarnessDiscovery.probe(
             executable: "/bin/sh",
             arguments: ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; echo ok"],
             timeoutSeconds: 5.0

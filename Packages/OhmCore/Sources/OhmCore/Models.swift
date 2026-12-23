@@ -74,6 +74,10 @@ public enum HarnessKind: String, Codable, Sendable, Hashable, CaseIterable {
     case claudeCode
     case codex
     case acp
+    case pi
+
+    /// The kinds that run a CLI agent, in the order one is picked.
+    public static let agents: [HarnessKind] = [.claudeCode, .codex, .acp, .pi]
 }
 
 /// Static descriptor for every built-in CLI provider Ohm supports (matching T3 Code's full provider lineup).
@@ -232,13 +236,14 @@ public struct HarnessProviderDescriptor: Sendable, Hashable, Identifiable {
             id: "pi",
             displayName: "Pi",
             subtitle: "Pi coding agent",
-            harnessKind: .acp,
-            binaryCandidates: ["pi-acp"],
+            harnessKind: .pi,
+            binaryCandidates: ["pi"],
             defaultArguments: [],
-            installHint: "npm i -g @earendil-works/pi-coding-agent @wenzewoo/pi-acp",
-            signInHint: nil,
+            installHint: "npm i -g @earendil-works/pi-coding-agent",
+            signInHint: "pi auth login <provider>",
             symbolName: "pi",
-            accentHex: 0x0EA5E9
+            accentHex: 0x0EA5E9,
+            supportsCustomArguments: false
         ),
         HarnessProviderDescriptor(
             id: "gemini",
