@@ -238,6 +238,8 @@ struct OhmPageProbeVaultRedactionTests {
             (#"<input id="f" type="tel" name="phone" placeholder="Phone for verification">"#, false),
             (#"<input id="f" name="emailForVerification">"#, false),
             (#"<input id="f" autocomplete="one-time-code">"#, true),
+            (#"<input id="f" type="password" autocomplete="one-time-code">"#, true),
+            (#"<input id="f" type="password" autocomplete="current-password one-time">"#, false),
             (#"<input id="f" name="loginOtpInput">"#, true),
             (#"<label for="f">One-time password</label><input id="f">"#, true),
             (#"<span id="L">Enter the verification code</span><input id="f" aria-labelledby="L">"#, true),

@@ -236,8 +236,8 @@ extension ProbeScript {
               const CODE = \(codeLiteral);
               if (!CODE) return { ok: false, filled: [] };
 
-              // A field counts only by what the page says it is for, as in the core's `OneTimeCodeFields`: never a
-              // password's, and never one that merely has focus or a keypad of digits.
+              // A field counts only by what the page says it is for, as in the core's `OneTimeCodeFields`: a masked one
+              // only when it declares a code, and none for merely having focus or a keypad of digits.
               const tokens = (el, name) => (el.getAttribute(name) || '').split(/\\s+/).filter(Boolean);
               const declares = (el, token) => tokens(el, 'autocomplete').some((said) => token.test(said));
               const isCalled = (el, words) => [
@@ -252,8 +252,10 @@ extension ProbeScript {
               const CALLED_OTHER = /coupon|promo|voucher|discount|referral|invit|gift|postal|post.?code|zip|pin.?code|(area|country|sort|dial(ing)?|product|item).?code|captcha|phone.?(num|no([^a-z]|$))|^\\W*(phone|mobile|tel)/i;
               const CALLED_CARD = /card.?(num|no([^a-z]|$)|security|verification|code|holder)|cc.?num|credit.?card|cvc|cvv|cvn/i;
               const hasCard = inputs.some((el) => declares(el, /^cc-/i) || isCalled(el, CALLED_CARD));
-              const candidates = inputs.filter((el) => ['text', 'tel', 'number'].includes((el.type || 'text').toLowerCase())
-                && (declares(el, CODE_TOKEN) || !(hasCard || declares(el, OTHER_TOKEN) || isCalled(el, CALLED_OTHER))));
+              const candidates = inputs.filter((el) => declares(el, CODE_TOKEN)
+                ? ['text', 'tel', 'number', 'password'].includes(el.type)
+                : ['text', 'tel', 'number'].includes(el.type)
+                  && !(hasCard || declares(el, OTHER_TOKEN) || isCalled(el, CALLED_OTHER)));
 
               // 1. Split boxes of one character each, as many as the code has.
               const boxes = candidates.filter((el) => el.maxLength === 1);
