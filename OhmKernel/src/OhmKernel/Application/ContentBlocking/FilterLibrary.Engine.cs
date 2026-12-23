@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 
 using OhmKernel.Contracts;
 using OhmKernel.Domain;
@@ -71,22 +72,14 @@ internal sealed partial class FilterLibrary {
         // A later ask about nothing new hides nothing new.
         if (!first && classes.Count == 0 && ids.Count == 0 && resources.Count == 0) return new(true, "", [], []);
         var page = current.ResourcesFor(url);
-        IReadOnlyList<string> site = first ? page.HideSelectors : [];
+        IEnumerable<string> site = first ? page.HideSelectors.Select(ContentFilter.HidingRule).Concat(page.StyleRules) : [];
         IReadOnlyList<string> generic = page.GenericHide || classes.Count + ids.Count == 0 ? []
             : current.HiddenSelectors(classes, ids, page.Exceptions);
-        return new(true, Style(site, generic), first ? page.ProceduralActions : [], Collapsed(current, url, resources));
+        return new(true, Style(site.Concat(generic.Select(ContentFilter.HidingRule))), first ? page.ProceduralActions : [], Collapsed(current, url, resources));
     }
 
-    /// One rule per selector of `site` and `generic`, each once.
-    private static string Style(IReadOnlyList<string> site, IReadOnlyList<string> generic) {
-        if (site.Count + generic.Count == 0) return "";
-        var style = new StringBuilder();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var selectors in (ReadOnlySpan<IReadOnlyList<string>>)[site, generic])
-            foreach (var selector in selectors)
-                if (seen.Add(selector)) style.Append(selector).Append("{display:none!important}\n");
-        return style.ToString();
-    }
+    /// `rules`, one a line, each once.
+    private static string Style(IEnumerable<string> rules) => string.Concat(rules.Distinct(StringComparer.Ordinal).Select(rule => rule + "\n"));
 
     /// The addresses of `resources` the filter blocks for a document at `url`,
     /// each once, whose elements collapse.
@@ -107,12 +100,31 @@ internal sealed partial class FilterLibrary {
     /// through a `scriptletGlobals` object their runner declares, so the script
     /// declares it too, in a function of its own that keeps their names off the
     /// page, beside the `scriptletWorld` each scriptlet checks: the engine
-    /// answers every world's scriptlets together.
+    /// answers every world's scriptlets together. The isolated script also
+    /// hides what the lists hide on the site, so the document never paints it
+    /// before the cosmetic bridge's first answer.
     public DocumentScriptlets Scriptlets(string url, bool protectedPage = false) {
         ArgumentNullException.ThrowIfNull(url);
-        var script = Reading((current, _) => current?.ResourcesFor(url).InjectedScript ?? "", protectedPage);
-        return new(InWorld(PageWorld, script), InWorld(IsolatedWorld, script));
+        var (script, hidden) = Reading((current, _) => current is null ? ("", [])
+            : (current.ResourcesFor(url).InjectedScript, current.SiteRules(url)), protectedPage);
+        return new(InWorld(PageWorld, script), HidingFromTheStart(hidden) + InWorld(IsolatedWorld, script));
     }
+
+    /// A script that applies `rules` until the bridge, whose own sheet holds
+    /// them too, has had time to answer; empty for none.
+    private static string HidingFromTheStart(IReadOnlyList<string> rules) => rules.Count == 0 ? "" : $$"""
+        (() => { try {
+        const sheet = new CSSStyleSheet();
+        for (const rule of {{new JsonArray([.. rules.Select(rule => JsonValue.Create(rule))]).ToJsonString()}}) {
+          try { sheet.insertRule(rule); } catch {}
+        }
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        addEventListener("load", () => setTimeout(() => {
+          document.adoptedStyleSheets = document.adoptedStyleSheets.filter((other) => other !== sheet);
+        }, 1000), { once: true });
+        } catch {} })();
+
+        """;
 
     /// `script` as `world` runs it, or empty when no scriptlet in it runs there.
     private static string InWorld(string world, string script) =>
@@ -169,7 +181,7 @@ internal sealed partial class FilterLibrary {
         lock (engineLoadGate) {
             var chosen = preferences();
             string key;
-            List<(string Name, string Digest)> inputs;
+            List<Input> inputs;
             bool load;
             long writes;
             lock (gate) {
@@ -245,8 +257,8 @@ internal sealed partial class FilterLibrary {
     /// folder. When it no longer holds those bytes, the filter is kept under
     /// a key that does not name them, so it compiles again once they arrive,
     /// and the copy is discarded unless one was written since `writes`.
-    private (string Key, IReadOnlyList<(string Name, string Digest)> Inputs, string? Resources) WithResources(string key,
-        IReadOnlyList<(string Name, string Digest)> inputs, long writes) {
+    private (string Key, IReadOnlyList<Input> Inputs, string? Resources) WithResources(string key,
+        IReadOnlyList<Input> inputs, long writes) {
         if (!inputs.Any(input => input.Name == ResourcesName)) return (key, inputs, null);
         if (VerifiedText(ResourcesName, resourcesDigest, writes) is { } resources) return (key, inputs, resources);
         inputs = [.. inputs.Where(input => input.Name != ResourcesName)];
@@ -263,11 +275,11 @@ internal sealed partial class FilterLibrary {
     /// it, putting it in force and pruning the other saved filters happen
     /// under `engineLoadGate`, so no rebuild changes the lists wanted
     /// meanwhile: only the wanted lists' filter is ever saved.
-    private void BuildEngine(string key, IReadOnlyList<(string Name, string Digest)> inputs, string customFilters,
+    private void BuildEngine(string key, IReadOnlyList<Input> inputs, string customFilters,
         long writes) {
         ContentFilter? built = null;
         byte[]? compiled = null;
-        bool stale = false, again;
+        bool stale = false, again, installed = false;
         try {
             (key, inputs, var resources) = WithResources(key, inputs, writes);
             built = SavedEngine(key, inputs, resources);
@@ -279,7 +291,7 @@ internal sealed partial class FilterLibrary {
                     var chosen = new List<string> { BaselineRules };
                     var added = new List<string>();
                     foreach (var (name, text) in texts)
-                        (FilterList.Named(name) is not null ? chosen : added).Add(new FilterListText(text).Resolved(engineConditions));
+                        (FilterList.Named(name) is not null ? chosen : added).Add(text.Resolved(engineConditions));
                     built = ContentFilter.Compile(chosen, added, resources);
                     built.HoldsLists = HoldsLists(inputs);
                     if (folder is not null) compiled = built.Save();
@@ -329,6 +341,7 @@ internal sealed partial class FilterLibrary {
                         Retire(engine);
                         engine = built;
                         engineKey = key;
+                        installed = true;
                         PruneSavedEngines();
                     } else {
                         built?.Dispose();
@@ -336,16 +349,18 @@ internal sealed partial class FilterLibrary {
                 }
             }
         }
+        // Documents already open hide what the new filter names too.
+        if (installed) announce(new CosmeticFiltersChanged());
         if (again) RebuildEngine();
     }
 
     /// Updates `wantedEngine` from `chosen` and answers the key and inputs it
     /// names. The caller holds `engineLoadGate` and `gate`.
-    private (string Key, List<(string Name, string Digest)> Inputs) RefreshWantedEngine(FilterPreferences chosen) {
+    private (string Key, List<Input> Inputs) RefreshWantedEngine(FilterPreferences chosen) {
         var inputs = Inputs(chosen);
         string withoutResources = EngineKey(inputs);
         if (copies.GetValueOrDefault(ResourcesName)?.Digest is { } resources && resources == resourcesDigest)
-            inputs.Add((ResourcesName, resources));
+            inputs.Add(new(ResourcesName, resources));
         string key = EngineKey(inputs);
         wantedEngine = (key, withoutResources);
         return (key, inputs);
@@ -359,17 +374,17 @@ internal sealed partial class FilterLibrary {
 
     /// The key of the engine filter `inputs` compile to: it changes with any
     /// list's text, with the engine and with the conditions.
-    private string EngineKey(IReadOnlyList<(string Name, string Digest)> inputs) {
+    private string EngineKey(IReadOnlyList<Input> inputs) {
         var description = new StringBuilder("engine:").Append(EngineRevision).Append(':').Append(BaselineDigest).Append('\n');
         description.AppendJoin(',', engineConditions.Order(StringComparer.Ordinal)).Append('\n');
-        foreach (var (name, digest) in inputs) description.Append(name).Append(':').Append(digest).Append('\n');
+        foreach (var input in inputs) description.Append(input).Append('\n');
         return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(description.ToString())));
     }
 
     /// The engine filter an earlier compile saved for `key`, with `resources`,
     /// or null. A filter this library cannot read, such as one a previous
     /// version saved, is compiled again.
-    private ContentFilter? SavedEngine(string key, IReadOnlyList<(string Name, string Digest)> inputs, string? resources) {
+    private ContentFilter? SavedEngine(string key, IReadOnlyList<Input> inputs, string? resources) {
         if (folder is null) return null;
         string path = Path.Combine(folder, "engine", key[..16] + ".dat");
         var saved = File.Exists(path) ? ContentFilter.Load(File.ReadAllBytes(path), resources) : null;
@@ -378,7 +393,7 @@ internal sealed partial class FilterLibrary {
     }
 
     /// Whether `inputs` name a list the device downloaded.
-    private static bool HoldsLists(IReadOnlyList<(string Name, string Digest)> inputs) =>
+    private static bool HoldsLists(IReadOnlyList<Input> inputs) =>
         inputs.Any(input => input.Name is not (ResourcesName or CustomFiltersName));
 
     /// Saves the engine filter `compiled` for `key`, beside those saved

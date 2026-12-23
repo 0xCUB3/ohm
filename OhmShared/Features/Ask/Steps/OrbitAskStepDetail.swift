@@ -8,6 +8,7 @@ struct OrbitAskStepDetail: View {
     let step: BrowserAskStep
     /// Nil when only why it failed is known.
     let work: AgentStepWork?
+    let picture: String?
     let actions: OrbitAskStepActions
 
     @ScaledMetric(relativeTo: .footnote) private var size = OrbitAskStepMetrics.codeSize
@@ -18,7 +19,7 @@ struct OrbitAskStepDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let picture = step.picture { OrbitAskPictureView(name: "", source: picture, tallest: 260) }
+            if let picture { OrbitAskPictureView(name: "", source: picture, tallest: 260) }
             if let work {
                 if let command = work.command { commandCard(command, work) }
                 ForEach(work.changes, id: \.path) { change in changeCard(change) }
@@ -32,6 +33,12 @@ struct OrbitAskStepDetail: View {
                     .font(.orbitAsk(12.5, iOS: .footnote))
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
+                    .padding(.leading, OrbitAskStepMetrics.iconWidth + 6)
+            } else if work == nil, picture == nil {
+                // Its Mac is away, or ran it before Ohm kept this.
+                Text("Details aren’t available right now")
+                    .font(.orbitAsk(12.5, iOS: .footnote))
+                    .foregroundStyle(.tertiary)
                     .padding(.leading, OrbitAskStepMetrics.iconWidth + 6)
             }
         }

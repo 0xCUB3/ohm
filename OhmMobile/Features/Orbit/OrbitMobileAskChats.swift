@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// This Space's chats, beside the chat on a wide iPad and in a sheet
-/// elsewhere.
+/// This Space's chats on every Mac, or on the one the person picked, beside
+/// the chat on a wide iPad and in a sheet elsewhere.
 struct OrbitMobileAskChatList: View {
     // MARK: - Types
 
@@ -99,7 +99,7 @@ struct OrbitMobileAskChatList: View {
                 model.openChat(chat)
             } label: {
                 OrbitAskSidebarRowContent(
-                    snapshot: snapshot, showHost: model.pairedMacs.count > 1, isSelected: isShown
+                    snapshot: snapshot, showHost: model.pairedMacs.count > 1 && ask.shownMac == nil, isSelected: isShown
                 )
                 .contentShape(.rect)
             }
@@ -152,6 +152,28 @@ private struct OrbitMobileAskChatSearch: ViewModifier {
     }
 }
 
+/// Whose chats the list shows: every Mac's, or one's.
+private struct OrbitMobileAskMacPicker: View {
+    let ask: AskSessionStore
+    let macs: [BrowserLinkedDevice]
+
+    var body: some View {
+        Picker("Mac", selection: Binding(get: { ask.shownMac?.id }, set: { ask.shownMacID = $0 })) {
+            Label("All Macs", systemImage: "desktopcomputer.and.macbook").tag(UUID?.none)
+            ForEach(macs) { mac in
+                Label(
+                    mac.isReachable ? mac.name : String(localized: "\(mac.name) (Offline)"),
+                    systemImage: mac.isReachable ? mac.symbol : "wifi.slash"
+                )
+                .tag(Optional(mac.id))
+            }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+        .labelStyle(.titleAndIcon)
+    }
+}
+
 private struct OrbitMobileAskChatHeader: View {
     let model: MobileBrowserRootModel
     @Binding var query: String
@@ -159,7 +181,21 @@ private struct OrbitMobileAskChatHeader: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                if let ask = model.askStore, model.pairedMacs.count > 1 {
+                    Menu {
+                        OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(verbatim: model.chatListTitle).font(.title2.bold()).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(.isHeader)
+                } else {
+                    Text("Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                }
                 Spacer()
                 Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
                     .labelStyle(.iconOnly)
@@ -197,8 +233,13 @@ struct OrbitMobileAskChatSheet: View {
                     }
                 }
                 .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: model.pages.notices.shown)
-                .navigationTitle("Chats")
+                .navigationTitle(model.chatListTitle)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbarTitleMenu {
+                    if let ask = model.askStore, model.pairedMacs.count > 1 {
+                        OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs)
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }

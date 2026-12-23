@@ -33,7 +33,7 @@
             .accessibilityIdentifier("orbit-ask-no-questions")
             OrbitSettingsCaption(
                 Text(
-                    "Ask won’t check with you before it pays, sends text from a page you’re signed in to somewhere else, or changes the instructions later chats follow. A page that tricks it could spend your money or give away something private. For this Mac only."
+                    "Ask, and agents that use the ohm command, won’t check with you before they pay, send text from a page you’re signed in to somewhere else, or change the instructions later chats follow. A page that tricks one could spend your money or give away something private. For this Mac only."
                 ), underCheckbox: true)
             if questions == .exceptPayments {
                 OrbitSettingsCaption(Text("You already let it pay without asking."), underCheckbox: true)

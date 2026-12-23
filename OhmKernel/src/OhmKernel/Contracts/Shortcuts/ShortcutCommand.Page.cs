@@ -35,7 +35,7 @@ public sealed partial class ShortcutCommand {
         supportedOn: platform => platform.SupportsElementBlocking,
         availableWhen: ShowingWebPage, actsOnPage: true,
         perform: run => {
-            if (run.CommandPage is { ShowsSite: true } page && run.App.Device.ContentBlockingLevel.BlocksContent
+            if (run.CommandPage is { ShowsSite: true } page && run.App.Device.BlocksContent
                 && page.Supports(EngineCapability.ContentBlocking)) {
                 run.Request(new StartElementBlocking(page.Id, FromContextMenu: false));
             }

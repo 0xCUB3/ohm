@@ -449,73 +449,50 @@ private struct QueuedFollowUpRow: View {
     let moveUp: (() -> Void)?
     let moveDown: (() -> Void)?
     @State private var edit: String?
+    @FocusState private var isEditing: Bool
 
     // MARK: - Body
 
     var body: some View {
         OrbitAskUserBubbleWidthLayout {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 2) {
                     Label("Queued", systemImage: "arrow.turn.down.right")
                         .font(.orbitAsk(11, weight: .medium, iOS: .caption2))
                         .foregroundStyle(.tertiary)
-
-                    ForEach(item.page?.names ?? [], id: \.self) { contextLabel($0, symbol: "doc.text") }
-                    ForEach(item.attachments) { contextLabel($0.filename, symbol: $0.symbolName) }
-
-                    if let edit {
-                        TextField(
-                            "Edit follow-up", text: Binding(get: { self.edit ?? "" }, set: { self.edit = $0 }),
-                            axis: .vertical
-                        )
-                        .lineLimit(1...5)
-                        HStack {
-                            Button("Cancel") { self.edit = nil }
-                            Button("Save") {
-                                if canInteract(), ask.editQueuedFollowUp(item.id, in: threadID, prompt: edit) {
-                                    self.edit = nil
-                                }
-                            }
-                            .disabled(edit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    } else {
-                        Text(verbatim: item.prompt)
-                            .font(.orbitAsk(14, iOS: .subheadline))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                        .fixedSize()
+                    Spacer(minLength: 12)
+                    if edit == nil { actions }
                 }
 
-                if edit == nil {
-                    Menu {
-                        Group {
-                            Button(
-                                ask.thread(threadID)?.isRunning == true ? "Send Now and Redirect" : "Send Now",
-                                systemImage: "arrow.turn.up.right"
-                            ) {
-                                if canInteract() { ask.sendQueuedFollowUp(item.id, in: threadID) }
-                            }
-                            .disabled(ask.sendBlocker(in: ask.thread(threadID)) != nil)
-                            Button("Edit", systemImage: "pencil") {
-                                if canInteract() { edit = item.prompt }
-                            }
-                            if let moveUp { Button("Move Up", systemImage: "arrow.up", action: moveUp) }
-                            if let moveDown { Button("Move Down", systemImage: "arrow.down", action: moveDown) }
-                            Button("Remove", systemImage: "trash", role: .destructive) {
-                                if canInteract() { ask.removeQueuedFollowUp(item.id, in: threadID) }
-                            }
-                        }
-                        .labelStyle(.titleAndIcon)
-                    } label: {
-                        Label("Queued message actions", systemImage: "ellipsis")
-                            .labelStyle(.iconOnly)
-                            .frame(minWidth: 24, minHeight: 24)
-                            .contentShape(Rectangle())
+                ForEach(item.page?.names ?? [], id: \.self) { contextLabel($0, symbol: "doc.text") }
+                ForEach(item.attachments) { contextLabel($0.filename, symbol: $0.symbolName) }
+
+                if edit != nil {
+                    TextField(
+                        "Edit follow-up", text: Binding(get: { edit ?? "" }, set: { edit = $0 }), axis: .vertical
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.orbitAsk(14, iOS: .subheadline))
+                    .lineLimit(1...5)
+                    .focused($isEditing)
+                    .onAppear { isEditing = true }
+                    .onSubmit(save)
+                    #if os(macOS)
+                        .onExitCommand { edit = nil }
+                    #endif
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button("Cancel") { edit = nil }
+                        Button("Save", action: save)
+                            .disabled((edit ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .menuStyle(.button)
-                    .buttonStyle(.borderless)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
+                    .controlSize(.small)
+                } else {
+                    Text(verbatim: item.prompt)
+                        .font(.orbitAsk(14, iOS: .subheadline))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(12)
@@ -524,11 +501,61 @@ private struct QueuedFollowUpRow: View {
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
             .contentShape(Rectangle())
+            .contextMenu {
+                if edit == nil {
+                    Group {
+                        if let moveUp { Button("Move Up", systemImage: "arrow.up", action: moveUp) }
+                        if let moveDown { Button("Move Down", systemImage: "arrow.down", action: moveDown) }
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
+    // MARK: - Actions
+
+    private func save() {
+        guard let edit, canInteract(), ask.editQueuedFollowUp(item.id, in: threadID, prompt: edit) else { return }
+        self.edit = nil
+    }
+
     // MARK: - Subviews
+
+    /// Each a click away, as nothing here is worth opening a menu for.
+    @ViewBuilder
+    private var actions: some View {
+        Button("Send Now") {
+            if canInteract() { ask.sendQueuedFollowUp(item.id, in: threadID) }
+        }
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.small)
+        .fixedSize()
+        .disabled(ask.sendBlocker(in: ask.thread(threadID)) != nil)
+        .help(ask.thread(threadID)?.isRunning == true ? "Send now and redirect the reply" : "Send now")
+        iconButton("Edit", symbol: "pencil") { edit = item.prompt }
+        iconButton("Remove", symbol: "xmark") { ask.removeQueuedFollowUp(item.id, in: threadID) }
+    }
+
+    private func iconButton(_ title: LocalizedStringKey, symbol: String, action: @escaping () -> Void) -> some View {
+        #if os(iOS)
+            let size: CGFloat = 36
+        #else
+            let size: CGFloat = 24
+        #endif
+        return Button {
+            if canInteract() { action() }
+        } label: {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .frame(width: size, height: size)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(title)
+    }
 
     private func contextLabel(_ title: String, symbol: String) -> some View {
         Label {

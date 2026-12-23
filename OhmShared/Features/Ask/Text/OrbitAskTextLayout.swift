@@ -89,6 +89,33 @@ final class OrbitAskTextLayout: NSLayoutManager {
         }
     }
 
+    override func drawGlyphs(forGlyphRange glyphs: NSRange, at origin: CGPoint) {
+        super.drawGlyphs(forGlyphRange: glyphs, at: origin)
+        guard let storage = textStorage, let container = textContainers.first else { return }
+        #if os(macOS)
+            let context = NSGraphicsContext.current?.cgContext
+        #else
+            let context = UIGraphicsGetCurrentContext()
+        #endif
+        guard let context else { return }
+        let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        storage.enumerateAttribute(.attachment, in: characters) { formula, range, _ in
+            guard let shapes = (formula as? BrowserAskFormulaAttachment)?.shapes else { return }
+            let glyph = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            let size = self.attachmentSize(forGlyphAt: glyph.location)
+            let line = self.lineFragmentRect(forGlyphAt: glyph.location, effectiveRange: nil)
+            let place = self.location(forGlyphAt: glyph.location)
+            let left = self.boundingRect(forGlyphRange: glyph, in: container).minX
+            // The place is the formula's lower left corner, and its shapes count up from there.
+            context.saveGState()
+            context.translateBy(x: origin.x + left, y: origin.y + line.minY + place.y)
+            context.scaleBy(x: 1, y: -1)
+            context.clip(to: CGRect(origin: .zero, size: size).insetBy(dx: -2, dy: -2))
+            context.drawPDFPage(shapes)
+            context.restoreGState()
+        }
+    }
+
     /// Lays a ground with round corners behind the letters in `range`.
     private func fill(_ range: NSRange, with color: OrbitPlatformColor, at origin: CGPoint, in text: NSTextStorage) {
         guard let container = textContainers.first else { return }

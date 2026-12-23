@@ -399,25 +399,22 @@ final class BrowserAskMathRendererTests: XCTestCase {
         )
     }
 
-    @MainActor
-    func testInlineMathCacheCachesFailedRenders() {
-        let cache = BrowserAskInlineMathCache()
-        let invalid = ""
-        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 1)
-        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 1)
-
-        let malformed = #"\frac{"#
-        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 2)
-        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 2)
-
-        let valid = cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light, scale: 2.0)
-        XCTAssertNotNil(valid)
-        XCTAssertEqual(cache.renderAttemptCount, 3)
-        XCTAssertTrue(valid === cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 3)
+    /// The math library drops part of a formula it has to break, which a width rounded to the screen's pixels is enough
+    /// for.
+    func testAFormulaIsNeverBrokenByARoundedWidth() {
+        for formula in [#"x = \frac{1}{2}"#, "O(n)", "a + b = c", "x^2"] {
+            let whole = BrowserAskDisplayMathBlock.unbroken(#"\displaystyle "# + formula)
+            for step in 0...20 {
+                let font = Math.Font(name: .latinModern, size: 13 + CGFloat(step) * 0.15)
+                func size(_ latex: String, fitting width: CGFloat?) -> CGSize {
+                    Math.typographicBounds(
+                        for: latex, fitting: .init(width: width, height: nil), font: font, style: .display
+                    ).size
+                }
+                let natural = size(whole, fitting: nil)
+                XCTAssertEqual(natural.width, size(formula, fitting: nil).width, accuracy: 0.5)
+                XCTAssertEqual(size(whole, fitting: natural.width - 0.5), natural, formula)
+            }
+        }
     }
 }

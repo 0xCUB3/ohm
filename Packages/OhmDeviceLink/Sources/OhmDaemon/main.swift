@@ -88,7 +88,7 @@ struct OhmDaemonMain {
 
         await server.register(
             AgentRelayCapability(
-                onListChatSessions: { await runner.listSessions() },
+                onListChatSessions: { RemoteChatList(await runner.listSessions()) },
                 onFetchChatSession: { id in await runner.fetchSession(id) },
                 onSendChatMessage: { request, _ in await runner.send(request) },
                 onStopChatSession: { id, turnID, _ in await runner.stop(id, turnID: turnID) },

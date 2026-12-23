@@ -72,8 +72,7 @@ export class CustomFilterListsModel implements CustomFilterListCheckVisitor<bool
 
     /** The status note shown under `state` when it is on and too large or failing, else null. */
     public noteFor(state: CustomFilterListState): string | null {
-        if (state.list.isOn && state.isTooLarge) return SettingsLabel.filterListTooLarge.text;
-        if (state.list.isOn && state.isFailing) return SettingsLabel.filterListUpdateFailed.text;
+        if (state.list.isOn && state.health.note) return state.health.note;
         return null;
     }
 

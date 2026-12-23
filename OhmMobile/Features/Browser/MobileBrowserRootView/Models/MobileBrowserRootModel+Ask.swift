@@ -12,10 +12,6 @@ extension MobileBrowserRootModel {
         UserDefaults.standard.object(forKey: "ohm.ask.attachesPage") as? Bool ?? true
     }
 
-    private static var defaultMacID: UUID? {
-        UserDefaults.standard.string(forKey: "ohm.ask.defaultMac").flatMap(UUID.init(uuidString:))
-    }
-
     // MARK: - Variables
 
     var askStore: AskSessionStore? { ohm?.intelligence?.ask }
@@ -27,13 +23,12 @@ extension MobileBrowserRootModel {
         presentation.threadID.flatMap { askStore?.thread($0) }.flatMap { offers($0) ? $0 : nil }
     }
 
-    /// The Mac the next prompt goes to: the chat's own, or the one chosen for
-    /// a new chat.
+    /// The Mac the next prompt goes to: the chat's own, the one the person chose for a new chat, or the one that suits
+    /// this Space.
     var askMac: BrowserLinkedDevice? {
-        let macs = pairedMacs
-        if let chat = shownChat { return macs.first { $0.id == chat.hostDeviceID } }
-        let chosen = presentation.conversation?.macID ?? Self.defaultMacID
-        return macs.first { $0.id == chosen } ?? macs.first(where: \.isReachable) ?? macs.first
+        if let chat = shownChat { return pairedMacs.first { $0.id == chat.hostDeviceID } }
+        return pairedMacs.first { $0.id == presentation.conversation?.macID }
+            ?? askStore?.macForNewChat(in: browser.shownSpace?.id)
     }
 
     var canSendPrompt: Bool {
@@ -78,27 +73,37 @@ extension MobileBrowserRootModel {
 
     // MARK: - Actions - Chats
 
-    /// Whether this Space may show `thread`: one that touches no other Space,
-    /// or that no Space owns yet.
+    /// Whether this Space may show `thread`: one that touches no other Space of this device's. One that is in none of
+    /// them, such as a Space only its Mac has, shows in each.
     func offers(_ thread: BrowserAskThread) -> Bool {
         guard let spaceID = browser.shownSpace?.id, !selectedSpaceIsLocked, !browser.isPrivateBrowsing else {
             return false
         }
         let ownership = thread.spaceOwnership(spaceIDForTab: askScope.spaceIDForTab)
-        return !ownership.hasUnresolvedReference && ownership.spaceIDs.isSubset(of: [spaceID])
+        return !thread.isArchived && !ownership.hasUnresolvedReference
+            && known(ownership.spaceIDs).isSubset(of: [spaceID])
     }
+
+    private func known(_ spaceIDs: Set<UUID>) -> Set<UUID> {
+        spaceIDs.filter { browser.core.state.space($0) != nil }
+    }
+
+    /// What the list calls itself: the Mac it is narrowed to, or plainly Chats.
+    var chatListTitle: String { askStore?.shownMac?.name ?? String(localized: "Chats") }
 
     /// This Space's chats in the shelves the thread list shows.
     func chats(matching query: String = "", shelvesWorking: Bool = true) -> AskSessionStore.TriageBuckets {
         guard let askStore, let spaceID = browser.shownSpace?.id, !selectedSpaceIsLocked, !browser.isPrivateBrowsing
         else { return .init() }
+        let state = browser.core.state
         var buckets = askStore.triageBuckets(
             workingShelfEnabled: shelvesWorking, query: query,
-            within: AskScope(isSpaceLocked: { $0 != spaceID }, spaceIDForTab: askScope.spaceIDForTab))
-        buckets.pinned.removeAll { !offers($0) }
-        buckets.active.removeAll { !offers($0) }
-        buckets.working.removeAll { !offers($0) }
-        buckets.settled.removeAll { !offers($0) }
+            within: AskScope(
+                isSpaceLocked: { $0 != spaceID && state.space($0) != nil }, spaceIDForTab: askScope.spaceIDForTab))
+        let mac = askStore.shownMac
+        for shelf in [\AskSessionStore.TriageBuckets.pinned, \.active, \.working, \.settled] {
+            buckets[keyPath: shelf].removeAll { !offers($0) || mac != nil && $0.hostDeviceID != mac?.id }
+        }
         return buckets
     }
 
@@ -110,7 +115,7 @@ extension MobileBrowserRootModel {
             selectSpace(spaceID)
         }
         guard offers(thread) else { return }
-        send(.openThread(.init(id: thread.id, spaceIDs: thread.referencedSpaceIDs())))
+        send(.openThread(.init(id: thread.id, spaceIDs: known(thread.referencedSpaceIDs()))))
         send(.attachPage(attachesPageByDefault))
         askStore?.selectThread(thread.id, within: askScope)
     }
@@ -203,7 +208,7 @@ extension MobileBrowserRootModel {
         let isSubmitted = askStore.submit(
             prompt: prompt.text, steer: prompt.steers, in: thread.id,
             page: context,
-            boundTabID: isAskTab ? nil : prompt.tabID, spaceID: prompt.spaceID)
+            boundTabID: isAskTab ? nil : prompt.tabID, spaceID: thread.spaceID ?? prompt.spaceID)
         guard isSubmitted else {
             send(.refused(prompt.id))
             return
@@ -220,8 +225,12 @@ extension MobileBrowserRootModel {
     func chooseMac(_ id: UUID) {
         guard pairedMacs.contains(where: { $0.id == id && $0.isReachable }) else { return }
         if let chat = shownChat {
-            guard !chat.isRunning else { return }
-            askStore?.setHost(id, for: chat.id)
+            guard id != chat.hostDeviceID, !chat.isRunning || chat.lifecycleState == .unreachable else { return }
+            if chat.remoteSessionID == nil {
+                askStore?.setHost(id, for: chat.id)
+            } else if let copy = askStore?.continueChat(chat.id, on: id) {
+                openChat(copy)
+            }
         } else {
             send(.chooseMac(id))
         }

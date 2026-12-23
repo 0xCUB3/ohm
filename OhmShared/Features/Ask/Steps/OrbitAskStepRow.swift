@@ -11,7 +11,7 @@ struct OrbitAskStepActions {
     /// Takes the person to the tab a step worked in, or to its page again.
     var openPage: (AgentStepWork.Page) -> Void = { _ in }
     var openLink: (URL) -> Void = { _ in }
-    /// Shows a file in the Finder, on the Mac that has it.
+    /// Shows a file in the Finder, on the Mac that has it, which no other device offers.
     var revealPath: ((String) -> Void)?
 
     // MARK: - Actions
@@ -226,6 +226,9 @@ struct OrbitAskStepView: View {
     @State private var read: AgentStepWork?
 
     private var work: AgentStepWork? { step.work ?? read }
+    /// The picture it looked at, where the file is.
+    private var picture: String? { actions.revealPath == nil ? nil : step.picture }
+    private var opens: Bool { step.hasWork || picture != nil }
     private var category: OrbitAskWorkSummary.Category {
         OrbitAskWorkSummary.category(for: step.toolName, kind: step.kind)
     }
@@ -260,7 +263,7 @@ struct OrbitAskStepView: View {
                 isCode: category == .command && step.page == nil,
                 isAside: OrbitAskWorkSummary.intent(of: step) != nil, lines: .init(of: [step]), ending: ending,
                 time: step.startedAt, duration: step.startedAt.flatMap { step.finishedAt?.timeIntervalSince($0) },
-                isActive: step.isActive, isOpen: step.hasWork ? isOpen : nil, press: press
+                isActive: step.isActive, isOpen: opens ? isOpen : nil, press: press
             ) {
                 if let address = step.page?.address {
                     OrbitAskSiteIcon(address: address)
@@ -271,7 +274,7 @@ struct OrbitAskStepView: View {
             .help(step.page?.address ?? OrbitAskWorkSummary.scrubbedDetail(for: step) ?? "")
             .contextMenu { items }
             if isOpen {
-                OrbitAskStepDetail(step: step, work: work, actions: actions)
+                OrbitAskStepDetail(step: step, work: work, picture: picture, actions: actions)
                     .padding(.bottom, 6)
                     .transition(.opacity)
             }
@@ -281,7 +284,7 @@ struct OrbitAskStepView: View {
     // MARK: - Actions
 
     private var press: (() -> Void)? {
-        if step.hasWork {
+        if opens {
             return {
                 Task {
                     // Read first, so it opens at its full height.

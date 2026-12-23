@@ -412,6 +412,7 @@ struct OrbitWebContentSurface: View {
                         )
                         .id(ObjectIdentifier(page))
                     }
+                    .overlay { OhmAgentPointerView(mark: OhmPageMarks.shared.marks[tab.id]) }
                 } else {
                     OrbitEmptyWebView(onOpenCommandPalette: onOpenCommandPalette)
                 }

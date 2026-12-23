@@ -49,6 +49,7 @@ struct OrbitMobileAskConversation: View {
         .task { ohm?.activate() }
         .task(id: model.shownChat?.id) {
             guard let id = model.shownChat?.id else { return }
+            await ask?.loadTurns(of: id)
             await ask?.refreshMemoryReceipts(in: id)
         }
         .task(id: shownMacID) {

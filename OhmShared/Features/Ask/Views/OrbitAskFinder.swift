@@ -59,7 +59,7 @@ final class OrbitAskFinder {
 
     /// The texts `pieces` of a reply are set as, in order.
     static func texts(in pieces: [OrbitAskMarkdown.Piece]) -> [String] {
-        let prose = OrbitAskProse(metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light, scale: 2)
+        let prose = OrbitAskProse(metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light)
         return pieces.flatMap { piece -> [String] in
             guard case .blocks(let blocks) = piece else { return [] }
             return prose.sections(of: blocks).compactMap(\.findable)

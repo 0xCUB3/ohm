@@ -14,7 +14,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
 
     private static let logger = Logger(subsystem: "app.ohm.browser", category: "RemoteAskBackend")
     private static let pollInterval: Duration = .milliseconds(700)
-    /// How long a turn may go without the Mac answering before it fails.
+    /// How long a turn may go without the Mac answering before its chat says the Mac is offline.
     private static let silenceLimit: Duration = .seconds(30)
 
     // MARK: - Variables
@@ -180,7 +180,10 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         }
         defer { liveTask?.cancel() }
 
-        let sentPrompt = Self.handoffPrompt(for: request, isNewSession: request.remoteSessionID == nil)
+        let isRunningThere = request.isRunningThere
+        let sentPrompt =
+            isRunningThere
+            ? request.prompt : Self.handoffPrompt(for: request, isNewSession: request.remoteSessionID == nil)
         let send = RemoteChatSendRequest(
             sessionID: plannedSessionID, prompt: sentPrompt, steer: request.steer,
             activeTabURL: request.page?.address, activeTabTitle: request.page?.title,
@@ -193,12 +196,13 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
         do {
             detail = try await bridge.call(host) {
                 try Task.checkCancellation()
-                return try await $0.sendChatMessage(send)
+                return isRunningThere
+                    ? try await $0.fetchChatSession(plannedSessionID) : try await $0.sendChatMessage(send)
             }
         } catch is CancellationError {
             return
         } catch {
-            continuation.yield(.failed(error.localizedDescription))
+            continuation.yield(isRunningThere ? .lost : .failed(error.localizedDescription))
             return
         }
         var detailEpoch = sendStartEpoch
@@ -278,6 +282,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             return (last, isStreaming)
         }
 
+        // A turn that already ran has words its stream won't say again.
+        var readsReply = isRunningThere
         while !Task.isCancelled, activeTurnsBySession[plannedSessionID] == turnID {
             if let terminal = liveTerminalEvent {
                 let pollStartEpoch = liveApprovalEpoch
@@ -291,7 +297,8 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 return
             }
             let (last, isStreaming) = reconcile(
-                detail, includeReply: !sawLiveFrame || !liveStreamActive, fetchedAtEpoch: detailEpoch)
+                detail, includeReply: readsReply || !sawLiveFrame || !liveStreamActive, fetchedAtEpoch: detailEpoch)
+            readsReply = false
             if !isStreaming, !detail.session.isRunning, let last {
                 guard activeTurnsBySession[plannedSessionID] == turnID else { return }
                 continuation.yield(Self.outcome(of: last))
@@ -319,7 +326,7 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
                 return
             } catch {
                 if ContinuousClock.now - lastAnswer < Self.silenceLimit { continue }
-                continuation.yield(.failed(error.localizedDescription))
+                continuation.yield(.lost)
                 return
             }
         }
@@ -392,6 +399,87 @@ final class OhmRemoteAskBackend: BrowserAskBackend {
             "Failed to deliver approval \(approvalID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)"
         )
     }
+
+    // MARK: - Actions - Chats
+
+    /// Refuses a list that isn't whole, which says nothing of the chats it leaves out.
+    func chats(on hostDeviceID: UUID) async throws -> BrowserAskHostedChats {
+        let list = try await bridge.call(hostDeviceID, retryOnTransportError: true) { try await $0.listChatSessions() }
+        guard list.isComplete else { throw CancellationError() }
+        return .init(chats: list.chats.map { Self.chat($0, on: hostDeviceID) }, spaceIDs: list.spaceIDs)
+    }
+
+    func turns(of sessionID: UUID, on hostDeviceID: UUID) async throws -> [BrowserAskTurn] {
+        let detail = try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.fetchChatSession(sessionID)
+        }
+        return Self.turns(in: detail, on: hostDeviceID)
+    }
+
+    func work(_ workID: UUID, of sessionID: UUID, on hostDeviceID: UUID) async -> AgentStepWork? {
+        try? await bridge.call(hostDeviceID, retryOnTransportError: true) {
+            try await $0.fetchStepWork(workID, in: sessionID)
+        }
+    }
+
+    func chatChanges(on hostDeviceID: UUID) async -> AsyncStream<Void>? {
+        await bridge.subscribeChatsChanged(on: hostDeviceID)
+    }
+
+    /// A Mac that says no has heard it. Only one that couldn't be reached is asked again.
+    func change(_ sessionID: UUID, _ change: ChatChange, on hostDeviceID: UUID) async -> Bool {
+        do {
+            try await bridge.call(hostDeviceID, retryOnTransportError: true) {
+                try await $0.changeChat(sessionID, change)
+            }
+            return true
+        } catch {
+            return OhmDeviceLinkBridge.wasRefused(error)
+        }
+    }
+
+    func view(_ sessionID: UUID?, on hostDeviceID: UUID) async {
+        try? await bridge.call(hostDeviceID) { try await $0.viewChat(sessionID) }
+    }
+
+    private static func chat(_ summary: RemoteChatSessionSummary, on mac: UUID) -> BrowserAskHostedChat {
+        var thread = BrowserAskThread(
+            id: summary.id, title: summary.title, hostDeviceID: mac, remoteSessionID: summary.id,
+            workspacePath: summary.workspacePath, providerID: summary.providerID, modelID: summary.modelID,
+            effortID: summary.effortID, updatedAt: summary.updatedAt, boundTabID: summary.tabID,
+            spaceID: summary.spaceID, isPinned: summary.isPinned ?? false, settledAt: summary.settledAt,
+            hasUnread: summary.isUnread ?? false)
+        // Reading, pinning or naming a chat leaves its turns as they were.
+        thread.remoteVersion =
+            "\(summary.messageCount) \(summary.isRunning) \(summary.updatedAt.timeIntervalSinceReferenceDate) "
+            + BrowserAskPageContext.fingerprint(of: summary.preview)
+        return BrowserAskHostedChat(thread: thread, isWithheld: summary.isWithheld ?? false)
+    }
+
+    /// The turns of `detail`, each a prompt and the reply after it.
+    static func turns(in detail: RemoteChatSessionDetail, on mac: UUID) -> [BrowserAskTurn] {
+        zip(detail.messages, detail.messages.dropFirst()).compactMap { prompt, reply in
+            guard prompt.role == "user", reply.role == "assistant" else { return nil }
+            let kept = reply.record.flatMap { try? JSONDecoder().decode(BrowserAskTurn.self, from: $0) }
+            var turn =
+                kept
+                ?? BrowserAskTurn(
+                    id: reply.id, prompt: "", pendingApprovals: (reply.pendingApprovals ?? []).map(approval),
+                    state: reply.isStreaming
+                        ? .running
+                        : reply.errorMessage.map { .failed($0) } ?? (reply.wasStopped == true ? .stopped : .done),
+                    modelTitle: reply.routeLabel, startedAt: prompt.timestamp,
+                    actionReceipts: (reply.actionReceipts ?? []).map(actionReceipt))
+            turn.prompt = prompt.text
+            turn.reply = reply.text
+            turn.host = .init(deviceID: mac)
+            turn.remoteMessageID = reply.id
+            turn.memoryReceipts = (reply.memoryReceipts ?? []).map(receipt)
+            return turn
+        }
+    }
+
+    // MARK: - Actions - Memory
 
     func memoryReceipts(sessionID: UUID, hostDeviceID: UUID) async -> [UUID: [BrowserAskMemoryReceipt]]? {
         guard let detail = try? await bridge.call(hostDeviceID, { try await $0.fetchChatSession(sessionID) })

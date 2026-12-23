@@ -16,7 +16,11 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     /// The app that had the front before this one was brought there.
-    private final class Earlier { var app: NSRunningApplication? }
+    private final class Earlier {
+        var app: NSRunningApplication?
+        /// How many windows and menus this app showed then.
+        var windows = 0
+    }
 
     // MARK: - Static Variables
 
@@ -32,6 +36,12 @@ struct OhmMacComputerScreen: ComputerScreen {
     private static let readAttributes = [
         kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXEnabledAttribute,
         kAXFocusedAttribute, kAXSelectedAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute,
+    ]
+    /// What holds rows, most of them out of view, and names the ones in view.
+    private static let rowHolders = [kAXTableRole: kAXVisibleRowsAttribute, kAXOutlineRole: kAXVisibleRowsAttribute]
+    private static let pageActions: [ComputerDirection: String] = [
+        .up: "AXScrollUpByPage", .down: "AXScrollDownByPage", .left: "AXScrollLeftByPage",
+        .right: "AXScrollRightByPage",
     ]
     private static let menuAttributes = [
         kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute, kAXEnabledAttribute, kAXChildrenAttribute,
@@ -57,6 +67,21 @@ struct OhmMacComputerScreen: ComputerScreen {
         }
     }
 
+    var menuBar: Element? { Self.element(root, kAXMenuBarAttribute) }
+
+    var hasOpenedSomething: Bool { windowCount > earlier.windows }
+
+    private var windowCount: Int { OhmMacComputerWindow.onScreen().count { $0.pid == app.processIdentifier } }
+
+    /// The window the app works in: the one it says has the keyboard, or else its frontmost.
+    var workingWindow: OhmMacComputerWindow? {
+        let windows = OhmMacComputerWindow.windows(of: app.processIdentifier)
+        guard let focused = Self.element(root, kAXFocusedWindowAttribute) ?? Self.element(root, kAXMainWindowAttribute),
+            let frame = Self.frame(focused.native)
+        else { return windows.first }
+        return windows.first { Self.isSame($0.bounds, frame) } ?? windows.first
+    }
+
     // MARK: - Initializers
 
     init(_ app: NSRunningApplication) {
@@ -69,18 +94,33 @@ struct OhmMacComputerScreen: ComputerScreen {
     func roots() -> [Element] {
         let children = Self.elements(root, kAXChildrenAttribute)
         let isMenuBar = children.map { Self.string($0.native, kAXRoleAttribute) == kAXMenuBarRole }
-        return zip(children, isMenuBar).filter { !$1 }.map(\.0) + zip(children, isMenuBar).filter { $1 }.map(\.0)
+        // The app leaves out windows in another desktop Space, but still says which one it works in.
+        let elsewhere = isMenuBar.contains(false) ? nil : Self.element(root, kAXMainWindowAttribute)
+        // An app that lives in the menu bar has its icon there.
+        let extras = Self.element(root, kAXExtrasMenuBarAttribute).map {
+            Self.elements($0.native, kAXChildrenAttribute)
+        }
+        // The window it works in leads, which one opened behind others may be.
+        let windows = zip(children, isMenuBar).filter { !$1 }.map(\.0)
+        let first = Self.element(root, kAXFocusedWindowAttribute).flatMap(windows.firstIndex) ?? 0
+        return windows.dropFirst(first).prefix(1) + windows.prefix(first) + windows.dropFirst(first + 1)
+            + [elsewhere].compactMap(\.self)
+            + zip(children, isMenuBar).filter { $1 }.map(\.0) + (extras ?? [])
     }
 
     /// The app's window that fills `bounds`. Accessibility gives no window IDs, so it is the one with the same frame,
     /// and title where known.
     func window(filling bounds: CGRect, title: String?) -> Element? {
         let sameFrame = Self.elements(root, kAXWindowsAttribute).filter { window in
-            guard let frame = Self.frame(window.native) else { return false }
-            return abs(frame.minX - bounds.minX) < 2 && abs(frame.minY - bounds.minY) < 2
-                && abs(frame.width - bounds.width) < 2 && abs(frame.height - bounds.height) < 2
+            Self.frame(window.native).map { Self.isSame($0, bounds) } == true
         }
         return sameFrame.first { Self.string($0.native, kAXTitleAttribute) == title } ?? sameFrame.first
+    }
+
+    /// Accessibility and the window server round a window's place each in its own way.
+    private static func isSame(_ one: CGRect, _ other: CGRect) -> Bool {
+        abs(one.minX - other.minX) < 2 && abs(one.minY - other.minY) < 2 && abs(one.width - other.width) < 2
+            && abs(one.height - other.height) < 2
     }
 
     func read(_ element: Element) -> ComputerReading<Element>? {
@@ -98,7 +138,18 @@ struct OhmMacComputerScreen: ComputerScreen {
         reading.isSecure = role == Self.secureField || subrole == Self.secureField
         reading.isWindowControl = subrole.map(Self.windowControls.contains) ?? false
         reading.frame = Self.frame(position: values[7], size: values[8])
+        if let attribute = Self.rowHolders[role] { keepRowsInView(&reading, of: element, attribute) }
         return reading
+    }
+
+    /// Leaves out the rows nobody sees, which can be thousands, and the columns, which hold the same cells again.
+    private func keepRowsInView(_ reading: inout ComputerReading<Element>, of element: Element, _ attribute: String) {
+        let visible = Self.elements(element.native, attribute)
+        guard !visible.isEmpty else { return }
+        let rows = Set(Self.elements(element.native, kAXRowsAttribute))
+        let columns = Set(Self.elements(element.native, kAXColumnsAttribute))
+        reading.children = reading.children.filter { !rows.contains($0) && !columns.contains($0) } + visible
+        reading.hiddenRows = max(0, rows.count - visible.count)
     }
 
     /// A value as a person reads it: text, or a number such as a checkbox's.
@@ -158,6 +209,94 @@ struct OhmMacComputerScreen: ComputerScreen {
         else { return false }
         return Self.set(element.native, kAXSelectedAttribute, kCFBooleanTrue)
     }
+
+    func perform(_ action: ComputerControlAction, on element: Element) -> Bool {
+        let name =
+            switch action {
+            case .showMenu: kAXShowMenuAction
+            case .open: "AXOpen"
+            case .cancel: kAXCancelAction
+            }
+        guard Self.actions(of: element.native).contains(name) else { return false }
+        let result = AXUIElementPerformAction(element.native, name as CFString)
+        return result == .success || result == .cannotComplete
+    }
+
+    func reveal(_ element: Element) -> Bool {
+        AXUIElementPerformAction(element.native, "AXScrollToVisible" as CFString) == .success
+    }
+
+    func scroll(_ element: Element, _ direction: ComputerDirection) -> Bool {
+        let isAcross = direction == .left || direction == .right
+        let bar = Self.element(
+            element.native, isAcross ? kAXHorizontalScrollBarAttribute : kAXVerticalScrollBarAttribute)
+        func place() -> Double? {
+            bar.flatMap { Self.attribute($0.native, kAXValueAttribute) as? NSNumber }?.doubleValue
+        }
+        let before = place()
+        if let action = Self.pageActions[direction] {
+            guard AXUIElementPerformAction(element.native, action as CFString) == .success else { return false }
+        } else {
+            guard let bar else { return false }
+            let end: CFNumber = (direction == .top ? 0 : 1) as NSNumber
+            guard Self.set(bar.native, kAXValueAttribute, end) else { return false }
+        }
+        // It moves a moment later, and at its end not at all.
+        for _ in 0..<15 where before != nil && place() == before { pause(0.02) }
+        return before == nil || place() != before
+    }
+
+    func set(_ element: Element, to value: String) -> Bool {
+        guard let held = Self.attribute(element.native, kAXValueAttribute) as? NSNumber else { return false }
+        func now() -> Double { (Self.attribute(element.native, kAXValueAttribute) as? NSNumber)?.doubleValue ?? 0 }
+        let plain = value.lowercased().trimmingCharacters(in: .whitespaces)
+        let isSwitch =
+            [kAXCheckBoxRole, kAXRadioButtonRole, kAXDisclosureTriangleRole].contains(
+                Self.string(element.native, kAXRoleAttribute) ?? "")
+        if isSwitch {
+            guard let isOn = ["on": true, "true": true, "1": true, "off": false, "false": false, "0": false][plain]
+            else { return false }
+            if (held.doubleValue != 0) != isOn { _ = press(element) }
+            for _ in 0..<25 where (now() != 0) != isOn { pause(0.02) }
+            return (now() != 0) == isOn
+        }
+        guard var wanted = Double(plain.replacingOccurrences(of: "%", with: "")) else { return false }
+        let ends = [kAXMinValueAttribute, kAXMaxValueAttribute].map {
+            (Self.attribute(element.native, $0) as? NSNumber)?.doubleValue
+        }
+        if let low = ends[0], let high = ends[1], high > low {
+            if plain.hasSuffix("%") { wanted = low + (high - low) * wanted / 100 }
+            wanted = min(max(wanted, low), high)
+        }
+        if Self.isSettable(element.native, kAXValueAttribute) {
+            _ = Self.set(element.native, kAXValueAttribute, wanted as NSNumber)
+            pause(0.05)
+        }
+        // A stepper only goes step by step, and a slider may keep to its marks.
+        var last = now()
+        while last != wanted {
+            let action = last < wanted ? kAXIncrementAction : kAXDecrementAction
+            guard AXUIElementPerformAction(element.native, action as CFString) == .success else { break }
+            pause(0.01)
+            let next = now()
+            if next == last || (next > wanted) != (last > wanted) { break }
+            last = next
+        }
+        return now() != held.doubleValue || held.doubleValue == wanted
+    }
+
+    func selectText(_ text: String?, in element: Element) -> Bool {
+        guard let held = value(of: element) as NSString?,
+            Self.isSettable(element.native, kAXSelectedTextRangeAttribute)
+        else { return false }
+        let found = text.map { held.range(of: $0) } ?? NSRange(location: 0, length: held.length)
+        guard found.location != NSNotFound else { return false }
+        var range = CFRange(location: found.location, length: found.length)
+        guard let native = AXValueCreate(.cfRange, &range) else { return false }
+        return Self.set(element.native, kAXSelectedTextRangeAttribute, native)
+    }
+
+    func selectedText(in element: Element) -> String? { Self.string(element.native, kAXSelectedTextAttribute) }
 
     func parent(of element: Element) -> Element? { Self.element(element.native, kAXParentAttribute) }
 
@@ -274,6 +413,12 @@ struct OhmMacComputerScreen: ComputerScreen {
 
     // MARK: - Actions - Coming Forward
 
+    /// Puts `window` over the app's others.
+    func raise(_ window: OhmMacComputerWindow) {
+        guard let element = self.window(filling: window.bounds, title: window.title) else { return }
+        AXUIElementPerformAction(element.native, kAXRaiseAction as CFString)
+    }
+
     /// Makes `window` the one keys go to, without bringing the app forward.
     func makeMain(_ window: Element) { _ = Self.set(window.native, kAXMainAttribute, kCFBooleanTrue) }
 
@@ -282,6 +427,7 @@ struct OhmMacComputerScreen: ComputerScreen {
         if let element, let window = Self.element(element.native, kAXWindowAttribute) ?? Self.asWindow(element) {
             AXUIElementPerformAction(window.native, kAXRaiseAction as CFString)
         }
+        earlier.windows = windowCount
         if !isInFront {
             earlier.app = NSWorkspace.shared.frontmostApplication
             Self.activate(app)
@@ -306,22 +452,67 @@ struct OhmMacComputerScreen: ComputerScreen {
     }
 
     /// Clicks with the pointer, and puts it back where the person had it.
-    func click(at point: CGPoint) throws {
+    func click(at point: CGPoint, _ click: ComputerClick) throws {
+        try checkReach(point)
+        let types: [CGEventType] = click.isRight ? [.rightMouseDown, .rightMouseUp] : [.leftMouseDown, .leftMouseUp]
+        try withPointer(at: point, flags: click.flags) { post in
+            for count in 1...click.count {
+                for type in types { post(type, point, count) }
+            }
+        }
+    }
+
+    func drag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws {
+        try checkReach(start)
+        try checkReach(end)
+        try withPointer(at: start, flags: flags) { post in
+            post(.leftMouseDown, start, 1)
+            pause(0.1)
+            for step in 1...20 {
+                let part = CGFloat(step) / 20
+                let place = CGPoint(x: start.x + (end.x - start.x) * part, y: start.y + (end.y - start.y) * part)
+                post(.leftMouseDragged, place, 1)
+            }
+            // What takes a drop looks for a moment first.
+            pause(0.15)
+            post(.leftMouseUp, end, 1)
+        }
+    }
+
+    private func checkReach(_ point: CGPoint) throws {
         guard isInFront, lies(under: point) else {
             throw BrowserBridgeError.scriptError(
                 "Something else covers that point of \(name), so nothing was clicked.")
         }
+    }
+
+    /// Moves the pointer to `start` and gives `work` what presses it, then puts it back.
+    private func withPointer(
+        at start: CGPoint, flags: UInt64, work: (_ post: (CGEventType, CGPoint, Int) -> Void) -> Void
+    ) throws {
         let source = CGEventSource(stateID: .privateState)
         let pointer = CGEvent(source: nil)?.location
-        for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+        func post(_ type: CGEventType, _ place: CGPoint, _ count: Int) {
+            let isRight = type == .rightMouseDown || type == .rightMouseUp
             let event = CGEvent(
-                mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
-            event?.flags = []
-            if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: 1) }
+                mouseEventSource: source, mouseType: type, mouseCursorPosition: place,
+                mouseButton: isRight ? .right : .left)
+            event?.flags = CGEventFlags(rawValue: flags)
+            if type != .mouseMoved { event?.setIntegerValueField(.mouseEventClickState, value: Int64(count)) }
             event?.post(tap: .cghidEventTap)
             pause(0.02)
         }
+        post(.mouseMoved, start, 0)
+        work(post)
         if let pointer { CGWarpMouseCursorPosition(pointer) }
+    }
+
+    func show(_ gesture: ComputerGesture, at frame: CGRect) {
+        let window = workingWindow
+        // One queue keeps the places in order.
+        DispatchQueue.main.async { OhmUsedApps.shared.show(gesture, at: frame, in: window) }
+        // The person sees where it goes before anything changes there.
+        if window?.isOnScreen == true { pause(OhmAgentPointerView.lead / .seconds(1)) }
     }
 
     func element(at point: CGPoint) -> Element? {
@@ -431,7 +622,7 @@ struct OhmMacComputerScreen: ComputerScreen {
 }
 
 /// A window on screen, as the window server lists it.
-struct OhmMacComputerWindow {
+struct OhmMacComputerWindow: Equatable {
     // MARK: - Variables
 
     let id: CGWindowID
@@ -440,13 +631,34 @@ struct OhmMacComputerWindow {
     let bounds: CGRect
     /// Only known once Ohm may record the screen.
     let title: String?
+    /// False for one that is minimized, hidden or in another desktop Space.
+    let isOnScreen: Bool
+
+    /// Where it is by now, as the person may have moved it.
+    var boundsNow: CGRect { Self.listed(.optionIncludingWindow, id).first?.bounds ?? bounds }
 
     // MARK: - Actions
 
+    /// Whether nothing covers it at `point`, a place on screen, but the window numbered `other`.
+    func isInSight(at point: CGPoint, through other: Int?) -> Bool {
+        Self.onScreen().first { $0.layer == 0 && $0.bounds.contains(point) && Int($0.id) != other }?.id == id
+    }
+
     /// Every visible window, frontmost first.
     static func onScreen() -> [OhmMacComputerWindow] {
-        let listed = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-        return (listed as? [[String: Any]] ?? []).compactMap { info in
+        listed([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+    }
+
+    /// The app's windows, those in sight first, without the scraps apps keep for themselves.
+    static func windows(of pid: pid_t) -> [OhmMacComputerWindow] {
+        let all = listed([.optionAll, .excludeDesktopElements], kCGNullWindowID).filter {
+            $0.pid == pid && $0.layer == 0 && $0.bounds.width > 40 && $0.bounds.height > 40
+        }
+        return all.filter(\.isOnScreen) + all.filter { !$0.isOnScreen && $0.title?.isEmpty == false }
+    }
+
+    private static func listed(_ option: CGWindowListOption, _ window: CGWindowID) -> [OhmMacComputerWindow] {
+        (CGWindowListCopyWindowInfo(option, window) as? [[String: Any]] ?? []).compactMap { info in
             guard let id = info[kCGWindowNumber as String] as? CGWindowID,
                 let pid = info[kCGWindowOwnerPID as String] as? pid_t,
                 let box = info[kCGWindowBounds as String] as? NSDictionary,
@@ -455,7 +667,8 @@ struct OhmMacComputerWindow {
             else { return nil }
             return OhmMacComputerWindow(
                 id: id, pid: pid, layer: info[kCGWindowLayer as String] as? Int ?? 0, bounds: bounds,
-                title: info[kCGWindowName as String] as? String)
+                title: info[kCGWindowName as String] as? String,
+                isOnScreen: info[kCGWindowIsOnscreen as String] as? Bool ?? false)
         }
     }
 }

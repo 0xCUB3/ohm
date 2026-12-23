@@ -111,7 +111,6 @@ struct OrbitAskProse {
 
     let metrics: OrbitAskTextMetrics
     let colorScheme: ColorScheme
-    let scale: CGFloat
     var isMuted = false
 
     private var color: OrbitPlatformColor { isMuted ? .orbitSecondary : .orbitPrimary }
@@ -119,7 +118,7 @@ struct OrbitAskProse {
     // MARK: - Actions
 
     nonisolated private func isLike(_ other: OrbitAskProse) -> Bool {
-        metrics == other.metrics && colorScheme == other.colorScheme && scale == other.scale && isMuted == other.isMuted
+        metrics == other.metrics && colorScheme == other.colorScheme && isMuted == other.isMuted
     }
 
     func sections(of blocks: [BrowserAskMathParser.Block]) -> [Section] {
@@ -265,18 +264,15 @@ struct OrbitAskProse {
     }
 
     private func equation(_ latex: String, raw: String, link: URL?, size: CGFloat) -> NSAttributedString {
-        guard link == nil,
-            let drawn = BrowserAskInlineMathCache.shared.render(
-                latex: latex, fontSize: size + 0.5, colorScheme: colorScheme, scale: scale, isMuted: isMuted)
+        let formula = BrowserAskFormulaAttachment.named(
+            latex, fontSize: size + 0.5, color: isMuted ? .secondary : .primary, colorScheme: colorScheme)
+        guard link == nil, let formula
         else {
             let text = NSMutableAttributedString(attributedString: string(link == nil ? raw : latex, font(size)))
             if let link { text.addAttribute(.link, value: link, range: NSRange(location: 0, length: text.length)) }
             return text
         }
-        let attachment = NSTextAttachment()
-        attachment.image = drawn.image
-        attachment.bounds = CGRect(origin: CGPoint(x: 0, y: -drawn.descent), size: drawn.image.size)
-        let text = NSMutableAttributedString(attachment: attachment)
+        let text = NSMutableAttributedString(attachment: formula)
         text.addAttributes([.orbitSource: raw, .font: font(size)], range: NSRange(location: 0, length: text.length))
         return text
     }

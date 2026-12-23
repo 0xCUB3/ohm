@@ -107,11 +107,11 @@ public sealed record SiteControlNavigation(SiteControlSpace? Space, SiteControlP
         SiteBlockingReading? blocking, IReadOnlyList<SiteControlActionReading> offered) {
         if (blocking is null || target.Origin is not { } origin) return null;
         var lists = app.Filters.States();
-        var kinds = lists.Lists.Where(state => state.IsOn).SelectMany(state => state.List.Blocks).ToHashSet();
-        var level = lists.IsCustomized ? SiteControlLabel.Custom.Text : lists.Level.Title;
+        var kinds = lists.Kinds.Where(state => state.IsOn).Select(state => state.Kind);
+        var level = (lists.IsCustomized ? SiteControlLabel.Custom : SiteControlLabel.Recommended).Text;
         bool active = blocking.Switch.IsOn;
         var badges = new List<SiteControlBlockingBadge> { new(level, "shield.lefthalf.filled", false) };
-        badges.AddRange(ContentBlockKind.All.Where(kinds.Contains).Select(kind => new SiteControlBlockingBadge(kind.Title, kind.Symbol, active)));
+        badges.AddRange(kinds.Select(kind => new SiteControlBlockingBadge(kind.Title, kind.Symbol, active)));
         bool hidesElements = page.SiteControlAddress is { } address && new PageBlocksElements(address).Answer(app);
         if (hidesElements) badges.Add(new(SiteControlLabel.HiddenByYou.Text, "rectangle.dashed", active));
         var rows = new[] { SiteControlAction.BlockElement, hidesElements ? SiteControlAction.ShowBlockedElements : null };

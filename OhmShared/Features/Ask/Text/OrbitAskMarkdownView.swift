@@ -86,13 +86,12 @@ private struct OrbitAskBlocksView: View {
     let isMuted: Bool
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.displayScale) private var displayScale
     @Environment(\.orbitAskFound) private var found
 
     // MARK: - Body
 
     var body: some View {
-        let prose = OrbitAskProse(metrics: metrics, colorScheme: colorScheme, scale: displayScale, isMuted: isMuted)
+        let prose = OrbitAskProse(metrics: metrics, colorScheme: colorScheme, isMuted: isMuted)
         let sections = prose.sections(of: blocks)
         VStack(alignment: .leading, spacing: metrics.blockSpacing) {
             ForEach(Array(sections.enumerated()), id: \.offset) { index, section in

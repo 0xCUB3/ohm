@@ -2,9 +2,8 @@ import AppKit
 import OhmCore
 import SwiftUI
 
-/// The pages a chat works in, as Safari's Tab Overview draws tabs, in a column beside it, the newest first. One opens
-/// into its tab, and closes from the button the pointer brings up. The one Ask works in now is pictured over and over while the cards are on screen,
-/// and the others once.
+/// The pages and apps a chat works in, as Safari's Tab Overview draws tabs, in a column beside it, the newest first. A
+/// page opens into its tab and an app comes forward. The one Ask works in now is live while the cards are on screen.
 struct OrbitAskPageCards: View {
     // MARK: - Types
 
@@ -16,42 +15,69 @@ struct OrbitAskPageCards: View {
         var isAgents: Bool { tab.placement == .agent }
     }
 
+    @MainActor
+    enum Item: Identifiable {
+        case page(Page)
+        case app(OhmUsedApp)
+
+        nonisolated var id: String {
+            switch self {
+            case .page(let page): page.id.uuidString
+            case .app(let app): app.id
+            }
+        }
+    }
+
     // MARK: - Static Variables
 
     static let hiddenKey = "ohm.ask.pagesHidden"
     static let width: CGFloat = 208
 
-    /// The tabs `thread` opened and the person's it works in, newest first, without a locked Space's.
-    static func pages(
+    /// The tabs `thread` opened and the person's it works in, without a locked Space's, and the apps it uses, newest
+    /// first.
+    static func items(
         of thread: BrowserAskThread, workedTabIDs: [UUID], in model: BrowserRootModel
-    ) -> [Page] {
+    ) -> [Item] {
         guard !model.browser.isPrivateBrowsing else { return [] }
-        return model.browser.spaceModels.filter { !model.spaceAccess.isLocked($0) }.flatMap { space in
+        let pages = model.browser.spaceModels.filter { !model.spaceAccess.isLocked($0) }.flatMap { space in
             space.tabs.models.filter { $0.agentID == thread.id || workedTabIDs.contains($0.id) }
                 .map { Page(tab: $0, space: space) }
         }.reversed()
+        var apps = OhmUsedApps.shared.apps(of: thread.id)[...]
+        var items: [Item] = []
+        for page in pages {
+            while let app = apps.first, app.since >= page.tab.lastActivatedAt { items.append(.app(apps.removeFirst())) }
+            items.append(.page(page))
+        }
+        items += apps.map(Item.app)
+        return items
     }
 
     // MARK: - Variables
 
     let model: BrowserRootModel
     let thread: BrowserAskThread
-    let pages: [Page]
+    let items: [Item]
     /// The tab Ask works in now.
     let workingID: UUID?
+
+    private var agentTabCount: Int {
+        items.count { if case .page(let page) = $0 { page.isAgents } else { false } }
+    }
+
+    private var worksInApp: Bool {
+        items.contains { if case .app(let app) = $0 { app.phase == .working } else { false } }
+    }
 
     // MARK: - Body
 
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 14) {
-                ForEach(pages) { page in
-                    OrbitAskPageCard(
-                        model: model, thread: thread, page: page, isWorking: thread.isRunning && page.id == workingID
-                    )
-                    .transition(.scale(scale: 0.86).combined(with: .opacity))
+                ForEach(items) { item in
+                    card(item).transition(.scale(scale: 0.86).combined(with: .opacity))
                 }
-                if !thread.isRunning, pages.count(where: \.isAgents) > 1 {
+                if !thread.isRunning, agentTabCount > 1 {
                     Button("Close All") { model.browser.closeAgentTabs(of: thread.id, keepingShown: false) }
                         .buttonStyle(.borderless)
                         .foregroundStyle(.secondary)
@@ -61,19 +87,78 @@ struct OrbitAskPageCards: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 12)
-            .animation(.spring(duration: 0.35, bounce: 0.15), value: pages.map(\.id))
+            .animation(.spring(duration: 0.35, bounce: 0.15), value: items.map(\.id))
         }
         .frame(width: Self.width)
         .accessibilityIdentifier("orbit-ask-pages")
     }
+
+    @ViewBuilder
+    private func card(_ item: Item) -> some View {
+        switch item {
+        case .page(let page):
+            OrbitAskPageCard(
+                model: model, thread: thread, page: page,
+                isWorking: thread.isRunning && page.id == workingID && !worksInApp)
+        case .app(let app):
+            OrbitAskAppCard(app: app)
+        }
+    }
+}
+
+/// A picture that opens what it shows, with its icon and name under it and a close button under the pointer.
+private struct OrbitAskCard<Picture: View, Icon: View>: View {
+    // MARK: - Variables
+
+    let title: String
+    let openLabel: LocalizedStringKey
+    /// What the button under the pointer does, or nil for a card without one.
+    let close: (label: LocalizedStringKey, action: () -> Void)?
+    let open: () -> Void
+    @ViewBuilder let picture: Picture
+    @ViewBuilder let icon: Icon
+
+    @State private var isHovered = false
+    private let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+
+    // MARK: - Body
+
+    var body: some View {
+        VStack(spacing: 7) {
+            Button(action: open) {
+                picture
+                    .background(.background)
+                    .clipShape(shape)
+                    .overlay { shape.strokeBorder(.primary.opacity(isHovered ? 0.2 : 0.1), lineWidth: 0.5) }
+                    .shadow(color: .black.opacity(isHovered ? 0.16 : 0.09), radius: isHovered ? 9 : 6, y: 2)
+            }
+            .buttonStyle(.plain)
+            .overlay(alignment: .topLeading) {
+                if let close {
+                    Button(close.label, systemImage: "xmark", action: close.action)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 10, size: CGSize(width: 22, height: 22)))
+                        .background(.regularMaterial, in: .circle)
+                        .padding(6)
+                        .help(close.label)
+                        .opacity(isHovered ? 1 : 0)
+                }
+            }
+            HStack(spacing: 6) {
+                icon
+                Text(verbatim: title).font(.subheadline).lineLimit(1)
+            }
+            .foregroundStyle(.secondary)
+        }
+        .onHover { inside in withAnimation(OrbitTokens.hoverFade) { isHovered = inside } }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(openLabel))
+        .accessibilityAction(.default, open)
+        .accessibilityActions { if let close { Button(close.label, action: close.action) } }
+    }
 }
 
 private struct OrbitAskPageCard: View {
-    // MARK: - Static Variables
-
-    private static let size = CGSize(width: OrbitAskPageCards.width - 24, height: 115)
-    private static let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-
     // MARK: - Variables
 
     let model: BrowserRootModel
@@ -82,53 +167,28 @@ private struct OrbitAskPageCard: View {
     let isWorking: Bool
 
     @State private var picture: NSImage?
-    @State private var isHovered = false
 
     // MARK: - Body
 
     var body: some View {
         let title = page.tab.shownTitle(in: model.browser.core.state)
-        VStack(spacing: 7) {
-            Button(action: open) {
-                OrbitAskPagePicture(
-                    picture: $picture, model: model, entry: (page.tab, page.space), isLive: isWorking,
-                    finishedSteps: isWorking ? thread.runningTurn?.steps.count { $0.isFinished } ?? 0 : 0
-                )
-                .frame(width: Self.size.width, height: Self.size.height)
-                .background(.background)
-                .clipShape(Self.shape)
-                .overlay { Self.shape.strokeBorder(.primary.opacity(isHovered ? 0.2 : 0.1), lineWidth: 0.5) }
-                .shadow(color: .black.opacity(isHovered ? 0.16 : 0.09), radius: isHovered ? 9 : 6, y: 2)
-            }
-            .buttonStyle(.plain)
-            .overlay(alignment: .topLeading) {
-                if page.isAgents {
-                    Button("Close Tab", systemImage: "xmark") { model.closeAgentTab(page.id, in: page.space) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(BrowserFieldButtonStyle(symbolSize: 10, size: CGSize(width: 22, height: 22)))
-                        .background(.regularMaterial, in: .circle)
-                        .padding(6)
-                        .help("Close Tab")
-                        .opacity(isHovered ? 1 : 0)
-                }
-            }
-            HStack(spacing: 6) {
-                OrbitTabFaviconView(
-                    tab: page.tab, favicons: model.browser.core.state.favicons, size: 14, cornerRadius: 3,
-                    isLoading: isWorking)
-                Text(verbatim: title).font(.subheadline).lineLimit(1)
-            }
-            .foregroundStyle(.secondary)
+        OrbitAskCard(
+            title: title, openLabel: "Go to \(title)",
+            close: page.isAgents ? ("Close Tab", { model.closeAgentTab(page.id, in: page.space) }) : nil,
+            open: open
+        ) {
+            OrbitAskPagePicture(
+                picture: $picture, model: model, entry: (page.tab, page.space), isLive: isWorking,
+                finishedSteps: isWorking ? thread.runningTurn?.steps.count { $0.isFinished } ?? 0 : 0
+            )
+            .frame(width: OrbitAskPageCards.width - 24, height: 115)
+        } icon: {
+            OrbitTabFaviconView(
+                tab: page.tab, favicons: model.browser.core.state.favicons, size: 14, cornerRadius: 3,
+                isLoading: isWorking)
         }
-        .onHover { inside in withAnimation(OrbitTokens.hoverFade) { isHovered = inside } }
         .contextMenu {
             if page.isAgents { OrbitAgentTabMenu(tab: page.tab, space: page.space, model: model) }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(Text("Go to \(title)"))
-        .accessibilityAction(.default, open)
-        .accessibilityAction(named: "Close Tab") {
-            if page.isAgents { model.closeAgentTab(page.id, in: page.space) }
         }
         .accessibilityIdentifier("orbit-ask-page-card")
     }
@@ -138,6 +198,148 @@ private struct OrbitAskPageCard: View {
     private func open() {
         if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
         model.showAgentTab(page.id)
+    }
+}
+
+/// An app Ask uses. Its card is the window itself, small, and brings the app forward.
+private struct OrbitAskAppCard: View {
+    let app: OhmUsedApp
+
+    var body: some View {
+        OrbitAskCard(
+            title: app.app.name, openLabel: "Go to \(app.app.name)",
+            close: (
+                app.phase == .working ? "Stop Using \(app.app.name)" : "Remove", { OhmUsedApps.shared.remove(app) }
+            ),
+            open: app.open
+        ) {
+            OrbitAskAppPicture(app: app, room: CGSize(width: OrbitAskPageCards.width - 24, height: 176))
+        } icon: {
+            OrbitAskAppIcon(app: app, size: 16)
+        }
+        .contextMenu {
+            Group {
+                Button("Show \(app.app.name)", systemImage: "macwindow", action: app.open)
+                Button(
+                    app.phase == .working ? "Stop Using \(app.app.name)" : "Remove",
+                    systemImage: app.phase == .working ? "stop.circle" : "xmark"
+                ) { OhmUsedApps.shared.remove(app) }
+            }
+            .labelStyle(.titleAndIcon)
+        }
+        .accessibilityIdentifier("orbit-ask-app-card")
+    }
+}
+
+private struct OrbitAskAppIcon: View {
+    let app: OhmUsedApp
+    let size: CGFloat
+
+    var body: some View {
+        if let icon = app.icon { Image(nsImage: icon).resizable().frame(width: size, height: size) }
+    }
+}
+
+/// The window Ask works in, live while it does, with where it works. An app Ohm may not picture shows its icon.
+struct OrbitAskAppPicture: View {
+    let app: OhmUsedApp
+    /// It takes the window's own shape within this.
+    let room: CGSize
+    var pointerSize: CGFloat = 15
+
+    var body: some View {
+        let size = app.window?.bounds.size ?? CGSize(width: 16, height: 10)
+        let scale = min(room.width / size.width, room.height / size.height)
+        ZStack {
+            if let picture = app.picture {
+                Image(nsImage: picture).resizable().transition(.opacity)
+            } else {
+                OrbitAskAppIcon(app: app, size: 32).opacity(0.6).frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .overlay { OhmAgentPointerView(mark: app.mark, size: pointerSize, stays: true) }
+        .frame(width: size.width * scale, height: size.height * scale)
+        .animation(.easeOut(duration: 0.2), value: app.picture == nil)
+        .task(id: Follow(window: app.window?.id, size: app.window?.bounds.size, phase: app.phase)) {
+            await app.follow()
+        }
+    }
+
+    private struct Follow: Equatable {
+        let window: CGWindowID?
+        let size: CGSize?
+        let phase: OhmUsedApp.Phase
+    }
+}
+
+/// What Ask works in now, above the message field where there is no room for the cards: small, live, and gone with the
+/// task, as Safari keeps a playing video's controls out of the way.
+struct OrbitAskWorkingCard: View {
+    // MARK: - Variables
+
+    let model: BrowserRootModel
+    let thread: BrowserAskThread
+    let item: OrbitAskPageCards.Item
+    @State private var picture: NSImage?
+    @State private var isHovered = false
+
+    // MARK: - Body
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                Group {
+                    switch item {
+                    case .page(let page):
+                        OrbitAskPagePicture(
+                            picture: $picture, model: model, entry: (page.tab, page.space), isLive: true, width: 400,
+                            finishedSteps: thread.runningTurn?.steps.count { $0.isFinished } ?? 0, pointerSize: 11
+                        )
+                        .frame(width: 84, height: 52)
+                    case .app(let app):
+                        OrbitAskAppPicture(app: app, room: CGSize(width: 84, height: 52), pointerSize: 11)
+                    }
+                }
+                .background(.background)
+                .clipShape(.rect(cornerRadius: 5))
+                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.1), lineWidth: 0.5) }
+                switch item {
+                case .page(let page):
+                    OrbitTabFaviconView(
+                        tab: page.tab, favicons: model.browser.core.state.favicons, size: 16, cornerRadius: 3)
+                case .app(let app):
+                    OrbitAskAppIcon(app: app, size: 18)
+                }
+                Text(verbatim: title).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(6)
+            .background(.fill.quaternary.opacity(isHovered ? 1.6 : 1), in: .rect(cornerRadius: 10))
+            .contentShape(.rect(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in withAnimation(OrbitTokens.hoverFade) { isHovered = inside } }
+        .help("Go to \(title)")
+        .accessibilityLabel(Text("Go to \(title)"))
+        .accessibilityIdentifier("orbit-ask-working-card")
+    }
+
+    private var title: String {
+        switch item {
+        case .page(let page): page.tab.shownTitle(in: model.browser.core.state)
+        case .app(let app): app.app.name
+        }
+    }
+
+    // MARK: - Actions
+
+    private func open() {
+        switch item {
+        case .page(let page):
+            if model.browser.shownSpace?.id != page.space.id { model.browser.selectSpace(page.space.id) }
+            model.showAgentTab(page.id)
+        case .app(let app): app.open()
+        }
     }
 }
 
@@ -151,6 +353,7 @@ struct OrbitAskPagePicture: View {
     var width: CGFloat = 760
     /// What a step did shows as soon as it is done, not at the next look.
     var finishedSteps = 0
+    var pointerSize: CGFloat = 15
 
     private var isLoading: Bool { page()?.live.isLoading == true }
 
@@ -160,6 +363,12 @@ struct OrbitAskPagePicture: View {
                 // It fills its place from the top, whatever shape the page's window has.
                 Color.clear.overlay(alignment: .top) {
                     Image(nsImage: picture).resizable().aspectRatio(contentMode: .fill)
+                        .overlay {
+                            if isLive {
+                                OhmAgentPointerView(
+                                    mark: OhmPageMarks.shared.marks[entry.tab.id], size: pointerSize, stays: true)
+                            }
+                        }
                 }
                 .transition(.opacity)
             } else {

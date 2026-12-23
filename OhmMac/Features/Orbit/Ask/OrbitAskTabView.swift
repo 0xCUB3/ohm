@@ -331,9 +331,20 @@ private struct OrbitAskTabContent: View {
         )
     }
 
-    private var chatPages: [OrbitAskPageCards.Page] {
+    private var chatItems: [OrbitAskPageCards.Item] {
         guard let model, let thread else { return [] }
-        return OrbitAskPageCards.pages(of: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [], in: model)
+        return OrbitAskPageCards.items(of: thread, workedTabIDs: ask.previewTabIDs[thread.id] ?? [], in: model)
+    }
+
+    /// What Ask works in now, unless it is the page the person has beside the chat.
+    private func workingItem(in items: [OrbitAskPageCards.Item]) -> OrbitAskPageCards.Item? {
+        guard let model, let thread, thread.isRunning else { return nil }
+        let workingID = ask.previewTabIDs[thread.id]?.first
+        return items.first { if case .app(let app) = $0 { app.phase == .working } else { false } }
+            ?? items.first {
+                guard case .page(let page) = $0 else { return false }
+                return page.id == workingID && !model.browser.shownCards.contains { $0.id == page.id }
+            }
     }
 
     private func startFreshThread() -> BrowserAskThread {
@@ -352,10 +363,11 @@ private struct OrbitAskTabContent: View {
     // MARK: - Actions - Header & Threads
 
     private func conversation(width mainWidth: CGFloat, inlineHistory: Bool) -> some View {
-        let pages = isDrawer ? [] : chatPages
+        let items = chatItems
         // The chat keeps the room it needs, so a narrow window has no cards.
-        let hasRoom = mainWidth >= OrbitAskPageCards.width + 420
-        let showsPages = !hidesPages && hasRoom && !pages.isEmpty
+        let hasRoom = !isDrawer && mainWidth >= OrbitAskPageCards.width + 420
+        let showsPages = !hidesPages && hasRoom && !items.isEmpty
+        let working = hasRoom ? nil : workingItem(in: items)
         let room = showsPages ? mainWidth - OrbitAskPageCards.width : mainWidth
         let width = isDrawer ? mainWidth : min(room, Self.readingWidth + 2 * OrbitTokens.inset)
         return VStack(spacing: 0) {
@@ -369,7 +381,7 @@ private struct OrbitAskTabContent: View {
                     }
                     Spacer(minLength: 8)
                     if !inlineHistory { newThreadButton }
-                    if hasRoom, !pages.isEmpty {
+                    if hasRoom, !items.isEmpty {
                         Button(
                             hidesPages ? "Show Pages" : "Hide Pages",
                             systemImage: hidesPages ? "rectangle.stack" : "rectangle.stack.fill"
@@ -402,7 +414,20 @@ private struct OrbitAskTabContent: View {
                     VStack(spacing: 0) {
                         transcriptArea(contentWidth: width)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        approvalDock.frame(maxWidth: isDrawer ? .infinity : width)
+                        Group {
+                            if let working, let model, let thread, thread.pendingApproval == nil {
+                                OrbitAskWorkingCard(model: model, thread: thread, item: working)
+                                    .id(working.id)
+                                    .padding(.horizontal, OrbitTokens.inset)
+                                    .padding(.bottom, 8)
+                                    .transition(
+                                        .scale(scale: CGFloat(DesignMotion.entranceScale), anchor: .bottom)
+                                            .combined(with: .opacity))
+                            }
+                            approvalDock
+                        }
+                        .frame(maxWidth: isDrawer ? .infinity : width)
+                        .animation(.spring(duration: 0.3, bounce: 0.1), value: working?.id)
                         composerBar()
                             .frame(maxWidth: isDrawer ? .infinity : width)
                     }
@@ -410,7 +435,7 @@ private struct OrbitAskTabContent: View {
                     .geometryGroup()
                     if showsPages, let model, let thread {
                         OrbitAskPageCards(
-                            model: model, thread: thread, pages: pages, workingID: ask.previewTabIDs[thread.id]?.first
+                            model: model, thread: thread, items: items, workingID: ask.previewTabIDs[thread.id]?.first
                         )
                         .id(thread.id)
                         .transition(.move(edge: .trailing).combined(with: .opacity))

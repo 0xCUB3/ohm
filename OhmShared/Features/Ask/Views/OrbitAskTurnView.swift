@@ -149,7 +149,7 @@ struct OrbitAskTurnView: View {
         let openLink = onOpenLink ?? ask.openLink
         return OrbitAskStepActions(
             folder: thread.workspacePath,
-            work: { [ask] in await ask.work(of: $0) },
+            work: { [ask, id = thread.id] in await ask.work(of: $0, in: id) },
             openPage: { [spaceID = turn.spaceID ?? thread.spaceID] page in
                 guard let address = page.address, let url = URL(string: address) else { return }
                 _ = openLink?(url, BrowserAskReadPage(address: address, tabID: page.tabID, spaceID: spaceID))

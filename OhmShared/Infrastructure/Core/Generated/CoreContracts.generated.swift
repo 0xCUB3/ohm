@@ -388,6 +388,7 @@ enum Change: Sendable {
     case cloudSyncAdvanced(CloudSyncAdvanced)
     case cloudTransportChanged(CloudTransportChanged)
     case contentRuleListsChanged(ContentRuleListsChanged)
+    case cosmeticFiltersChanged(CosmeticFiltersChanged)
     case dataDeleted(DataDeleted)
     case deviceAppearanceChanged(DeviceAppearanceChanged)
     case downloadApprovalAsked(DownloadApprovalAsked)
@@ -505,6 +506,11 @@ enum Change: Sendable {
     /// The `ContentRuleListsChanged` this change carries, or nil for another member.
     var contentRuleListsChanged: ContentRuleListsChanged? {
         if case .contentRuleListsChanged(let value) = self { value } else { nil }
+    }
+
+    /// The `CosmeticFiltersChanged` this change carries, or nil for another member.
+    var cosmeticFiltersChanged: CosmeticFiltersChanged? {
+        if case .cosmeticFiltersChanged(let value) = self { value } else { nil }
     }
 
     /// The `DataDeleted` this change carries, or nil for another member.
@@ -915,6 +921,7 @@ enum Rejection: Equatable, Error, Sendable {
     case extensionReviewNotInWindow(ExtensionReviewNotInWindow)
     case extensionReviewPageMismatch(ExtensionReviewPageMismatch)
     case fileUnreadable(FileUnreadable)
+    case filterBackupInvalid(FilterBackupInvalid)
     case filterListAddressInvalid(FilterListAddressInvalid)
     case filterListTextInvalid(FilterListTextInvalid)
     case filterListTextTooLarge(FilterListTextTooLarge)
@@ -1270,6 +1277,11 @@ enum Rejection: Equatable, Error, Sendable {
     /// The `FileUnreadable` this rejection carries, or nil for another member.
     var fileUnreadable: FileUnreadable? {
         if case .fileUnreadable(let value) = self { value } else { nil }
+    }
+
+    /// The `FilterBackupInvalid` this rejection carries, or nil for another member.
+    var filterBackupInvalid: FilterBackupInvalid? {
+        if case .filterBackupInvalid(let value) = self { value } else { nil }
     }
 
     /// The `FilterListAddressInvalid` this rejection carries, or nil for another member.
@@ -2070,6 +2082,7 @@ enum Rejection: Equatable, Error, Sendable {
         case .duplicateSearchShortcut(let value): value.message
         case .extensionNotChangeable(let value): value.message
         case .fileUnreadable(let value): value.message
+        case .filterBackupInvalid(let value): value.message
         case .filterListTextInvalid(let value): value.message
         case .filterListTextTooLarge(let value): value.message
         case .guideSpaceLocked(let value): value.message
@@ -2599,6 +2612,7 @@ extension Change {
         case .cloudSyncAdvanced(let change): change.apply(to: state)
         case .cloudTransportChanged(let change): change.apply(to: state)
         case .contentRuleListsChanged(let change): change.apply(to: state)
+        case .cosmeticFiltersChanged(let change): change.apply(to: state)
         case .dataDeleted(let change): change.apply(to: state)
         case .deviceAppearanceChanged(let change): change.apply(to: state)
         case .downloadApprovalAsked(let change): change.apply(to: state)
@@ -2688,6 +2702,7 @@ extension Change {
         case .cloudSyncAdvanced(let change): change.apply(to: core, in: &batch)
         case .cloudTransportChanged(let change): change.apply(to: core, in: &batch)
         case .contentRuleListsChanged(let change): change.apply(to: core, in: &batch)
+        case .cosmeticFiltersChanged(let change): change.apply(to: core, in: &batch)
         case .dataDeleted(let change): change.apply(to: core, in: &batch)
         case .deviceAppearanceChanged(let change): change.apply(to: core, in: &batch)
         case .downloadApprovalAsked(let change): change.apply(to: core, in: &batch)
@@ -2777,6 +2792,7 @@ extension Change {
         case .cloudSyncAdvanced(let change): change.note(in: &receipts)
         case .cloudTransportChanged(let change): change.note(in: &receipts)
         case .contentRuleListsChanged(let change): change.note(in: &receipts)
+        case .cosmeticFiltersChanged(let change): change.note(in: &receipts)
         case .dataDeleted(let change): change.note(in: &receipts)
         case .deviceAppearanceChanged(let change): change.note(in: &receipts)
         case .downloadApprovalAsked(let change): change.note(in: &receipts)
@@ -3741,6 +3757,12 @@ struct CheckCustomFilterList: Query, Equatable, Sendable {
     let url: String
 }
 
+struct CheckFilters: Query, Equatable, Sendable {
+    typealias Answer = [FilterProblem]
+
+    let text: String
+}
+
 struct CheckForUpdates: Equatable, Sendable {
 }
 
@@ -4416,6 +4438,9 @@ struct CosmeticFilters: Equatable, Sendable {
     let pending: Bool
 }
 
+struct CosmeticFiltersChanged: CoreChange, Equatable, Sendable {
+}
+
 struct CreateFolder: Intent, SessionIntent, Equatable, Sendable {
     let workspaceID: UUID
     let spaceID: UUID
@@ -4615,6 +4640,9 @@ struct CustomFilterList: Equatable, Sendable, Identifiable {
     let id: UUID
     let url: String?
     let isOn: Bool
+    let name: String?
+    let summary: String?
+    let group: FilterListGroup
 }
 
 struct CustomFilterListLimitReached: Equatable, Sendable {
@@ -4631,9 +4659,10 @@ struct CustomFilterListRejected: Equatable, Sendable {
 struct CustomFilterListState: Equatable, Sendable {
     let list: CustomFilterList
     let title: String
+    let health: FilterListHealth
     let updatedAt: Date?
-    let isFailing: Bool
-    let isTooLarge: Bool
+    let updatesItself: Bool
+    let scope: FilterListScope
 }
 
 struct CustomFiltersTooLarge: Equatable, Sendable {
@@ -4738,6 +4767,13 @@ struct DeleteTabs: Intent, SessionIntent, Equatable, Sendable {
     let windowID: UUID
     let spaceID: UUID
     let selection: TabSelection
+}
+
+struct DescribeCustomFilterList: Intent, Equatable, Sendable, Identifiable {
+    let id: UUID
+    let name: String?
+    let summary: String?
+    let group: FilterListGroup
 }
 
 struct DescribeFindCompletion: Query, Equatable, Sendable {
@@ -5496,6 +5532,11 @@ struct ExpandSavedTabs: Intent, SessionIntent, Equatable, Sendable {
     let isExpanded: Bool
 }
 
+struct ExportFilterBackup: Query, Equatable, Sendable {
+    typealias Answer = String
+
+}
+
 struct ExportPage: PageRequest, Equatable, Sendable {
     typealias Answer = Bool
 
@@ -5741,6 +5782,12 @@ struct FileUnreadable: Equatable, Sendable {
     }
 }
 
+struct FilterBackupInvalid: Equatable, Sendable {
+    var message: LocalizedStringResource {
+        LocalizedStringResource("This isn’t an Ad Blocker backup.")
+    }
+}
+
 struct FilterDownload: Equatable, Sendable, Identifiable {
     let id: UUID
     let url: String
@@ -5767,15 +5814,40 @@ struct FilterDownloadTooLarge: Intent, Equatable, Sendable, Identifiable {
     let id: UUID
 }
 
+struct FilterKindState: Equatable, Sendable {
+    let kind: ContentBlockKind
+    let isOn: Bool
+    let isCustomized: Bool
+}
+
 struct FilterListAddressInvalid: Equatable, Sendable {
     let url: String
 }
 
-struct FilterListState: Equatable, Sendable {
+struct FilterListDetails: Equatable, Sendable {
+    let address: String?
+    let homepage: String?
+    let version: String?
+    let license: String?
+    let rules: Int?
+    let bytes: Int?
+}
+
+struct FilterListScope: Equatable, Sendable {
+    static let everywhere = FilterListScope(reach: FilterListReach.everywhere, sites: [])
+
+    var reach: FilterListReach
+    var sites: [String]
+}
+
+struct FilterListState: Equatable, Sendable, Identifiable {
     let list: FilterList
+    let id: UUID
     let isOn: Bool
+    let health: FilterListHealth
     let updatedAt: Date?
-    let isFailing: Bool
+    let updatesItself: Bool
+    let scope: FilterListScope
 }
 
 struct FilterListTextInvalid: Equatable, Sendable {
@@ -5791,15 +5863,22 @@ struct FilterListTextTooLarge: Equatable, Sendable {
 }
 
 struct FilterLists: Equatable, Sendable {
-    let level: ContentBlockingLevel
+    let isOn: Bool
     let isCustomized: Bool
+    let kinds: [FilterKindState]
     let lists: [FilterListState]
     let customLists: [CustomFilterListState]
     let customFilters: String
+    let schedule: FilterUpdateSchedule
 }
 
 struct FilterListsChanged: CoreChange, Equatable, Sendable {
     let lists: FilterLists
+}
+
+struct FilterProblem: Equatable, Sendable {
+    let line: Int
+    let kind: FilterProblemKind
 }
 
 struct FindBarCount: Equatable, Sendable {
@@ -6078,6 +6157,18 @@ struct GetEnginePreferences: Query, Equatable, Sendable {
 
 }
 
+struct GetFilterListDetails: Query, Equatable, Sendable, Identifiable {
+    typealias Answer = FilterListDetails
+
+    let id: UUID
+}
+
+struct GetFilterListText: Query, Equatable, Sendable, Identifiable {
+    typealias Answer = String
+
+    let id: UUID
+}
+
 struct GetFilterLists: Query, Equatable, Sendable {
     typealias Answer = FilterLists
 
@@ -6238,6 +6329,11 @@ struct ImportExtensionInstall: Equatable, Sendable {
     let name: String
     let iconPath: String?
     let spaceIDs: [UUID]
+}
+
+struct ImportFilterBackup: Intent, Equatable, Sendable {
+    let spaceID: UUID
+    let text: String
 }
 
 struct ImportLeftOut: Equatable, Sendable {
@@ -9093,6 +9189,9 @@ struct ReselectSidebarItems: Equatable, Sendable {
 struct ResetDeviceAppearance: Intent, DeviceAppearanceIntent, Equatable, Sendable {
 }
 
+struct ResetFilterLists: Intent, Equatable, Sendable {
+}
+
 struct ResetPageScale: PageRequest, Equatable, Sendable {
     typealias Answer = Bool
 
@@ -9636,8 +9735,8 @@ struct SetCloudSyncEnabled: Intent, CloudSyncControlIntent, Equatable, Sendable 
     let isEnabled: Bool
 }
 
-struct SetContentBlockingLevel: Intent, Equatable, Sendable {
-    let level: ContentBlockingLevel
+struct SetContentBlocking: Intent, Equatable, Sendable {
+    let isOn: Bool
 }
 
 struct SetCredentialPreferences: Intent, SessionIntent, Equatable, Sendable {
@@ -9686,9 +9785,33 @@ struct SetExtensionSites: Intent, ExtensionIntent, Equatable, Sendable {
     let access: ExtensionSiteAccess
 }
 
+struct SetFilterKind: Intent, Equatable, Sendable {
+    let kind: ContentBlockKind
+    let isOn: Bool
+}
+
 struct SetFilterList: Intent, Equatable, Sendable {
     let list: FilterList
     let isOn: Bool
+}
+
+struct SetFilterListScope: Intent, Equatable, Sendable, Identifiable {
+    let id: UUID
+    let scope: FilterListScope
+}
+
+struct SetFilterListText: Intent, Equatable, Sendable, Identifiable {
+    let id: UUID
+    let text: String
+}
+
+struct SetFilterListUpdates: Intent, Equatable, Sendable, Identifiable {
+    let id: UUID
+    let updatesItself: Bool
+}
+
+struct SetFilterSchedule: Intent, Equatable, Sendable {
+    let schedule: FilterUpdateSchedule
 }
 
 struct SetFolderColor: Intent, SessionIntent, Equatable, Sendable {
@@ -15105,40 +15228,115 @@ struct ContentBlockKind: Hashable, Sendable {
     var name: String { facts.name }
     var title: LocalizedStringResource { facts.title }
     var symbol: String { facts.symbol }
+    var group: FilterListGroup { facts.group }
+    var isOnByDefault: Bool { facts.isOnByDefault }
     private let facts: Facts
 
-    private init(tag: Int, name: String, title: LocalizedStringResource, symbol: String) {
+    private init(
+        tag: Int,
+        name: String,
+        title: LocalizedStringResource,
+        symbol: String,
+        group: FilterListGroup,
+        isOnByDefault: Bool
+    ) {
         self.tag = tag
-        facts = Facts(name: name, title: title, symbol: symbol)
+        facts = Facts(name: name, title: title, symbol: symbol, group: group, isOnByDefault: isOnByDefault)
     }
 
-    static let ads = ContentBlockKind(tag: 0, name: "ads", title: LocalizedStringResource("Ads"), symbol: "megaphone")
+    static let ads = ContentBlockKind(
+        tag: 0,
+        name: "ads",
+        title: LocalizedStringResource("Ads"),
+        symbol: "megaphone",
+        group: FilterListGroup.ads,
+        isOnByDefault: true
+    )
     static let trackers = ContentBlockKind(
         tag: 1,
         name: "trackers",
         title: LocalizedStringResource("Trackers"),
-        symbol: "eye.slash"
+        symbol: "eye.slash",
+        group: FilterListGroup.privacy,
+        isOnByDefault: true
     )
     static let scams = ContentBlockKind(
         tag: 2,
         name: "scams",
-        title: LocalizedStringResource("Scams"),
-        symbol: "exclamationmark.shield"
+        title: LocalizedStringResource("Malware and scams"),
+        symbol: "exclamationmark.shield",
+        group: FilterListGroup.security,
+        isOnByDefault: true
     )
     static let cookieNotices = ContentBlockKind(
         tag: 3,
         name: "cookie-notices",
         title: LocalizedStringResource("Cookie notices"),
-        symbol: "checklist"
+        symbol: "checklist",
+        group: FilterListGroup.annoyances,
+        isOnByDefault: true
     )
     static let annoyances = ContentBlockKind(
         tag: 4,
         name: "annoyances",
-        title: LocalizedStringResource("Annoyances"),
-        symbol: "bell.slash"
+        title: LocalizedStringResource("Other annoyances"),
+        symbol: "bell.slash",
+        group: FilterListGroup.annoyances,
+        isOnByDefault: false
+    )
+    static let popups = ContentBlockKind(
+        tag: 5,
+        name: "popups",
+        title: LocalizedStringResource("Pop-ups"),
+        symbol: "macwindow.on.rectangle",
+        group: FilterListGroup.annoyances,
+        isOnByDefault: false
+    )
+    static let appBanners = ContentBlockKind(
+        tag: 6,
+        name: "app-banners",
+        title: LocalizedStringResource("Mobile app banners"),
+        symbol: "iphone",
+        group: FilterListGroup.annoyances,
+        isOnByDefault: true
+    )
+    static let social = ContentBlockKind(
+        tag: 7,
+        name: "social",
+        title: LocalizedStringResource("Social widgets"),
+        symbol: "bubble.left.and.bubble.right",
+        group: FilterListGroup.annoyances,
+        isOnByDefault: false
+    )
+    static let chat = ContentBlockKind(
+        tag: 8,
+        name: "chat",
+        title: LocalizedStringResource("Chat widgets"),
+        symbol: "message",
+        group: FilterListGroup.annoyances,
+        isOnByDefault: false
+    )
+    static let ai = ContentBlockKind(
+        tag: 9,
+        name: "ai",
+        title: LocalizedStringResource("AI features"),
+        symbol: "sparkles",
+        group: FilterListGroup.annoyances,
+        isOnByDefault: false
     )
 
-    static let all: [ContentBlockKind] = [ads, trackers, scams, cookieNotices, annoyances]
+    static let all: [ContentBlockKind] = [
+        ads,
+        trackers,
+        scams,
+        cookieNotices,
+        annoyances,
+        popups,
+        appBanners,
+        social,
+        chat,
+        ai
+    ]
 
     static func named(_ name: String?) -> ContentBlockKind? {
         all.first { $0.name == name }
@@ -15156,101 +15354,15 @@ struct ContentBlockKind: Hashable, Sendable {
         let name: String
         let title: LocalizedStringResource
         let symbol: String
+        let group: FilterListGroup
+        let isOnByDefault: Bool
 
-        init(name: String, title: LocalizedStringResource, symbol: String) {
+        init(name: String, title: LocalizedStringResource, symbol: String, group: FilterListGroup, isOnByDefault: Bool) {
             self.name = name
             self.title = title
             self.symbol = symbol
-        }
-    }
-}
-
-/// The members of the core's `ContentBlockingLevel`. A member's wire tag is its index in `all`.
-struct ContentBlockingLevel: Hashable, Sendable {
-    let tag: Int
-    var name: String { facts.name }
-    var title: LocalizedStringResource { facts.title }
-    var summary: LocalizedStringResource { facts.summary }
-    var blocksContent: Bool { facts.blocksContent }
-    var includesStrictLists: Bool { facts.includesStrictLists }
-    private let facts: Facts
-
-    private init(
-        tag: Int,
-        name: String,
-        title: LocalizedStringResource,
-        summary: LocalizedStringResource,
-        blocksContent: Bool,
-        includesStrictLists: Bool
-    ) {
-        self.tag = tag
-        facts = Facts(
-            name: name,
-            title: title,
-            summary: summary,
-            blocksContent: blocksContent,
-            includesStrictLists: includesStrictLists
-        )
-    }
-
-    static let off = ContentBlockingLevel(
-        tag: 0,
-        name: "off",
-        title: LocalizedStringResource("Off"),
-        summary: LocalizedStringResource("Ohm doesn’t block ads or trackers."),
-        blocksContent: false,
-        includesStrictLists: false
-    )
-    static let balanced = ContentBlockingLevel(
-        tag: 1,
-        name: "balanced",
-        title: LocalizedStringResource("Balanced"),
-        summary: LocalizedStringResource("Blocks ads and trackers while keeping sites working."),
-        blocksContent: true,
-        includesStrictLists: false
-    )
-    static let strict = ContentBlockingLevel(
-        tag: 2,
-        name: "strict",
-        title: LocalizedStringResource("Strict"),
-        summary: LocalizedStringResource("Also hides cookie notices and other annoyances. A few sites may not work."),
-        blocksContent: true,
-        includesStrictLists: true
-    )
-
-    static let all: [ContentBlockingLevel] = [off, balanced, strict]
-
-    static func named(_ name: String?) -> ContentBlockingLevel? {
-        all.first { $0.name == name }
-    }
-
-    static func == (lhs: ContentBlockingLevel, rhs: ContentBlockingLevel) -> Bool {
-        lhs.tag == rhs.tag
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(tag)
-    }
-
-    private final class Facts: Sendable {
-        let name: String
-        let title: LocalizedStringResource
-        let summary: LocalizedStringResource
-        let blocksContent: Bool
-        let includesStrictLists: Bool
-
-        init(
-            name: String,
-            title: LocalizedStringResource,
-            summary: LocalizedStringResource,
-            blocksContent: Bool,
-            includesStrictLists: Bool
-        ) {
-            self.name = name
-            self.title = title
-            self.summary = summary
-            self.blocksContent = blocksContent
-            self.includesStrictLists = includesStrictLists
+            self.group = group
+            self.isOnByDefault = isOnByDefault
         }
     }
 }
@@ -18929,35 +19041,41 @@ struct FilterList: Hashable, Sendable {
     let tag: Int
     var name: String { facts.name }
     var title: String { facts.title }
+    var summary: LocalizedStringResource { facts.summary }
     var group: FilterListGroup { facts.group }
+    var kind: ContentBlockKind? { facts.kind }
     var source: String { facts.source }
-    var isDefault: Bool { facts.isDefault }
-    var isStrict: Bool { facts.isStrict }
+    var mirror: String? { facts.mirror }
+    var isRecommended: Bool { facts.isRecommended }
+    var isForPhones: Bool { facts.isForPhones }
     var languages: [String] { facts.languages }
-    var blocks: [ContentBlockKind] { facts.blocks }
     private let facts: Facts
 
     private init(
         tag: Int,
         name: String,
         title: String,
+        summary: LocalizedStringResource,
         group: FilterListGroup,
+        kind: ContentBlockKind?,
         source: String,
-        isDefault: Bool,
-        isStrict: Bool,
-        languages: [String],
-        blocks: [ContentBlockKind]
+        mirror: String?,
+        isRecommended: Bool,
+        isForPhones: Bool,
+        languages: [String]
     ) {
         self.tag = tag
         facts = Facts(
             name: name,
             title: title,
+            summary: summary,
             group: group,
+            kind: kind,
             source: source,
-            isDefault: isDefault,
-            isStrict: isStrict,
-            languages: languages,
-            blocks: blocks
+            mirror: mirror,
+            isRecommended: isRecommended,
+            isForPhones: isForPhones,
+            languages: languages
         )
     }
 
@@ -18965,221 +19083,937 @@ struct FilterList: Hashable, Sendable {
         tag: 0,
         name: "easylist",
         title: "EasyList",
+        summary: LocalizedStringResource("Blocks ads, from the EasyList project."),
         group: FilterListGroup.ads,
+        kind: ContentBlockKind.ads,
         source: "https://easylist.to/easylist/easylist.txt",
-        isDefault: true,
-        isStrict: false,
-        languages: [],
-        blocks: [ContentBlockKind.ads]
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
     )
     static let easyPrivacy = FilterList(
         tag: 1,
         name: "easyprivacy",
         title: "EasyPrivacy",
-        group: FilterListGroup.ads,
+        summary: LocalizedStringResource("Blocks trackers, from the EasyList project."),
+        group: FilterListGroup.privacy,
+        kind: ContentBlockKind.trackers,
         source: "https://easylist.to/easylist/easyprivacy.txt",
-        isDefault: true,
-        isStrict: false,
-        languages: [],
-        blocks: [ContentBlockKind.trackers]
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easyprivacy.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
     )
     static let uBlockFilters = FilterList(
         tag: 2,
         name: "ublock-filters",
-        title: "uBlock filters",
+        title: "uBlock filters – Ads",
+        summary: LocalizedStringResource("Blocks ads, from the uBlock Origin project. Works alongside EasyList."),
         group: FilterListGroup.ads,
+        kind: ContentBlockKind.ads,
         source: "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
-        isDefault: true,
-        isStrict: false,
-        languages: [],
-        blocks: [ContentBlockKind.ads]
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/filters.min.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
     )
     static let uBlockPrivacy = FilterList(
         tag: 3,
         name: "ublock-privacy",
         title: "uBlock filters – Privacy",
-        group: FilterListGroup.ads,
+        summary: LocalizedStringResource("Blocks trackers, from the uBlock Origin project."),
+        group: FilterListGroup.privacy,
+        kind: ContentBlockKind.trackers,
         source: "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt",
-        isDefault: true,
-        isStrict: false,
-        languages: [],
-        blocks: [ContentBlockKind.trackers]
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/privacy.min.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
     )
     static let uBlockBadware = FilterList(
         tag: 4,
         name: "ublock-badware",
         title: "uBlock filters – Badware risks",
-        group: FilterListGroup.ads,
+        summary: LocalizedStringResource("Blocks sites known to spread adware or malware or to steal logins, from the uBlock Origin project."),
+        group: FilterListGroup.security,
+        kind: ContentBlockKind.scams,
         source: "https://ublockorigin.github.io/uAssets/filters/badware.min.txt",
-        isDefault: true,
-        isStrict: false,
-        languages: [],
-        blocks: [ContentBlockKind.scams]
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/badware.min.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
     )
     static let uBlockQuickFixes = FilterList(
         tag: 5,
         name: "ublock-quick-fixes",
         title: "uBlock filters – Quick fixes",
+        summary: LocalizedStringResource("Short-term rules that fix sites broken by other lists, from the uBlock Origin project."),
         group: FilterListGroup.ads,
+        kind: ContentBlockKind.ads,
         source: "https://ublockorigin.github.io/uAssets/filters/quick-fixes.min.txt",
-        isDefault: true,
-        isStrict: false,
-        languages: [],
-        blocks: []
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/quick-fixes.min.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
     )
     static let uBlockUnbreak = FilterList(
         tag: 6,
         name: "ublock-unbreak",
         title: "uBlock filters – Unbreak",
+        summary: LocalizedStringResource("Keeps sites working when other lists break them, from the uBlock Origin project."),
         group: FilterListGroup.ads,
+        kind: ContentBlockKind.ads,
         source: "https://ublockorigin.github.io/uAssets/filters/unbreak.min.txt",
-        isDefault: true,
-        isStrict: false,
-        languages: [],
-        blocks: []
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/unbreak.min.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
     )
     static let adGuardBase = FilterList(
         tag: 7,
         name: "adguard-base",
-        title: "AdGuard Base",
+        title: "AdGuard Base Filter",
+        summary: LocalizedStringResource("Blocks ads on English-language websites, from the AdGuard project. Works alongside EasyList."),
         group: FilterListGroup.ads,
+        kind: ContentBlockKind.ads,
         source: "https://filters.adtidy.org/extension/ublock/filters/2_without_easylist.txt",
-        isDefault: false,
-        isStrict: true,
-        languages: [],
-        blocks: [ContentBlockKind.ads]
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
     )
-    static let easyListGermany = FilterList(
+    static let adGuardGerman = FilterList(
         tag: 8,
         name: "easylist-germany",
-        title: "EasyList Germany",
+        title: "AdGuard German filter",
+        summary: LocalizedStringResource("Blocks ads on German websites. Includes EasyList Germany."),
         group: FilterListGroup.regional,
-        source: "https://easylist.to/easylistgermany/easylistgermany.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["de"],
-        blocks: [ContentBlockKind.ads]
+        kind: ContentBlockKind.ads,
+        source: "https://filters.adtidy.org/extension/ublock/filters/6.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["de"]
     )
-    static let listeFr = FilterList(
+    static let adGuardFrench = FilterList(
         tag: 9,
         name: "liste-fr",
-        title: "Liste FR",
+        title: "AdGuard French filter",
+        summary: LocalizedStringResource("Blocks ads on French websites. Includes Liste FR."),
         group: FilterListGroup.regional,
-        source: "https://easylist-downloads.adblockplus.org/liste_fr.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["fr"],
-        blocks: [ContentBlockKind.ads]
+        kind: ContentBlockKind.ads,
+        source: "https://filters.adtidy.org/extension/ublock/filters/16.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["fr"]
     )
-    static let easyListItaly = FilterList(
+    static let adGuardItalian = FilterList(
         tag: 10,
         name: "easylist-italy",
-        title: "EasyList Italy",
+        title: "AdGuard Italian filter",
+        summary: LocalizedStringResource("Blocks ads on Italian websites. Includes EasyList Italy."),
         group: FilterListGroup.regional,
-        source: "https://easylist-downloads.adblockplus.org/easylistitaly.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["it"],
-        blocks: [ContentBlockKind.ads]
+        kind: ContentBlockKind.ads,
+        source: "https://filters.adtidy.org/extension/ublock/filters/26.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["it"]
     )
-    static let easyListDutch = FilterList(
+    static let adGuardDutch = FilterList(
         tag: 11,
         name: "easylist-dutch",
-        title: "EasyList Dutch",
+        title: "AdGuard Dutch filter",
+        summary: LocalizedStringResource("Blocks ads on Dutch websites. Includes EasyList Dutch."),
         group: FilterListGroup.regional,
-        source: "https://easylist-downloads.adblockplus.org/easylistdutch.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["nl"],
-        blocks: [ContentBlockKind.ads]
+        kind: ContentBlockKind.ads,
+        source: "https://filters.adtidy.org/extension/ublock/filters/8.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["nl"]
     )
-    static let easyListSpanish = FilterList(
+    static let adGuardSpanishPortuguese = FilterList(
         tag: 12,
         name: "easylist-spanish",
-        title: "EasyList Spanish",
+        title: "AdGuard Spanish/Portuguese filter",
+        summary: LocalizedStringResource("Blocks ads on Spanish and Portuguese websites, Brazilian Portuguese included."),
         group: FilterListGroup.regional,
-        source: "https://easylist-downloads.adblockplus.org/easylistspanish.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["es"],
-        blocks: [ContentBlockKind.ads]
+        kind: ContentBlockKind.ads,
+        source: "https://filters.adtidy.org/extension/ublock/filters/9.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["es", "pt"]
     )
-    static let easyListPolish = FilterList(
+    static let adGuardPolish = FilterList(
         tag: 13,
         name: "easylist-polish",
-        title: "EasyList Polish",
+        title: "AdGuard Polish filter",
+        summary: LocalizedStringResource("Blocks ads on Polish websites. Includes the official Polish filters."),
         group: FilterListGroup.regional,
-        source: "https://easylist-downloads.adblockplus.org/easylistpolish.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["pl"],
-        blocks: [ContentBlockKind.ads]
+        kind: ContentBlockKind.ads,
+        source: "https://filters.adtidy.org/extension/ublock/filters/27.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["pl"]
     )
-    static let easyListChina = FilterList(
+    static let adGuardChinese = FilterList(
         tag: 14,
         name: "easylist-china",
-        title: "EasyList China",
+        title: "AdGuard Chinese filter",
+        summary: LocalizedStringResource("Blocks ads on Chinese websites. Includes EasyList China."),
         group: FilterListGroup.regional,
-        source: "https://easylist-downloads.adblockplus.org/easylistchina.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["zh"],
-        blocks: [ContentBlockKind.ads]
+        kind: ContentBlockKind.ads,
+        source: "https://filters.adtidy.org/extension/ublock/filters/224.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["zh"]
     )
     static let adGuardJapanese = FilterList(
         tag: 15,
         name: "adguard-japanese",
-        title: "AdGuard Japanese",
+        title: "AdGuard Japanese filter",
+        summary: LocalizedStringResource("Blocks ads on Japanese websites."),
         group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
         source: "https://filters.adtidy.org/extension/ublock/filters/7.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["ja"],
-        blocks: [ContentBlockKind.ads]
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["ja"]
     )
-    static let adGuardRussian = FilterList(
+    static let ruAdList = FilterList(
         tag: 16,
         name: "adguard-russian",
-        title: "AdGuard Russian",
+        title: "RU AdList",
+        summary: LocalizedStringResource("Blocks ads on Russian websites, from the EasyList project."),
         group: FilterListGroup.regional,
-        source: "https://filters.adtidy.org/extension/ublock/filters/1.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["ru", "uk", "be"],
-        blocks: [ContentBlockKind.ads]
+        kind: ContentBlockKind.ads,
+        source: "https://cdn.jsdelivr.net/gh/dimisa-RUAdList/RUAdListCDN@main/lists/ruadlist.ubo.min.txt",
+        mirror: "https://raw.githubusercontent.com/easylist/ruadlist/master/RuAdList-uBO.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["ru", "uk", "be", "kk", "uz"]
     )
     static let adGuardTurkish = FilterList(
         tag: 17,
         name: "adguard-turkish",
-        title: "AdGuard Turkish",
+        title: "AdGuard Turkish filter",
+        summary: LocalizedStringResource("Blocks ads on Turkish websites."),
         group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
         source: "https://filters.adtidy.org/extension/ublock/filters/13.txt",
-        isDefault: false,
-        isStrict: false,
-        languages: ["tr"],
-        blocks: [ContentBlockKind.ads]
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["tr"]
     )
     static let easyListCookie = FilterList(
         tag: 18,
         name: "easylist-cookie",
-        title: "EasyList Cookie List",
+        title: "EasyList – Cookie Notices",
+        summary: LocalizedStringResource("Hides cookie notices, from the EasyList project."),
         group: FilterListGroup.annoyances,
-        source: "https://secure.fanboy.co.nz/fanboy-cookiemonster_ubo.txt",
-        isDefault: false,
-        isStrict: true,
-        languages: [],
-        blocks: [ContentBlockKind.cookieNotices]
+        kind: ContentBlockKind.cookieNotices,
+        source: "https://ublockorigin.github.io/uAssetsCDN/thirdparties/easylist-cookies.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist-cookies.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
     )
-    static let adGuardAnnoyances = FilterList(
+    static let adGuardMobile = FilterList(
         tag: 19,
-        name: "adguard-annoyances",
-        title: "AdGuard Annoyances",
+        name: "adguard-mobile",
+        title: "AdGuard Mobile Filter",
+        summary: LocalizedStringResource("Blocks ads from mobile ad networks. Recommended for iPhone."),
+        group: FilterListGroup.ads,
+        kind: ContentBlockKind.ads,
+        source: "https://filters.adtidy.org/extension/ublock/filters/11.txt",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: true,
+        languages: []
+    )
+    static let braveFirstParty = FilterList(
+        tag: 20,
+        name: "brave-first-party",
+        title: "Brave First-Party Filters",
+        summary: LocalizedStringResource("Hides the ads and sign-in prompts sites serve themselves, from the Brave project."),
+        group: FilterListGroup.ads,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/brave/adblock-lists/master/brave-lists/brave-firstparty.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/brave/adblock-lists@master/brave-lists/brave-firstparty.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let adTrackingHosts = FilterList(
+        tag: 21,
+        name: "wblock-hosts",
+        title: "wBlock Ad and Tracking Hosts",
+        summary: LocalizedStringResource("Blocks ad and tracking hosts that other lists miss, from the wBlock project."),
+        group: FilterListGroup.privacy,
+        kind: ContentBlockKind.trackers,
+        source: "https://raw.githubusercontent.com/0xCUB3/wBlock/main/filters/ad-tracking-hosts.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/0xCUB3/wBlock@main/filters/ad-tracking-hosts.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let lanBlock = FilterList(
+        tag: 22,
+        name: "lan-block",
+        title: "Block Outsider Intrusion into LAN",
+        summary: LocalizedStringResource("Stops public websites from reaching devices on your local network, from the uBlock Origin project."),
+        group: FilterListGroup.privacy,
+        kind: ContentBlockKind.trackers,
+        source: "https://ublockorigin.github.io/uAssetsCDN/filters/lan-block.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/lan-block.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let maliciousURLs = FilterList(
+        tag: 23,
+        name: "urlhaus",
+        title: "Online Malicious URL Blocklist",
+        summary: LocalizedStringResource("Blocks addresses that spread malware now, using data from URLhaus."),
+        group: FilterListGroup.security,
+        kind: ContentBlockKind.scams,
+        source: "https://malware-filter.gitlab.io/urlhaus-filter/urlhaus-filter-agh-online.txt",
+        mirror: "https://curbengh.github.io/malware-filter/urlhaus-filter-agh-online.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let phishingURLs = FilterList(
+        tag: 24,
+        name: "phishing",
+        title: "Phishing URL Blocklist",
+        summary: LocalizedStringResource("Blocks phishing pages, using data from OpenPhish, IPThreat and PhishTank."),
+        group: FilterListGroup.security,
+        kind: ContentBlockKind.scams,
+        source: "https://malware-filter.gitlab.io/phishing-filter/phishing-filter.txt",
+        mirror: "https://curbengh.github.io/phishing-filter/phishing-filter.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let antiMalware = FilterList(
+        tag: 25,
+        name: "dandelion-sprout-malware",
+        title: "Dandelion Sprout’s Anti-Malware List",
+        summary: LocalizedStringResource("Blocks malware domains, malware redirects and some scams."),
+        group: FilterListGroup.security,
+        kind: ContentBlockKind.scams,
+        source: "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/Dandelion%20Sprout's%20Anti-Malware%20List.txt",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let peterLowe = FilterList(
+        tag: 26,
+        name: "peter-lowe",
+        title: "Peter Lowe’s Blocklist",
+        summary: LocalizedStringResource("Blocks ads, trackers and other unwanted hosts."),
+        group: FilterListGroup.multipurpose,
+        kind: nil,
+        source: "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&mimetype=plaintext",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let danPollock = FilterList(
+        tag: 27,
+        name: "dan-pollock",
+        title: "Dan Pollock’s hosts file",
+        summary: LocalizedStringResource("Blocks ads, trackers and other unwanted hosts."),
+        group: FilterListGroup.multipurpose,
+        kind: nil,
+        source: "https://someonewhocares.org/hosts/hosts",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let uBlockCookies = FilterList(
+        tag: 28,
+        name: "ublock-cookies",
+        title: "uBlock filters – Cookie Notices",
+        summary: LocalizedStringResource("Hides cookie notices, from the uBlock Origin project."),
         group: FilterListGroup.annoyances,
-        source: "https://filters.adtidy.org/extension/ublock/filters/14.txt",
-        isDefault: false,
-        isStrict: true,
-        languages: [],
-        blocks: [ContentBlockKind.annoyances]
+        kind: ContentBlockKind.cookieNotices,
+        source: "https://ublockorigin.github.io/uAssetsCDN/filters/annoyances-cookies.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/annoyances-cookies.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let adGuardCookies = FilterList(
+        tag: 29,
+        name: "adguard-cookies",
+        title: "AdGuard Cookie Notices",
+        summary: LocalizedStringResource("Hides cookie notices, from the AdGuard project."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.cookieNotices,
+        source: "https://filters.adtidy.org/extension/ublock/filters/18.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let adGuardPopups = FilterList(
+        tag: 30,
+        name: "adguard-popups",
+        title: "AdGuard Popups",
+        summary: LocalizedStringResource("Hides pop-ups that sites don’t need to work."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.popups,
+        source: "https://filters.adtidy.org/extension/ublock/filters/19.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let easyListNewsletters = FilterList(
+        tag: 31,
+        name: "easylist-newsletters",
+        title: "EasyList – Newsletter Notices",
+        summary: LocalizedStringResource("Hides newsletter sign-up prompts."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.popups,
+        source: "https://ublockorigin.github.io/uAssetsCDN/thirdparties/easylist-newsletters.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist-newsletters.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let easyListNotifications = FilterList(
+        tag: 32,
+        name: "easylist-notifications",
+        title: "EasyList – Notifications",
+        summary: LocalizedStringResource("Hides prompts that ask to show notifications."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.popups,
+        source: "https://ublockorigin.github.io/uAssetsCDN/thirdparties/easylist-notifications.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist-notifications.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let adGuardAppBanners = FilterList(
+        tag: 33,
+        name: "adguard-app-banners",
+        title: "AdGuard Mobile App Banners",
+        summary: LocalizedStringResource("Hides banners that push a site’s mobile app."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.appBanners,
+        source: "https://filters.adtidy.org/extension/ublock/filters/20.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let adGuardSocial = FilterList(
+        tag: 34,
+        name: "adguard-social",
+        title: "AdGuard Social Media Filter",
+        summary: LocalizedStringResource("Hides social media buttons and widgets, such as Like and Share."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.social,
+        source: "https://filters.adtidy.org/extension/ublock/filters/4.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let easyListSocial = FilterList(
+        tag: 35,
+        name: "easylist-social",
+        title: "EasyList – Social Widgets",
+        summary: LocalizedStringResource("Hides social media buttons and widgets, from the EasyList project."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.social,
+        source: "https://ublockorigin.github.io/uAssetsCDN/thirdparties/easylist-social.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist-social.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let adGuardWidgets = FilterList(
+        tag: 36,
+        name: "adguard-widgets",
+        title: "AdGuard Widgets",
+        summary: LocalizedStringResource("Hides third-party widgets such as assistants and support chats."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.chat,
+        source: "https://filters.adtidy.org/extension/ublock/filters/22.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let easyListChat = FilterList(
+        tag: 37,
+        name: "easylist-chat",
+        title: "EasyList – Chat Widgets",
+        summary: LocalizedStringResource("Hides live chat and support widgets."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.chat,
+        source: "https://ublockorigin.github.io/uAssetsCDN/thirdparties/easylist-chat.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist-chat.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let uBlockAnnoyances = FilterList(
+        tag: 38,
+        name: "ublock-annoyances",
+        title: "uBlock filters – Annoyances",
+        summary: LocalizedStringResource("Hides overlays, promotional banners and other annoyances, from the uBlock Origin project."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.annoyances,
+        source: "https://ublockorigin.github.io/uAssets/filters/annoyances.min.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/annoyances.min.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let adGuardOtherAnnoyances = FilterList(
+        tag: 39,
+        name: "adguard-other-annoyances",
+        title: "AdGuard Other Annoyances",
+        summary: LocalizedStringResource("Hides promotions, copy restrictions and other annoyances. Also hides Google’s AI Overviews."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.annoyances,
+        source: "https://filters.adtidy.org/extension/ublock/filters/21.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let easyListAnnoyances = FilterList(
+        tag: 40,
+        name: "easylist-annoyances",
+        title: "EasyList – Other Annoyances",
+        summary: LocalizedStringResource("Hides in-page pop-ups, app banners and other annoyances, from the EasyList project."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.annoyances,
+        source: "https://ublockorigin.github.io/uAssetsCDN/thirdparties/easylist-annoyances.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/thirdparties/easylist-annoyances.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let stevosAI = FilterList(
+        tag: 41,
+        name: "stevo-ai",
+        title: "Stevo’s AI Blocklist",
+        summary: LocalizedStringResource("Hides AI features and AI-generated content."),
+        group: FilterListGroup.annoyances,
+        kind: ContentBlockKind.ai,
+        source: "https://raw.githubusercontent.com/Stevoisiak/Stevos-AI-Blocklist/main/GenAI-Blocklist.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/Stevoisiak/Stevos-AI-Blocklist@main/GenAI-Blocklist.txt",
+        isRecommended: true,
+        isForPhones: false,
+        languages: []
+    )
+    static let adGuardExperimental = FilterList(
+        tag: 42,
+        name: "adguard-experimental",
+        title: "AdGuard Experimental Filter",
+        summary: LocalizedStringResource("Tests new rules before they reach the main lists. It may break sites."),
+        group: FilterListGroup.experimental,
+        kind: nil,
+        source: "https://filters.adtidy.org/extension/ublock/filters/5.txt",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let uBlockExperimental = FilterList(
+        tag: 43,
+        name: "ublock-experimental",
+        title: "uBlock filters – Experimental",
+        summary: LocalizedStringResource("Tests new rules before they reach the main lists. It may break sites."),
+        group: FilterListGroup.experimental,
+        kind: nil,
+        source: "https://ublockorigin.github.io/uAssets/filters/experimental.min.txt",
+        mirror: "https://cdn.jsdelivr.net/gh/uBlockOrigin/uAssetsCDN@main/filters/experimental.min.txt",
+        isRecommended: false,
+        isForPhones: false,
+        languages: []
+    )
+    static let albanian = FilterList(
+        tag: 44,
+        name: "adblock-albania",
+        title: "Adblock List for Albania",
+        summary: LocalizedStringResource("Blocks ads on Albanian and Kosovar websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/AnXh3L0/blocklist/master/albanian-easylist-addition/Albania.txt",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: ["sq"]
+    )
+    static let listeAr = FilterList(
+        tag: 45,
+        name: "liste-ar",
+        title: "Liste AR",
+        summary: LocalizedStringResource("Blocks ads on Arabic websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://easylist-downloads.adblockplus.org/Liste_AR.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["ar"]
+    )
+    static let bulgarian = FilterList(
+        tag: 46,
+        name: "bulgarian-list",
+        title: "Bulgarian list",
+        summary: LocalizedStringResource("Blocks ads on Bulgarian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://stanev.org/abp/adblock_bg.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["bg"]
+    )
+    static let czechSlovak = FilterList(
+        tag: 47,
+        name: "easylist-czech-slovak",
+        title: "EasyList Czech and Slovak",
+        summary: LocalizedStringResource("Blocks ads on Czech and Slovak websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/tomasko126/easylistczechandslovak/master/filters.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["cs", "sk"]
+    )
+    static let raajje = FilterList(
+        tag: 48,
+        name: "raajje-adlist",
+        title: "Raajje AdList",
+        summary: LocalizedStringResource("Blocks ads on Dhivehi (Maldivian) websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/lonum1rus/Raajje-AdList/master/filter.txt",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: ["dv"]
+    )
+    static let estonian = FilterList(
+        tag: 49,
+        name: "estonian-list",
+        title: "Estonian List",
+        summary: LocalizedStringResource("Blocks ads on Estonian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://ubo-et.lepik.io/list.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["et"]
+    )
+    static let finnish = FilterList(
+        tag: 50,
+        name: "adblock-finland",
+        title: "Adblock List for Finland",
+        summary: LocalizedStringResource("Blocks ads on Finnish websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/finnish-easylist-addition/finnish-easylist-addition/gh-pages/Finland_adb.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["fi"]
+    )
+    static let greek = FilterList(
+        tag: 51,
+        name: "greek-filter",
+        title: "Greek AdBlock Filter",
+        summary: LocalizedStringResource("Blocks ads on Greek websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://www.void.gr/kargig/void-gr-filters.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["el"]
+    )
+    static let hebrew = FilterList(
+        tag: 52,
+        name: "easylist-hebrew",
+        title: "EasyList Hebrew",
+        summary: LocalizedStringResource("Blocks ads on Hebrew websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/easylist/EasyListHebrew/master/EasyListHebrew.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["he"]
+    )
+    static let hungarian = FilterList(
+        tag: 53,
+        name: "hufilter",
+        title: "Hungarian filter",
+        summary: LocalizedStringResource("Blocks ads on Hungarian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://cdn.jsdelivr.net/gh/hufilter/hufilter@gh-pages/hufilter-ublock.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["hu"]
+    )
+    static let icelandic = FilterList(
+        tag: 54,
+        name: "icelandic-list",
+        title: "Icelandic ABP List",
+        summary: LocalizedStringResource("Blocks ads on Icelandic websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/brave/adblock-lists/master/custom/is.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["is"]
+    )
+    static let indianList = FilterList(
+        tag: 55,
+        name: "indianlist",
+        title: "IndianList",
+        summary: LocalizedStringResource("Blocks ads on Indian, Sri Lankan and Nepali websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://easylist-downloads.adblockplus.org/indianlist.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["hi", "bn", "gu", "pa", "as", "mr", "ta", "ml", "te", "kn", "or", "ne", "si"]
+    )
+    static let abpindo = FilterList(
+        tag: 56,
+        name: "abpindo",
+        title: "ABPindo",
+        summary: LocalizedStringResource("Blocks ads on Indonesian and Malay websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/ABPindo/indonesianadblockrules/master/subscriptions/abpindo.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["id", "ms"]
+    )
+    static let adBlockID = FilterList(
+        tag: 57,
+        name: "adblockid",
+        title: "AdBlockID",
+        summary: LocalizedStringResource("Blocks ads on Indonesian and Malay websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/realodix/AdBlockID/main/dist/adblockid.adfl.txt",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: ["id", "ms"]
+    )
+    static let korean = FilterList(
+        tag: 58,
+        name: "filterslists-ko",
+        title: "filterslists-KO",
+        summary: LocalizedStringResource("Blocks ads on Korean websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://cdn.jsdelivr.net/npm/@filteringdev/filterslists-ko@latest/dist/filterslist-uBlockOrigin-classic.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["ko"]
+    )
+    static let latvian = FilterList(
+        tag: 59,
+        name: "latvian-list",
+        title: "Latvian List",
+        summary: LocalizedStringResource("Blocks ads on Latvian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/Latvian-List/adblock-latvian/master/lists/latvian-list.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["lv"]
+    )
+    static let lithuanian = FilterList(
+        tag: 60,
+        name: "easylist-lithuania",
+        title: "EasyList Lithuania",
+        summary: LocalizedStringResource("Blocks ads on Lithuanian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://cdn.jsdelivr.net/gh/EasyList-Lithuania/easylist_lithuania@master/easylistlithuania.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["lt"]
+    )
+    static let macedonian = FilterList(
+        tag: 61,
+        name: "macedonian-filters",
+        title: "Macedonian adBlock Filters",
+        summary: LocalizedStringResource("Blocks ads on Macedonian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/DeepSpaceHarbor/Macedonian-adBlock-Filters/master/Filters",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["mk"]
+    )
+    static let nordic = FilterList(
+        tag: 62,
+        name: "nordic-filters",
+        title: "Dandelion Sprout’s Nordic Filters",
+        summary: LocalizedStringResource("Blocks ads on Norwegian, Danish and other Nordic websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/NorwegianList.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["no", "nb", "nn", "da", "fo", "se"]
+    )
+    static let persian = FilterList(
+        tag: 63,
+        name: "persianblocker",
+        title: "PersianBlockerNG",
+        summary: LocalizedStringResource("Blocks ads on Persian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://cdn.jsdelivr.net/gh/PersianBlocker/PersianBlocker@main/PersianBlocker.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["fa", "ps", "tg"]
+    )
+    static let kad = FilterList(
+        tag: 64,
+        name: "kad",
+        title: "KAD - Anti-Scam",
+        summary: LocalizedStringResource("Blocks scams aimed at Polish readers, such as fake stores and text messages."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.scams,
+        source: "https://raw.githubusercontent.com/FiltersHeroes/KAD/master/KAD.txt",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: ["pl"]
+    )
+    static let romanian = FilterList(
+        tag: 65,
+        name: "road-block",
+        title: "road-block light",
+        summary: LocalizedStringResource("Blocks ads on Romanian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/tcptomato/ROad-Block/master/road-block-filters-light.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["ro"]
+    )
+    static let ruCounters = FilterList(
+        tag: 66,
+        name: "ruadlist-counters",
+        title: "RU AdList: Counters",
+        summary: LocalizedStringResource("Blocks visitor counters on Russian-language websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.trackers,
+        source: "https://raw.githubusercontent.com/easylist/ruadlist/master/cntblock.txt",
+        mirror: nil,
+        isRecommended: false,
+        isForPhones: false,
+        languages: ["ru", "uk", "kk", "uz"]
+    )
+    static let serboCroatian = FilterList(
+        tag: 67,
+        name: "serbo-croatian",
+        title: "Dandelion Sprout’s Serbo-Croatian List",
+        summary: LocalizedStringResource("Blocks ads on Serbian, Croatian, Bosnian and Montenegrin websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/DandelionSprout/adfilt/master/SerboCroatianList.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["sr", "hr", "bs", "cnr"]
+    )
+    static let slovenian = FilterList(
+        tag: 68,
+        name: "slovenian-list",
+        title: "Slovenian List",
+        summary: LocalizedStringResource("Blocks ads on Slovenian websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/betterwebleon/slovenian-list/master/filters.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["sl"]
+    )
+    static let swedish = FilterList(
+        tag: 69,
+        name: "frellwits-swedish",
+        title: "Frellwit’s Swedish Filter",
+        summary: LocalizedStringResource("Blocks ads on Swedish websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/lassekongo83/Frellwits-filter-lists/swefilter/swefilter.min.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["sv"]
+    )
+    static let thai = FilterList(
+        tag: 70,
+        name: "easylist-thailand",
+        title: "EasyList Thailand",
+        summary: LocalizedStringResource("Blocks ads on Thai websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/easylist-thailand/easylist-thailand/master/subscription/easylist-thailand.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["th"]
+    )
+    static let vietnamese = FilterList(
+        tag: 71,
+        name: "abpvn",
+        title: "ABPVN List",
+        summary: LocalizedStringResource("Blocks ads on Vietnamese websites."),
+        group: FilterListGroup.regional,
+        kind: ContentBlockKind.ads,
+        source: "https://raw.githubusercontent.com/abpvn/abpvn/master/filter/abpvn_ublock.txt",
+        mirror: nil,
+        isRecommended: true,
+        isForPhones: false,
+        languages: ["vi"]
     )
 
     static let all: [FilterList] = [
@@ -19191,18 +20025,70 @@ struct FilterList: Hashable, Sendable {
         uBlockQuickFixes,
         uBlockUnbreak,
         adGuardBase,
-        easyListGermany,
-        listeFr,
-        easyListItaly,
-        easyListDutch,
-        easyListSpanish,
-        easyListPolish,
-        easyListChina,
+        adGuardGerman,
+        adGuardFrench,
+        adGuardItalian,
+        adGuardDutch,
+        adGuardSpanishPortuguese,
+        adGuardPolish,
+        adGuardChinese,
         adGuardJapanese,
-        adGuardRussian,
+        ruAdList,
         adGuardTurkish,
         easyListCookie,
-        adGuardAnnoyances
+        adGuardMobile,
+        braveFirstParty,
+        adTrackingHosts,
+        lanBlock,
+        maliciousURLs,
+        phishingURLs,
+        antiMalware,
+        peterLowe,
+        danPollock,
+        uBlockCookies,
+        adGuardCookies,
+        adGuardPopups,
+        easyListNewsletters,
+        easyListNotifications,
+        adGuardAppBanners,
+        adGuardSocial,
+        easyListSocial,
+        adGuardWidgets,
+        easyListChat,
+        uBlockAnnoyances,
+        adGuardOtherAnnoyances,
+        easyListAnnoyances,
+        stevosAI,
+        adGuardExperimental,
+        uBlockExperimental,
+        albanian,
+        listeAr,
+        bulgarian,
+        czechSlovak,
+        raajje,
+        estonian,
+        finnish,
+        greek,
+        hebrew,
+        hungarian,
+        icelandic,
+        indianList,
+        abpindo,
+        adBlockID,
+        korean,
+        latvian,
+        lithuanian,
+        macedonian,
+        nordic,
+        persian,
+        kad,
+        romanian,
+        ruCounters,
+        serboCroatian,
+        slovenian,
+        swedish,
+        thai,
+        vietnamese
     ]
 
     static func named(_ name: String?) -> FilterList? {
@@ -19220,31 +20106,37 @@ struct FilterList: Hashable, Sendable {
     private final class Facts: Sendable {
         let name: String
         let title: String
+        let summary: LocalizedStringResource
         let group: FilterListGroup
+        let kind: ContentBlockKind?
         let source: String
-        let isDefault: Bool
-        let isStrict: Bool
+        let mirror: String?
+        let isRecommended: Bool
+        let isForPhones: Bool
         let languages: [String]
-        let blocks: [ContentBlockKind]
 
         init(
             name: String,
             title: String,
+            summary: LocalizedStringResource,
             group: FilterListGroup,
+            kind: ContentBlockKind?,
             source: String,
-            isDefault: Bool,
-            isStrict: Bool,
-            languages: [String],
-            blocks: [ContentBlockKind]
+            mirror: String?,
+            isRecommended: Bool,
+            isForPhones: Bool,
+            languages: [String]
         ) {
             self.name = name
             self.title = title
+            self.summary = summary
             self.group = group
+            self.kind = kind
             self.source = source
-            self.isDefault = isDefault
-            self.isStrict = isStrict
+            self.mirror = mirror
+            self.isRecommended = isRecommended
+            self.isForPhones = isForPhones
             self.languages = languages
-            self.blocks = blocks
         }
     }
 }
@@ -19261,17 +20153,249 @@ struct FilterListGroup: Hashable, Sendable {
         facts = Facts(name: name, title: title)
     }
 
-    static let ads = FilterListGroup(tag: 0, name: "ads", title: LocalizedStringResource("Ads and Trackers"))
-    static let regional = FilterListGroup(tag: 1, name: "regional", title: LocalizedStringResource("Regional"))
-    static let annoyances = FilterListGroup(tag: 2, name: "annoyances", title: LocalizedStringResource("Annoyances"))
+    static let ads = FilterListGroup(tag: 0, name: "ads", title: LocalizedStringResource("Ads"))
+    static let privacy = FilterListGroup(tag: 1, name: "privacy", title: LocalizedStringResource("Privacy"))
+    static let security = FilterListGroup(tag: 2, name: "security", title: LocalizedStringResource("Security"))
+    static let annoyances = FilterListGroup(tag: 3, name: "annoyances", title: LocalizedStringResource("Annoyances"))
+    static let regional = FilterListGroup(tag: 4, name: "regional", title: LocalizedStringResource("Regional"))
+    static let multipurpose = FilterListGroup(
+        tag: 5,
+        name: "multipurpose",
+        title: LocalizedStringResource("Multipurpose")
+    )
+    static let experimental = FilterListGroup(
+        tag: 6,
+        name: "experimental",
+        title: LocalizedStringResource("Experimental")
+    )
+    static let custom = FilterListGroup(tag: 7, name: "custom", title: LocalizedStringResource("Custom"))
 
-    static let all: [FilterListGroup] = [ads, regional, annoyances]
+    static let all: [FilterListGroup] = [
+        ads,
+        privacy,
+        security,
+        annoyances,
+        regional,
+        multipurpose,
+        experimental,
+        custom
+    ]
 
     static func named(_ name: String?) -> FilterListGroup? {
         all.first { $0.name == name }
     }
 
     static func == (lhs: FilterListGroup, rhs: FilterListGroup) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+        let title: LocalizedStringResource
+
+        init(name: String, title: LocalizedStringResource) {
+            self.name = name
+            self.title = title
+        }
+    }
+}
+
+/// The members of the core's `FilterListHealth`. A member's wire tag is its index in `all`.
+struct FilterListHealth: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    var note: LocalizedStringResource? { facts.note }
+    var isFailure: Bool { facts.isFailure }
+    private let facts: Facts
+
+    private init(tag: Int, name: String, note: LocalizedStringResource?, isFailure: Bool) {
+        self.tag = tag
+        facts = Facts(name: name, note: note, isFailure: isFailure)
+    }
+
+    static let waiting = FilterListHealth(
+        tag: 0,
+        name: "waiting",
+        note: LocalizedStringResource("Not downloaded yet"),
+        isFailure: false
+    )
+    static let current = FilterListHealth(tag: 1, name: "current", note: nil, isFailure: false)
+    static let failing = FilterListHealth(
+        tag: 2,
+        name: "failing",
+        note: LocalizedStringResource("Couldn’t update"),
+        isFailure: true
+    )
+    static let tooLarge = FilterListHealth(
+        tag: 3,
+        name: "too-large",
+        note: LocalizedStringResource("Too large to use"),
+        isFailure: true
+    )
+
+    static let all: [FilterListHealth] = [waiting, current, failing, tooLarge]
+
+    static func named(_ name: String?) -> FilterListHealth? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: FilterListHealth, rhs: FilterListHealth) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+        let note: LocalizedStringResource?
+        let isFailure: Bool
+
+        init(name: String, note: LocalizedStringResource?, isFailure: Bool) {
+            self.name = name
+            self.note = note
+            self.isFailure = isFailure
+        }
+    }
+}
+
+/// The members of the core's `FilterListReach`. A member's wire tag is its index in `all`.
+struct FilterListReach: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    var title: LocalizedStringResource { facts.title }
+    private let facts: Facts
+
+    private init(tag: Int, name: String, title: LocalizedStringResource) {
+        self.tag = tag
+        facts = Facts(name: name, title: title)
+    }
+
+    static let everywhere = FilterListReach(tag: 0, name: "everywhere", title: LocalizedStringResource("All Websites"))
+    static let except = FilterListReach(tag: 1, name: "except", title: LocalizedStringResource("All Websites Except"))
+    static let only = FilterListReach(tag: 2, name: "only", title: LocalizedStringResource("Only These Websites"))
+
+    static let all: [FilterListReach] = [everywhere, except, only]
+
+    static func named(_ name: String?) -> FilterListReach? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: FilterListReach, rhs: FilterListReach) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+        let title: LocalizedStringResource
+
+        init(name: String, title: LocalizedStringResource) {
+            self.name = name
+            self.title = title
+        }
+    }
+}
+
+/// The members of the core's `FilterProblemKind`. A member's wire tag is its index in `all`.
+struct FilterProblemKind: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    var text: LocalizedStringResource { facts.text }
+    private let facts: Facts
+
+    private init(tag: Int, name: String, text: LocalizedStringResource) {
+        self.tag = tag
+        facts = Facts(name: name, text: text)
+    }
+
+    static let unreadable = FilterProblemKind(
+        tag: 0,
+        name: "unreadable",
+        text: LocalizedStringResource("This isn’t a filter rule.")
+    )
+    static let selector = FilterProblemKind(
+        tag: 1,
+        name: "selector",
+        text: LocalizedStringResource("The selector isn’t valid.")
+    )
+    static let option = FilterProblemKind(
+        tag: 2,
+        name: "option",
+        text: LocalizedStringResource("Ohm doesn’t know this option.")
+    )
+    static let scriptlet = FilterProblemKind(
+        tag: 3,
+        name: "scriptlet",
+        text: LocalizedStringResource("The scriptlet isn’t valid.")
+    )
+    static let unsupported = FilterProblemKind(
+        tag: 4,
+        name: "unsupported",
+        text: LocalizedStringResource("Ohm can’t apply this kind of rule.")
+    )
+
+    static let all: [FilterProblemKind] = [unreadable, selector, option, scriptlet, unsupported]
+
+    static func named(_ name: String?) -> FilterProblemKind? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: FilterProblemKind, rhs: FilterProblemKind) -> Bool {
+        lhs.tag == rhs.tag
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(tag)
+    }
+
+    private final class Facts: Sendable {
+        let name: String
+        let text: LocalizedStringResource
+
+        init(name: String, text: LocalizedStringResource) {
+            self.name = name
+            self.text = text
+        }
+    }
+}
+
+/// The members of the core's `FilterUpdateSchedule`. A member's wire tag is its index in `all`.
+struct FilterUpdateSchedule: Hashable, Sendable {
+    let tag: Int
+    var name: String { facts.name }
+    var title: LocalizedStringResource { facts.title }
+    private let facts: Facts
+
+    private init(tag: Int, name: String, title: LocalizedStringResource) {
+        self.tag = tag
+        facts = Facts(name: name, title: title)
+    }
+
+    static let automatic = FilterUpdateSchedule(
+        tag: 0,
+        name: "automatic",
+        title: LocalizedStringResource("Automatically")
+    )
+    static let daily = FilterUpdateSchedule(tag: 1, name: "daily", title: LocalizedStringResource("Every Day"))
+    static let weekly = FilterUpdateSchedule(tag: 2, name: "weekly", title: LocalizedStringResource("Every Week"))
+    static let manual = FilterUpdateSchedule(tag: 3, name: "manual", title: LocalizedStringResource("Manually"))
+
+    static let all: [FilterUpdateSchedule] = [automatic, daily, weekly, manual]
+
+    static func named(_ name: String?) -> FilterUpdateSchedule? {
+        all.first { $0.name == name }
+    }
+
+    static func == (lhs: FilterUpdateSchedule, rhs: FilterUpdateSchedule) -> Bool {
         lhs.tag == rhs.tag
     }
 
@@ -29502,31 +30626,31 @@ struct SettingsItem: Hashable, Sendable {
         subtitle: nil,
         accessibilityIdentifier: nil
     )
-    static let contentBlockingLevel = SettingsItem(
+    static let contentBlocking = SettingsItem(
         tag: 74,
-        name: "contentBlockingLevel",
-        title: LocalizedStringResource("Blocking"),
+        name: "contentBlocking",
+        title: LocalizedStringResource("Ad Blocker"),
         subtitle: nil,
-        accessibilityIdentifier: "ad-blocking-level"
+        accessibilityIdentifier: "ad-blocking"
     )
-    static let adsAndTrackersFilterLists = SettingsItem(
+    static let filterKinds = SettingsItem(
         tag: 75,
-        name: "adsAndTrackersFilterLists",
-        title: LocalizedStringResource("Ads and Trackers"),
+        name: "filterKinds",
+        title: LocalizedStringResource("Blocks"),
         subtitle: nil,
         accessibilityIdentifier: nil
     )
-    static let regionalFilterLists = SettingsItem(
+    static let filterLists = SettingsItem(
         tag: 76,
-        name: "regionalFilterLists",
-        title: LocalizedStringResource("Regional"),
+        name: "filterLists",
+        title: LocalizedStringResource("Filter Lists"),
         subtitle: nil,
         accessibilityIdentifier: nil
     )
-    static let annoyancesFilterLists = SettingsItem(
+    static let filterSchedule = SettingsItem(
         tag: 77,
-        name: "annoyancesFilterLists",
-        title: LocalizedStringResource("Annoyances"),
+        name: "filterSchedule",
+        title: LocalizedStringResource("Update Lists"),
         subtitle: nil,
         accessibilityIdentifier: nil
     )
@@ -30215,10 +31339,10 @@ struct SettingsItem: Hashable, Sendable {
         learnsChoices,
         clearLearnedChoices,
         searchProviders,
-        contentBlockingLevel,
-        adsAndTrackersFilterLists,
-        regionalFilterLists,
-        annoyancesFilterLists,
+        contentBlocking,
+        filterKinds,
+        filterLists,
+        filterSchedule,
         filterListUpdates,
         customFilterLists,
         customFilters,
@@ -31139,110 +32263,100 @@ struct SettingsSection: Hashable, Sendable {
     static let alsoShow = SettingsSection(tag: 29, name: "alsoShow", title: LocalizedStringResource("Also show"))
     static let typing = SettingsSection(tag: 30, name: "typing", title: LocalizedStringResource("Typing"))
     static let searchProviders = SettingsSection(tag: 31, name: "searchProviders", title: nil)
-    static let contentBlockingLevel = SettingsSection(tag: 32, name: "contentBlockingLevel", title: nil)
-    static let adsAndTrackers = SettingsSection(
+    static let contentBlocking = SettingsSection(tag: 32, name: "contentBlocking", title: nil)
+    static let filterLists = SettingsSection(
         tag: 33,
-        name: "adsAndTrackers",
-        title: LocalizedStringResource("Ads and Trackers")
+        name: "filterLists",
+        title: LocalizedStringResource("Filter Lists")
     )
-    static let regionalFilterLists = SettingsSection(
-        tag: 34,
-        name: "regionalFilterLists",
-        title: LocalizedStringResource("Regional")
-    )
-    static let annoyancesFilterLists = SettingsSection(
-        tag: 35,
-        name: "annoyancesFilterLists",
-        title: LocalizedStringResource("Annoyances")
-    )
-    static let filterListUpdates = SettingsSection(tag: 36, name: "filterListUpdates", title: nil)
+    static let filterListUpdates = SettingsSection(tag: 34, name: "filterListUpdates", title: nil)
     static let customFilterLists = SettingsSection(
-        tag: 37,
+        tag: 35,
         name: "customFilterLists",
         title: LocalizedStringResource("Your Lists")
     )
     static let customFilters = SettingsSection(
-        tag: 38,
+        tag: 36,
         name: "customFilters",
         title: LocalizedStringResource("My Filters")
     )
     static let blockingSites = SettingsSection(
-        tag: 39,
+        tag: 37,
         name: "blockingSites",
         title: LocalizedStringResource("Sites with Blocking Off")
     )
-    static let shortcuts = SettingsSection(tag: 40, name: "shortcuts", title: nil)
+    static let shortcuts = SettingsSection(tag: 38, name: "shortcuts", title: nil)
     static let performance = SettingsSection(
-        tag: 41,
+        tag: 39,
         name: "performance",
         title: LocalizedStringResource("Performance")
     )
-    static let engineFeatureFlags = SettingsSection(tag: 42, name: "engineFeatureFlags", title: nil)
-    static let lookAndFeelPreview = SettingsSection(tag: 43, name: "lookAndFeelPreview", title: nil)
-    static let addressBar = SettingsSection(tag: 44, name: "addressBar", title: LocalizedStringResource("Address bar"))
-    static let spaceIcons = SettingsSection(tag: 45, name: "spaceIcons", title: LocalizedStringResource("Space icons"))
-    static let window = SettingsSection(tag: 46, name: "window", title: LocalizedStringResource("Window"))
+    static let engineFeatureFlags = SettingsSection(tag: 40, name: "engineFeatureFlags", title: nil)
+    static let lookAndFeelPreview = SettingsSection(tag: 41, name: "lookAndFeelPreview", title: nil)
+    static let addressBar = SettingsSection(tag: 42, name: "addressBar", title: LocalizedStringResource("Address bar"))
+    static let spaceIcons = SettingsSection(tag: 43, name: "spaceIcons", title: LocalizedStringResource("Space icons"))
+    static let window = SettingsSection(tag: 44, name: "window", title: LocalizedStringResource("Window"))
     static let tabsAndPins = SettingsSection(
-        tag: 47,
+        tag: 45,
         name: "tabsAndPins",
         title: LocalizedStringResource("Tabs and pins")
     )
-    static let tabStatus = SettingsSection(tag: 48, name: "tabStatus", title: LocalizedStringResource("Tab status"))
+    static let tabStatus = SettingsSection(tag: 46, name: "tabStatus", title: LocalizedStringResource("Tab status"))
     static let addressField = SettingsSection(
-        tag: 49,
+        tag: 47,
         name: "addressField",
         title: LocalizedStringResource("Address field")
     )
-    static let folders = SettingsSection(tag: 50, name: "folders", title: LocalizedStringResource("Folders"))
-    static let groups = SettingsSection(tag: 51, name: "groups", title: LocalizedStringResource("Groups"))
+    static let folders = SettingsSection(tag: 48, name: "folders", title: LocalizedStringResource("Folders"))
+    static let groups = SettingsSection(tag: 49, name: "groups", title: LocalizedStringResource("Groups"))
     static let hoverPreviews = SettingsSection(
-        tag: 52,
+        tag: 50,
         name: "hoverPreviews",
         title: LocalizedStringResource("Preview hover")
     )
-    static let holdPreviews = SettingsSection(tag: 53, name: "holdPreviews", title: LocalizedStringResource("Previews"))
-    static let page = SettingsSection(tag: 54, name: "page", title: LocalizedStringResource("Page"))
-    static let appIcon = SettingsSection(tag: 55, name: "appIcon", title: LocalizedStringResource("App icon"))
-    static let moreCustomization = SettingsSection(tag: 56, name: "moreCustomization", title: nil)
-    static let lookAndFeelReset = SettingsSection(tag: 57, name: "lookAndFeelReset", title: nil)
+    static let holdPreviews = SettingsSection(tag: 51, name: "holdPreviews", title: LocalizedStringResource("Previews"))
+    static let page = SettingsSection(tag: 52, name: "page", title: LocalizedStringResource("Page"))
+    static let appIcon = SettingsSection(tag: 53, name: "appIcon", title: LocalizedStringResource("App icon"))
+    static let moreCustomization = SettingsSection(tag: 54, name: "moreCustomization", title: nil)
+    static let lookAndFeelReset = SettingsSection(tag: 55, name: "lookAndFeelReset", title: nil)
     static let spaceBrowsing = SettingsSection(
-        tag: 58,
+        tag: 56,
         name: "spaceBrowsing",
         title: LocalizedStringResource("Browsing")
     )
-    static let spaceAutofill = SettingsSection(tag: 59, name: "spaceAutofill", title: nil)
-    static let spacePinnedTabs = SettingsSection(tag: 60, name: "spacePinnedTabs", title: nil)
+    static let spaceAutofill = SettingsSection(tag: 57, name: "spaceAutofill", title: nil)
+    static let spacePinnedTabs = SettingsSection(tag: 58, name: "spacePinnedTabs", title: nil)
     static let spaceDownloads = SettingsSection(
-        tag: 61,
+        tag: 59,
         name: "spaceDownloads",
         title: LocalizedStringResource("Downloads")
     )
-    static let spaceLock = SettingsSection(tag: 62, name: "spaceLock", title: LocalizedStringResource("Lock"))
-    static let keep = SettingsSection(tag: 63, name: "keep", title: LocalizedStringResource("Keep"))
+    static let spaceLock = SettingsSection(tag: 60, name: "spaceLock", title: LocalizedStringResource("Lock"))
+    static let keep = SettingsSection(tag: 61, name: "keep", title: LocalizedStringResource("Keep"))
     static let systemPermissions = SettingsSection(
-        tag: 64,
+        tag: 62,
         name: "systemPermissions",
         title: LocalizedStringResource("System permissions")
     )
-    static let spacesPrivacy = SettingsSection(tag: 65, name: "spacesPrivacy", title: LocalizedStringResource("Spaces"))
-    static let chosenSpacePrivacy = SettingsSection(tag: 66, name: "chosenSpacePrivacy", title: nil)
-    static let spaceExtensions = SettingsSection(tag: 67, name: "spaceExtensions", title: nil)
+    static let spacesPrivacy = SettingsSection(tag: 63, name: "spacesPrivacy", title: LocalizedStringResource("Spaces"))
+    static let chosenSpacePrivacy = SettingsSection(tag: 64, name: "chosenSpacePrivacy", title: nil)
+    static let spaceExtensions = SettingsSection(tag: 65, name: "spaceExtensions", title: nil)
     static let sitePermissions = SettingsSection(
-        tag: 68,
+        tag: 66,
         name: "sitePermissions",
         title: LocalizedStringResource("Site permissions")
     )
     static let websiteData = SettingsSection(
-        tag: 69,
+        tag: 67,
         name: "websiteData",
         title: LocalizedStringResource("Website data")
     )
     static let clearBrowsingData = SettingsSection(
-        tag: 70,
+        tag: 68,
         name: "clearBrowsingData",
         title: LocalizedStringResource("Clear browsing data")
     )
-    static let spaceGroupSharing = SettingsSection(tag: 71, name: "spaceGroupSharing", title: nil)
+    static let spaceGroupSharing = SettingsSection(tag: 69, name: "spaceGroupSharing", title: nil)
 
     static let all: [SettingsSection] = [
         defaultBrowser,
@@ -31277,10 +32391,8 @@ struct SettingsSection: Hashable, Sendable {
         alsoShow,
         typing,
         searchProviders,
-        contentBlockingLevel,
-        adsAndTrackers,
-        regionalFilterLists,
-        annoyancesFilterLists,
+        contentBlocking,
+        filterLists,
         filterListUpdates,
         customFilterLists,
         customFilters,
@@ -31504,28 +32616,27 @@ struct SettingsSurface: Hashable, Sendable {
     static let dataPortability = SettingsSurface(tag: 9, name: "dataPortability")
     static let paletteSections = SettingsSurface(tag: 10, name: "paletteSections")
     static let searchProviders = SettingsSurface(tag: 11, name: "searchProviders")
-    static let adsAndTrackersFilterLists = SettingsSurface(tag: 12, name: "adsAndTrackersFilterLists")
-    static let regionalFilterLists = SettingsSurface(tag: 13, name: "regionalFilterLists")
-    static let annoyancesFilterLists = SettingsSurface(tag: 14, name: "annoyancesFilterLists")
-    static let filterListUpdates = SettingsSurface(tag: 15, name: "filterListUpdates")
-    static let customFilterLists = SettingsSurface(tag: 16, name: "customFilterLists")
-    static let customFilters = SettingsSurface(tag: 17, name: "customFilters")
-    static let blockingSites = SettingsSurface(tag: 18, name: "blockingSites")
-    static let shortcuts = SettingsSurface(tag: 19, name: "shortcuts")
-    static let engineFeatureFlags = SettingsSurface(tag: 20, name: "engineFeatureFlags")
-    static let lookAndFeelPreview = SettingsSurface(tag: 21, name: "lookAndFeelPreview")
-    static let addressBarPlacement = SettingsSurface(tag: 22, name: "addressBarPlacement")
-    static let spaceIconDisplay = SettingsSurface(tag: 23, name: "spaceIconDisplay")
-    static let appearanceAccent = SettingsSurface(tag: 24, name: "appearanceAccent")
-    static let appIcon = SettingsSurface(tag: 25, name: "appIcon")
-    static let downloadLocation = SettingsSurface(tag: 26, name: "downloadLocation")
-    static let spaceLock = SettingsSurface(tag: 27, name: "spaceLock")
-    static let systemPermissions = SettingsSurface(tag: 28, name: "systemPermissions")
-    static let chosenSpacePrivacy = SettingsSurface(tag: 29, name: "chosenSpacePrivacy")
-    static let spaceExtensions = SettingsSurface(tag: 30, name: "spaceExtensions")
-    static let savedSitePermissions = SettingsSurface(tag: 31, name: "savedSitePermissions")
-    static let websiteData = SettingsSurface(tag: 32, name: "websiteData")
-    static let clearBrowsingData = SettingsSurface(tag: 33, name: "clearBrowsingData")
+    static let filterKinds = SettingsSurface(tag: 12, name: "filterKinds")
+    static let filterLists = SettingsSurface(tag: 13, name: "filterLists")
+    static let filterListUpdates = SettingsSurface(tag: 14, name: "filterListUpdates")
+    static let customFilterLists = SettingsSurface(tag: 15, name: "customFilterLists")
+    static let customFilters = SettingsSurface(tag: 16, name: "customFilters")
+    static let blockingSites = SettingsSurface(tag: 17, name: "blockingSites")
+    static let shortcuts = SettingsSurface(tag: 18, name: "shortcuts")
+    static let engineFeatureFlags = SettingsSurface(tag: 19, name: "engineFeatureFlags")
+    static let lookAndFeelPreview = SettingsSurface(tag: 20, name: "lookAndFeelPreview")
+    static let addressBarPlacement = SettingsSurface(tag: 21, name: "addressBarPlacement")
+    static let spaceIconDisplay = SettingsSurface(tag: 22, name: "spaceIconDisplay")
+    static let appearanceAccent = SettingsSurface(tag: 23, name: "appearanceAccent")
+    static let appIcon = SettingsSurface(tag: 24, name: "appIcon")
+    static let downloadLocation = SettingsSurface(tag: 25, name: "downloadLocation")
+    static let spaceLock = SettingsSurface(tag: 26, name: "spaceLock")
+    static let systemPermissions = SettingsSurface(tag: 27, name: "systemPermissions")
+    static let chosenSpacePrivacy = SettingsSurface(tag: 28, name: "chosenSpacePrivacy")
+    static let spaceExtensions = SettingsSurface(tag: 29, name: "spaceExtensions")
+    static let savedSitePermissions = SettingsSurface(tag: 30, name: "savedSitePermissions")
+    static let websiteData = SettingsSurface(tag: 31, name: "websiteData")
+    static let clearBrowsingData = SettingsSurface(tag: 32, name: "clearBrowsingData")
 
     static let all: [SettingsSurface] = [
         defaultBrowser,
@@ -31540,9 +32651,8 @@ struct SettingsSurface: Hashable, Sendable {
         dataPortability,
         paletteSections,
         searchProviders,
-        adsAndTrackersFilterLists,
-        regionalFilterLists,
-        annoyancesFilterLists,
+        filterKinds,
+        filterLists,
         filterListUpdates,
         customFilterLists,
         customFilters,
@@ -37830,16 +38940,21 @@ struct SiteControlLabel: Hashable, Sendable {
         text: LocalizedStringResource("Replace With")
     )
     static let custom = SiteControlLabel(tag: 54, name: "custom", text: LocalizedStringResource("Custom"))
-    static let hiddenByYou = SiteControlLabel(
+    static let recommended = SiteControlLabel(
         tag: 55,
+        name: "recommended",
+        text: LocalizedStringResource("Recommended")
+    )
+    static let hiddenByYou = SiteControlLabel(
+        tag: 56,
         name: "hiddenByYou",
         text: LocalizedStringResource("Hidden by you")
     )
-    static let blockedOn = SiteControlLabel(tag: 56, name: "blockedOn", text: LocalizedStringResource("Blocked on %@"))
-    static let allowedOn = SiteControlLabel(tag: 57, name: "allowedOn", text: LocalizedStringResource("Allowed on %@"))
-    static let allowed = SiteControlLabel(tag: 58, name: "allowed", text: LocalizedStringResource("%@ allowed"))
-    static let blocked = SiteControlLabel(tag: 59, name: "blocked", text: LocalizedStringResource("%@ blocked"))
-    static let done = SiteControlLabel(tag: 60, name: "done", text: LocalizedStringResource("Done"))
+    static let blockedOn = SiteControlLabel(tag: 57, name: "blockedOn", text: LocalizedStringResource("Blocked on %@"))
+    static let allowedOn = SiteControlLabel(tag: 58, name: "allowedOn", text: LocalizedStringResource("Allowed on %@"))
+    static let allowed = SiteControlLabel(tag: 59, name: "allowed", text: LocalizedStringResource("%@ allowed"))
+    static let blocked = SiteControlLabel(tag: 60, name: "blocked", text: LocalizedStringResource("%@ blocked"))
+    static let done = SiteControlLabel(tag: 61, name: "done", text: LocalizedStringResource("Done"))
 
     static let all: [SiteControlLabel] = [
         controls,
@@ -37897,6 +39012,7 @@ struct SiteControlLabel: Hashable, Sendable {
         removeFromActions,
         replaceWith,
         custom,
+        recommended,
         hiddenByYou,
         blockedOn,
         allowedOn,

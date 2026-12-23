@@ -72,7 +72,7 @@ internal sealed class PageContentMenuSubject {
     /// `canPickElementToBlock` asks: the device picks elements, Ohm blocks
     /// content, the page's engine blocks it, and the page shows a site on
     /// the web.
-    internal bool CanBlockElement => Platform.SupportsElementBlocking && App.Device.ContentBlockingLevel.BlocksContent
+    internal bool CanBlockElement => Platform.SupportsElementBlocking && App.Device.BlocksContent
         && Page.Engine.Supports(EngineCapability.ContentBlocking) && WebAddress(Page.Live.Url) is not null;
 
     #endregion
