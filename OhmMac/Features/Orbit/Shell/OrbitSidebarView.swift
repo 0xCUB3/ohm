@@ -414,7 +414,6 @@ private struct OrbitSidebarFolderRow: View {
     @State private var isRenaming = false
     @State private var renameDraft = ""
     /// The tabs the person is asked about deleting with their folder.
-    @State private var tabsToDelete: Set<UUID>?
     @State private var isHovered = false
     @FocusState private var isRenameFocused: Bool
 
@@ -491,28 +490,10 @@ private struct OrbitSidebarFolderRow: View {
                 .transition(.sidebarRow)
             }
         }
-        .confirmationDialog(
-            "Delete “\(folder.title)” and its tabs?",
-            isPresented: .isPresent($tabsToDelete),
-            titleVisibility: .visible
-        ) {
-            if let tabsToDelete {
-                Button("Delete Folder and Tabs", role: .destructive) { deleteFolder(with: tabsToDelete) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Tabs inside this folder will be moved to your archive.")
-        }
         .onChange(of: isSpaceLocked) { _, locked in
-            if locked {
-                cancelRename()
-                tabsToDelete = nil
-            }
+            if locked { cancelRename() }
         }
-        .onDisappear {
-            cancelRename()
-            tabsToDelete = nil
-        }
+        .onDisappear(perform: cancelRename)
     }
 
     // MARK: - Actions - Subviews & Menus
@@ -571,11 +552,8 @@ private struct OrbitSidebarFolderRow: View {
                         role: childRows.isEmpty ? .destructive : nil, action: deleteFolder)
 
                     if !descendantTabIDs(in: folder.id).isEmpty {
-                        item("Delete Folder and Tabs", symbol: "trash", role: .destructive) {
-                            let tabs = descendantTabIDs(in: folder.id)
-                            guard !tabs.isEmpty, !folder.isGroup else { return }
-                            tabsToDelete = tabs
-                        }
+                        item(
+                            "Delete Folder and Tabs", symbol: "trash", role: .destructive, action: deleteFolderAndTabs)
                     }
                 }
             }
@@ -596,17 +574,7 @@ private struct OrbitSidebarFolderRow: View {
         _ = model.browser.deleteFolder(folder.id, matching: spaceAssignment)
     }
 
-    private func deleteFolder(with tabs: Set<UUID>) {
-        guard !isSpaceLocked, !folder.isGroup else { return }
-        guard descendantTabIDs(in: folder.id) == tabs else {
-            model.chrome.showNotice(
-                BrowserNotice(
-                    message: String(localized: "Folder contents changed. Please try again."),
-                    systemImage: "info.circle"
-                )
-            )
-            return
-        }
+    private func deleteFolderAndTabs() {
         if model.browser.deleteFolderAndContents(folder.id, matching: spaceAssignment) {
             model.pages.reconcile()
             model.pages.select()

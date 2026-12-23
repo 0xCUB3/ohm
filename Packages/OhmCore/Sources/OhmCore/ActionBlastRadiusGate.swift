@@ -38,8 +38,6 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
     public var opensNewSite: Bool
     /// The site another signed-in page belongs to, when the action carries text from it here.
     public var signedInTextSource: String?
-    /// A separate switch the person left off covers the action, such as running commands.
-    public var isSwitchedOff: Bool
     /// Every later chat in a Space would follow what the action sets, so the person reads it first in every mode.
     public var steersLaterChats: Bool
 
@@ -51,7 +49,6 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         isUndoable: Bool = false,
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
-        isSwitchedOff: Bool = false,
         steersLaterChats: Bool = false
     ) {
         self.kind = kind
@@ -61,7 +58,6 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         self.isUndoable = isUndoable
         self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
-        self.isSwitchedOff = isSwitchedOff
         self.steersLaterChats = steersLaterChats
     }
 
@@ -104,33 +100,35 @@ public enum FullAccessQuestions: String, Sendable, CaseIterable {
 }
 
 /// What the person lets agents do on their own: the permission mode, what Full Access still asks on this Mac, and
-/// whether agents may run commands. Only the person's settings make one; nothing an agent or a page says changes it.
+/// whether Ask edits files and runs commands in a chat's folder without asking. Only the person's settings make one; nothing an agent or a page says changes it.
 public struct AgentPermissions: Sendable, Equatable {
     public let mode: TrustDialMode
     public let questions: FullAccessQuestions
-    public let runsCommands: Bool
+    public let editsFreely: Bool
 
-    public init(mode: TrustDialMode, questions: FullAccessQuestions = .standard, runsCommands: Bool = false) {
+    public init(mode: TrustDialMode, questions: FullAccessQuestions = .standard, editsFreely: Bool = false) {
         self.mode = mode
         self.questions = questions
-        self.runsCommands = runsCommands
+        self.editsFreely = editsFreely
     }
 
     public var hasFullAccess: Bool { mode == .handsFree }
     /// Whether nothing at all waits for the person.
     public var asksNothing: Bool { hasFullAccess && questions == .none }
-    /// Whether agents may work in a folder they found without asking, as the person let them edit files and run
-    /// commands anyway.
-    public var usesFoundFolders: Bool { asksNothing || (hasFullAccess && runsCommands) }
+
+    /// What an agent's own tools may do in the folder of its chat, when it has one.
+    public func folder(_ hasFolder: Bool, isPrivateSpace: Bool, isAllowedInChat: Bool = false) -> AgentFolderGate {
+        var gate = AgentFolderGate()
+        gate.propose(
+            isPrivateSpace: isPrivateSpace, hasFolder: hasFolder, isReadOnly: mode == .look,
+            hasFullAccess: hasFullAccess, editsFreely: editsFreely, isAllowedInChat: isAllowedInChat)
+        return gate
+    }
 }
 
 /// Weighs each proposed agent action by blast radius and decides whether it runs silently, is staged as a diff, needs
 /// the person, or is refused. `AgentActionGate` holds the proven rule; this adds the tiers and the words.
 public enum ActionBlastRadiusGate {
-    /// Why a command waits for the person, and what stops it asking.
-    public static let commandsReason =
-        "To stop being asked, turn on “Edit files and run commands in project folder” in Settings → Ask, and work in a folder."
-
     public static func evaluate(
         action: ProposedBrowserAction,
         taint: ScopeTaintGate,
@@ -146,8 +144,7 @@ public enum ActionBlastRadiusGate {
             hasFullAccess: permissions.hasFullAccess, paysWithoutAsking: permissions.questions == .exceptPayments,
             asksNothing: permissions.asksNothing, isPayment: action.kind == .pay,
             carriesSignedInText: action.signedInTextSource != nil,
-            isSwitchedOff: action.isSwitchedOff, steersLaterChats: action.steersLaterChats,
-            opensNewSite: action.opensNewSite,
+            steersLaterChats: action.steersLaterChats, opensNewSite: action.opensNewSite,
             changesSomething: tier == .tier2Irreversible)
 
         if taint.isPrivateSpace {
@@ -172,10 +169,6 @@ public enum ActionBlastRadiusGate {
                     .requireExplicitApproval(
                         reason:
                             "This would send text from your signed-in page on \(displayOrigin(origin)) to \(target)."))
-            }
-            if action.isSwitchedOff {
-                return decision(
-                    .requireExplicitApproval(reason: commandsReason))
             }
             if action.steersLaterChats {
                 return decision(.requireExplicitApproval(reason: "Every chat in this Space would follow it."))

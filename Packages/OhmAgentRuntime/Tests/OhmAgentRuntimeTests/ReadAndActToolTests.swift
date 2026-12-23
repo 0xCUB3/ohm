@@ -113,7 +113,7 @@ struct ReadAndActToolTests {
         await dispatcher.startDriving(attachedTabs: 1)
         let context = AgentPolicyContext(
             trustDialMode: .ask, approvalHandler: { _ in true },
-            permissions: { AgentPermissions(mode: .handsFree, runsCommands: true) })
+            permissions: { AgentPermissions(mode: .handsFree) })
         let repl = OhmJSREPL(
             dispatcher: dispatcher,
             artifactsDirectory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
@@ -161,7 +161,7 @@ struct ReadAndActToolTests {
     func pagesTakenOutDuringACall() async throws {
         let context = AgentPolicyContext(
             trustDialMode: .ask, approvalHandler: { _ in true },
-            permissions: { AgentPermissions(mode: .handsFree, runsCommands: true) })
+            permissions: { AgentPermissions(mode: .handsFree) })
         for name in ["browser_read", "browser_batch"] {
             let bridge = PersonsTabBridge()
             let tabID = await bridge.tabID

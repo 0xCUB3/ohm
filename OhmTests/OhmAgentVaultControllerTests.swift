@@ -716,10 +716,12 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(trust.decision(for: payment, taint: tainted, sourceOrigin: "https://bank.example"), .ask)
     }
 
-    func testReadOnlyStopsAnAgentThatRunsWithToolsOfItsOwn() {
-        XCTAssertTrue(AskSessionStore.stopsAgents(for: .look, grantsFullAccess: true))
-        XCTAssertFalse(AskSessionStore.stopsAgents(for: .look, grantsFullAccess: false))
-        XCTAssertFalse(AskSessionStore.stopsAgents(for: .ask, grantsFullAccess: true))
+    func testAnAgentWorksFreelyInItsFolderOnlyAsThePersonSaid() {
+        for (dial, editsFiles, isFree) in [
+            (TrustDialMode.look, true, false), (.ask, false, false), (.ask, true, true), (.handsFree, false, true),
+        ] {
+            XCTAssertEqual(AskPermissions(dial: dial, editsFiles: editsFiles).worksFreely, isFree)
+        }
     }
 
     func testNoQuestionsHoldsOnlyInFullAccess() {

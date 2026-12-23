@@ -150,13 +150,15 @@ struct ACPLatencyTests {
             "toolCall": ["kind": "execute"], "options": [["optionId": "go", "kind": "allow_once"]],
         ]
         let reply = await ACPHarness.reply(
-            toAgentRequest: "session/request_permission", id: 9, params: request, permissionMode: .fullAccess
+            toAgentRequest: "session/request_permission", id: 9, params: request, for: HarnessRequest(
+                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .fullAccess, mcpSocketPath: "/x")
         ).payload
         #expect(
             NSDictionary(dictionary: reply["result"] as? [String: Any] ?? [:])
                 .isEqual(to: ["outcome": ["outcome": "selected", "optionId": "go"]]))
         let unknown = await ACPHarness.reply(
-            toAgentRequest: "fs/read_text_file", id: "x", params: nil, permissionMode: .fullAccess
+            toAgentRequest: "fs/read_text_file", id: "x", params: nil, for: HarnessRequest(
+                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .fullAccess, mcpSocketPath: "/x")
         ).payload
         #expect((unknown["error"] as? [String: Any])?["code"] as? Int == -32601)
     }
@@ -171,7 +173,8 @@ struct ACPLatencyTests {
                 "options": [["optionId": "yes", "kind": "allow_once"], ["optionId": "no", "kind": "reject_once"]],
             ]
             let reply = await ACPHarness.reply(
-                toAgentRequest: "session/request_permission", id: 1, params: params, permissionMode: mode
+                toAgentRequest: "session/request_permission", id: 1, params: params, for: HarnessRequest(
+                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: mode, mcpSocketPath: "/x")
             ).payload
             return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
         }
@@ -195,7 +198,8 @@ struct ACPLatencyTests {
                 ],
             ]
             let reply = await ACPHarness.reply(
-                toAgentRequest: "session/request_permission", id: "1", params: params, permissionMode: .guardMode
+                toAgentRequest: "session/request_permission", id: "1", params: params, for: HarnessRequest(
+                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .guardMode, mcpSocketPath: "/x")
             ).payload
             return ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
         }

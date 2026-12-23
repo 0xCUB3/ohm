@@ -111,13 +111,14 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let kind: ProposedBrowserAction.Kind?
     public let opensNewSite: Bool
     public let signedInTextSource: String?
-    public let isSwitchedOff: Bool
     /// Every later chat in a Space would follow what the action sets.
     public let steersLaterChats: Bool
     /// Why the person is asked, in one sentence.
     public private(set) var reason: String?
     /// What the person is asked about another Mac app, for `computer`.
     public var computer: ComputerQuestion?
+    /// The folder an agent's own tool waits to work in, which one yes covers for the chat.
+    public var folder: String?
     /// The Mac app the action works in, for `computer`.
     public var appName: String?
 
@@ -136,7 +137,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         kind: ProposedBrowserAction.Kind? = nil,
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
-        isSwitchedOff: Bool = false,
         steersLaterChats: Bool = false,
         reason: String? = nil
     ) {
@@ -154,9 +154,25 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         self.kind = kind
         self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
-        self.isSwitchedOff = isSwitchedOff
         self.steersLaterChats = steersLaterChats
         self.reason = reason
+    }
+
+    /// What the person is asked when an agent wants to use `tool`, one of its own: the command it runs, or the file it
+    /// changes or reads and what it writes there.
+    static func ofOwnTool(_ tool: String, command: String?, path: String?, isReading: Bool, detail: [String])
+        -> AgentApprovalRequest
+    {
+        let name = path.map { ($0 as NSString).lastPathComponent }
+        let summary = command.map { "Run command: \($0)" } ?? name.map { isReading ? "Read \($0)" : "Change \($0)" }
+        let details = [command, path].compactMap(\.self) + detail
+        return AgentApprovalRequest(
+            toolName: tool, domain: "",
+            actionSummary: ApprovalTextSanitizer.bounded(summary ?? "Use \(tool)", limit: 180),
+            reversibility: .irreversible,
+            detail: details.isEmpty
+                ? nil : ApprovalTextSanitizer.bounded(details.joined(separator: "\n\n"), limit: 16_000),
+            kind: .command)
     }
 
     func withScopeContext(taint: ScopeTaintGate, sourceOrigin: String?, reason: String? = nil)
@@ -179,7 +195,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             ?? domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ProposedBrowserAction(
             kind: kind, origin: canonicalTarget, targetSummary: actionSummary, opensNewSite: opensNewSite,
-            signedInTextSource: signedInTextSource, isSwitchedOff: isSwitchedOff, steersLaterChats: steersLaterChats)
+            signedInTextSource: signedInTextSource, steersLaterChats: steersLaterChats)
     }
 
     private static func canonicalOriginString(from raw: String) -> String? {
@@ -2231,17 +2247,16 @@ public actor AgentToolDispatcher {
         let app = target.app.name
         let texts = BrowserComputerAction.texts(typedBy: arguments) + (call.map(BrowserComputerAction.texts) ?? [])
         let carried = action.entersText ? signedInTextCarried(by: texts, to: nil, target: target.app.bundleID) : nil
-        // Terminal and the like run commands, which the person allows or not with a switch of its own.
+        // Terminal and the like run commands, which Ask waits for each time.
         let runsCommands = target.protection == .alwaysAsk
         guard runsCommands || target.pays || carried != nil else { return }
-        let permissions = await context.currentPermissions()
         var request = AgentApprovalRequest(
             toolName: "computer", domain: "",
             actionSummary: action.approvalSummary(arguments, pressing: target.presses.first),
             reversibility: runsCommands || target.pays ? .irreversible : .siteCanUndo,
             detail: call.map(BrowserComputerAction.stepSummary),
             kind: target.pays ? .pay : runsCommands ? .command : .submit, signedInTextSource: carried?.site,
-            isSwitchedOff: runsCommands && !permissions.runsCommands, reason: carried?.reason(to: app))
+            reason: carried?.reason(to: app))
         request.appName = app
         try await requireHighImpactGrant(request, tabID: nil, ref: nil, context: context)
         if let carried { approvedTextRoutes.insert(TextRoute(source: carried.site, target: target.app.bundleID)) }
@@ -2737,7 +2752,7 @@ public actor AgentToolDispatcher {
             gateReason =
                 request.opensNewSite && sourceOrigin == nil
                 ? "Ask read \(privateRead ?? "something private"), and you haven't named \(request.domain.isEmpty ? "this site" : request.domain)."
-                : request.opensNewSite || request.kind == .pay || request.isSwitchedOff ? reason : nil
+                : request.opensNewSite || request.kind == .pay ? reason : nil
         case .allowSilently, .stageForDryRunCommit:
             gateReason = nil
         }

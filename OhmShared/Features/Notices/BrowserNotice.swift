@@ -46,11 +46,17 @@ struct BrowserNotice: Equatable, Hashable {
         )
     }
 
-    /// What the window says once Clear archived a Space's open tabs, offering
-    /// `undo`, which takes the clear back.
-    static func tabsCleared(undo: @escaping @MainActor () -> Void) -> BrowserNotice {
-        BrowserNotice(
-            message: String(localized: "Tabs Cleared"),
+    /// What the window says once `clearing` archived a Space's tabs, offering
+    /// `undo`, which takes it back.
+    static func tabsCleared(_ clearing: BrowserTabsClearing, undo: @escaping @MainActor () -> Void) -> BrowserNotice {
+        let message =
+            if case .folder(_, let title) = clearing.scope {
+                String(localized: "“\(title)” Deleted")
+            } else {
+                String(localized: "Tabs Cleared")
+            }
+        return BrowserNotice(
+            message: message,
             systemImage: "archivebox",
             action: BrowserNoticeAction(title: String(localized: "Undo"), perform: undo)
         )

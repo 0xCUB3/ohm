@@ -1,0 +1,46 @@
+{
+  "entries": [
+    {
+      "id": "linked-device-does-what-its-owner-could",
+      "category": "improved",
+      "message": "A device you let run Ask on a Mac can use it and change its Ask settings in every mode, from Read only too.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "questions-where-you-are",
+      "category": "fixed",
+      "message": "Choosing Full Access for another Mac, or chatting on it from another device, never leaves a Touch ID question waiting on that Mac’s screen.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "always-allow-from-another-device",
+      "category": "new",
+      "message": "Answer Always Allow for a site or an app from another Mac, iPhone or iPad, and see there why Ask is asking.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "chats-work-in-their-folder",
+      "category": "improved",
+      "message": "A chat with a folder works in it in every mode, and follows its AGENTS.md or CLAUDE.md. In Ask, agents ask before they change anything, once for the chat if you like. In Full Access they don’t ask.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "exec-guard-reads-its-folder",
+      "category": "improved",
+      "message": "ohm exec --cwd with --permission guard reads the folder and changes nothing in it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "command-line-asks-about-changes-only",
+      "category": "fixed",
+      "message": "The ohm command no longer asks about linked device settings that are already as you want them.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "undo-instead-of-asking",
+      "category": "improved",
+      "message": "Deleting a folder with its tabs, forgetting a memory note and resetting shortcuts happen at once, with Undo.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

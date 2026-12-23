@@ -34,7 +34,7 @@ struct OrbitAIMemorySettingsPane: View {
     @State private var memoryQuery = ""
     @State private var memoryNotes: [BrowserMemoryBlockRow] = []
     @State private var memoryMutationGeneration: UInt64 = 0
-    @State private var pendingForgetNote: BrowserMemoryBlockRow?
+    @State private var forgotten: (title: String, note: ForgottenMemory)?
     /// Which Macs kept their settings after the last change, if any did.
     @State private var scopeWarning: String?
     @State private var isMatching = false
@@ -81,7 +81,7 @@ struct OrbitAIMemorySettingsPane: View {
                 .onChange(of: focusedProviderID) { _, id in if id != nil { chosenScope = .thisMac } }
                 .sheet(isPresented: $showsTrustedSites) { trustedSitesSheet(ask) }
                 .sheet(isPresented: $showsMemory) {
-                    if let memory = ohm?.intelligence?.memory { confirmingForget(memorySheet(memory)) }
+                    if let memory = ohm?.intelligence?.memory { memorySheet(memory) }
                 }
             } else {
                 OrbitSettingsProgressRow("Starting Ohm intelligence…")
@@ -154,11 +154,13 @@ struct OrbitAIMemorySettingsPane: View {
                     )
                     .padding(.top, 4)
                 }
-                Toggle(
-                    "Edit files and run commands in project folder",
-                    isOn: Binding(get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) })
-                )
-                .padding(.top, 4)
+                if permissions.dial == .ask {
+                    Toggle(
+                        "Edit files and run commands without asking",
+                        isOn: Binding(get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) })
+                    )
+                    .padding(.top, 4)
+                }
             }
             if macs.scope == .thisMac {
                 OrbitAskQuestionsRow(hasFullAccess: macs.ask.trust.dial == .handsFree)
@@ -266,13 +268,14 @@ struct OrbitAIMemorySettingsPane: View {
                             }
                         }
                     }
+                    forgottenRow(memory)
                     ForEach(memoryNotes) { note in
                         memoryRow(note.title, note.excerpt) {
-                            Button("Forget…") { pendingForgetNote = note }.buttonStyle(.link)
+                            Button("Forget") { forget(note, in: memory) }.buttonStyle(.link)
                         }
                     }
                 }
-                .orbitSettingsList(empty: proposals.isEmpty && memoryNotes.isEmpty ? "No Memory Notes" : nil)
+                .orbitSettingsList(empty: proposals.isEmpty && memoryNotes.isEmpty && forgotten == nil ? "No Memory Notes" : nil)
             } actions: {
                 if let vaultURL = memory.summary?.vaultURL {
                     Button("Show in Finder") { OrbitSettingsPlatform.revealInFinder(vaultURL) }
@@ -300,10 +303,6 @@ struct OrbitAIMemorySettingsPane: View {
         }
     #else
         private var content: some View {
-            confirmingForget(form)
-        }
-
-        private var form: some View {
             Form {
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     mobileAskSection(deviceLink)
@@ -324,27 +323,27 @@ struct OrbitAIMemorySettingsPane: View {
         }
     #endif
 
-    /// Asks before forgetting a note, over whatever lists the notes.
-    private func confirmingForget(_ notes: some View) -> some View {
-        notes
-            .confirmationDialog(
-                "Forget Memory Note?",
-                isPresented: .isPresent($pendingForgetNote),
-                titleVisibility: .visible
-            ) {
-                if let note = pendingForgetNote {
-                    Button("Forget", role: .destructive) {
-                        pendingForgetNote = nil
-                        guard let memory = ohm?.intelligence?.memory else { return }
-                        runMemoryMutation(memory) { await memory.forget(blockID: note.id) }
-                    }
+    /// Forgets `note`, which its row's Undo brings back.
+    private func forget(_ note: BrowserMemoryBlockRow, in memory: MemorySessionStore) {
+        runMemoryMutation(memory) { forgotten = await memory.forget(blockID: note.id).map { (note.title, $0) } }
+    }
+
+    /// The note just forgotten, with the way back.
+    @ViewBuilder
+    private func forgottenRow(_ memory: MemorySessionStore) -> some View {
+        if let forgotten {
+            HStack {
+                Text("“\(forgotten.title)” forgotten").foregroundStyle(.secondary)
+                Spacer()
+                Button("Undo") {
+                    self.forgotten = nil
+                    runMemoryMutation(memory) { await memory.bringBack(forgotten.note) }
                 }
-                Button("Cancel", role: .cancel) { pendingForgetNote = nil }
-            } message: {
-                if let note = pendingForgetNote {
-                    Text("This permanently removes “\(note.title)” from memory.")
-                }
+                #if os(macOS)
+                    .buttonStyle(.link)
+                #endif
             }
+        }
     }
 
     @ViewBuilder
@@ -393,6 +392,7 @@ struct OrbitAIMemorySettingsPane: View {
         intel.memory.access = nextAccess
         if accessChanged {
             memoryNotes = []
+            forgotten = nil
         }
         await intel.memory.refresh()
         guard !Task.isCancelled, key == memoryTaskKey else { return }
@@ -541,9 +541,12 @@ struct OrbitAIMemorySettingsPane: View {
                     ) {
                         ForEach(TrustDialMode.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
-                    Toggle(
-                        "Edit Files and Run Commands",
-                        isOn: Binding(get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) }))
+                    if permissions.dial == .ask {
+                        Toggle(
+                            "Edit Files and Run Commands Without Asking",
+                            isOn: Binding(
+                                get: { permissions.editsFiles }, set: { send(.init(editsFiles: $0), to: macs) }))
+                    }
                 }
                 if let choice = snapshot.titleChoice {
                     Picker(
@@ -598,6 +601,7 @@ struct OrbitAIMemorySettingsPane: View {
 
                 TextField("Search", text: $memoryQuery)
 
+                forgottenRow(memory)
                 if memoryNotes.isEmpty {
                     Text("No Notes")
                         .foregroundStyle(.secondary)
@@ -614,13 +618,13 @@ struct OrbitAIMemorySettingsPane: View {
                             }
                             Spacer()
                             Button("Forget", role: .destructive) {
-                                pendingForgetNote = note
+                                forget(note, in: memory)
                             }
                             .buttonStyle(.borderless)
                         }
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button("Forget", systemImage: "trash") {
-                                pendingForgetNote = note
+                                forget(note, in: memory)
                             }
                             .tint(.red)
                         }

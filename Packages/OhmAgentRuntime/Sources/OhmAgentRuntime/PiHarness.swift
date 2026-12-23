@@ -82,15 +82,33 @@ public actor PiHarness: WarmSessionHarness {
     static let listModelsInput = Data("{\"type\":\"get_state\"}\n{\"type\":\"get_available_models\"}\n".utf8)
     private static let dialogMethods: Set<String> = ["select", "confirm", "input", "editor"]
 
+    /// The title of the question Ohm's own hook asks, which no other extension's is taken for.
+    private static let questionTitle = "ohm-approval"
+
     /// Everything secret comes from the environment. Pi has no permission modes, so the hook is what keeps one: Guard
-    /// leaves only Ohm's tools, and Full Access adds Pi's own but, as with the other agents, no other MCP server's.
+    /// leaves only Ohm's tools, a folder adds reading in it and whatever else the person allows, and Full Access adds
+    /// all of Pi's own but, as with the other agents, no other MCP server's.
     static let extensionSource = """
-        const fullAccess = process.env.OHM_PI_ACCESS === "\(HarnessPermissionMode.fullAccess.rawValue)";
+        import { realpathSync } from "node:fs";
+        import { homedir } from "node:os";
+        import { resolve, sep } from "node:path";
+        const access = process.env.OHM_PI_ACCESS;
+        const folder = realpathSync(process.cwd());
+        const isInside = (path) => {
+          let place = resolve(folder, String(path ?? ".").replace(/^@/, "").replace(/^~(?=$|\\/)/, homedir()));
+          try { place = realpathSync(place); } catch {}
+          return place === folder || place.startsWith(folder + sep);
+        };
         export default function (pi) {
-          pi.on("tool_call", ({ toolName }) => {
+          pi.on("tool_call", async ({ toolName, input }, ctx) => {
             if (toolName.startsWith("\(toolPrefix)")) return;
-            if (fullAccess && !/^mcp__|_mcp_resource/.test(toolName)) return;
-            return { block: true, reason: toolName + " is off in Ohm. Use Ohm's own tools." };
+            const off = { block: true, reason: toolName + " is off in Ohm. Use Ohm's own tools." };
+            if (access === "\(HarnessPermissionMode.guardMode.rawValue)" || /^mcp__|_mcp_resource/.test(toolName)) return off;
+            if (access === "\(HarnessPermissionMode.fullAccess.rawValue)") return;
+            if (["read", "grep", "find", "ls"].includes(toolName) && isInside(input?.path)) return;
+            if (access !== "\(HarnessPermissionMode.askInFolder.rawValue)") return { block: true, reason: "Read only: you can read the folder and change nothing." };
+            if (await ctx.ui.confirm("\(questionTitle)", JSON.stringify({ toolName, input }))) return;
+            return { block: true, reason: "The user didn't allow this. Don't try it another way." };
           });
           if (!process.env.OHM_PI_MCP) return;
           if (!pi.registerMcpServer) throw new Error("Ohm needs Pi 0.99 or later. Run pi update.");
@@ -154,7 +172,7 @@ public actor PiHarness: WarmSessionHarness {
             }
             defer { watchdog.cancel() }
             do throws(CallError) {
-                try harness.prepare(&session, for: request, clock: clock)
+                try await harness.prepare(&session, for: request, clock: clock)
                 return session
             } catch {
                 session.end()
@@ -202,14 +220,14 @@ public actor PiHarness: WarmSessionHarness {
         var outcome: HarnessEvent
         var canPark = false
         do throws(CallError) {
-            try prepare(&session, for: request, clock: clock)
+            try await prepare(&session, for: request, clock: clock)
             if request.persistSession, let state = session.state { await record(state.sessionId, for: request) }
             if let name = session.model?.name ?? session.model?.id { continuation.yield(.modelResolved(name)) }
             let isStale = session.expectsHistory && session.state?.messageCount == 0
             session.expectsHistory = false
             var message = (isStale ? request.withPrompt(request.fallbackPrompt) : request).userMessageForPersistentTurn
-            // Guard has no slash commands. Pi reads one only at the very start.
-            if message.hasPrefix("/"), request.effectivePermissionMode == .guardMode { message = "\n" + message }
+            // Only Full Access has slash commands. Pi reads one only at the very start.
+            if message.hasPrefix("/"), request.effectivePermissionMode != .fullAccess { message = "\n" + message }
             if let command = request.commandParts {
                 // A skill reads on past its name. Whatever follows another command's is taken as its arguments.
                 let context = command.words.hasPrefix("/skill:") ? command.context : nil
@@ -220,11 +238,12 @@ public actor PiHarness: WarmSessionHarness {
             func handle(_ record: [String: Any]) {
                 for event in output.events(from: record) { continuation.yield(event) }
             }
-            let answer = try call("prompt", ["message": message], on: &session, clock: clock, onEvent: handle)
+            let answer = try await call(
+                "prompt", ["message": message], on: &session, for: request, clock: clock, onEvent: handle)
             turn.allowInterrupt(["type": "abort"])
             // A slash command of Pi's own is done with its answer, and no run follows.
             if answer["disposition"] as? String != "handled" {
-                while !output.isSettled { handle(try next(from: &session, clock: clock)) }
+                while !output.isSettled { handle(try await next(from: &session, for: request, clock: clock)) }
             }
             if let usage = output.usage { continuation.yield(usage) }
             outcome = output.outcome
@@ -289,6 +308,11 @@ public actor PiHarness: WarmSessionHarness {
         }
         if request.policyContext.isPrivateSpace { args += ["--no-extensions", "--extension", "builtin:mcp"] }
         let isGuard = request.effectivePermissionMode == .guardMode
+        // Only Full Access runs a project's own extensions.
+        if !isGuard, request.effectivePermissionMode != .fullAccess { args.append("--no-approve") }
+        if request.effectivePermissionMode == .readFolder {
+            args += ["--tools", (["read", "grep", "find", "ls"] + ["\(toolPrefix)*"]).joined(separator: ",")]
+        }
         if isGuard {
             args += request.hasOhmMCP ? ["--tools", "\(toolPrefix)*"] : ["--no-tools"]
             args += ["--no-skills", "--no-prompt-templates", "--no-context-files", "--no-approve"]
@@ -319,16 +343,17 @@ public actor PiHarness: WarmSessionHarness {
     /// Asks a new process what it starts with, then sets the turn's model and effort where they differ.
     private nonisolated func prepare(
         _ session: inout WarmSession, for request: HarnessRequest, clock: ActivityClock
-    ) throws(CallError) {
+    ) async throws(CallError) {
         if session.state == nil {
-            let state: State = try decoded(try call("get_state", on: &session, clock: clock))
+            let state: State = try decoded(try await call("get_state", on: &session, for: request, clock: clock))
             session.state = state
             session.model = state.model
             askForCommands(on: session)
         }
         let named = request.model.flatMap { $0.isEmpty || $0 == "default" ? nil : $0 }
         if request.policyContext.isPrivateSpace {
-            let models: Models = try decoded(try call("get_available_models", on: &session, clock: clock))
+            let models: Models = try decoded(
+                try await call("get_available_models", on: &session, for: request, clock: clock))
             guard named.map({ name in models.models.contains { $0.reference == name } }) ?? !models.models.isEmpty
             else {
                 throw CallError(
@@ -342,12 +367,14 @@ public actor PiHarness: WarmSessionHarness {
             let parts = target.split(separator: "/", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { throw CallError(message: "Pi has no model called \(target).") }
             session.model = try decoded(
-                try call("set_model", ["provider": parts[0], "modelId": parts[1]], on: &session, clock: clock))
+                try await call(
+                    "set_model", ["provider": parts[0], "modelId": parts[1]], on: &session, for: request, clock: clock))
             session.effort = nil
         }
         if session.effort != request.reasoningEffort {
-            _ = try call(
-                "set_thinking_level", ["level": request.reasoningEffort.rawValue], on: &session, clock: clock)
+            _ = try await call(
+                "set_thinking_level", ["level": request.reasoningEffort.rawValue], on: &session, for: request,
+                clock: clock)
             session.effort = request.reasoningEffort
         }
     }
@@ -368,16 +395,16 @@ public actor PiHarness: WarmSessionHarness {
 
     /// Sends one command and reads until its answer, handing on every event that comes first.
     private nonisolated func call(
-        _ command: String, _ fields: [String: Any] = [:], on session: inout WarmSession, clock: ActivityClock,
-        onEvent: ([String: Any]) -> Void = { _ in }
-    ) throws(CallError) -> [String: Any] {
+        _ command: String, _ fields: [String: Any] = [:], on session: inout WarmSession, for request: HarnessRequest,
+        clock: ActivityClock, onEvent: ([String: Any]) -> Void = { _ in }
+    ) async throws(CallError) -> [String: Any] {
         let id = "ohm-\(session.nextCommandID)"
         session.nextCommandID += 1
         // A process that is already gone says why on its way out, which `next` reads.
         _ = SubprocessLifecycle.writeJSONLine(
             fields.merging(["id": id, "type": command]) { $1 }, to: session.child.inWriteFD)
         while true {
-            let record = try next(from: &session, clock: clock)
+            let record = try await next(from: &session, for: request, clock: clock)
             guard record["type"] as? String == "response", record["id"] as? String == id else {
                 onEvent(record)
                 continue
@@ -389,15 +416,21 @@ public actor PiHarness: WarmSessionHarness {
         }
     }
 
-    /// The next record. A dialog one of the person's extensions opens is dismissed, since nobody can see it.
+    /// The next record. The question Ohm's own hook asks goes to the person. A dialog one of their extensions opens is
+    /// dismissed, since nobody can see it.
     private nonisolated func next(
-        from session: inout WarmSession, clock: ActivityClock
-    ) throws(CallError) -> [String: Any] {
+        from session: inout WarmSession, for request: HarnessRequest, clock: ActivityClock
+    ) async throws(CallError) -> [String: Any] {
         while !Task.isCancelled, let line = session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
             guard let record = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
             if hears(record, from: session.child, in: session.key.permissionMode) { continue }
             guard record["type"] as? String == "extension_ui_request" else { return record }
-            if let id = record["id"], Self.dialogMethods.contains(record["method"] as? String ?? "") {
+            if let id = record["id"], record["title"] as? String == Self.questionTitle {
+                let isAllowed = await request.allows(
+                    Self.approval(asked: record["message"] as? String ?? ""), clock: clock)
+                _ = SubprocessLifecycle.writeJSONLine(
+                    ["type": "extension_ui_response", "id": id, "confirmed": isAllowed], to: session.child.inWriteFD)
+            } else if let id = record["id"], Self.dialogMethods.contains(record["method"] as? String ?? "") {
                 _ = SubprocessLifecycle.writeJSONLine(
                     ["type": "extension_ui_response", "id": id, "cancelled": true], to: session.child.inWriteFD)
             }
@@ -413,6 +446,19 @@ public actor PiHarness: WarmSessionHarness {
             let value = try? JSONDecoder().decode(Value.self, from: data)
         else { throw CallError(message: "Pi answered in a way Ohm can't read. Run pi update.") }
         return value
+    }
+
+    /// What the hook's question is about.
+    private static func approval(asked question: String) -> AgentApprovalRequest? {
+        guard let call = OhmJSON.parseObject(question), let tool = call["toolName"] as? String else { return nil }
+        let input = call["input"] as? [String: Any] ?? [:]
+        return .ofOwnTool(
+            tool, command: input["command"] as? String, path: input["path"] as? String,
+            isReading: ["read", "grep", "find", "ls"].contains(tool),
+            detail: [input["content"] as? String].compactMap(\.self)
+                + (input["edits"] as? [[String: Any]] ?? []).flatMap {
+                    [$0["oldText"] as? String, $0["newText"] as? String].compactMap(\.self)
+                })
     }
 
     /// Pi's own advice names commands that only its terminal has.

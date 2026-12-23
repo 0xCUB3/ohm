@@ -84,6 +84,12 @@ struct BrowserMemorySummary: Hashable, Sendable {
     var journal: [BrowserMemoryJournalEntry] = []
 }
 
+/// A note the person forgot, and the change that brings it back.
+struct ForgottenMemory: Hashable, Sendable {
+    let blockID: String
+    let change: String
+}
+
 /// Why a memory action didn't happen, ready to show.
 struct BrowserMemoryFailure: LocalizedError, Hashable, Sendable {
     let errorDescription: String?
@@ -133,8 +139,9 @@ final class MemorySessionStore {
     private(set) var failure: String?
 
     /// Called with a note's block ID once the person forgets it, so turns
-    /// that used it hide its text.
+    /// that used it hide its text, and once they take that back.
     @ObservationIgnored var onForget: (@MainActor (String) -> Void)?
+    @ObservationIgnored var onBringBack: (@MainActor (String) -> Void)?
 
     @ObservationIgnored private let backend: any BrowserMemoryBackend
     @ObservationIgnored private var accessGeneration: UInt64 = 0
@@ -170,10 +177,22 @@ final class MemorySessionStore {
 
     // MARK: - Actions - Notes
 
-    func forget(blockID: String) async {
+    /// Forgets a note, and answers the way back.
+    @discardableResult
+    func forget(blockID: String) async -> ForgottenMemory? {
+        var forgotten: ForgottenMemory?
         await perform { capturedAccess, _ in
-            _ = try await backend.forget(blockID, for: capturedAccess)
+            let change = try await backend.forget(blockID, for: capturedAccess)
+            forgotten = change.map { ForgottenMemory(blockID: blockID, change: $0) }
             onForget?(blockID)
+        }
+        return forgotten
+    }
+
+    func bringBack(_ note: ForgottenMemory) async {
+        await perform { capturedAccess, _ in
+            try await backend.undo(note.change, for: capturedAccess)
+            onBringBack?(note.blockID)
         }
     }
 
@@ -189,10 +208,6 @@ final class MemorySessionStore {
         await perform { capturedAccess, _ in
             try await backend.reject(blockID, expectedDigest: expectedDigest, for: capturedAccess)
         }
-    }
-
-    func undo(transactionID: String) async {
-        await perform { capturedAccess, _ in try await backend.undo(transactionID, for: capturedAccess) }
     }
 
     // MARK: - Actions - Memory

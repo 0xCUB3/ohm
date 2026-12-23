@@ -419,7 +419,7 @@ final class OhmMacExternalAgentHost {
     private func approves(_ request: WorkspaceApprovalRequest) async -> Bool {
         // A yes names no folder, so without one there is nothing to ask.
         guard request.kind == .confirmCandidate else { return false }
-        if OhmAskTrust.saved.permissions.usesFoundFolders { return true }
+        if OhmAskTrust.saved.permissions.hasFullAccess { return true }
         let question = Question()
         return await withTaskCancellationHandler {
             await approvals.allows(

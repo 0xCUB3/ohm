@@ -195,7 +195,7 @@ extension BrowserStore {
                 let clearID = self.clearSessionTabs(in: assignment.spaceID, keepingShownTab: keepingShownTab)
             else { return false }
             self.clearUndo?.offerUndo(
-                of: BrowserTabsClearing(id: clearID, space: assignment, keepsShownTab: keepingShownTab))
+                of: BrowserTabsClearing(id: clearID, space: assignment, scope: keepingShownTab ? .others : .all))
             return true
         }
     }

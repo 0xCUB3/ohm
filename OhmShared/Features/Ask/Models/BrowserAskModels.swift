@@ -998,9 +998,6 @@ struct BrowserAskTurnRequest: Sendable {
     let workspacePath: String?
     /// Whether the thread stopped using the folder it had.
     let clearWorkspace: Bool
-    /// Whether the agent may edit files and run commands in the folder, as
-    /// well as browse.
-    let fullAccess: Bool
     let hostDeviceID: UUID?
     let remoteSessionID: UUID?
     let page: BrowserAskPageContext?
@@ -1131,7 +1128,6 @@ protocol BrowserAskBackend: AnyObject {
         modelID: String?,
         effortID: String?,
         workspacePath: String?,
-        fullAccess: Bool,
         page: BrowserAskPageContext?,
         boundTabID: UUID?,
         spaceID: UUID?
@@ -1174,7 +1170,6 @@ extension BrowserAskBackend {
         modelID _: String?,
         effortID _: String?,
         workspacePath _: String?,
-        fullAccess _: Bool,
         page _: BrowserAskPageContext?,
         boundTabID _: UUID?,
         spaceID _: UUID?

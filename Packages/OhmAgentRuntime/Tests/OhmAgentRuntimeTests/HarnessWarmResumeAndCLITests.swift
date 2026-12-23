@@ -635,9 +635,10 @@ struct OhmCLIErgonomicsTests {
         #expect(folder.permissionMode == .fullAccess && folder.trustDialMode == plain.trustDialMode)
         #expect(
             try OhmCLIArgParser.parseExec(["--cwd", "/tmp/work", "--incognito", "hi"]).permissionMode == .guardMode)
-        #expect(throws: (any Error).self) {
-            try OhmCLIArgParser.parseExec(["--permission", "guard", "--cwd", "/tmp/work", "hi"])
-        }
+        #expect(
+            try OhmCLIArgParser.parseExec(["--permission", "guard", "--cwd", "/tmp/work", "hi"]).permissionMode
+                == .readFolder)
+        #expect(try OhmCLIArgParser.parseExec(["--permission", "full-access", "hi"]).permissionMode == .fullAccess)
     }
 
     @Test("--socket/--nonce are hoisted from anywhere and never reach an agent prompt")

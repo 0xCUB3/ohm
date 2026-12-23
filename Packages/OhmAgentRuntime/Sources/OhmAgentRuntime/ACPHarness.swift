@@ -179,7 +179,7 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     private nonisolated var refusal: String {
-        "Ohm can't stop \(displayName) from changing files or running commands, so it only runs with “Edit files and run commands in project folder” on and a folder chosen, outside Read only and Private Spaces."
+        "Ohm can't stop \(displayName) from changing files or running commands, so it only runs in Full Access, in a folder you choose."
     }
 
     private nonisolated func canRun(_ request: HarnessRequest) -> Bool {
@@ -260,8 +260,8 @@ public actor ACPHarness: WarmSessionHarness {
                                 for: session.didFallbackFromResume
                                     ? request.withPrompt(request.fallbackPrompt) : request)
                         }
-                    // A slash command can name another agent or run a shell of its own, so Guard has none.
-                    if request.effectivePermissionMode == .guardMode,
+                    // A slash command can name another agent or run a shell of its own, so only Full Access has them.
+                    if request.effectivePermissionMode != .fullAccess,
                         promptText.drop(while: \.isWhitespace).hasPrefix("/")
                     {
                         promptText = "## User Request\n\(promptText)"
@@ -270,7 +270,8 @@ public actor ACPHarness: WarmSessionHarness {
                     if let command = request.commandParts {
                         // A command has to come first.
                         let instructions = session.hasInstructions ? nil : request.staticResolvedSystemInstructions
-                        parts = [command.words, instructions, command.context].compactMap(\.self)
+                        let note = session.hasInstructions ? nil : request.folderNote()
+                        parts = [command.words, instructions, note, command.context].compactMap(\.self)
                     }
                     var updates = SessionUpdates()
                     let result = try await self.call(
@@ -321,9 +322,9 @@ public actor ACPHarness: WarmSessionHarness {
         }
         if turn.deniedPermission {
             return .failed(
-                message: turn.request.policyContext.approvalHandler != nil
-                    ? "\(agentName)'s local action was denied in Guard Mode."
-                    : "\(agentName) tried to run a blocked local command in Guard Mode. Ask it to use Ohm's browser tools, or bind a project folder with Full Access."
+                message: turn.request.workingDirectory == nil
+                    ? "\(agentName) can change files and run commands only in a folder. Choose one for this chat, then try again."
+                    : "\(agentName) stopped because it wasn't allowed to change files or run a command."
             )
         }
         let reason = stopReason?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -344,14 +345,14 @@ public actor ACPHarness: WarmSessionHarness {
     private nonisolated func spawnAgent(
         for request: HarnessRequest
     ) -> Result<SubprocessLifecycle.PersistentChild, SubprocessLifecycle.SpawnError> {
-        let isGuard = request.effectivePermissionMode == .guardMode
+        let mode = request.effectivePermissionMode
         return SubprocessLifecycle.spawnPersistentChild(
-            // The person can give an agent arguments of their own, but not this one in Guard.
+            // The person can give an agent arguments of their own, but not this one outside Full Access.
             arguments: [executablePath]
-                + arguments.filter { !isGuard || !$0.contains("dangerously-skip-permissions") },
+                + arguments.filter { mode == .fullAccess || !$0.contains("dangerously-skip-permissions") },
             environment: Self.childEnvironment(
                 nonce: request.mcpNonce,
-                extraEnvironment: extraEnvironment.merging(isGuard ? guardSetup?.environment ?? [:] : [:]) { $1 },
+                extraEnvironment: extraEnvironment.merging(guardSetup?.environment(mode) ?? [:]) { $1 },
                 strippedEnvironmentKeys: strippedEnvironmentKeys),
             workingDirectory: request.spawnDirectory
         )
@@ -413,7 +414,8 @@ public actor ACPHarness: WarmSessionHarness {
 
         let sessionParams: [String: Any] = [
             "cwd": cwd,
-            "permissionMode": request.effectivePermissionMode.rawValue,
+            "permissionMode": (request.effectivePermissionMode == .fullAccess
+                ? HarnessPermissionMode.fullAccess : .guardMode).rawValue,
             "mcpServers": mcpServers,
         ]
         let reply: [String: Any]
@@ -451,12 +453,12 @@ public actor ACPHarness: WarmSessionHarness {
         }
     }
 
-    /// Puts the session in the mode that holds the agent in Guard, before every turn since a mode can change. An agent
-    /// that won't take it doesn't run there.
+    /// Puts the session in the mode that has the agent ask, before every turn since a mode can change. An agent that
+    /// won't take it doesn't run there.
     private nonisolated func applyGuard(
         to session: inout WarmSession, in turn: TurnContext
     ) async throws(CallError) {
-        guard turn.request.effectivePermissionMode == .guardMode, let mode = guardSetup?.mode else { return }
+        guard turn.request.effectivePermissionMode != .fullAccess, let mode = guardSetup?.mode else { return }
         do throws(CallError) {
             _ = try await call(
                 "session/set_mode", ["sessionId": session.sessionID, "modeId": mode], on: &session.connection, in: turn)
@@ -627,12 +629,10 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     static func combinedPrompt(for request: HarnessRequest) -> String {
-        if let sys = request.resolvedSystemInstructions?.trimmingCharacters(in: .whitespacesAndNewlines),
-            !sys.isEmpty
-        {
-            return "\(sys)\n\n\(request.prompt)"
-        }
-        return request.prompt
+        [
+            request.resolvedSystemInstructions?.trimmingCharacters(in: .whitespacesAndNewlines), request.folderNote(),
+            request.prompt,
+        ].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: "\n\n")
     }
 
     static func buildMCPServersPayload(
@@ -1099,8 +1099,7 @@ public actor ACPHarness: WarmSessionHarness {
                     let request = turn.request
                     let reply = await Self.reply(
                         toAgentRequest: requestMethod, id: requestID, params: obj["params"],
-                        permissionMode: request.effectivePermissionMode, policyContext: request.policyContext,
-                        hasOhmMCP: request.hasOhmMCP, clock: turn.clock)
+                        for: request, clock: turn.clock)
                     if reply.deniedPermission { turn.deniedPermission = true }
                     _ = SubprocessLifecycle.writeJSONLine(reply.payload, to: child.inWriteFD)
                 } else if !hears(obj, from: child, in: turn.request.effectivePermissionMode) {
@@ -1185,9 +1184,7 @@ public actor ACPHarness: WarmSessionHarness {
         toAgentRequest method: String,
         id: Any,
         params: Any?,
-        permissionMode: HarnessPermissionMode,
-        policyContext: AgentPolicyContext = AgentPolicyContext(),
-        hasOhmMCP: Bool = true,
+        for request: HarnessRequest,
         clock: ActivityClock = ActivityClock()
     ) async -> (payload: [String: Any], deniedPermission: Bool) {
         guard method == "session/request_permission" else {
@@ -1201,17 +1198,12 @@ public actor ACPHarness: WarmSessionHarness {
         let kind = (toolCall?["kind"] as? String)?.lowercased() ?? ""
 
         var allow =
-            permissionMode == .fullAccess || guardAllowedPermissionKinds.contains(kind)
-            || isOhmMCPToolCall(toolCall, hasOhmMCP: hasOhmMCP)
+            request.effectivePermissionMode == .fullAccess || guardAllowedPermissionKinds.contains(kind)
+            || isOhmMCPToolCall(toolCall, hasOhmMCP: request.hasOhmMCP)
         var wasPrompted = false
-        if !allow, !policyContext.isPrivateSpace, policyContext.trustDialMode != .look,
-            let handler = policyContext.approvalHandler
-        {
+        if !allow {
             wasPrompted = true
-            if let approval = makeApprovalRequest(toolCall: toolCall, kind: kind) {
-                let approved = await clock.withWatchdogPaused { await handler(approval) }
-                allow = approved && !Task.isCancelled
-            }
+            allow = await request.allows(makeApprovalRequest(toolCall: toolCall, kind: kind), clock: clock)
         }
         return permissionOutcomeReply(id: id, options: options, allow: allow, wasPrompted: wasPrompted)
     }
@@ -1289,7 +1281,7 @@ public actor ACPHarness: WarmSessionHarness {
             actionSummary: ApprovalTextSanitizer.bounded(operation.summary, limit: 180),
             reversibility: .irreversible,
             detail: ApprovalTextSanitizer.bounded(operation.detail, limit: 16_000),
-            kind: .command, isSwitchedOff: true, reason: ActionBlastRadiusGate.commandsReason
+            kind: .command
         )
     }
 }

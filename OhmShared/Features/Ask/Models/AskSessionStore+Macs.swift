@@ -234,7 +234,7 @@ extension AskSessionStore {
             BrowserAskTurnRequest(
                 threadID: id, turnID: turn.id, prompt: turn.prompt, steer: false, providerID: turn.providerID,
                 modelID: turn.modelID, effortID: thread.effortID, workspacePath: thread.workspacePath,
-                clearWorkspace: false, fullAccess: false, hostDeviceID: thread.hostDeviceID,
+                clearWorkspace: false, hostDeviceID: thread.hostDeviceID,
                 remoteSessionID: thread.remoteSessionID, page: nil, spaceID: thread.spaceID, isRunningThere: true))
     }
 }

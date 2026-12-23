@@ -404,8 +404,13 @@ public struct RemoteProviderStatus: Codable, Sendable, Equatable, Identifiable {
 /// How far a Mac lets its agents go without its owner.
 public struct AskPermissions: Codable, Sendable, Equatable {
     public var dial: TrustDialMode
-    /// Whether agents may edit files and run commands in a project folder.
+    /// Whether Ask edits files and runs commands in a chat's folder without asking.
     public var editsFiles: Bool
+
+    /// Whether agents work in a chat's folder without asking.
+    public var worksFreely: Bool {
+        AgentPermissions(mode: dial, editsFreely: editsFiles).folder(true, isPrivateSpace: false).changes
+    }
 
     public init(dial: TrustDialMode, editsFiles: Bool) {
         self.dial = dial

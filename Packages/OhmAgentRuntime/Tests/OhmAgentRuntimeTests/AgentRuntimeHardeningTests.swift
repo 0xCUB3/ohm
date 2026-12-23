@@ -227,7 +227,8 @@ struct AgentRuntimeHardeningTests {
                 ],
             ]
             let reply = await ACPHarness.reply(
-                toAgentRequest: "session/request_permission", id: 1, params: params, permissionMode: .guardMode
+                toAgentRequest: "session/request_permission", id: 1, params: params, for: HarnessRequest(
+                    prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .guardMode, mcpSocketPath: "/x")
             ).payload
             let optionID = ((reply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String
             #expect(optionID == "deny", "Guard mode must deny spoofed tool call \(toolCall)")

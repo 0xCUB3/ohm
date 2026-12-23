@@ -655,7 +655,7 @@ struct OhmWorkspaceServiceTests {
     }
 
     @Test(
-        "Harnesses launch from the neutral temp folder unless Full Access binds a workspace; unbound MCP turns stay Guard"
+        "Harnesses launch in the chat's folder in every mode, and from the neutral temp folder without one"
     )
     func neutralLaunchDirectory() async throws {
         let neutral = FileManager.default.temporaryDirectory
@@ -676,11 +676,11 @@ struct OhmWorkspaceServiceTests {
         #expect(HarnessRequest(prompt: "Go", permissionMode: .fullAccess).spawnDirectory == neutral)
         #expect(HarnessRequest(prompt: "Go", workingDirectory: repo).spawnDirectory == neutral)
 
-        // Read only keeps an agent from its own tools, with a folder and the commands switch too.
+        // Read only works in the folder, without what changes it.
         let readOnly = HarnessRequest(
             prompt: "Go", workingDirectory: repo, policyContext: AgentPolicyContext(trustDialMode: .look),
             permissionMode: .fullAccess, mcpSocketPath: "/tmp/ohm.sock")
-        #expect(readOnly.effectivePermissionMode == .guardMode && readOnly.spawnDirectory == neutral)
+        #expect(readOnly.effectivePermissionMode == .readFolder && readOnly.spawnDirectory == repo)
         #expect(
             !ClaudeCodeHarness.buildArguments(executablePath: "claude", request: readOnly, mcpConfigPath: "/tmp/m.json")
                 .contains("bypassPermissions"))

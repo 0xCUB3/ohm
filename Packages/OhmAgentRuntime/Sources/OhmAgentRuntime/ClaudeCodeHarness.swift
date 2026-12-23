@@ -45,6 +45,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     private static let recognizedSessionEventTypes: Set<String> = [
         "system", "assistant", "user", "result", "stream_event",
     ]
+    /// Claude Code's own tools that change files or run something.
+    private static let changingTools = ["Edit", "Write", "NotebookEdit", "Bash"]
     /// How Claude Code's model list describes its small models.
     static let smallTier = HarnessSmallTier(
         signs: ["fastest", "quick", "affordable", "low-cost", "cheap", "small", "simple"],
@@ -178,6 +180,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             let clock = ActivityClock()
             let watchdog = clock.watchTurn(request, pid: pid, timeoutSeconds: idleTimeoutSeconds)
             while !Task.isCancelled, let line = session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
+                if await answersQuestion(in: line, from: session.child, for: request, clock: clock) { continue }
                 if !isSaved, Self.isRecognizedSessionEvent(line: line) {
                     isSaved = true
                     await markSessionSaved(request.sessionID)
@@ -270,6 +273,34 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         }
         await clearProcess(pid: pid)
         await clearStreamTask(generation: generation)
+    }
+
+    /// Answers Claude Code when `line` asks whether it may use a tool of its own.
+    private nonisolated func answersQuestion(
+        in line: Data, from child: SubprocessLifecycle.PersistentChild, for request: HarnessRequest, clock: ActivityClock
+    ) async -> Bool {
+        guard let message = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+            message["type"] as? String == "control_request", let id = message["request_id"] as? String,
+            let question = message["request"] as? [String: Any], question["subtype"] as? String == "can_use_tool"
+        else { return false }
+        let input = question["input"] as? [String: Any] ?? [:]
+        let approval = (question["tool_name"] as? String).map { tool in
+            AgentApprovalRequest.ofOwnTool(
+                tool, command: input["command"] as? String,
+                path: (input["file_path"] ?? input["notebook_path"] ?? input["path"]) as? String,
+                isReading: ["Read", "Glob", "Grep"].contains(tool),
+                detail: ["old_string", "new_string", "new_source", "content"].compactMap { input[$0] as? String })
+        }
+        let answer: [String: Any] =
+            await request.allows(approval, clock: clock)
+            ? ["behavior": "allow", "updatedInput": input]
+            : ["behavior": "deny", "message": "The user didn't allow this. Don't try it another way."]
+        _ = SubprocessLifecycle.writeJSONLine(
+            [
+                "type": "control_response",
+                "response": ["subtype": "success", "request_id": id, "response": answer],
+            ], to: child.inWriteFD)
+        return true
     }
 
     private static func outcome(
@@ -436,10 +467,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             "--verbose",
             "--include-partial-messages",
             "--effort", request.reasoningEffort.claudeFlag,
-            "--settings",
-            request.fastMode
-                ? #"{"fastMode":true,"showThinkingSummaries":true}"#
-                : #"{"fastMode":false,"showThinkingSummaries":true}"#,
+            "--settings", settings(for: request),
         ])
         if let resume = overrideResumeID ?? request.resumeSessionID, !resume.isEmpty {
             args.append(contentsOf: ["--resume", resume])
@@ -460,24 +488,33 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 ? (inputFormatStreamJSON
                     ? request.staticResolvedSystemInstructions : request.resolvedSystemInstructions)
                 : (inputFormatStreamJSON ? request.systemPrompt : request.combinedSystemPrompt)
-            if let instructions, !instructions.isEmpty {
+            // Claude Code reads CLAUDE.md by itself.
+            let told = [instructions, request.folderNote(besides: ["CLAUDE.md"])].compactMap(\.self)
+                .joined(separator: "\n\n")
+            if !told.isEmpty {
                 args.append(contentsOf: [
-                    request.forbidsTools ? "--system-prompt" : "--append-system-prompt", instructions,
+                    request.forbidsTools ? "--system-prompt" : "--append-system-prompt", told,
                 ])
             }
         }
         if let mcpConfigPath, !mcpConfigPath.isEmpty {
             args.append(contentsOf: ["--mcp-config", mcpConfigPath, "--strict-mcp-config"])
         }
-        if request.effectivePermissionMode == .fullAccess {
+        let mode = request.effectivePermissionMode
+        if mode == .fullAccess {
             args.append(contentsOf: ["--permission-mode", "bypassPermissions"])
             if let cwd = request.workingDirectory, !cwd.path.isEmpty {
                 args.append(contentsOf: ["--add-dir", cwd.path])
             }
-        } else if hasMCP {
-            args.append(contentsOf: ["--allowedTools", "mcp__ohm__*", "--tools", "", "--disable-slash-commands"])
         } else {
-            args.append(contentsOf: ["--tools", "", "--strict-mcp-config", "--disable-slash-commands"])
+            // Only a process that takes turns on its stdin can ask there.
+            let asks = mode == .askInFolder && inputFormatStreamJSON
+            let tools = mode == .guardMode ? [] : ["Read", "Glob", "Grep"] + (asks ? changingTools : [])
+            if hasMCP { args.append(contentsOf: ["--allowedTools", "mcp__ohm__*"]) }
+            args.append(contentsOf: ["--tools", tools.joined(separator: ","), "--disable-slash-commands"])
+            if !hasMCP { args.append("--strict-mcp-config") }
+            if mode != .guardMode { args.append(contentsOf: ["--permission-mode", "default"]) }
+            if asks { args.append(contentsOf: ["--permission-prompt-tool", "stdio"]) }
         }
         if !request.persistSession && request.resumeSessionID == nil {
             args.append("--no-session-persistence")
@@ -486,6 +523,17 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             args.append(contentsOf: ["--", request.prompt])
         }
         return args
+    }
+
+    /// The settings Ohm starts Claude Code with. In a folder, asking outranks any rule that would let a change through,
+    /// and no hook runs what nobody was asked about.
+    private static func settings(for request: HarnessRequest) -> String {
+        var settings: [String: Any] = ["fastMode": request.fastMode, "showThinkingSummaries": true]
+        if [.readFolder, .askInFolder].contains(request.effectivePermissionMode) {
+            settings["disableAllHooks"] = true
+            settings["permissions"] = ["ask": changingTools]
+        }
+        return OhmJSON.string(settings)
     }
 
     /// Child environment. Guard browser turns skip user CLAUDE.md and auto-memory so no user-global memory

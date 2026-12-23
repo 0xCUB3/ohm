@@ -136,6 +136,29 @@ public sealed partial class BrowserContractsTests {
     }
 
     [Fact]
+    public void ADeletedFolderComesBackWithItsFoldersTabsAndSplitWhereTheyStood() {
+        var f = new BatchSpace();
+        var inner = f.Nest();
+        using var device = new TestDevice(f.Session);
+        var core = device.Authority;
+        var window = device.Open(f.Space, (f.Space, f.Open));
+        var before = core.Current.Spaces[0];
+        foreach (var folder in new[] { f.OpenFolder, f.SavedFolder }) {
+            var deletion = Guid.NewGuid();
+            device.Send(new DeleteFolderAndContents(device.Workspace, window, f.Space, folder, deletion));
+            device.Send(new RestoreClearedTabs(device.Workspace, window, f.Space, deletion));
+        }
+
+        var space = core.Current.Spaces[0];
+        Assert.Equal(before.Folders.Select(folder => (folder.Id, folder.ParentId, folder.Title)),
+            space.Folders.Select(folder => (folder.Id, folder.ParentId, folder.Title)));
+        Assert.Equal(before.Tabs.Select(tab => (tab.Id, tab.Placement, tab.FolderId, tab.SplitGroupId, tab.SavedUrl)),
+            space.Tabs.Select(tab => (tab.Id, tab.Placement, tab.FolderId, tab.SplitGroupId, tab.SavedUrl)));
+        Assert.Contains(space.Tabs, tab => tab.Id == inner.Left);
+        Assert.Empty(space.ArchivedTabs.Where(entry => entry.Reason == ArchiveReason.Deleted));
+    }
+
+    [Fact]
     public void DeletingAFolderLeavesAWindowOnAnotherTabOrOnNoneWhereItIs() {
         var f = new BatchSpace();
         using var device = new TestDevice(f.Session);

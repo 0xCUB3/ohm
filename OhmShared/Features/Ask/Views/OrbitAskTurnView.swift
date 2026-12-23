@@ -552,7 +552,6 @@ struct OrbitAskMemoryRow: View {
     var onForgetMemory: ((String) -> Void)? = nil
 
     @State private var isExpanded = false
-    @State private var receiptPendingForget: BrowserAskMemoryReceipt?
 
     // MARK: - Body
 
@@ -590,7 +589,7 @@ struct OrbitAskMemoryRow: View {
                                     }
                                     if turn.remoteMessageID == nil, onForgetMemory != nil {
                                         Button("Forget") {
-                                            receiptPendingForget = receipt
+                                            onForgetMemory?(receipt.id)
                                         }
                                         .buttonStyle(.plain)
                                         .font(.system(size: 11, weight: .medium))
@@ -614,24 +613,5 @@ struct OrbitAskMemoryRow: View {
         }
         .font(.system(size: 11.5))
         .foregroundStyle(.secondary)
-        .confirmationDialog(
-            "Forget Memory Note?",
-            isPresented: Binding(
-                get: { receiptPendingForget != nil },
-                set: { if !$0 { receiptPendingForget = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: receiptPendingForget
-        ) { receipt in
-            Button("Forget", role: .destructive) {
-                onForgetMemory?(receipt.id)
-                receiptPendingForget = nil
-            }
-            Button("Cancel", role: .cancel) {
-                receiptPendingForget = nil
-            }
-        } message: { receipt in
-            Text("“\(receipt.title)” will be removed from memory.")
-        }
     }
 }

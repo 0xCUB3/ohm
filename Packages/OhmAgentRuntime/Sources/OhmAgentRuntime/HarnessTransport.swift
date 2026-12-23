@@ -1075,9 +1075,20 @@ extension HarnessEvent {
     }
 }
 
+/// How an agent runs, which its chat's folder and the person's permission mode decide together.
 public enum HarnessPermissionMode: String, Sendable, Codable, Equatable, CaseIterable {
+    /// Without a folder: only Ohm's tools.
     case guardMode = "guard"
+    /// In the folder, whose files and rules it reads and never changes.
+    case readFolder = "read-folder"
+    /// In the folder, asking before it changes or runs anything.
+    case askInFolder = "ask-in-folder"
+    /// In the folder, with every tool of its own.
     case fullAccess = "full-access"
+
+    public init(_ gate: AgentFolderGate) {
+        self = gate.changes ? .fullAccess : gate.asks ? .askInFolder : gate.reads ? .readFolder : .guardMode
+    }
 }
 
 public struct HarnessRequest: Sendable {
@@ -1115,12 +1126,40 @@ public struct HarnessRequest: Sendable {
     /// Whether one of the turn's tool calls waits for the person, which never counts as an agent that stopped.
     public let isWaitingForPerson: (@Sendable () -> Bool)?
 
-    /// Private Space and Read only are always Guard. So is any turn without a bound workspace folder, with or without Ohm's MCP:
-    /// Full Access means a CLI's own unscoped `bypassPermissions` / `danger-full-access` tools, so it needs a folder
-    /// the user bound; otherwise the harness reaches files only through Ohm's host-confined `workspace_*` tools.
+    /// A private Space is always Guard, and so is any turn without a folder: a CLI's own tools need one the person
+    /// chose, and otherwise it reaches files only through Ohm's host-confined `workspace_*` tools. Read only and a turn
+    /// nobody can answer change nothing there.
     public var effectivePermissionMode: HarnessPermissionMode {
-        policyContext.isPrivateSpace || policyContext.trustDialMode == .look || workingDirectory == nil
-            ? .guardMode : permissionMode
+        guard !policyContext.isPrivateSpace, workingDirectory != nil, permissionMode != .guardMode else {
+            return .guardMode
+        }
+        if policyContext.trustDialMode == .look { return .readFolder }
+        return permissionMode == .askInFolder && policyContext.approvalHandler == nil ? .readFolder : permissionMode
+    }
+
+    /// Tells an agent about the folder's rules when they are in a file it doesn't read by itself, unlike those it reads
+    /// `besides`, and one in Read only what it can't do.
+    func folderNote(besides read: Set<String> = []) -> String? {
+        guard effectivePermissionMode != .guardMode, let workingDirectory else { return nil }
+        func has(_ name: String) -> Bool {
+            FileManager.default.fileExists(atPath: workingDirectory.appendingPathComponent(name).path)
+        }
+        let rules = read.contains(where: has) ? nil : ["AGENTS.md", "CLAUDE.md"].first(where: has)
+        let notes = [
+            rules.map { "This folder's rules are in \($0). Read it before anything else and follow it." },
+            effectivePermissionMode == .readFolder ? "You can read this folder and can't change or run anything in it." : nil,
+        ].compactMap(\.self)
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+
+    /// Whether the person lets the agent's own tool do what `approval` says in the folder, once they answer.
+    func allows(_ approval: AgentApprovalRequest?, clock: ActivityClock) async -> Bool {
+        guard effectivePermissionMode != .readFolder, !policyContext.isPrivateSpace,
+            policyContext.trustDialMode != .look, let handler = policyContext.approvalHandler, var approval
+        else { return false }
+        approval.folder = effectivePermissionMode == .guardMode ? nil : workingDirectory?.path
+        let allowed = await clock.withWatchdogPaused { await handler(approval) }
+        return allowed && !Task.isCancelled
     }
 
     /// The saved session the request names, if any.
@@ -1132,39 +1171,18 @@ public struct HarnessRequest: Sendable {
     /// Guard-mode browser turn (Ohm MCP attached, no workspace access): CLI harnesses swap their
     /// coding-agent system prompt and user-global context for `leanBrowserInstructions`.
     var isGuardBrowserTurn: Bool {
-        effectivePermissionMode != .fullAccess && hasOhmMCP
+        effectivePermissionMode == .guardMode && hasOhmMCP
     }
 
     /// Whether the agent runs with Ohm's instructions in place of its own coding ones.
     var usesLeanProfile: Bool { isGuardBrowserTurn || forbidsTools }
 
-    /// Resolves the working directory a CLI harness spawns in. Guard and Private turns always use
-    /// the neutral temp directory so repo context never leaks or slows down startup.
-    public static func resolvedSpawnDirectory(
-        workingDirectory: URL?,
-        permissionMode: HarnessPermissionMode,
-        isPrivateSpace: Bool,
-        hasMCPSocket: Bool
-    ) -> URL {
-        let effective: HarnessPermissionMode = isPrivateSpace || workingDirectory == nil ? .guardMode : permissionMode
-        let isGuardBrowser = effective != .fullAccess && hasMCPSocket
-        guard !isGuardBrowser, effective == .fullAccess, let workingDirectory else {
-            return FileManager.default.temporaryDirectory
-        }
-        return workingDirectory
+    /// Where a CLI harness runs: the chat's folder, or without one a neutral folder, so nothing of another leaks in.
+    public static func spawnDirectory(for folder: URL?, in mode: HarnessPermissionMode) -> URL {
+        folder.flatMap { mode == .guardMode ? nil : $0 } ?? FileManager.default.temporaryDirectory
     }
 
-    /// Where a CLI harness runs: the bound workspace in Full Access, else the neutral folder. Guard turns have no
-    /// shell or file tools of their own, so a repo cwd only feeds the CLI's repo context: Codex spends 9-19 s on
-    /// per-thread git work on the first persisted turn, and Claude adds the repo's git status to every model call.
-    var spawnDirectory: URL {
-        Self.resolvedSpawnDirectory(
-            workingDirectory: workingDirectory,
-            permissionMode: effectivePermissionMode,
-            isPrivateSpace: policyContext.isPrivateSpace,
-            hasMCPSocket: hasOhmMCP
-        )
-    }
+    var spawnDirectory: URL { Self.spawnDirectory(for: workingDirectory, in: effectivePermissionMode) }
 
     /// Combined `systemPrompt` and `dynamicContextPrompt` for cold spawns that take the full system prompt at startup.
     var combinedSystemPrompt: String? {
@@ -1190,7 +1208,7 @@ public struct HarnessRequest: Sendable {
         return "\(preamble)\n\n\(combined)"
     }
 
-    /// System prompt for a Full Access turn with Ohm MCP attached: Ohm visuals and browser tools without the Guard shell ban.
+    /// System prompt for a turn in a folder with Ohm MCP attached: Ohm visuals and browser tools without the Guard shell ban.
     var fullAccessBrowserInstructions: String {
         guard let combined = combinedSystemPrompt else { return fullAccessPreamble }
         return "\(fullAccessPreamble)\n\n\(combined)"
@@ -1204,7 +1222,7 @@ public struct HarnessRequest: Sendable {
         return "\(preamble)\n\n\(sys)"
     }
 
-    /// Static system instructions for a persistent Full Access turn with Ohm MCP attached (without `dynamicContextPrompt`).
+    /// Static system instructions for a persistent turn in a folder with Ohm MCP attached (without `dynamicContextPrompt`).
     var staticFullAccessBrowserInstructions: String {
         guard let sys = systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines), !sys.isEmpty else {
             return fullAccessPreamble
@@ -1215,7 +1233,7 @@ public struct HarnessRequest: Sendable {
     /// Unified system instructions for cold or single-shot turns across Claude, Codex, and ACP.
     var resolvedSystemInstructions: String? {
         if isGuardBrowserTurn { return leanBrowserInstructions }
-        if effectivePermissionMode == .fullAccess, hasOhmMCP {
+        if effectivePermissionMode != .guardMode, hasOhmMCP {
             return fullAccessBrowserInstructions
         }
         return combinedSystemPrompt
@@ -1224,7 +1242,7 @@ public struct HarnessRequest: Sendable {
     /// Unified static system instructions for persistent warm sessions across Claude, Codex, and ACP.
     var staticResolvedSystemInstructions: String? {
         if isGuardBrowserTurn { return staticLeanBrowserInstructions }
-        if effectivePermissionMode == .fullAccess, hasOhmMCP {
+        if effectivePermissionMode != .guardMode, hasOhmMCP {
             return staticFullAccessBrowserInstructions
         }
         return systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
@@ -1243,7 +1261,8 @@ public struct HarnessRequest: Sendable {
         resumeFallbackPrompt ?? prompt
     }
 
-    /// The person's command, and what Ohm says beside it in a part of its own. Guard has no commands.
+    /// The person's command, and what Ohm says beside it in a part of its own. A command can run a shell of its
+    /// own, so only Full Access has them.
     var commandParts: (words: String, context: String?)? {
         guard let command, effectivePermissionMode == .fullAccess else { return nil }
         let context = [dynamicContextPrompt, command.rest]

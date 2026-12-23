@@ -110,10 +110,13 @@ final class AskSessionStore {
     /// What this Mac last said it offers, once Settings asked.
     private(set) var localSnapshot: RemoteProviderSettingsSnapshot?
 
-    /// Whether this Mac's agents may edit files and run commands in a
-    /// thread's project folder, rather than only browse. Kept for next launch.
+    /// Whether this Mac's agents edit files and run commands in a chat's folder without asking in Ask. Kept for next
+    /// launch.
     var grantsFullAccess = UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey) {
-        didSet { UserDefaults.standard.set(grantsFullAccess, forKey: Self.fullAccessKey) }
+        didSet {
+            UserDefaults.standard.set(grantsFullAccess, forKey: Self.fullAccessKey)
+            stopFreeAgents(since: AskPermissions(dial: trust.dial, editsFiles: oldValue))
+        }
     }
 
     /// How far this Mac's agents act without asking. Kept for next launch.
@@ -122,14 +125,17 @@ final class AskSessionStore {
             trust.save()
             guard trust.dial != oldValue.dial else { return }
             trustDialChanged?(!isTakingPermissions)
-            guard Self.stopsAgents(for: trust.dial, grantsFullAccess: grantsFullAccess) else { return }
-            for thread in threads where thread.isRunning && thread.hostDeviceID == nil { stop(thread.id) }
+            stopFreeAgents(since: AskPermissions(dial: oldValue.dial, editsFiles: grantsFullAccess))
         }
     }
 
-    /// An agent already running with tools of its own for files and commands can't be held to Read only, so it stops.
-    static func stopsAgents(for dial: TrustDialMode, grantsFullAccess: Bool) -> Bool {
-        dial == .look && grantsFullAccess
+    /// Stops the agents that work in a folder without asking once they may no longer: one already running so can't be
+    /// held to less.
+    private func stopFreeAgents(since earlier: AskPermissions) {
+        guard earlier.worksFreely, !permissions.worksFreely else { return }
+        for thread in threads where thread.isRunning && thread.hostDeviceID == nil && thread.workspacePath != nil {
+            stop(thread.id)
+        }
     }
 
     /// How far this Mac's agents go, as a linked device sees and changes it.
@@ -140,6 +146,8 @@ final class AskSessionStore {
             if grantsFullAccess != newValue.editsFiles { grantsFullAccess = newValue.editsFiles }
         }
     }
+    /// The receipts of notes the person forgot since launch, by turn and place, which taking it back shows again.
+    @ObservationIgnored private var concealed: [UUID: [Int: BrowserAskMemoryReceipt]] = [:]
     /// Whether another device is changing the permissions now.
     @ObservationIgnored private var isTakingPermissions = false
     /// The chats whose last message came from another device, where the person is.
@@ -756,7 +764,6 @@ final class AskSessionStore {
         let modelID = targetThread != nil ? targetThread?.modelID : defaultModelID
         let effortID = targetThread != nil ? targetThread?.effortID : defaultEffortID
         let workspacePath = targetThread == nil ? folders[spaceID]?.path : targetThread?.workspacePath
-        let fullAccess = grantsFullAccess
         let page = attachedPage(for: threadID ?? spaceID)
         let boundTabID = targetThread.flatMap(Self.sharedTab)
         let effectiveSpaceID = targetThread?.spaceID ?? spaceID
@@ -776,7 +783,6 @@ final class AskSessionStore {
                 modelID: modelID,
                 effortID: effortID,
                 workspacePath: workspacePath,
-                fullAccess: fullAccess,
                 page: page,
                 boundTabID: boundTabID,
                 spaceID: effectiveSpaceID)
@@ -1285,7 +1291,7 @@ final class AskSessionStore {
                 prompt: page?.modelPrompt(for: prompt, onThisMac: thread.hostDeviceID == nil) ?? prompt,
                 steer: replaced != nil, providerID: turnProviderID,
                 modelID: turnModelID, effortID: turnEffortID, workspacePath: thread.workspacePath,
-                clearWorkspace: clearsWorkspace, fullAccess: grantsFullAccess, hostDeviceID: thread.hostDeviceID,
+                clearWorkspace: clearsWorkspace, hostDeviceID: thread.hostDeviceID,
                 remoteSessionID: thread.remoteSessionID, page: page,
                 boundTabID: Self.sharedTab(of: thread),
                 spaceID: thread.spaceID, attachments: attachments, priorTurns: priorTurns,
@@ -1767,12 +1773,27 @@ final class AskSessionStore {
             for turn in threads[thread].turns.indices {
                 for receipt in threads[thread].turns[turn].memoryReceipts.indices
                 where threads[thread].turns[turn].memoryReceipts[receipt].id == blockID {
+                    concealed[threads[thread].turns[turn].id, default: [:]][receipt] =
+                        threads[thread].turns[turn].memoryReceipts[receipt]
                     threads[thread].turns[turn].memoryReceipts[receipt].concealContent(remotePlaceholder: false)
                     changed = true
                 }
             }
         }
         if changed { save() }
+    }
+
+    /// Shows the text of note `blockID` again in the turns that used it, once the person took forgetting it back.
+    func revealMemory(_ blockID: String) {
+        for thread in threads.indices {
+            for turn in threads[thread].turns.indices {
+                for (index, receipt) in concealed[threads[thread].turns[turn].id] ?? [:] where receipt.id == blockID {
+                    threads[thread].turns[turn].memoryReceipts[index] = receipt
+                }
+            }
+        }
+        concealed = concealed.mapValues { $0.filter { $0.value.id != blockID } }
+        save()
     }
 
     /// Brings paired-Mac thread `id`'s memory receipts up to date with that

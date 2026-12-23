@@ -32,7 +32,6 @@ struct OrbitShortcutsSettingsPane: View {
 
     @State private var model: BrowserShortcutSettingsModel
     @State private var recordingCommand: ShortcutCommand?
-    @State private var confirmingResetAll = false
 
     // MARK: - Initializers
 
@@ -66,8 +65,15 @@ struct OrbitShortcutsSettingsPane: View {
                 Text(SettingsLabel.shortcutGuidance.text).font(.subheadline).foregroundStyle(.secondary)
             }
             Spacer()
-            Button(String(localized: SettingsLabel.resetOhmShortcuts.text)) { confirmingResetAll = true }
+            if model.canBringBackShortcuts {
+                Button("Undo Reset", action: model.bringBackShortcuts)
+            } else {
+                Button(String(localized: SettingsLabel.resetOhmShortcuts.text)) {
+                    recordingCommand = nil
+                    model.resetAllOhmShortcuts()
+                }
                 .disabled(!model.hasOhmCustomizations)
+            }
         }
         .background {
             OrbitShortcutRecorderMonitor(
@@ -114,19 +120,6 @@ struct OrbitShortcutsSettingsPane: View {
                     : SettingsLabel.shortcutAssignedMultiple.text
                 Text(String(format: String(localized: template), conflict.shortcut.displayString, commands))
             }
-        }
-        .confirmationDialog(
-            String(localized: SettingsLabel.resetAllShortcutsQuestion.text),
-            isPresented: $confirmingResetAll,
-            titleVisibility: .visible
-        ) {
-            Button(String(localized: SettingsLabel.resetOhmShortcuts.text), role: .destructive) {
-                recordingCommand = nil
-                model.resetAllOhmShortcuts()
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(SettingsLabel.resetAllShortcutsMessage.text)
         }
     }
 

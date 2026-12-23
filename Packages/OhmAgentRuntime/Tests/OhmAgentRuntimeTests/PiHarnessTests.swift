@@ -145,7 +145,7 @@ struct PiHarnessTests {
         await harness.stop()
     }
 
-    @Test("Pi gets its own tools only in a project folder with file editing on")
+    @Test("Pi gets its own tools only in a folder, and in Read only just those that read")
     func permissionModes() async throws {
         let folder = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
         let look = AgentPolicyContext(trustDialMode: .look)
@@ -162,7 +162,7 @@ struct PiHarnessTests {
             (
                 HarnessRequest(
                     prompt: "a", workingDirectory: folder, policyContext: look, permissionMode: .fullAccess,
-                    mcpSocketPath: "/x"), ["--tools", "mcp__ohm_ask__*"]
+                    mcpSocketPath: "/x"), ["--tools", "read,grep,find,ls,mcp__ohm_ask__*"]
             ),
             (
                 HarnessRequest(prompt: "a", workingDirectory: folder, permissionMode: .fullAccess, mcpSocketPath: "/x"),
@@ -174,7 +174,7 @@ struct PiHarnessTests {
             defer { pi.remove() }
             _ = await events(pi.harness(), request)
             let isFull = tools.isEmpty
-            #expect(pi.log.first?["access"] as? String == (isFull ? "full-access" : "guard"))
+            #expect(pi.log.first?["access"] as? String == request.effectivePermissionMode.rawValue)
             #expect(!pi.arguments.contains("--approve"))
             #expect(pi.arguments.contains("--no-approve") == !isFull)
             #expect(pi.arguments.contains("--no-session") && !pi.arguments.contains("--no-extensions"))
