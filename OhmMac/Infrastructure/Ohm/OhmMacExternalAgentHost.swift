@@ -217,19 +217,17 @@ final class OhmMacExternalAgentHost {
             sweepStaleArtifacts(
                 in: folder, keeping: artifacts.lastPathComponent, removeLegacyArtifacts: isDefaultFolder)
             self.server = server
-            if isDefaultFolder {
-                let control = LocalUnixJSONControlServer(
-                    socketURL: OhmServiceManager().appControlSocketURL,
-                    requiredNonce: key,
-                    // A filter list may come as its text, which JSON spells longer.
-                    maxLineBytes: CapacityLimits.current.filterListBytes * 2
-                ) { [weak self] action, rawJSON in
-                    guard let self else { return OhmJSON.string(["ok": false, "error": "Ohm is shutting down."]) }
-                    return await self.handleDeviceControl(action: action, rawJSON: rawJSON)
-                }
-                try? control.start()
-                self.controlServer = control
+            let control = LocalUnixJSONControlServer(
+                socketURL: folder.appending(path: OhmServiceManager().appControlSocketURL.lastPathComponent),
+                requiredNonce: key,
+                // A filter list may come as its text, which JSON spells longer.
+                maxLineBytes: CapacityLimits.current.filterListBytes * 2
+            ) { [weak self] action, rawJSON in
+                guard let self else { return OhmJSON.string(["ok": false, "error": "Ohm is shutting down."]) }
+                return await self.handleDeviceControl(action: action, rawJSON: rawJSON)
             }
+            try? control.start()
+            self.controlServer = control
             application.ohm.commandLineFailure = nil
         } catch {
             application.ohm.commandLineFailure = error.localizedDescription
