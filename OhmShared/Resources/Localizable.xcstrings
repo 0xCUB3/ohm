@@ -2353,9 +2353,6 @@
     "Allow Access" : {
 
     },
-    "Allow Access to a Download Folder" : {
-
-    },
     "Allow automatic pop-ups for %@" : {
 
     },
@@ -2637,9 +2634,6 @@
 
     },
     "Ask First" : {
-
-    },
-    "Ask where to save" : {
 
     },
     "Ask where to save each download" : {
@@ -3431,16 +3425,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "جارٍ التحقق من الوصول إلى مفاتيح المرور"
-          }
-        }
-      }
-    },
-    "Checking…" : {
-      "localizations" : {
-        "ar" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "جارٍ التحقق…"
           }
         }
       }
@@ -4238,9 +4222,6 @@
     "Ohm can keep up to %lld saved site permissions. Reset some to save more." : {
 
     },
-    "Ohm can save files in %@." : {
-
-    },
     "Ohm can’t find this file. It may have been moved or deleted." : {
 
     },
@@ -4299,9 +4280,6 @@
           }
         }
       }
-    },
-    "Ohm could not save to %@. Choose the folder again or review Files & Folders in System Settings." : {
-
     },
     "Ohm couldn’t apply the latest changes from iCloud." : {
 
@@ -5192,9 +5170,6 @@
         }
       }
     },
-    "Download folder: %@. Check Access verifies that Ohm can save a file there." : {
-
-    },
     "Download languages in the Translate app." : {
 
     },
@@ -5782,9 +5757,6 @@
       }
     },
     "File" : {
-
-    },
-    "Files & Folders" : {
 
     },
     "Fill" : {
@@ -7205,9 +7177,6 @@
     "Lozenges" : {
       "extractionState" : "manual"
     },
-    "macOS has not returned a location decision. Respond to its prompt, or open System Settings > Privacy & Security > Location Services to allow Ohm." : {
-
-    },
     "macOS is blocking Ohm from receiving a location, even when this site is allowed. Turn on Ohm in Privacy & Security > Location Services. This request will continue when you return." : {
 
     },
@@ -7985,9 +7954,6 @@
     "Normal — Preview Off" : {
 
     },
-    "Not checked" : {
-
-    },
     "Not loaded" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -8008,9 +7974,6 @@
           }
         }
       }
-    },
-    "Not requested" : {
-
     },
     "Not Secure" : {
 
@@ -8041,9 +8004,6 @@
 
     },
     "Notifications" : {
-
-    },
-    "Notifications are allowed, but banners are off in System Settings." : {
 
     },
     "Notifications Are Off for Ohm" : {
@@ -8906,9 +8866,6 @@
 
     },
     "Picture in Picture" : {
-
-    },
-    "Picture in Picture Settings" : {
 
     },
     "Picture in Picture preview" : {
@@ -10134,9 +10091,6 @@
 
     },
     "Restricted" : {
-
-    },
-    "Restricted by macOS" : {
 
     },
     "Results" : {
@@ -13228,9 +13182,6 @@
         }
       }
     },
-    "Turn on Location Services for this Mac, then allow Ohm." : {
-
-    },
     "Two" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -13321,9 +13272,6 @@
       }
     },
     "Unassigned" : {
-
-    },
-    "Unavailable" : {
 
     },
     "Undo" : {
@@ -14049,9 +13997,6 @@
 
     },
     "Yellow" : {
-
-    },
-    "You approve each destination in the Save dialog." : {
 
     },
     "You can add up to %lld lists." : {

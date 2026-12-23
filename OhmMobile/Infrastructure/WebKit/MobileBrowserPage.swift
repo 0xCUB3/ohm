@@ -728,10 +728,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         faviconSession.refresh()
     }
 
-    func pullFavicon() async -> Data? {
-        await faviconSession.pull()
-    }
-
     var siteThemeIconAccent: BrowserTabIconAccent? {
         guard let themeColor else { return nil }
         var red: CGFloat = 0

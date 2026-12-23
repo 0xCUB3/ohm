@@ -330,10 +330,6 @@ enum BrowserPagePresentation {
     /// engine treats it as hidden, as it does a tab the person switched away
     /// from.
     case hidden
-    /// On screen in a Space the person swipes to or from, which draws the
-    /// page as it moves. The engine keeps rendering the page, which takes no
-    /// input or focus until its Space settles.
-    case preview
     /// The page the window presents to the person.
     case presented
 }
@@ -350,7 +346,6 @@ protocol BrowserNativePageSurfaceLifecycle: AnyObject {
     /// Space did, while the view stayed in it; see
     /// `BrowserWebHostView.presentation`.
     func presentationDidChange(in host: BrowserWebHostView)
-    func presentationGeometryDidChange()
     /// Whether a page this view gives way to should stay on screen above the
     /// view that replaces it until that one has drawn. An engine whose page
     /// draws nothing for a few frames after it is shown again sets it, so a
@@ -360,7 +355,6 @@ protocol BrowserNativePageSurfaceLifecycle: AnyObject {
 
 extension BrowserNativePageSurfaceLifecycle {
     func presentationDidChange(in host: BrowserWebHostView) {}
-    func presentationGeometryDidChange() {}
     var holdsReplacedPageUntilDrawn: Bool { false }
 }
 

@@ -186,23 +186,6 @@ final class EnginePage: BrowserFindExecuting {
         }
     }
 
-    /// The trust the page's current document was verified with, rebuilt from
-    /// the engine's certificates with an SSL policy for `host`, for the
-    /// certificate sheet; nil when the document came over no verified TLS.
-    func serverTrust(host: String?) -> SecTrust? {
-        guard pages.isReady, !closed else { return nil }
-        let chain = pages.request(PageCertificates(pageID: id)).certificates
-        guard !chain.isEmpty else { return nil }
-        let certificates = chain.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
-        guard certificates.count == chain.count else { return nil }
-        var trust: SecTrust?
-        let policy = SecPolicyCreateSSL(true, host as CFString?)
-        guard SecTrustCreateWithCertificates(certificates as CFArray, policy, &trust) == errSecSuccess else {
-            return nil
-        }
-        return trust
-    }
-
     // MARK: - Actions - Inspector
 
     /// Opens the engine's inspector on the page, on `panel` when the engine

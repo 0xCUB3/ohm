@@ -3,8 +3,6 @@ import Foundation
 
 @MainActor
 enum BrowserPlatformDefaultBrowserSystem {
-    static let platform = DevicePlatform.desktop
-
     static func checkStatus() throws -> Bool {
         let workspace = NSWorkspace.shared
         let applicationBundleID = Bundle.main.bundleIdentifier
@@ -35,14 +33,5 @@ enum BrowserPlatformDefaultBrowserSystem {
         for scheme in WebScheme.all {
             try await NSWorkspace.shared.setDefaultApplication(at: applicationURL, toOpenURLsWithScheme: scheme.name)
         }
-    }
-
-    static func openSettings() {
-        NSWorkspace.shared.open(
-            URL(
-                fileURLWithPath:
-                    "/System/Applications/System Settings.app"
-            )
-        )
     }
 }

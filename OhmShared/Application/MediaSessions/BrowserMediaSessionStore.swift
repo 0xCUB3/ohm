@@ -3,11 +3,6 @@ import Observation
 
 @MainActor
 protocol BrowserMediaSessionCommandEndpoint: AnyObject {
-    func performMediaSessionAction(
-        _ action: MediaSessionAction,
-        documentIdentifier: String
-    )
-
     func setMediaSessionMuted(
         _ muted: Bool,
         documentIdentifier: String
@@ -346,15 +341,6 @@ final class BrowserMediaSessionStore {
 }
 
 extension BrowserMediaSessionStore {
-    func perform(_ action: MediaSessionAction, on session: BrowserMediaSessionSnapshot) {
-        guard let endpoint = endpointsByID[session.id]?.value,
-            session.availableActions.contains(action)
-        else { return }
-        endpoint.performMediaSessionAction(
-            action,
-            documentIdentifier: session.id.documentIdentifier
-        )
-    }
 }
 
 extension BrowserMediaSessionStore: BrowserMediaSessionDispositionPerformer {

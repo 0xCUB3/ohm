@@ -188,7 +188,7 @@ final class BrowserDialogPresenter {
         alert.addButton(withTitle: String(localized: "Open Files and Folders Settings"))
         alert.addButton(withTitle: String(localized: "OK"))
         present(alert) { response in
-            if response == .alertFirstButtonReturn, let url = BrowserSystemPermission.files.settingsURL {
+            if response == .alertFirstButtonReturn, let url = BrowserSystemSettingsPage.files {
                 NSWorkspace.shared.open(url)
             }
             completion()
@@ -297,7 +297,7 @@ final class BrowserDialogPresenter {
     /// The caller keeps the page's original request pending, then rechecks the
     /// system authorization after Ohm becomes active again.
     func recoverGeolocationSystemAuthorization() async {
-        guard let settingsURL = BrowserSystemPermission.location.settingsURL else { return }
+        guard let settingsURL = BrowserSystemSettingsPage.location else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Location Access Is Off for Ohm"),
             message: String(
@@ -310,7 +310,7 @@ final class BrowserDialogPresenter {
     }
 
     func recoverNotificationSystemAuthorization() async {
-        guard let settingsURL = BrowserSystemPermission.notifications.settingsURL else { return }
+        guard let settingsURL = BrowserSystemSettingsPage.notifications else { return }
         await presentSystemPermissionRecovery(
             title: String(localized: "Notifications Are Off for Ohm"),
             message: String(

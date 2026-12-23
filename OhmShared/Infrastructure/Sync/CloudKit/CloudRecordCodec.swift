@@ -23,7 +23,6 @@ struct BrowserCloudRecordCodec: Sendable {
     static let currentSchemaVersion = 3
 
     static let zoneName = BrowserCloudSyncConfiguration.defaultZoneName
-    static let zoneID = CKRecordZone.ID(zoneName: zoneName)
 
     // MARK: - Types
 

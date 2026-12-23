@@ -111,21 +111,6 @@ final class BrowserTransientPageLease {
         unloaded = nil
     }
 
-    /// Lets the page go for good as far as this lease goes, but unloads it
-    /// with its state kept, so the core still knows what it showed, and hands
-    /// its owner the core page to release for good once nothing will keep or
-    /// archive it.
-    func unload() -> CorePage? {
-        isInvalidated = true
-        if let page {
-            unloaded = page.corePage
-            page.release(keepingState: true)
-            self.page = nil
-        }
-        defer { unloaded = nil }
-        return unloaded
-    }
-
     @discardableResult
     func discardForDownloadOnlyNavigation() -> Bool {
         guard !isInvalidated, let onDownloadOnlyNavigation else { return false }

@@ -27,15 +27,6 @@ final class BrowserTitleBarPointerTracker: NSResponder {
             return target === page || target.isDescendant(of: page)
         }
 
-        /// A control holds the window anywhere on it once any of it reaches
-        /// into the strip, so a pointer that crosses into the strip on its way
-        /// to a press has already made the window unmovable. The control takes
-        /// no presses of its own, so its bounds stand in for a hit test.
-        static let control = Region { location, control, window in
-            control.convert(control.bounds, to: nil).maxY > window.contentLayoutRect.maxY
-                && control.bounds.contains(control.convert(location, from: nil))
-        }
-
         let contains: @MainActor @Sendable (NSPoint, NSView, NSWindow) -> Bool
     }
 

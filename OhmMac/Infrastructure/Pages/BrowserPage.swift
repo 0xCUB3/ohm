@@ -879,31 +879,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         return image
     }
 
-    /// `rect` of `image`, in its points from its top left, as a PNG at the
-    /// image's own resolution.
-    private static func pngData(from image: NSImage, cropping rect: CGRect) -> Data? {
-        guard let bitmap = image.representations.first as? NSBitmapImageRep, let full = bitmap.cgImage,
-            image.size.width > 0
-        else { return nil }
-        let scale = CGFloat(full.width) / image.size.width
-        let pixels = rect.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
-        guard let cropped = full.cropping(to: pixels) else { return nil }
-        return NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:])
-    }
-
-    private static func pngData(from image: NSImage) -> Data? {
-        var proposedRect = CGRect(origin: .zero, size: image.size)
-        guard
-            let cgImage = image.cgImage(
-                forProposedRect: &proposedRect,
-                context: nil,
-                hints: nil
-            )
-        else { return nil }
-        let representation = NSBitmapImageRep(cgImage: cgImage)
-        return representation.representation(using: .png, properties: [:])
-    }
-
     func sharePage() {
         guard let url = linkToCopy?.url else { return }
         let picker = NSSharingServicePicker(items: [url])
@@ -1185,13 +1160,6 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         } else {
             enginePage.refreshIcon()
         }
-    }
-
-    /// WebKit fetches the icon on demand; an engine that reports its own icon
-    /// has already published it.
-    func pullFavicon() async -> Data? {
-        if let faviconSession { return await faviconSession.pull() }
-        return faviconData
     }
 }
 

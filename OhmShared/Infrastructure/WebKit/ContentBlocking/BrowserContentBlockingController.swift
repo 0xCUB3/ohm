@@ -13,8 +13,6 @@ final class BrowserContentBlockingController {
     @ObservationIgnored private var reconciledState: BrowserContentBlockingSessionState?
     @ObservationIgnored private var reconcileGeneration: UInt64 = 0
 
-    /// Why the rules could not be compiled, when they could not.
-    var errorDescription: String? { rules.errorDescription }
     /// The compiled rules a Space that blocks content applies, once compiled.
     var balancedRuleLists: [WKContentRuleList]? { rules.balancedRuleLists }
 
@@ -53,9 +51,5 @@ final class BrowserContentBlockingController {
         let update = BrowserContentBlockingUpdate(state: state, previousState: reconciledState)
         reconciledState = state
         return update
-    }
-
-    func ruleLists(for policy: ContentBlockingPolicy) -> [WKContentRuleList] {
-        rules.ruleLists(for: policy)
     }
 }

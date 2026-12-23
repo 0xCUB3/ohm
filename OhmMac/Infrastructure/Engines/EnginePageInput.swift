@@ -41,14 +41,6 @@ struct EnginePageInput: Sendable {
         }
     }
 
-    /// Scrolls `deltaX` and `deltaY` CSS pixels at `point`.
-    static func scroll(at point: PagePoint, deltaX: Double, deltaY: Double) -> Self {
-        Self(mayStartLoad: false) { pages, pageID, inputID in
-            pages.request(
-                ScrollPage(pageID: pageID, inputID: inputID, point: point, deltaX: deltaX, deltaY: deltaY))
-        }
-    }
-
     /// Types `text` into whatever the page has focused.
     static func type(_ text: String) -> Self {
         Self(mayStartLoad: text.contains(where: \.isNewline)) { pages, pageID, inputID in

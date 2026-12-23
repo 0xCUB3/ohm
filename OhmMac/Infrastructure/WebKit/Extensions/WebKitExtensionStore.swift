@@ -72,8 +72,6 @@ final class WebKitExtensionStore: NSObject, WebKitExtensionHosting {
 
     // MARK: - Actions - Profiles
 
-    func profile(_ profileID: UUID) -> WebKitExtensionProfile? { profiles[profileID] }
-
     private func profile(_ profileID: UUID, store: WKWebsiteDataStore) -> WebKitExtensionProfile {
         if let profile = profiles[profileID] { return profile }
         let profile = WebKitExtensionProfile(

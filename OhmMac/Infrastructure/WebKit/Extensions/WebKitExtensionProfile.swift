@@ -265,8 +265,6 @@ final class WebKitExtensionProfile {
         openWindows.first { $0.model(of: tab) != nil }
     }
 
-    func window(for pool: BrowserPagePool) -> WebKitExtensionWindow? { openWindows.first { $0.pool === pool } }
-
     /// The tab showing in `pool`'s window.
     func activeTab(in pool: BrowserPagePool?) -> WebKitExtensionTab? {
         pool?.activePage.flatMap { tabs[$0.corePage.id] }

@@ -719,11 +719,6 @@ final class BrowserPagePool:
 
     // MARK: - Actions - Peek
 
-    /// Opens `request` in Peek over its source tab, as a page's link does.
-    func presentPeek(_ request: BrowserPeekRequest) {
-        openPeek(request)
-    }
-
     /// Closes the Peek open over the active tab, which Close Tab closes
     /// before the tab under it; false when no Peek is open.
     func closePeek() -> Bool {
@@ -744,14 +739,6 @@ final class BrowserPagePool:
             responder.isDescendant(of: peek.nativeView)
         else { return }
         page.focusRestoration.requestPageFocus(displacing: peek.nativeView)
-    }
-
-    // MARK: - Actions - Media sessions
-
-    /// The engine's measure of the sound the tab's page plays, when its engine
-    /// measures it.
-    func audioSpectrum(matching assignment: BrowserTabRuntimeAssignment) -> BrowserAudioSpectrumFeed? {
-        residentPage(matching: assignment)?.pageEngine.audioSpectrum
     }
 
     // MARK: - Actions - Popup windows
@@ -871,10 +858,6 @@ final class BrowserPagePool:
 
     func reloadOrStop() {
         reload(.standard)
-    }
-
-    func reloadFromOrigin() {
-        reload(.fromOrigin)
     }
 
     /// Hosts `opened`, a page an engine opened by itself that the core
@@ -1181,5 +1164,4 @@ final class BrowserPagePool:
             displacing: source.nativeView
         )
     }
-
 }
