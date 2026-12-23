@@ -646,6 +646,19 @@ final class OhmAgentVaultControllerTests: XCTestCase {
         XCTAssertEqual(trust.decision(for: payment, taint: tainted, sourceOrigin: "https://bank.example"), .ask)
     }
 
+    func testAChatWithoutAFolderWorksFromHomeInFullAccessAlone() {
+        func folder(_ mode: TrustDialMode, chosen: URL? = nil, isPrivate: Bool = false) -> URL? {
+            OhmMacAskBackend.folder(
+                chosen: chosen, permissions: AgentPermissions(mode: mode), isPrivateSpace: isPrivate)
+        }
+        XCTAssertEqual(folder(.handsFree), .homeDirectory)
+        XCTAssertNil(folder(.ask))
+        XCTAssertNil(folder(.look))
+        XCTAssertNil(folder(.handsFree, isPrivate: true))
+        let project = URL(filePath: "/tmp/project")
+        XCTAssertEqual(folder(.handsFree, chosen: project), project)
+    }
+
     func testAnAgentWorksFreelyInItsFolderOnlyAsThePersonSaid() {
         for (dial, editsFiles, isFree) in [
             (TrustDialMode.look, true, false), (.ask, false, false), (.ask, true, true), (.handsFree, false, true),

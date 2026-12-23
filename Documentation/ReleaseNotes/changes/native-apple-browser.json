@@ -1898,6 +1898,12 @@
       "category": "fixed",
       "message": "Long chats in Ask open at once and scroll smoothly, however long they are.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "full-access-without-a-folder",
+      "category": "fixed",
+      "message": "In Full Access, a chat with no folder can use your files and commands too, starting from your home folder.",
+      "platforms": ["mac"]
     }
   ]
 }

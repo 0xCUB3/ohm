@@ -7,8 +7,8 @@ import Foundation
 /// - Ask waits once before the first change or command, until the person allows it for the chat or for good.
 /// - Full Access asks nothing.
 ///
-/// Without a folder, and in a private Space, the agent has no tools of its own. Nothing a file or a page says is an
-/// input.
+/// A chat without a folder works from the home folder in Full Access. In any other mode, and in a private Space, the
+/// agent has no tools of its own. Nothing a file or a page says is an input.
 public struct AgentFolderGate: Sendable, Equatable {
     public private(set) var isPrivateSpace = false
     public private(set) var hasFolder = false

@@ -392,12 +392,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
             return
         }
         guard recheckOrigin() != nil else { return }
-        let validatedWorkspace = await host.dispatcher.workspaceService.setPreboundWorkspace(workspacePath)
+        let chosenFolder = await host.dispatcher.workspaceService.setPreboundWorkspace(workspacePath)
         let mcpSocketPath = await host.server.socketURL.path
         let mcpNonce = await host.server.sessionNonce
         guard let refreshedOrigin = recheckOrigin() else { return }
-        let mode = mode(of: threadID, in: validatedWorkspace, for: refreshedOrigin.access)
-        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: validatedWorkspace, in: mode).path
+        let folder = Self.folder(
+            chosen: chosenFolder, permissions: browser.trust(of: threadID).permissions,
+            isPrivateSpace: refreshedOrigin.access.isPrivateSpace)
+        let mode = mode(of: threadID, in: folder, for: refreshedOrigin.access)
+        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: folder, in: mode).path
         guard
             let active = transport(
                 for: threadID, providerID: resolvedProviderID, spawnDirectoryPath: spawnDirectoryPath)
@@ -428,7 +431,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             dynamicContextPrompt: nil,
             modelID: modelID,
             effortID: effortID,
-            workingDirectory: validatedWorkspace,
+            workingDirectory: folder,
             policy: prewarmPolicy,
             mode: mode,
             mcpSocketPath: mcpSocketPath,
@@ -535,17 +538,20 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         await prepareDispatcher(
             host.dispatcher, for: [targetTabID].compactMap { $0 } + attachedTabIDs, request: request)
-        async let validatedWorkspaceTask = host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
+        async let chosenFolderTask = host.dispatcher.workspaceService.setPreboundWorkspace(request.workspacePath)
         async let mcpSocketPathTask = host.server.socketURL.path
         async let mcpNonceTask = host.server.sessionNonce
-        let validatedWorkspace = await validatedWorkspaceTask
+        let chosenFolder = await chosenFolderTask
         let mcpSocketPath = await mcpSocketPathTask
         let mcpNonce = await mcpNonceTask
         guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else {
             return
         }
-        let mode = mode(of: request.threadID, in: validatedWorkspace, for: origin.access)
-        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: validatedWorkspace, in: mode).path
+        let folder = Self.folder(
+            chosen: chosenFolder, permissions: browser.trust(of: request.threadID).permissions,
+            isPrivateSpace: origin.access.isPrivateSpace)
+        let mode = mode(of: request.threadID, in: folder, for: origin.access)
+        let spawnDirectoryPath = HarnessRequest.spawnDirectory(for: folder, in: mode).path
         guard
             let active = transport(
                 for: request.threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath)
@@ -683,7 +689,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 isPrivateSpace: contextIsPrivate),
             modelID: request.modelID,
             effortID: request.effortID,
-            workingDirectory: validatedWorkspace,
+            workingDirectory: folder,
             policy: policy,
             mode: mode,
             mcpSocketPath: mcpSocketPath,
@@ -817,6 +823,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
             pack: pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
+    }
+
+    /// Where a chat's agent works: in the folder the person chose, or in Full Access without one, from their home folder,
+    /// as in Terminal.
+    static func folder(chosen: URL?, permissions: AgentPermissions, isPrivateSpace: Bool) -> URL? {
+        chosen ?? (permissions.hasFullAccess && !isPrivateSpace ? .homeDirectory : nil)
     }
 
     /// How chat `id`'s agent runs in `folder`, the chat's.
