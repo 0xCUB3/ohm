@@ -11,6 +11,8 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         didSet { quoting?.add(self) }
     }
     var actions: [OrbitAskTextAction] = []
+    /// What new words come in at, or nil where they are simply there.
+    weak var pace: OrbitAskPace?
     var onCut: ((OrbitAskText.Cut) -> Void)?
     var followsEnd = false
     /// How tall the text may get before it scrolls.
@@ -60,6 +62,9 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         let start = parts[..<same].reduce(0) { $0 + $1.length }
         let changed = NSMutableAttributedString()
         for part in newer[same...] { changed.append(part) }
+        let (old, new) = (storage.length - start, changed.string as NSString)
+        let kept =
+            pace == nil ? 0 : new.commonPrefix(with: (storage.string as NSString).substring(from: start)).utf16.count
         storage.beginEditing()
         storage.replaceCharacters(in: NSRange(location: start, length: storage.length - start), with: changed)
         storage.endEditing()
@@ -70,6 +75,12 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         if let quoted = layout.quoted, NSMaxRange(quoted.range) > start { layout.quoted = nil }
         found = OrbitAskFound()
         (layout.found, layout.current) = ([], nil)
+        if let pace {
+            // Words set anew, as when a line becomes a heading, were there already.
+            let first = kept == old ? kept : max(kept, min(old, new.length))
+            layout.comeIn(NSRange(location: start + first, length: new.length - first))
+            pace.fadeIn(self)
+        }
         textChanged()
     }
 

@@ -57,7 +57,7 @@ final class AskSessionStore {
     // MARK: - Static Variables
 
     static let fullAccessKey = "ohm.ask.fullAccess"
-    private static let deltaBatchInterval: Duration = .milliseconds(50)
+    private static let deltaBatchInterval: Duration = .milliseconds(100)
     /// How long the tabs a finished chat opened stay before they close by themselves.
     private static let agentTabLife: Duration = .seconds(15 * 60)
     private static let stepsSaveDelay: Duration = .seconds(1)

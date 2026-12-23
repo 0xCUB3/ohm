@@ -2000,6 +2000,42 @@
       "category": "new",
       "message": "Password settings and ohm doctor say how many passwords, codes and passkeys are saved, and how many are in iCloud.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-visuals-grow-in-place",
+      "category": "fixed",
+      "message": "A visual in a chat builds up in place without flickering, and its top is never cut off.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-words-come-in-evenly",
+      "category": "improved",
+      "message": "Replies in Ask come in word by word at an even pace, and the chat glides along with them.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-jumps-land",
+      "category": "fixed",
+      "message": "Going to a quote or a found word in a long chat always lands on it.",
+      "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-find-types-in-its-field",
+      "category": "fixed",
+      "message": "Find in Chat takes what you type at once, even with the chat list open, and Tab no longer stops at every paragraph of a chat.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-message-rail",
+      "category": "new",
+      "message": "A long chat in a wide window has a mark for each of your messages at its side. Point at one to see what it says, and click to go there.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-footnotes",
+      "category": "improved",
+      "message": "Footnotes in Ask's replies show as small raised numbers.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

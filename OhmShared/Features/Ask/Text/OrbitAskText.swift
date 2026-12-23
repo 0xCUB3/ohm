@@ -60,6 +60,7 @@ struct OrbitAskText {
         view.actions = environment.orbitAskTextActions
         view.onCut = { [cut] in if cut?.wrappedValue != $0 { cut?.wrappedValue = $0 } }
         view.followsEnd = followsEnd
+        view.pace = environment.accessibilityReduceMotion ? nil : environment.orbitAskPace
         view.show(parts)
         view.mark(found)
     }

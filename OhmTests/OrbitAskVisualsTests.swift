@@ -317,11 +317,15 @@ final class OrbitAskVisualsTests: XCTestCase {
         let page = try XCTUnwrap(model.page)
         show(page.webView)
         model.set(drawing("<p>Finished</p>"))
-        try await wait { model.isLive }
+        XCTAssertTrue(model.isLive, "What shows of it stays until more is drawn.")
         XCTAssertTrue(page === model.page)
         XCTAssertNotNil(page.webView.window)
-        let text = try await run(page, "return document.body.innerText.trim()")
-        XCTAssertEqual(text as? String, "Finished")
+        var text: String?
+        for _ in 0..<200 where text != "Finished" {
+            try await Task.sleep(for: .milliseconds(50))
+            text = try await run(page, "return document.body.innerText.trim()") as? String
+        }
+        XCTAssertEqual(text, "Finished")
         await model.putAway()
     }
 

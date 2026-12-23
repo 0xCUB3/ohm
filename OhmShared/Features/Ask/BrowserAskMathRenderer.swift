@@ -1107,12 +1107,26 @@ struct BrowserAskRichParagraph: View {
 
     static func inlineMarkdown(_ text: String) -> AttributedString {
         if let parsed = try? AttributedString(
-            markdown: text,
+            markdown: raisingNotes(in: text),
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) {
             return styled(parsed)
         }
         return AttributedString(text)
+    }
+
+    /// `text` with the numbers of its footnotes raised, both where one is called for and where it stands.
+    private static func raisingNotes(in text: String) -> String {
+        guard text.contains("[^") else { return text }
+        func raised(_ number: Substring) -> String {
+            String(number.map { Array("⁰¹²³⁴⁵⁶⁷⁸⁹")[$0.wholeNumberValue ?? 0] })
+        }
+        // Between two backticks it is code, such as a pattern that leaves something out.
+        return text.components(separatedBy: "`").enumerated().map { index, part in
+            guard index.isMultiple(of: 2) else { return part }
+            return part.replacing(/(?m)^\[\^([0-9]{1,3})\]:[ \t]*/) { raised($0.1) + " " }
+                .replacing(/\[\^([0-9]{1,3})\]/) { raised($0.1) }
+        }.joined(separator: "`")
     }
 
     /// Inline code a little smaller than the text around it, which it otherwise outgrows.

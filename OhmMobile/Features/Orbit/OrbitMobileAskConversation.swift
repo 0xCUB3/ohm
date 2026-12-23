@@ -15,6 +15,7 @@ struct OrbitMobileAskConversation: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.scenePhase) private var scenePhase
     @State private var surfaceID = UUID()
+    @State private var pace = OrbitAskPace()
     @State private var places = OrbitAskTurnPlaces()
     /// The size of what is read, which follows the person's text size.
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 16
@@ -81,6 +82,7 @@ struct OrbitMobileAskConversation: View {
             scrollToBottomTrigger: chat.turns.count,
             finder: model.askFinder,
             quoting: model.askQuoting,
+            pace: pace,
             places: places
         ) {
             OrbitAskTurns(turns: chat.turns, places: places, spacing: 20) { index, turn in
@@ -95,7 +97,7 @@ struct OrbitMobileAskConversation: View {
                         handoff
                     }
                     OrbitAskTurnView(
-                        turn: turn,
+                        latest: turn,
                         thread: chat,
                         ask: ask,
                         found: model.askFinder.found(in: turn),
@@ -114,6 +116,7 @@ struct OrbitMobileAskConversation: View {
             .padding(.horizontal, margin)
             .frame(maxWidth: .infinity)
             .environment(\.orbitAskQuoting, model.askQuoting)
+            .environment(\.orbitAskPace, pace)
         }
         .onChange(of: chat.id, initial: true) {
             model.askQuoting.open(chat.id, in: ask)

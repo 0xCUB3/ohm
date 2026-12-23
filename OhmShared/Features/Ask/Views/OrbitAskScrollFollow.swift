@@ -14,7 +14,7 @@ enum OrbitAskScrollFollow {
     }
 
     /// How near the end counts as being there.
-    private static let threshold: CGFloat = 24
+    static let threshold: CGFloat = 24
 
     /// Only the person scrolling up stops a chat following, and only coming back to its end starts it again.
     /// Text that wraps, a card that folds or an estimate that is put right moves the content too, sometimes a moment
@@ -50,20 +50,66 @@ enum OrbitAskScrollFollow {
 /// jump and be put right.
 @MainActor
 private final class OrbitAskScrollKeeper {
+    /// How hard the end pulls, which has the chat there in about a third of a second.
+    private static let stiffness = 14.0
+
     var follows = true
     /// Knows where each turn is, and how far one moved when others above it got another size.
     weak var places: OrbitAskTurnPlaces?
     /// Whether the last change of size was only that.
     private(set) var isKeeping = false
+    /// Whether the end is in view.
+    var isAtEnd = true
     /// Goes most of the way to the end at once, from where nothing between is worth passing by.
     var approachEnd: () -> Void = {}
+    /// The clock new words come in by, which the end is glided after rather than leapt to, or nil without motion.
+    weak var pace: OrbitAskPace?
+    private var height: CGFloat = 0
+    private var width: CGFloat = 0
+    private var speed: CGFloat = 0
+    private var opening = ContinuousClock.now
+
+    /// A chat just opened gets its sizes one after another, which is no movement of its own.
+    func open() { (opening, speed) = (.now, 0) }
 
     /// Where the content goes that stood at `offset`, now that it is `height` high in a view that shows `room` of it.
-    func offset(from offset: CGFloat, height: CGFloat, room: CGFloat, start: CGFloat) -> CGFloat? {
+    func offset(
+        from offset: CGFloat, height: CGFloat, width: CGFloat, room: CGFloat, start: CGFloat
+    ) -> CGFloat? {
+        let growth = height - self.height
+        let isReflowed = width != self.width
+        (self.height, self.width) = (height, width)
         let shift = places?.takeShift() ?? 0
         isKeeping = !follows && shift != 0
-        if follows { return max(start, height - room) }
+        if follows {
+            let end = max(start, height - room)
+            // Wrapped anew, the text is where it was. Only what is new comes in.
+            guard let pace, end > offset, !isReflowed,
+                pace.isGliding || (growth > 0 && end - offset < room && .now - opening > .seconds(0.6))
+            else {
+                speed = 0
+                return end
+            }
+            pace.glide()
+            return nil
+        }
         return shift == 0 ? nil : offset + shift
+    }
+
+    /// Where the content is `seconds` later on its way from `offset` to its end, or nil once it is there.
+    func glide(from offset: CGFloat, room: CGFloat, start: CGFloat, seconds: Double) -> CGFloat? {
+        let left = max(start, height - room) - offset
+        guard follows, left > 0.5 else {
+            speed = 0
+            return nil
+        }
+        // A spring that starts and stops softly and never goes past, however long a frame took.
+        let push = Self.stiffness * left - speed
+        let rest = exp(-Self.stiffness * seconds)
+        let still = (left + push * seconds) * rest
+        speed = Self.stiffness * still - push * rest
+        // Less than a pixel is rounded away, and would never get there.
+        return offset + min(left, max(left - still, 1))
     }
 }
 
@@ -71,6 +117,7 @@ private final class OrbitAskScrollKeeper {
     private struct OrbitAskScrollKeeperView: NSViewRepresentable {
         let keeper: OrbitAskScrollKeeper
         let places: OrbitAskTurnPlaces
+        let pace: OrbitAskPace?
 
         final class Finder: NSView {
             var keeper: OrbitAskScrollKeeper?
@@ -80,10 +127,17 @@ private final class OrbitAskScrollKeeper {
 
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
+                // One on its way out would tell the places of the next chat where this one was.
+                guard window != nil else {
+                    NotificationCenter.default.removeObserver(self)
+                    watched = nil
+                    return
+                }
                 guard let scroll = enclosingScrollView, scroll !== watched, let content = scroll.documentView else {
                     return
                 }
                 watched = scroll
+                keeper?.open()
                 let center = NotificationCenter.default
                 center.removeObserver(self)
                 for view in [content, scroll.contentView] {
@@ -107,6 +161,19 @@ private final class OrbitAskScrollKeeper {
                     room: clip.bounds.height - scroll.contentInsets.bottom)
             }
 
+            func glide(_ seconds: Double) -> Bool {
+                guard let scroll = watched, let keeper else { return false }
+                let clip = scroll.contentView
+                guard
+                    let y = keeper.glide(
+                        from: clip.bounds.minY, room: clip.bounds.height - scroll.contentInsets.bottom,
+                        start: -scroll.contentInsets.top, seconds: seconds)
+                else { return false }
+                clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
+                scroll.reflectScrolledClipView(clip)
+                return true
+            }
+
             func approachEnd() {
                 guard let scroll = watched, let content = scroll.documentView else { return }
                 let clip = scroll.contentView
@@ -118,12 +185,14 @@ private final class OrbitAskScrollKeeper {
             }
 
             @objc private func keep() {
+                defer { look() }
                 guard let scroll = watched, let content = scroll.documentView, let keeper else { return }
                 let clip = scroll.contentView
                 let insets = scroll.contentInsets
                 guard
                     let y = keeper.offset(
-                        from: clip.bounds.minY, height: content.frame.height, room: clip.bounds.height - insets.bottom,
+                        from: clip.bounds.minY, height: content.frame.height, width: clip.bounds.width,
+                        room: clip.bounds.height - insets.bottom,
                         start: -insets.top), abs(y - clip.bounds.minY) > 0.25
                 else { return }
                 clip.setBoundsOrigin(NSPoint(x: clip.bounds.minX, y: y))
@@ -138,6 +207,7 @@ private final class OrbitAskScrollKeeper {
     private struct OrbitAskScrollKeeperView: UIViewRepresentable {
         let keeper: OrbitAskScrollKeeper
         let places: OrbitAskTurnPlaces
+        let pace: OrbitAskPace?
 
         final class Finder: UIView {
             var keeper: OrbitAskScrollKeeper?
@@ -151,21 +221,29 @@ private final class OrbitAskScrollKeeper {
                 while let view = parent, !(view is UIScrollView) { parent = view.superview }
                 guard window != nil, let scroll = parent as? UIScrollView else { return }
                 watched = scroll
+                keeper?.open()
                 watch = [
                     scroll.observe(\.contentSize) { [weak self] scroll, _ in
                         MainActor.assumeIsolated { self?.keep(scroll) }
                     },
                     // Has what comes into view laid out before it is drawn.
                     scroll.observe(\.contentOffset) { [weak self] scroll, _ in
-                        MainActor.assumeIsolated {
-                            let insets = scroll.adjustedContentInset
-                            self?.keeper?.places?.look(
-                                offset: scroll.contentOffset.y + insets.top,
-                                room: scroll.bounds.height - insets.top - insets.bottom)
-                        }
+                        MainActor.assumeIsolated { self?.look(scroll) }
                     },
                 ]
                 keep(scroll)
+            }
+
+            func glide(_ seconds: Double) -> Bool {
+                guard let scroll = watched, let keeper else { return false }
+                let insets = scroll.adjustedContentInset
+                guard
+                    let y = keeper.glide(
+                        from: scroll.contentOffset.y, room: scroll.bounds.height - insets.bottom, start: -insets.top,
+                        seconds: seconds)
+                else { return false }
+                scroll.bounds.origin.y = y
+                return true
             }
 
             func approachEnd() {
@@ -175,11 +253,19 @@ private final class OrbitAskScrollKeeper {
                 if end - scroll.contentOffset.y > 2 * room { scroll.contentOffset.y = end - room / 2 }
             }
 
+            private func look(_ scroll: UIScrollView) {
+                let insets = scroll.adjustedContentInset
+                keeper?.places?.look(
+                    offset: scroll.contentOffset.y + insets.top,
+                    room: scroll.bounds.height - insets.top - insets.bottom)
+            }
+
             private func keep(_ scroll: UIScrollView) {
+                defer { look(scroll) }
                 let insets = scroll.adjustedContentInset
                 guard
                     let y = keeper?.offset(
-                        from: scroll.contentOffset.y, height: scroll.contentSize.height,
+                        from: scroll.contentOffset.y, height: scroll.contentSize.height, width: scroll.bounds.width,
                         room: scroll.bounds.height - insets.bottom, start: -insets.top),
                     abs(y - scroll.contentOffset.y) > 0.25
                 else { return }
@@ -200,7 +286,8 @@ private final class OrbitAskScrollKeeper {
 extension OrbitAskScrollKeeperView {
     fileprivate func hand(to view: Finder) {
         view.keeper = keeper
-        keeper.places = places
+        (keeper.places, keeper.pace) = (places, pace)
+        pace?.glides = { [weak view] in view?.glide($0) == true }
         keeper.approachEnd = { [weak view] in view?.approachEnd() }
     }
 }
@@ -229,6 +316,9 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     var scrollToBottomTrigger: Int = 0
     var finder: OrbitAskFinder?
     var quoting: OrbitAskQuoting?
+    var pace: OrbitAskPace?
+    /// Hears where the chat is each time that changes.
+    var onMove: ((OrbitAskScrollFollow.Metrics) -> Void)?
     /// Which of the chat's turns are there, which `OrbitAskTurns` in the content lays out.
     let places: OrbitAskTurnPlaces
     @ViewBuilder let content: Content
@@ -252,7 +342,8 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                         .id(Self.bottomSentinelID)
                 }
                 .background(alignment: .top) {
-                    OrbitAskScrollKeeperView(keeper: keeper, places: places).frame(height: 1)
+                    OrbitAskScrollKeeperView(keeper: keeper, places: places, pace: reduceMotion ? nil : pace)
+                        .frame(height: 1)
                 }
             }
             .id(scrollIdentity)
@@ -272,9 +363,15 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                     contentOffsetY: geometry.contentOffset.y + insets.top,
                     contentHeight: geometry.contentSize.height, viewportHeight: height)
             } action: { oldMetrics, newMetrics in
-                if OrbitAskScrollFollow.follows(
-                    isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase,
-                    scrolls: OrbitAskScrollFollow.scrollsWithoutPhase)
+                onMove?(newMetrics)
+                keeper.isAtEnd = newMetrics.distanceFromBottom <= OrbitAskScrollFollow.threshold
+                let scrolls = OrbitAskScrollFollow.scrollsWithoutPhase
+                if scrolls { places.arrive() }
+                // On its way elsewhere, the chat may still be at its end while that is laid out.
+                if !places.isLeaving,
+                    OrbitAskScrollFollow.follows(
+                        isFollowing, from: oldMetrics, to: newMetrics, phase: scrollPhase,
+                        scrolls: scrolls)
                 {
                     move(to: .latest)
                 } else if newMetrics.contentHeight > oldMetrics.contentHeight + 0.5, isRunning, !keeper.isKeeping {
@@ -295,6 +392,7 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
                 reach(goal.turnID)
                 await quoting.arrive(at: goal, animated: !reduceMotion)
                 places.arrive()
+                if keeper.isAtEnd { move(to: .latest) }
             }
             .overlay(alignment: .topTrailing) {
                 if let finder, finder.isShown {
@@ -373,13 +471,11 @@ struct OrbitAskTranscriptScrollView<Content: View>: View {
     }
 
     private func goToLatest(_ proxy: ScrollViewProxy, animated: Bool) {
-        // A scroll under way there would be cut short by one that keeps up with the end.
-        self.place = .latest
-        keeper.follows = !animated
+        move(to: .latest)
         places.arrive()
-        if animated { keeper.approachEnd() }
-        let scroll = { proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom) }
-        if animated { withAnimation(.easeOut(duration: 0.2), scroll) } else { scroll() }
+        guard animated, let pace else { return proxy.scrollTo(Self.bottomSentinelID, anchor: .bottom) }
+        keeper.approachEnd()
+        pace.glide()
     }
 }
 
