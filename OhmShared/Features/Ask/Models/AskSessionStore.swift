@@ -544,7 +544,10 @@ final class AskSessionStore {
     func saveMacModels() {
         let paired = Set(deviceLink.pairedMacs.map(\.id))
         macArchive.write(
-            macModels.filter { paired.contains($0.key) && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil) })
+            macModels.filter {
+                paired.contains($0.key)
+                    && ($0.value.snapshot != nil || $0.value.changes != nil || $0.value.spaceIDs != nil)
+            })
     }
 
     static func browserProviders(from snapshot: RemoteProviderSettingsSnapshot) -> [BrowserAskProvider] {
