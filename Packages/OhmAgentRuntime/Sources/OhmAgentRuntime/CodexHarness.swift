@@ -1079,6 +1079,14 @@ public actor CodexHarness: WarmSessionHarness {
             return [.reasoningDelta(out)]
         }
 
+        /// A picture Codex made, as a paragraph of the answer.
+        private mutating func picture(from item: [String: Any]) -> [HarnessEvent] {
+            guard let picture = CodexHarness.pictureMarkdown(from: item) else { return [] }
+            let out = (finalText.isEmpty ? "" : "\n\n") + picture + "\n\n"
+            finalText.append(out)
+            return [.textDelta(out)]
+        }
+
         mutating func processNotification(method: String, params: [String: Any]?) -> [HarnessEvent] {
             switch method {
             case "item/started":
@@ -1172,7 +1180,7 @@ public actor CodexHarness: WarmSessionHarness {
                         .toolCallDetail(
                             callID: itemID, kind: detail.kind, target: detail.target, count: detail.count,
                             intent: HarnessToolKind.intent(in: item)),
-                    ]
+                    ] + picture(from: item)
                 } else if itemType == "reasoning" {
                     if !streamedReasoningItemIDs.contains(itemID), let thought = CodexHarness.reasoningText(from: item)
                     {
@@ -1442,6 +1450,8 @@ public actor CodexHarness: WarmSessionHarness {
         if let base = baseInstructions, !base.isEmpty { threadParams["baseInstructions"] = base }
         if let resumeID = resumeThreadID, !resumeID.isEmpty {
             threadParams["threadId"] = resumeID
+            // Ohm keeps the chat itself, and all of it, pictures too, would come in one line.
+            threadParams["excludeTurns"] = true
             return ("thread/resume", threadParams)
         }
         threadParams["ephemeral"] = !request.persistSession
@@ -1711,6 +1721,15 @@ public actor CodexHarness: WarmSessionHarness {
         return []
     }
 
+    /// The picture a finished `imageGeneration` saved, as Markdown.
+    static func pictureMarkdown(from item: [String: Any]) -> String? {
+        guard item["type"] as? String == "imageGeneration", let path = item["savedPath"] as? String,
+            let source = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(["(", ")"]))
+        else { return nil }
+        let prompt = (item["revisedPrompt"] as? String ?? "").filter { !"[]\\".contains($0) && !$0.isNewline }
+        return "![\(prompt.prefix(160))](\(source))"
+    }
+
     static func reasoningText(from item: [String: Any]) -> String? {
         if let text = (item["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
             return text
@@ -1819,6 +1838,7 @@ public actor CodexHarness: WarmSessionHarness {
 
         case "contextCompaction": return ("compact", .other, nil, nil)
         case "imageView": return ("read", .read, item["path"] as? String, nil)
+        case "imageGeneration": return ("image_generation", .other, nil, nil)
 
         default:
             return nil

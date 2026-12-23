@@ -2042,6 +2042,12 @@
       "category": "fixed",
       "message": "A floating video goes back into its page when you return to its tab, also when that tab was open as Ohm started.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-shows-pictures-codex-makes",
+      "category": "fixed",
+      "message": "Ask shows the pictures Codex makes, and a chat with a large one in it keeps working.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

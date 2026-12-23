@@ -71,6 +71,7 @@ struct OrbitAskWorkSummary: Equatable, Sendable {
         "task": ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent"),
         "invoke_subagent": ToolMeta(category: .agent, done: "Asked an agent", active: "Asking an agent"),
         "agent_wait": ToolMeta(category: .agent, done: "Heard from an agent", active: "Waiting for an agent"),
+        "image_generation": ToolMeta(category: .other, done: "Made a picture", active: "Making a picture"),
         "compact": ToolMeta(category: .other, done: "Compacted the chat", active: "Compacting the chat"),
         "todowrite": ToolMeta(category: .reasoning, done: "Updated plan", active: "Updating plan"),
         "todo_write": ToolMeta(category: .reasoning, done: "Updated plan", active: "Updating plan"),

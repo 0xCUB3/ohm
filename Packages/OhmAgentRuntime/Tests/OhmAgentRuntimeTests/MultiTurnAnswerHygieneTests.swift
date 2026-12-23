@@ -137,6 +137,27 @@ struct MultiTurnAnswerHygieneTests {
         #expect(state.finalText == "42")
     }
 
+    @Test("Codex app-server: a picture comes whole however large its line is, and is part of the answer")
+    func codexAppServerPictureIsPartOfTheAnswer() throws {
+        let item: [String: Any] = [
+            "id": "p1", "type": "imageGeneration", "status": "completed", "revisedPrompt": "A [small] robot",
+            "savedPath": "/tmp/made pictures/p1.png", "result": String(repeating: "A", count: 6_000_000),
+        ]
+        var lines = LineBuffer()
+        lines.append(try JSONSerialization.data(withJSONObject: item) + Data([0x0A]))
+        let next = lines.nextLine()
+        let line = try #require(next)
+        let read = try #require(try JSONSerialization.jsonObject(with: line) as? [String: Any])
+
+        var state = CodexHarness.AppServerTurnState()
+        let shown = state.processNotification(method: "item/completed", params: ["item": read])
+        #expect(shown.last == .textDelta("![A small robot](/tmp/made%20pictures/p1.png)\n\n"))
+        _ = state.processNotification(
+            method: "item/completed",
+            params: ["item": ["id": "f1", "type": "agentMessage", "phase": "final_answer", "text": "Here it is."]])
+        #expect(state.finalText == "![A small robot](/tmp/made%20pictures/p1.png)\n\nHere it is.")
+    }
+
     @Test("Codex app-server: commentary separates from prior reasoning and emits only unseen completion suffix")
     func codexAppServerCommentarySeparatorAndSuffix() {
         var state = CodexHarness.AppServerTurnState()
