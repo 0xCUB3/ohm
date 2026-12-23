@@ -237,6 +237,7 @@ final class OrbitAskVisualsTests: XCTestCase {
                 </script>
                 """)
         }
+        _ = try await page.draw(shader("0., 0., glow, 1."))
         // A window nobody sees gets no animation frames.
         _ = try await run(page, "requestAnimationFrame = (draw) => setTimeout(draw)")
         _ = try await page.draw(shader("glow, 0., random() * 0., 1."))
