@@ -17,6 +17,8 @@ public struct ComputerReading<Element> {
     public var isWindowControl = false
     public var frame: CGRect?
     public var children: [Element] = []
+    /// How many rows it holds beyond the children given, which are out of view.
+    public var hiddenRows = 0
 
     // MARK: - Initializers
 
@@ -34,6 +36,12 @@ public struct ComputerStroke: Sendable, Equatable {
 
     public static let returnKey = ComputerStroke(keyCode: 36)
     public static let tab = ComputerStroke(keyCode: 48)
+    public static let delete = ComputerStroke(keyCode: 51)
+    public static let escape = ComputerStroke(keyCode: 53)
+    /// Command-C.
+    public static let copy = ComputerStroke(keyCode: 8, flags: CGEventFlags.maskCommand.rawValue, character: "c")
+    /// Command-A.
+    public static let selectAll = ComputerStroke(keyCode: 0, flags: CGEventFlags.maskCommand.rawValue, character: "a")
 
     // MARK: - Variables
 
@@ -49,6 +57,45 @@ public struct ComputerStroke: Sendable, Equatable {
         self.flags = flags
         self.character = character
     }
+}
+
+/// A click of the pointer, with either button, once or more, and with keys held.
+public struct ComputerClick: Sendable, Equatable {
+    // MARK: - Variables
+
+    public var isRight = false
+    public var count = 1
+    /// The keys held, as macOS numbers them.
+    public var flags: UInt64 = 0
+
+    public var isPlain: Bool { self == ComputerClick() }
+
+    // MARK: - Initializers
+
+    public init(isRight: Bool = false, count: Int = 1, flags: UInt64 = 0) {
+        self.isRight = isRight
+        self.count = count
+        self.flags = flags
+    }
+}
+
+/// What a control may offer besides a press.
+public enum ComputerControlAction: Sendable {
+    /// Its shortcut menu, as a click with the right button opens.
+    case showMenu
+    /// What a double-click does to a file.
+    case open
+    /// Closes an open menu.
+    case cancel
+}
+
+public enum ComputerDirection: String, Sendable {
+    case up, down, left, right, top, bottom
+}
+
+/// What the agent's pointer does at a place, for the person to see.
+public enum ComputerGesture: String, Sendable {
+    case press, type, move
 }
 
 /// What macOS lets Ohm see and do in one app. `ComputerHand` decides what to try, and in which order; a screen only
@@ -74,6 +121,19 @@ public protocol ComputerScreen {
     func press(_ element: Element) -> Bool
     /// Selects the row, or opens the menu, that `element` is or lies in.
     func select(_ element: Element) -> Bool
+    /// Whether `element` offered `action` and took it.
+    func perform(_ action: ComputerControlAction, on element: Element) -> Bool
+    /// Moves what it lies in until `element` shows.
+    func reveal(_ element: Element) -> Bool
+    /// Moves what the scroll area `element` shows by a page, or to an end.
+    func scroll(_ element: Element, _ direction: ComputerDirection) -> Bool
+    /// Gives a slider, stepper, checkbox or the like `value`, and says whether it has it then.
+    func set(_ element: Element, to value: String) -> Bool
+    /// Selects `text` in `element`, or everything in it.
+    func selectText(_ text: String?, in element: Element) -> Bool
+    func selectedText(in element: Element) -> String?
+    /// The app's menu bar, whose menus hold their items without being open.
+    var menuBar: Element? { get }
     func parent(of element: Element) -> Element?
     func focus(_ element: Element) -> Bool
     func value(of element: Element) -> String?
@@ -91,8 +151,14 @@ public protocol ComputerScreen {
     func bringForward(for element: Element?) throws
     /// Gives the front back to the app that had it before `bringForward`.
     func stepBack()
+    /// Whether the app shows more windows or menus than when it was brought forward.
+    var hasOpenedSomething: Bool { get }
     /// Clicks with the pointer. The app must be in front and nothing may cover it there.
-    func click(at point: CGPoint) throws
+    func click(at point: CGPoint, _ click: ComputerClick) throws
+    /// Drags with the pointer from one place in the app to another.
+    func drag(from start: CGPoint, to end: CGPoint, flags: UInt64) throws
+    /// Shows the person where the agent works. It moves nothing.
+    func show(_ gesture: ComputerGesture, at frame: CGRect)
     func element(at point: CGPoint) -> Element?
     func pause(_ seconds: Double)
 }

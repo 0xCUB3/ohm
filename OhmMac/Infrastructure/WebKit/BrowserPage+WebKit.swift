@@ -63,10 +63,17 @@ extension BrowserPage {
         balancedRuleLists: [WKContentRuleList],
         activation: BrowserContentRuleListActivation = .onNextNavigation
     ) {
-        webKitAdapter?.applyContentBlocking(
+        let reloadsImmediately = activation == .immediately && pageEngine.currentURL != nil
+        guard let webKitAdapter else {
+            // Another engine asks the core about each request, and only has to
+            // load the page again.
+            if reloadsImmediately { performReload(.standard) }
+            return
+        }
+        webKitAdapter.applyContentBlocking(
             policy: policy,
             balancedRuleLists: balancedRuleLists,
-            reloadsImmediately: activation == .immediately && pageEngine.currentURL != nil
+            reloadsImmediately: reloadsImmediately
         )
     }
 
@@ -159,6 +166,27 @@ extension BrowserPage {
                 webView: webView, core: downloadCenter.core, spaceID: spaceID, picker: elementPicker)
         cosmeticFilters = session
         session.receive(scriptMessage)
+    }
+
+    private static let noteWorld = WKContentWorld.world(name: "com.pauldavis.ohm.note")
+
+    /// Installs the note bridge in every main document `controller` serves. A popup shares its opener's controller, so
+    /// each message goes to the page that owns the web view it came from.
+    static func installNoteBridge(in controller: WKUserContentController) {
+        controller.add(
+            BrowserScriptMessageProxy { message in
+                guard message.frameInfo.isMainFrame, let webView = message.webView as? BrowserDesktopWebView else {
+                    return
+                }
+                (webView.menuHost as? BrowserPage)?.receiveNoteMessage(message.body) { [weak webView] body, arguments in
+                    try await webView?.callAsyncJavaScript(
+                        body, arguments: arguments, in: message.frameInfo, contentWorld: noteWorld)
+                }
+            },
+            contentWorld: noteWorld, name: noteScript.handlerName)
+        controller.addUserScript(
+            WKUserScript(
+                source: noteScript.source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: noteWorld))
     }
 
     /// Records the link the person just right-clicked, moments before WebKit

@@ -255,7 +255,16 @@ public enum OhmMCPProtocol {
                 "isError": false,
             ]
         }
-        return toolTextResult(result.contentJSON, isError: result.isError)
+        var reply = toolTextResult(result.contentJSON, isError: result.isError)
+        // The picture itself saves an agent the call that opens its file.
+        if !result.isError, result.toolName == "computer", let meta = OhmJSON.parseObject(result.contentJSON),
+            let path = meta["path"] as? String, let mimeType = meta["mimeType"] as? String,
+            let picture = FileManager.default.contents(atPath: path)
+        {
+            let image = ["type": "image", "data": picture.base64EncodedString(), "mimeType": mimeType]
+            reply["content"] = [image] + (reply["content"] as? [[String: String]] ?? [])
+        }
+        return reply
     }
 
     public static func toolTextResult(_ text: String, isError: Bool) -> [String: Any] {

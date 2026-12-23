@@ -113,7 +113,7 @@ private struct OrbitPasswordRow: View {
 
     var body: some View {
         HStack(spacing: Self.spacing) {
-            OrbitPasswordSiteIcon(item: item, size: Self.iconSize)
+            OrbitSiteIcon(name: item.title, sites: item.sites, size: Self.iconSize)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: item.title).lineLimit(1)
                 if !item.account.isEmpty {

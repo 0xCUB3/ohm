@@ -159,6 +159,8 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
     /// The page's zoom: its site's in the page's profile, or the default.
     let zoomSession: BrowserPageZoomSession
     let translation = BrowserPageTranslation()
+    /// Follows the note the page shows.
+    @ObservationIgnored var noteFollowing: Task<Void, Never>?
     var readerModeState: BrowserReaderModeState { readerModeSession?.state ?? .unavailable }
     var isContentBlockingActive: Bool { engineAdapter.isContentBlockingActive }
     private(set) var isRegionCapturePresented = false
@@ -456,6 +458,12 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
             }
         }
         if let scripting = pageEngine.contentScripting {
+            _ = scripting.install(Self.noteScript) { [weak self] message in
+                guard message.frame.isMainFrame else { return }
+                self?.receiveNoteMessage(message.body) { body, arguments in
+                    try await scripting.callAsyncJavaScript(body, arguments: arguments, in: message.frame)
+                }
+            }
             if !pageEngine.reportsFirstPaint {
                 _ = scripting.install(BrowserFirstPaintContentBridge.script) { [weak self] message in
                     guard message.frame.isMainFrame else { return }

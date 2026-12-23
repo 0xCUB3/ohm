@@ -4,6 +4,7 @@ import UIKit
 struct MobileBrowserWindowScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(BrowserSync.self) private var sync: BrowserSync?
     @Environment(OhmIntelligenceHost.self) private var ohm
 
     private let memoryPressure: BrowserMemoryPressureMonitor
@@ -80,8 +81,15 @@ struct MobileBrowserWindowScene: View {
             .onAppear { model.activateWindow() }
             .onDisappear { model.closeWindowRuntime() }
             .onOpenURL(perform: openExternalURL)
+            .modifier(
+                BrowserHandoff(browser: model.browser, access: model.spaceAccess, isActive: scenePhase == .active)
+            )
+            .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                if let url = activity.webpageURL { openExternalURL(url) }
+            }
             .alert(
-                String(localized: "Link with this Mac?"),
+                pendingPairInviteURL.flatMap { OhmDeviceLinkBridge.inviteHostName(from: $0) }
+                    .map { String(localized: "Connect to “\($0)”?") } ?? String(localized: "Connect to this Mac?"),
                 isPresented: Binding(
                     get: { pendingPairInviteURL != nil },
                     set: { isPresented in
@@ -93,17 +101,13 @@ struct MobileBrowserWindowScene: View {
                 Button(String(localized: "Cancel"), role: .cancel) {
                     pendingPairInviteURL = nil
                 }
-                Button(String(localized: "Link")) {
+                Button(String(localized: "Connect")) {
                     pendingPairInviteURL = nil
                     let deviceLink = ohm.activate().deviceLink
                     deviceLink.link(withInvite: url.absoluteString)
                 }
-            } message: { url in
-                if let hostName = OhmDeviceLinkBridge.inviteHostName(from: url) {
-                    Text(String(localized: "Linking connects this device to “\(hostName)” in Ohm."))
-                } else {
-                    Text(String(localized: "Linking connects this device to that Mac’s Ohm browser."))
-                }
+            } message: { _ in
+                Text(BrowserDeviceLinkAccess.linkingGrants)
             }
             .onReceive(
                 NotificationCenter.default.publisher(
@@ -116,6 +120,7 @@ struct MobileBrowserWindowScene: View {
                 switch phase {
                 case .active:
                     model.activateWindow()
+                    sync?.refresh()
                 case .inactive:
                     model.prepareForInactiveScene()
                 case .background:
@@ -173,6 +178,11 @@ struct MobileBrowserWindowScene: View {
         if url.scheme?.lowercased() == "ohm", url.host?.lowercased() == "pair" {
             guard pendingPairInviteURL == nil else { return }
             pendingPairInviteURL = url
+            return
+        }
+        if let chatID = AgentRun.chatID(in: url) {
+            ohm.activate().ask.requestedChatID = chatID
+            workspaceKind = .persistent
             return
         }
         let link = BrowserSharedLink(handOffURL: url)?.url ?? url

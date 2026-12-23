@@ -80,6 +80,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// The sign-ins that wait for the person's answer, by tab.
     var signIns: [UUID: AgentSignIn] = [:]
     private var lastNotice: ContinuousClock.Instant?
+    /// The tabs its pointer shows in.
+    private var marked: Set<UUID> = []
     /// The turn is over, and nothing it left running reaches a page.
     private var isReleased = false
     /// Whether what it opens is the person's, as with an `ohm` command they ran, which is over before the next one
@@ -139,6 +141,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         personActivity.stop()
         gates.removeAll()
         lastMoved.removeAll()
+        for tabID in marked { OhmPageMarks.shared.marks[tabID] = nil }
+        marked.removeAll()
         onWork = nil
     }
 
@@ -388,9 +392,14 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         var use = use
         use.agent = agentName
         OhmComputerUseBar.shared.show(use)
+        let stop = use.stop
+        OhmUsedApps.shared.use(use.app, by: agentID) { Task { await stop() } }
     }
 
-    func endComputerUse(chatID: UUID) async { OhmComputerUseBar.shared.end(chatID) }
+    func endComputerUse(chatID: UUID) async {
+        OhmComputerUseBar.shared.end(chatID)
+        OhmUsedApps.shared.rest(agentID)
+    }
 
     /// Stops the chat `threadID`'s turn, as its own Stop button does.
     func stopChat(_ threadID: UUID) { application.intelligence?.ask.stop(threadID) }
@@ -770,15 +779,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         )
     }
 
-    /// What the chat's own Space has every chat told, the pages it keeps, and its folder's note while the chat works
-    /// there. Nothing while the Space is locked or private, or when the chat names none: another Space's words are never
-    /// a guess.
+    /// The pages the chat's own Space keeps, as its agent is told of them. Nothing while the Space is locked or private,
+    /// or when the chat names none: another Space's pages are never a guess.
     func spaceContext(for request: BrowserAskTurnRequest) -> String? {
-        guard let space = spaces().first(where: { $0.id == request.spaceID }) else { return nil }
-        let folder = BrowserSpaceFolders.shared[space.id]
-        return SpaceFolder.agentContext(
-            instructions: space.settings.instructions, folder: folder?.path == request.workspacePath ? folder : nil,
-            pages: keptPages(in: space))
+        spaces().first { $0.id == request.spaceID }.flatMap { OhmContextLayer.keptPages(keptPages(in: $0)) }
     }
 
     /// The pinned and saved pages of `space`, files by their path.
@@ -883,7 +887,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let requestedGeneration = Self.nextSnapshotGeneration
         var snapshot = try await probe(page).snapshot(
             generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
-            selector: selector, rootRef: rootRef, previousTree: trees[tabID])
+            selector: selector, rootRef: rootRef, previousTree: trees[tabID],
+            editors: await editors(of: page, tabID: tabID))
         if rootRef == nil, selector == nil {
             snapshot = await addingFrames(
                 to: snapshot, of: page, tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden)
@@ -900,6 +905,25 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         Self.latestGenerationByTab[tabID] = snapshot.generation
         trees[tabID] = snapshot.tree
         return AgentSnapshotResult(snapshot: snapshot)
+    }
+
+    /// What the page's code editors hold, as JSON, from the editors themselves: one draws only the lines on screen, in any
+    /// order. Only the page's own scripts reach them, so nothing is asked where an agent's script may not run either.
+    private func editors(of page: BrowserPage, tabID: UUID) async -> String {
+        guard await mayAskEditors(of: page, tabID: tabID),
+            let held = try? await probe(page, world: .page).evaluateJSON(PageEditors.readScript),
+            JSONSerialization.isValidJSONObject(held), let json = try? JSONSerialization.data(withJSONObject: held)
+        else { return "[]" }
+        return String(decoding: json, as: UTF8.self)
+    }
+
+    /// Whether Ohm may ask and change the page's code editors among the page's own scripts: never where the vault filled
+    /// something in, as for an agent's own script.
+    private func mayAskEditors(of page: BrowserPage, tabID: UUID) async -> Bool {
+        guard !page.isPrivateBrowsing, !application.vault.hasTrackedSecrets(forTab: tabID),
+            !application.vault.isVaultFilledDocument(forTab: tabID, documentToken: page.committedNavigationCount)
+        else { return false }
+        return (try? await probe(page).evaluateJSON(PageEditors.mayAskScript)) as? Bool == true
     }
 
     /// `snapshot` with what the page's frames of other sites show, which its own scripts can't see.
@@ -966,7 +990,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         if let document = try await pdfText(of: page, options: options) { return document }
         var content = try await probe(page).read(
             offset: options.offset, maxChars: options.maxChars, includesHidden: options.includesHidden,
-            fromTop: options.fromTop)
+            fromTop: options.fromTop, editors: await editors(of: page, tabID: tabID))
         if content.nextOffset == nil {
             for frame in await page.enginePage.agentFrames() {
                 let part = try? await OhmPageProbeExecutor(page: OhmFrameScripts(frame: frame)).read(
@@ -1092,9 +1116,10 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     return native
                 }
                 try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
-                return (
-                    try await probe.act(ref: target, action: kind, expectedOrigin: known?.origin, point: place.at), true
-                )
+                let result = try await probe.act(
+                    ref: target, action: kind, expectedOrigin: known?.origin, point: place.at)
+                if let rect = result.rect { await mark(kind, at: rect, on: page, tabID: tabID) }
+                return (result, true)
             }
         }
         guard let (result, trusted) = outcome else {
@@ -1471,6 +1496,20 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let prepared = try await probe.act(
             ref: ref, action: preparing, expectedOrigin: origin, prepareOnly: true, point: point)
         guard prepared.succeeded, let rect = prepared.rect else { return (prepared, true) }
+        await mark(kind, at: rect, on: page, tabID: tabID)
+        // The person sees where it goes before anything changes there.
+        if Self.isOnScreen(page) { try await Task.sleep(for: OhmAgentPointerView.lead) }
+        if case .type(let text, let clearFirst) = kind, let editor = prepared.editor {
+            guard await mayAskEditors(of: page, tabID: tabID) else { return nil }
+            try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
+            let answer =
+                try await self.probe(page, world: .page).evaluateJSON(
+                    PageEditors.writeScript(text, at: editor, replacingAll: clearFirst)) as? [String: Any]
+            // The page script types it as a paste where the editor can't be asked.
+            guard answer?["asked"] as? Bool == true else { return nil }
+            let error = answer?["error"] as? String
+            return (PageActionResult(succeeded: error == nil, error: error, rect: rect), true)
+        }
         if case .type = kind, let point {
             // Another site's frame takes the keyboard once it is pressed.
             _ = await deliver([.click(at: PagePoint(x: point.x, y: point.y))], to: page)
@@ -1486,6 +1525,20 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let point = PagePoint(x: rect.midX, y: rect.midY)
         guard let trusted = await deliver(inputs(point), to: page, paced: kind.isPress) else { return nil }
         return (PageActionResult(succeeded: true, rect: rect, navigatedURL: page.live.url), trusted)
+    }
+
+    /// Moves the agent's pointer over the page to `rect`, for the person to see.
+    private func mark(_ kind: PageActionKind, at rect: CGRect, on page: BrowserPage, tabID: UUID) async {
+        guard hiddenCopies.page(tabID) == nil, let size = await viewportSize(of: page) else { return }
+        let gesture: ComputerGesture =
+            switch kind {
+            case .type, .press: .type
+            case .hover: .move
+            default: .press
+            }
+        guard let mark = OhmAgentMark(gesture, at: rect, in: size) else { return }
+        OhmPageMarks.shared.marks[tabID] = mark
+        marked.insert(tabID)
     }
 
     /// Delivers `inputs` to `page` in order; answers whether all were
@@ -1618,6 +1671,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         if let question = desk(tabID, page).question { throw BrowserBridgeError.scriptError(question.agentPrompt) }
         if hiddenCopies.page(tabID) == nil { onWork?(tabID) }
+        // It works in one thing at a time.
+        OhmUsedApps.shared.rest(agentID)
         let enginePage = page.enginePage
         if held[tabID] != enginePage.id, !(reading && Self.isOnScreen(page)),
             enginePage.holdRendering(

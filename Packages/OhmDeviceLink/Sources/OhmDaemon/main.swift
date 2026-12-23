@@ -65,7 +65,7 @@ struct OhmDaemonMain {
         let identity = await state.loadOrCreateIdentity()
         let server = DeviceLinkHostServer(
             identity: identity,
-            transport: LANLinkTransport(localDeviceID: identity.deviceID),
+            transport: LANLinkTransport(identity: identity),
             lookupPeer: { fingerprint in await state.device(fingerprint: fingerprint) },
             lookupTrustDial: { Self.currentTrustDial() },
             onPeerPaired: { device in await state.remember(device) }
@@ -88,7 +88,7 @@ struct OhmDaemonMain {
 
         await server.register(
             AgentRelayCapability(
-                onListChatSessions: { await runner.listSessions() },
+                onListChatSessions: { RemoteChatList(await runner.listSessions()) },
                 onFetchChatSession: { id in await runner.fetchSession(id) },
                 onSendChatMessage: { request, _ in await runner.send(request) },
                 onStopChatSession: { id, turnID, _ in await runner.stop(id, turnID: turnID) },
@@ -276,6 +276,10 @@ private actor OhmDaemonState {
     func loadOrCreateIdentity() -> DeviceIdentity {
         let hostName = hostNameOverride ?? Host.current().localizedName ?? "Mac"
         let kind: DeviceKind = hostName.localizedCaseInsensitiveContains("book") ? .macBook : .macDesktop
+        // One an isolated copy of Ohm started is as isolated as that copy.
+        guard ProcessInfo.processInfo.environment["OHM_ISOLATED_SESSION"] != "1" else {
+            return DeviceIdentity(name: "Test Copy", kind: kind, isIsolated: true)
+        }
         return DeviceLinkSharedStorage.loadOrCreateIdentity(
             name: hostName,
             kind: kind,
@@ -821,6 +825,12 @@ private actor HeadlessAgentRunner {
                 await emit(
                     .toolCallFinished(id: callID, isError: isError),
                     sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+            case .toolCallWork(let callID, let work):
+                await emit(
+                    .toolCallWork(id: callID, work), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
+            case .toolCallOutput(let callID, let chunk):
+                await emit(
+                    .toolCallOutput(id: callID, chunk), sessionID: sessionID, turnID: turnID, turnWireID: turnWireID)
             case .approvalRequired, .usage:
                 break
             case .completed(let finalText):
@@ -1165,7 +1175,7 @@ private struct DaemonLocalControl: Sendable {
     }
 
     private func dialPeer(_ device: LinkedDevice) async throws -> DeviceLinkClient {
-        let lan = LANLinkTransport(localDeviceID: identity.deviceID)
+        let lan = LANLinkTransport(identity: identity)
         let direct = DirectURLLinkTransport()
         let routes =
             device.routes.isEmpty

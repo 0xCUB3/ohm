@@ -20,6 +20,10 @@ private final class FakeScreen: ComputerScreen {
         var takesKeys = true
         var children: [Int] = []
         var parent: Int?
+        /// What it offers besides a press.
+        var offers: ComputerControlAction?
+        var isEnabled = true
+        var frame: CGRect?
     }
 
     enum Insertion { case works, ignored, refused }
@@ -37,6 +41,11 @@ private final class FakeScreen: ComputerScreen {
     /// Keys reach the app only in front.
     var needsFront = false
     var focusesOnlyInFront = false
+    var menuBar: Int?
+    /// Whether a click with the pointer opens a menu or a window.
+    var opens = false
+    var hasOpenedSomething: Bool { opens }
+    var shown: [ComputerGesture] = []
 
     // MARK: - Initializers
 
@@ -49,7 +58,8 @@ private final class FakeScreen: ComputerScreen {
         guard let control = controls[element] else { return nil }
         var reading = ComputerReading(role: control.role, name: control.name, children: control.children)
         reading.isSecure = control.isSecure
-        reading.frame = CGRect(x: element * 10, y: 0, width: 10, height: 10)
+        reading.isEnabled = control.isEnabled
+        reading.frame = control.frame ?? CGRect(x: element * 10, y: 0, width: 10, height: 10)
         return reading
     }
     func describeFully() -> Bool {
@@ -112,7 +122,33 @@ private final class FakeScreen: ComputerScreen {
         log.append("back")
         isInFront = false
     }
-    func click(at point: CGPoint) { log.append("click \(Int(point.x / 10))") }
+    func click(at point: CGPoint, _ click: ComputerClick) {
+        log.append((click.isPlain ? "click" : "special click") + " \(Int(point.x / 10))")
+    }
+    func drag(from start: CGPoint, to end: CGPoint, flags: UInt64) {
+        log.append("drag \(Int(start.x / 10)) \(Int(end.x / 10))")
+    }
+    func show(_ gesture: ComputerGesture, at frame: CGRect) { shown.append(gesture) }
+    func perform(_ action: ComputerControlAction, on element: Int) -> Bool {
+        guard controls[element]?.offers == action else { return false }
+        log.append("\(action) \(element)")
+        return true
+    }
+    func reveal(_ element: Int) -> Bool { false }
+    func scroll(_ element: Int, _ direction: ComputerDirection) -> Bool {
+        log.append("scroll \(element) \(direction)")
+        return true
+    }
+    func set(_ element: Int, to value: String) -> Bool {
+        controls[element]?.value = value
+        return true
+    }
+    func selectText(_ text: String?, in element: Int) -> Bool {
+        guard text == nil else { return controls[element]?.value?.contains(text!) == true }
+        controls[element]?.value = ""
+        return true
+    }
+    func selectedText(in element: Int) -> String? { nil }
     func element(at point: CGPoint) -> Int? { Int(point.x / 10) }
     func pause(_ seconds: Double) {}
 }
@@ -249,6 +285,80 @@ struct ComputerHandTests {
         #expect(hand.weigh(clicking: 4).pays)
         #expect(hand.weigh(clicking: nil).pays)
         #expect(hand.weighKey().pays)
+    }
+
+    @Test("The right button opens a control's own menu, and the pointer's front goes back unless it opened something")
+    func clicks() throws {
+        let screen = window(Control(role: "AXTextField", value: ""))
+        screen.controls[3]?.offers = .showMenu
+        let hand = hand(screen)
+        #expect(try hand.click(3, ComputerClick(isRight: true)).method == .accessibility)
+        #expect(try hand.click(4, ComputerClick(count: 2)).method == .front)
+        screen.opens = true
+        #expect(try hand.click(4, ComputerClick(count: 2)).method == .front)
+        #expect(
+            screen.log == ["showMenu 3", "front", "special click 4", "back", "front", "special click 4"])
+    }
+
+    @Test("A control goes by its name when only one has it, and a name can't stand for an old ref")
+    func names() throws {
+        let screen = window(Control(role: "AXTextField", name: "Title", value: ""))
+        let hand = hand(screen)
+        #expect(try hand.element("save") == 2)
+        screen.controls[6]?.name = "Button 5"
+        #expect(throws: BrowserBridgeError.self) { try hand.element("c99") }
+        _ = try read(hand)
+        #expect(throws: BrowserBridgeError.self) { try hand.element("Button 5") }
+        #expect(throws: BrowserBridgeError.self) { try hand.element("Nowhere") }
+    }
+
+    @Test("Menus are chosen from by name, listed when a path ends at one, and an item that pays is weighed")
+    func menus() throws {
+        let screen = window(Control(role: "AXTextField", value: ""))
+        screen.menuBar = 20
+        screen.controls[20] = Control(role: "AXMenuBar", children: [21])
+        screen.controls[21] = Control(role: "AXMenuBarItem", name: "File", isPressable: true, children: [22])
+        screen.controls[22] = Control(role: "AXMenu", children: [23, 24, 25], parent: 21)
+        screen.controls[23] = Control(role: "AXMenuItem", name: "Save As…", isPressable: true)
+        screen.controls[24] = Control(
+            role: "AXMenuItem", name: "Print", isPressable: true, parent: 22, isEnabled: false)
+        screen.controls[25] = Control(role: "AXMenuItem", name: "Pay now", isPressable: true)
+        let hand = hand(screen)
+        #expect(try hand.choose(["File"]).holds == ["Save As…", "Print (off)", "Pay now"])
+        #expect(screen.log.isEmpty)
+        _ = try hand.choose(["file", "save as..."])
+        _ = try hand.choose(["Save As"])
+        #expect(throws: BrowserBridgeError.self) { try hand.choose(["File", "Print"]) }
+        #expect(throws: BrowserBridgeError.self) { try hand.choose(["Edit"]) }
+        // An item that is off gets one try with its menu open in front, where some come on.
+        #expect(screen.log == ["press 23", "press 23", "front", "press 21", "key 53", "back"])
+        #expect(hand.weigh(choosing: ["File", "Pay now"]).pays && !hand.weigh(choosing: ["File", "Save As"]).pays)
+    }
+
+    @Test("No new way in reaches a password field")
+    func morePasswords() throws {
+        let screen = window(Control(role: "AXTextField", name: "Password", isSecure: true))
+        let hand = hand(screen)
+        #expect(throws: BrowserBridgeError.self) { try hand.set(1, to: "x", inFront: false) }
+        #expect(throws: BrowserBridgeError.self) { try hand.select(nil, in: 1) }
+        #expect(throws: BrowserBridgeError.self) { try hand.text(of: 1) }
+        screen.focused = 1
+        #expect(throws: BrowserBridgeError.self) { try hand.text(of: nil) }
+        #expect(screen.log.isEmpty)
+    }
+
+    @Test("A picture covers passwords and card numbers, and isn't taken of a window that is still talking")
+    func secrets() throws {
+        let screen = window(Control(role: "AXTextField", name: "Password", isSecure: true))
+        screen.controls[0]?.frame = CGRect(x: 0, y: 0, width: 200, height: 100)
+        screen.controls[3] = Control(role: "AXStaticText", value: "Visa 4242 4242 4242 4242")
+        screen.controls[4] = Control(role: "AXStaticText", value: "Order 4242 4242 4242 4243")
+        screen.controls[5] = Control(role: "AXTextField", name: "Security code", value: "123")
+        // Out of sight, so in no picture.
+        screen.controls[6] = Control(
+            role: "AXTextField", isSecure: true, frame: CGRect(x: 0, y: 900, width: 10, height: 10))
+        #expect(Set(try #require(screen.secretFrames(in: 0)).map { Int($0.minX / 10) }) == [1, 3, 5])
+        #expect(screen.secretFrames(in: 0, limit: .zero) == nil)
     }
 
     @Test("Only an app that says almost nothing is asked for its fuller description, once")

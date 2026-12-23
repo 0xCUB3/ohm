@@ -1,0 +1,333 @@
+import SwiftUI
+
+/// The measures of a reply's text, all from its size, as T3 Code sets them.
+struct OrbitAskTextMetrics: Hashable {
+    // MARK: - Static Variables
+
+    /// The height of a line of text, and of a heading, in parts of its size.
+    private static let line: CGFloat = 1.625
+    private static let headingLine: CGFloat = 1.3
+    /// What the system font takes for a line by itself.
+    private static let naturalLine: CGFloat = 1.19
+
+    // MARK: - Variables
+
+    let size: CGFloat
+
+    var font: Font { .system(size: size) }
+    var mathSize: CGFloat { size + 0.5 }
+    var codeSize: CGFloat { (size * 0.86).rounded() }
+    var lineSpacing: CGFloat { size * (Self.line - Self.naturalLine) }
+    /// Between two paragraphs, and between a paragraph and what isn't text.
+    var paragraphSpacing: CGFloat { size * 0.74 }
+    var blockSpacing: CGFloat { paragraphSpacing + lineSpacing }
+    var itemSpacing: CGFloat { size * 0.28 }
+    /// What a heading keeps above it besides.
+    var headingSpacing: CGFloat { size * 0.6 }
+    var indent: CGFloat { size * 1.43 }
+
+    // MARK: - Actions
+
+    func headingSize(_ level: Int) -> CGFloat {
+        let scale: CGFloat =
+            switch level {
+            case ...1: 1.43
+            case 2: 1.29
+            case 3: 1.14
+            default: 1
+            }
+        return (size * scale).rounded()
+    }
+
+    func headingLineSpacing(_ level: Int) -> CGFloat { headingSize(level) * (Self.headingLine - Self.naturalLine) }
+}
+
+/// Sets the paragraphs, headings, lists and quotes that follow one another in a reply as one text, so a selection runs
+/// across them. What isn't text stands between two such runs.
+@MainActor
+struct OrbitAskProse {
+    // MARK: - Static Variables
+
+    private static let bullets = ["•", "◦", "▪"]
+    private static let cache: NSCache<Key, NSAttributedString> = {
+        let cache = NSCache<Key, NSAttributedString>()
+        cache.countLimit = 2_000
+        return cache
+    }()
+
+    // MARK: - Types
+
+    enum Section: Equatable {
+        case text([NSAttributedString])
+        case block(BrowserAskMathParser.Block)
+
+        /// The texts Find in Chat looks through, in the order they are marked.
+        @MainActor var findable: [String] {
+            switch self {
+            case .text(let parts): [parts.map(\.string).joined()]
+            case .block(.code(_, let code)): [code]
+            case .block(.table(let headers, _, let rows)):
+                (headers + rows.flatMap(\.self)).map { String(BrowserAskRichParagraph.inlineMarkdown($0).characters) }
+            case .block: []
+            }
+        }
+    }
+
+    /// What a quote that starts with `[!NOTE]` and the like is.
+    private struct Notice {
+        let title: String
+        let color: OrbitPlatformColor
+
+        init?(_ line: String) {
+            guard let kind = line.wholeMatch(of: /\[!(\w+)\]\s*/)?.1.uppercased() else { return nil }
+            switch kind {
+            case "NOTE": (title, color) = (String(localized: "Note"), .systemBlue)
+            case "TIP": (title, color) = (String(localized: "Tip"), .systemGreen)
+            case "IMPORTANT": (title, color) = (String(localized: "Important"), .systemPurple)
+            case "WARNING": (title, color) = (String(localized: "Warning"), .systemOrange)
+            case "CAUTION": (title, color) = (String(localized: "Caution"), .systemRed)
+            default: return nil
+            }
+        }
+    }
+
+    private final class Key: NSObject {
+        let block: BrowserAskMathParser.Block
+        let prose: OrbitAskProse
+        let isFirst: Bool
+
+        init(_ block: BrowserAskMathParser.Block, _ prose: OrbitAskProse, _ isFirst: Bool) {
+            self.block = block
+            self.prose = prose
+            self.isFirst = isFirst
+        }
+
+        override var hash: Int { block.hashValue }
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? Key else { return false }
+            return isFirst == other.isFirst && prose.isLike(other.prose) && block == other.block
+        }
+    }
+
+    // MARK: - Variables
+
+    let metrics: OrbitAskTextMetrics
+    let colorScheme: ColorScheme
+    var isMuted = false
+
+    private var color: OrbitPlatformColor { isMuted ? .orbitSecondary : .orbitPrimary }
+
+    // MARK: - Actions
+
+    nonisolated private func isLike(_ other: OrbitAskProse) -> Bool {
+        metrics == other.metrics && colorScheme == other.colorScheme && isMuted == other.isMuted
+    }
+
+    func sections(of blocks: [BrowserAskMathParser.Block]) -> [Section] {
+        var sections: [Section] = []
+        for block in blocks {
+            guard block.isText else {
+                sections.append(.block(block))
+                continue
+            }
+            if case .text(let parts)? = sections.last {
+                sections[sections.count - 1] = .text(parts + [text(of: block, isFirst: false)])
+            } else {
+                sections.append(.text([text(of: block, isFirst: true)]))
+            }
+        }
+        return sections
+    }
+
+    /// `words` as they were typed, without Markdown.
+    func plain(_ words: String) -> NSAttributedString {
+        let text = NSMutableAttributedString(attributedString: string(words, font(metrics.size)))
+        text.addAttribute(
+            .paragraphStyle, value: paragraph(isFirst: true), range: NSRange(location: 0, length: text.length))
+        return text
+    }
+
+    /// One cell of a table.
+    func cell(_ words: String, isHeader: Bool, alignment: NSTextAlignment) -> NSAttributedString {
+        let text = NSMutableAttributedString(
+            attributedString: inline(words, size: metrics.size, weight: isHeader ? .semibold : .regular))
+        let style = paragraph(isFirst: true)
+        style.alignment = alignment
+        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        return text
+    }
+
+    private func text(of block: BrowserAskMathParser.Block, isFirst: Bool) -> NSAttributedString {
+        let key = Key(block, self, isFirst)
+        if let hit = Self.cache.object(forKey: key) { return hit }
+        let text = NSMutableAttributedString()
+        switch block {
+        case .paragraph(let body):
+            let lines = body.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let style = paragraph(isFirst: isFirst)
+            if BrowserAskMathParser.isQuoteLine(lines.first ?? "") {
+                var words = lines.map { $0.hasPrefix("> ") ? String($0.dropFirst(2)) : $0 == ">" ? "" : $0 }
+                let notice = Notice(words[0])
+                if let notice {
+                    words.removeFirst()
+                    text.append(
+                        string(notice.title + "\u{2028}", font(metrics.size, weight: .semibold), color: notice.color))
+                }
+                text.append(inline(words.joined(separator: "\n"), size: metrics.size))
+                style.firstLineHeadIndent = metrics.size
+                style.headIndent = metrics.size
+                let bar = OrbitAskLineMark(bar: notice?.color ?? .orbitTertiary)
+                text.addAttribute(.orbitLine, value: bar, range: NSRange(location: 0, length: text.length))
+            } else {
+                text.append(inline(body, size: metrics.size))
+            }
+            text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        case .heading(let level, let title):
+            let style = paragraph(isFirst: isFirst)
+            style.lineSpacing = metrics.headingLineSpacing(level)
+            if !isFirst { style.paragraphSpacingBefore += metrics.headingSpacing }
+            text.append(inline(title, size: metrics.headingSize(level), weight: .semibold))
+            text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
+        case .list(let items): append(items, to: text, isFirst: isFirst)
+        default: break
+        }
+        if !isFirst { text.insert(NSAttributedString(string: "\n"), at: 0) }
+        Self.cache.setObject(text, forKey: key)
+        return text
+    }
+
+    private func paragraph(isFirst: Bool) -> NSMutableParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = metrics.lineSpacing
+        style.paragraphSpacingBefore = isFirst ? 0 : metrics.paragraphSpacing
+        return style
+    }
+
+    /// Markers hang in front of their items, so wrapped lines stay with the text.
+    private func append(_ items: [BrowserAskMathParser.ListItem], to text: NSMutableAttributedString, isFirst: Bool) {
+        let digits = items.map { if case .number(let number) = $0.marker { number.count } else { 0 } }.max() ?? 0
+        // Room for the longest number, so a list's items line up.
+        let gap = metrics.size * 0.4
+        let marker = max(metrics.indent - gap, CGFloat(digits) * metrics.size * 0.6)
+        for (index, item) in items.enumerated() {
+            let start = CGFloat(item.depth) * (marker + gap)
+            let style = paragraph(isFirst: isFirst && index == 0)
+            if index > 0 { style.paragraphSpacingBefore = metrics.itemSpacing + (item.isLoose ? gap : 0) }
+            style.tabStops = [
+                NSTextTab(textAlignment: .right, location: start + marker),
+                NSTextTab(textAlignment: .left, location: start + marker + gap),
+            ]
+            style.headIndent = start + marker + gap
+            let line = NSMutableAttributedString()
+            if index > 0 { line.append(NSAttributedString(string: "\n")) }
+            let head = NSMutableAttributedString(string: "\t", attributes: [.font: font(metrics.size)])
+            head.append(sign(of: item))
+            head.append(NSAttributedString(string: "\t", attributes: [.font: font(metrics.size)]))
+            let source = String(repeating: "  ", count: item.depth) + item.marker.source + " "
+            head.addAttribute(.orbitSource, value: source, range: NSRange(location: 0, length: head.length))
+            line.append(head)
+            line.append(inline(item.text, size: metrics.size))
+            line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
+            text.append(line)
+        }
+    }
+
+    private func sign(of item: BrowserAskMathParser.ListItem) -> NSAttributedString {
+        switch item.marker {
+        case .bullet: string(Self.bullets[min(item.depth, 2)], font(metrics.size))
+        case .number(let number):
+            string(number, .monospacedDigitSystemFont(ofSize: metrics.size, weight: .regular))
+        case .task(let isDone):
+            string(isDone ? "☑" : "☐", font(metrics.size), color: isDone ? .orbitAccent : .orbitSecondary)
+        }
+    }
+
+    private func font(_ size: CGFloat, weight: OrbitPlatformFont.Weight = .regular) -> OrbitPlatformFont {
+        .systemFont(ofSize: size, weight: weight)
+    }
+
+    private func string(_ text: String, _ font: OrbitPlatformFont, color: OrbitPlatformColor? = nil)
+        -> NSAttributedString
+    {
+        NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color ?? self.color])
+    }
+
+    /// A paragraph's words with their emphasis, code, links and equations.
+    private func inline(_ words: String, size: CGFloat, weight: OrbitPlatformFont.Weight = .regular)
+        -> NSAttributedString
+    {
+        let text = NSMutableAttributedString()
+        for run in BrowserAskRichParagraph.inlineRuns(in: words) {
+            switch run {
+            case .attributed(let words):
+                for run in words.runs {
+                    // A break inside a paragraph keeps to it, and an item's lines to their item.
+                    let piece = String(words[run.range].characters).replacing("\n", with: "\u{2028}")
+                    let intent = run.inlinePresentationIntent ?? []
+                    let isCode = intent.contains(.code)
+                    var font =
+                        isCode
+                        ? OrbitPlatformFont.monospacedSystemFont(ofSize: size * 0.88, weight: weight)
+                        : self.font(size, weight: intent.contains(.stronglyEmphasized) ? .semibold : weight)
+                    if intent.contains(.emphasized) { font = font.orbitItalic }
+                    var look: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+                    if isCode { look[.orbitChip] = OrbitPlatformColor.orbit(light: 0, dark: 0xFFFFFF, alpha: 0.08) }
+                    if intent.contains(.strikethrough) { look[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                    if let link = run.link { look[.link] = link }
+                    text.append(NSAttributedString(string: piece, attributes: look))
+                }
+            case .math(let latex, let raw, let link):
+                text.append(equation(latex, raw: raw, link: link, size: size))
+            }
+        }
+        return text
+    }
+
+    private func equation(_ latex: String, raw: String, link: URL?, size: CGFloat) -> NSAttributedString {
+        let formula = BrowserAskFormulaAttachment.named(
+            latex, fontSize: size + 0.5, color: isMuted ? .secondary : .primary, colorScheme: colorScheme)
+        guard link == nil, let formula
+        else {
+            let text = NSMutableAttributedString(attributedString: string(link == nil ? raw : latex, font(size)))
+            if let link { text.addAttribute(.link, value: link, range: NSRange(location: 0, length: text.length)) }
+            return text
+        }
+        let text = NSMutableAttributedString(attachment: formula)
+        text.addAttributes([.orbitSource: raw, .font: font(size)], range: NSRange(location: 0, length: text.length))
+        return text
+    }
+}
+
+extension BrowserAskMathParser.Block {
+    /// Whether it is set with the text around it.
+    fileprivate var isText: Bool {
+        switch self {
+        case .paragraph, .heading, .list: true
+        case .code, .displayMath, .table, .divider, .picture, .details: false
+        }
+    }
+}
+
+extension BrowserAskMathParser.ListItem.Marker {
+    fileprivate var source: String {
+        switch self {
+        case .bullet: "-"
+        case .number(let number): number
+        case .task(let isDone): isDone ? "- [x]" : "- [ ]"
+        }
+    }
+}
+
+extension OrbitPlatformFont {
+    fileprivate var orbitItalic: OrbitPlatformFont {
+        #if os(macOS)
+            NSFont(
+                descriptor: fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(.italic)),
+                size: pointSize)
+                ?? self
+        #else
+            fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.union(.traitItalic))
+                .map { UIFont(descriptor: $0, size: pointSize) } ?? self
+        #endif
+    }
+}

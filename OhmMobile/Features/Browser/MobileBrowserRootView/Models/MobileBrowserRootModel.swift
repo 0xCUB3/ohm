@@ -26,6 +26,8 @@ final class MobileBrowserRootModel {
     private(set) var presentation = BrowserPresentation()
     /// The pages the tab overview pictures.
     let tabPictures = MobileTabPictures()
+    let askFinder = OrbitAskFinder()
+    let askQuoting = OrbitAskQuoting()
     /// Where the app keeps Ohm's intelligence, which nothing here makes until
     /// the person asks something.
     @ObservationIgnored weak var ohm: OhmIntelligenceHost?
@@ -202,6 +204,12 @@ extension MobileBrowserRootModel {
 
     func closeTab(_ id: UUID) {
         guard browser.closeTab(id) else { return }
+        synchronizeSelection()
+    }
+
+    /// Closes the open tabs of the shown Space.
+    func closeAllTabs() {
+        guard browser.clearShownSpaceTabs(accessController: spaceAccess, keepingShownTab: false) else { return }
         synchronizeSelection()
     }
 

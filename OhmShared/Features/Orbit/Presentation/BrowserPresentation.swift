@@ -52,10 +52,10 @@ struct BrowserPresentation: Equatable, Sendable {
         var canAsk = true
     }
 
-    /// A chat, and every Space it touches.
+    /// A chat, and the Space it lives in.
     struct Chat: Equatable, Sendable {
         let id: UUID
-        let spaceIDs: Set<UUID>
+        let spaceID: UUID
     }
 
     /// One prompt on its way to the agent.
@@ -94,7 +94,8 @@ struct BrowserPresentation: Equatable, Sendable {
         case ask(attachingPage: Bool?)
         case switchToSearch(address: String, inNewTab: Bool)
         case typedPrompt(String)
-        case send(id: UUID, isReady: Bool, steers: Bool)
+        /// `hasQuotes` lets a prompt go without words, since what it quotes may say all there is to say.
+        case send(id: UUID, isReady: Bool, steers: Bool, hasQuotes: Bool = false)
         case accepted(UUID, threadID: UUID)
         case refused(UUID)
         case openThread(Chat)
@@ -193,7 +194,8 @@ struct BrowserPresentation: Equatable, Sendable {
         case .ask(let attachingPage): return startAsk(attachingPage: attachingPage)
         case .switchToSearch(let address, let inNewTab): switchToSearch(address: address, inNewTab: inNewTab)
         case .typedPrompt(let text): changeConversation { $1 = text }
-        case .send(let id, let isReady, let steers): return send(id: id, isReady: isReady, steers: steers)
+        case .send(let id, let isReady, let steers, let hasQuotes):
+            return send(id: id, isReady: isReady, steers: steers, hasQuotes: hasQuotes)
         case .accepted(let id, let threadID): acceptPrompt(id, in: threadID)
         case .refused(let id): refusePrompt(id)
         case .openThread(let chat): openThread(chat)
@@ -229,10 +231,11 @@ struct BrowserPresentation: Equatable, Sendable {
                 surface = .browsing(isCollapsed: false)
             case .searching, .finding:
                 if leavesTab { surface = .browsing(isCollapsed: false) }
+            // Settings belongs to no Space, and one may arrive from another device while it's open.
+            case .overview, .sheet(.settings, _):
+                break
             case .asking, .sheet:
                 if leavesSpace || (isAsking && !destination.canAsk) { surface = .browsing(isCollapsed: false) }
-            case .overview:
-                break
             }
         }
         return previous == .finding && surface != .finding ? [.endFind] : []
@@ -352,12 +355,12 @@ struct BrowserPresentation: Equatable, Sendable {
 
     /// Takes the draft as one prompt. A second tap finds nothing to send, and
     /// a Mac that can't take it leaves the draft alone.
-    private mutating func send(id: UUID, isReady: Bool, steers: Bool) -> [Effect] {
+    private mutating func send(id: UUID, isReady: Bool, steers: Bool, hasQuotes: Bool) -> [Effect] {
         guard isReady, isAsking || surface.isBrowsing, let spaceID = place.spaceID,
             let conversation, conversation.pending == nil
         else { return [] }
         let text = draft(of: conversation).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return [] }
+        guard !text.isEmpty || hasQuotes else { return [] }
         let prompt = Prompt(
             id: id, text: text, threadID: conversation.threadID, spaceID: spaceID, tabID: place.tabID,
             macID: conversation.macID, attachesPage: conversation.attachesPage, steers: steers)
@@ -411,7 +414,7 @@ struct BrowserPresentation: Equatable, Sendable {
 
     /// Shows `chat`, unless it belongs to a Space other than this one.
     private mutating func openThread(_ chat: Chat) {
-        guard let spaceID = place.spaceID, chat.spaceIDs.isSubset(of: [spaceID]) else { return }
+        guard chat.spaceID == place.spaceID else { return }
         chooseTopic(.thread(chat.id))
     }
 

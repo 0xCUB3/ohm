@@ -21,7 +21,6 @@ struct OrbitEmptyWebView: View {
                         } else if let space = model.browser.shownSpace {
                             BrowserStartPage(
                                 space: space, access: model.spaceAccess,
-                                spaceForTab: { model.browser.core.state.spaceID(forTab: $0) },
                                 reopen: { id in
                                     let assignment = BrowserSpaceRuntimeAssignment(space: space)
                                     if model.browser.restoreArchivedTab(id, matching: assignment) {
@@ -31,7 +30,9 @@ struct OrbitEmptyWebView: View {
                                 openAsk: {
                                     if model.browser.openAsk() != nil { model.pages.select() }
                                 },
-                                editSpace: { model.spaceSheet = .edit(space.id) }
+                                open: { url in
+                                    if model.browser.openAddress(url, in: space.id) { model.pages.select() }
+                                }
                             ) {
                                 OrbitStartFavoritesGrid(tabs: space.shownPins, model: model)
                             }

@@ -5,8 +5,6 @@ import Foundation
 struct BrowserAgentAction: Equatable, Sendable {
     let agentName: String
     let summary: String
-    /// Words the person reads whole before they answer.
-    var text: String?
     let site: String
     let isUndoable: Bool
     /// Whether the agent waits for the person to do it on the page, rather than for a yes.

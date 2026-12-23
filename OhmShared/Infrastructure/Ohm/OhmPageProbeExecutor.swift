@@ -25,13 +25,15 @@ struct OhmPageProbeExecutor {
 
     func snapshot(
         generation: Int, interactiveOnly: Bool, showHidden: Bool, selector: String?, rootRef: String?,
-        previousTree: String?, frameBase: Int = 0
+        previousTree: String?, frameBase: Int = 0, editors: String = "[]"
     ) async throws -> OhmPageProbe.PageSnapshot {
         let script = ProbeScript.snapshotScript(
             generation: generation, interactiveOnly: interactiveOnly, showHidden: showHidden, selector: selector,
-            previousTree: previousTree, rootRef: rootRef, frameBase: frameBase)
-        guard let snapshot = ProbeScript.decodeSnapshot(from: try await run(script), previousTree: previousTree) else {
-            throw OhmPageScriptFailure(message: "The page gave no outline.")
+            previousTree: previousTree, rootRef: rootRef, frameBase: frameBase, editors: editors)
+        let answer = try await run(script)
+        guard let snapshot = ProbeScript.decodeSnapshot(from: answer, previousTree: previousTree) else {
+            throw OhmPageScriptFailure(
+                message: (answer as? [String: Any])?["error"] as? String ?? "The page gave no outline.")
         }
         return snapshot
     }
@@ -62,14 +64,17 @@ struct OhmPageProbeExecutor {
 
     /// The page's readable text from `offset` on, with its links and media,
     /// read without moving it.
-    func read(offset: Int = 0, maxChars: Int? = nil, includesHidden: Bool = false, fromTop: Bool = false) async throws
-        -> ReadPart
-    {
+    func read(
+        offset: Int = 0, maxChars: Int? = nil, includesHidden: Bool = false, fromTop: Bool = false,
+        editors: String = "[]"
+    ) async throws -> ReadPart {
         let script =
             maxChars.map {
                 ProbeScript.readableContentScript(
-                    maxChars: $0, offset: offset, includesHidden: includesHidden, fromTop: fromTop)
-            } ?? ProbeScript.readableContentScript(offset: offset, includesHidden: includesHidden, fromTop: fromTop)
+                    maxChars: $0, offset: offset, includesHidden: includesHidden, fromTop: fromTop, editors: editors)
+            }
+            ?? ProbeScript.readableContentScript(
+                offset: offset, includesHidden: includesHidden, fromTop: fromTop, editors: editors)
         let answer = try await run(script) as? [String: Any]
         let links = (answer?["links"] as? [[String: Any]] ?? []).compactMap { link -> (String, String)? in
             guard let text = link["text"] as? String, let url = link["url"] as? String, !url.isEmpty else { return nil }

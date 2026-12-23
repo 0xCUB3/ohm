@@ -5,8 +5,7 @@ namespace OhmKernel.Contracts;
 
 /// Adds a Sub-Space right after `FromSpaceId`, joining the session of that
 /// Space's group, whose primary it becomes when it is on its own. The new Space
-/// wears the next number of the Space's name and copies its look and settings,
-/// but not its instructions, which are about that Space alone;
+/// wears the next number of the Space's name and copies its look and settings;
 /// while the group shows separate pinned tabs it also gets copies of the
 /// Space's pinned tabs. It starts with one Start Page tab and a profile of its
 /// own that it never browses with while it is a Sub-Space. It opens with the
@@ -27,11 +26,7 @@ public sealed record AddSubSpace(Guid WorkspaceId, Guid WindowId, Guid SpaceId, 
         IReadOnlyList<TabState> pins = from.Settings.SeparatesPinnedTabs
             ? [.. from.Tabs.Where(tab => tab.IsPinned).Select(tab => Copy(tab, turn.Ids.Next(), turn.Now))] : [];
         var space = made with {
-            Settings = from.Settings with {
-                Name = SpaceCustomization.NextName(from.Settings.Name, basis.Spaces.Select(space => space.Settings.Name)),
-                Instructions = "",
-                InstructionsModifiedAt = null
-            },
+            Settings = from.Settings with { Name = SpaceCustomization.NextName(from.Settings.Name, basis.Spaces.Select(space => space.Settings.Name)) },
             Tabs = [.. pins, .. made.Tabs],
             Membership = SpaceMembership.Joining(primary, turn.Now)
         };

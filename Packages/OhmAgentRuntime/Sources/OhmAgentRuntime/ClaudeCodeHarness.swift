@@ -7,8 +7,9 @@ import Synchronization
 /// pointing to `ohm mcp` when browser tools are enabled, and supports `stop()` + warm-session idle hibernation.
 public actor ClaudeCodeHarness: WarmSessionHarness {
     public nonisolated let kind: HarnessKind = .claudeCode
+    public nonisolated let offers = HarnessOffers()
 
-    struct WarmKey: Equatable, Sendable {
+    struct WarmKey: WarmSessionKey {
         let sessionID: UUID?
         let permissionMode: HarnessPermissionMode
         let workingDirPath: String
@@ -108,7 +109,8 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     public func start(request: HarnessRequest) async -> AsyncStream<HarnessEvent> {
         let key = WarmKey(request: request)
         let explicitResume = request.explicitResumeID
-        let canResumeWarm = explicitResume == nil || explicitResume == request.sessionID.uuidString
+        let current = warm.savedSessionIDs[request.sessionID] ?? request.sessionID.uuidString
+        let canResumeWarm = explicitResume == nil || explicitResume == current
         guard let generation = await beginTurn(key: key, usesPrewarm: canResumeWarm) else {
             return AsyncStream { $0.finish() }
         }
@@ -158,7 +160,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             candidate = nil
             let pid = session.child.pid
             let message: [String: Any] = [
-                "type": "user", "message": ["role": "user", "content": request.userMessageForPersistentTurn],
+                "type": "user", "message": ["role": "user", "content": Self.content(of: request)],
             ]
             guard SubprocessLifecycle.writeJSONLine(message, to: session.child.inWriteFD) else {
                 session.end()
@@ -180,7 +182,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                     isSaved = true
                     await markSessionSaved(request.sessionID)
                 }
-                sawResult = Self.processLine(line, output: &output, continuation: continuation)
+                sawResult = Self.processLine(line, output: &output, continuation: continuation) {
+                    hears($0, from: session.child, in: key.permissionMode)
+                }
                 if sawResult || output.failure != nil { break }
             }
             watchdog.cancel()
@@ -211,6 +215,7 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             await clearTurn(turn)
             let canPark = sawResult && (output.failure == nil || wasInterrupted) && !Task.isCancelled
             if canPark, !isSaved { await markSessionSaved(request.sessionID) }
+            if let name = output.nextSessionID { await markSessionSaved(request.sessionID, as: name) }
             let isParked = if canPark, session.isRunning { await park(session) } else { false }
             if !isParked {
                 session.end()
@@ -280,9 +285,11 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
         return .failed(message: formatErrorMessage(output.rawTail ?? stderr?.annotate(reason) ?? reason))
     }
 
-    private func markSessionSaved(_ id: UUID) {
-        warm.savedSessionIDs[id] = id.uuidString
-        lastSessionID = id.uuidString
+    /// Notes that Claude Code keeps the session, which has the name Ohm gave it until a `/clear` starts another.
+    private func markSessionSaved(_ id: UUID, as name: String? = nil) {
+        let name = name ?? warm.savedSessionIDs[id] ?? id.uuidString
+        warm.savedSessionIDs[id] = name
+        lastSessionID = name
     }
 
     // MARK: - Actions - Spawning & Arguments
@@ -329,7 +336,32 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
             if let configDirectory { SubprocessLifecycle.removePrivateTempDir(configDirectory) }
             return nil
         }
+        // Its answer lists Claude Code's commands. Claude Code itself keeps to the person's setting for suggestions.
+        _ = SubprocessLifecycle.writeJSONLine(
+            [
+                "type": "control_request", "request_id": "offers",
+                "request": ["subtype": "initialize", "promptSuggestions": request.asksForSuggestion],
+            ], to: child.inWriteFD)
         return WarmSession(key: key, child: child, configDirectory: configDirectory)
+    }
+
+    /// Claude Code runs a command only when it is all of the message's last part.
+    static func content(of request: HarnessRequest) -> Any {
+        guard let command = request.commandParts else { return request.userMessageForPersistentTurn }
+        return [command.context, command.words].compactMap { $0.map { ["type": "text", "text": $0] } }
+    }
+
+    nonisolated func offer(
+        in message: [String: Any], from _: SubprocessLifecycle.PersistentChild
+    ) -> HarnessOffer? {
+        switch (message["type"] as? String, message["subtype"] as? String) {
+        case ("prompt_suggestion", _): return .suggestion(from: message["suggestion"] as? String)
+        case ("system", "commands_changed"): return .commands(from: message["commands"] as? [[String: Any]] ?? [])
+        case ("control_response", _):
+            let answer = (message["response"] as? [String: Any])?["response"] as? [String: Any]
+            return (answer?["commands"] as? [[String: Any]]).map(HarnessOffer.commands(from:))
+        default: return nil
+        }
     }
 
     static func isRecognizedSessionEvent(line: Data) -> Bool {
@@ -360,14 +392,16 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     private static func processLine(
         _ line: Data,
         output: inout TurnOutput,
-        continuation: AsyncStream<HarnessEvent>.Continuation
+        continuation: AsyncStream<HarnessEvent>.Continuation,
+        hears: ([String: Any]) -> Bool = { _ in false }
     ) -> Bool {
         guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
             let raw = String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if !raw.isEmpty { output.rawTail = raw }
             return false
         }
-        for event in output.events(from: obj) {
+        if hears(obj) { return false }
+        for event in output.events(from: obj) + output.work.claude(obj) {
             switch event {
             case .modelResolved(let id):
                 if output.resolvedModel != id {
@@ -518,14 +552,20 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
     /// What a turn has printed so far.
     struct TurnOutput {
         var finalText = ""
+        fileprivate var work = AgentWorkReader()
         fileprivate var sawOutput = false
         fileprivate var resolvedModel: String?
         fileprivate var failure: String?
+        private var wasCleared = false
+        /// The session Claude Code went on in after it cleared this one.
+        fileprivate var nextSessionID: String?
         /// The last line that wasn't JSON, which says why Claude Code stopped.
         fileprivate var rawTail: String?
         private var toolNames: [String: String] = [:]
         private var suppressedToolUseIDs: Set<String> = []
         private var sawThinkingDelta = false
+        /// Whether a thought came before, which the next one starts a paragraph after.
+        private var hasThought = false
 
         mutating func events(from obj: [String: Any]) -> [HarnessEvent] {
             let type = (obj["type"] as? String) ?? ""
@@ -536,6 +576,14 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 !modelID.isEmpty
             {
                 return [.modelResolved(modelID)]
+            }
+
+            if type == "system", obj["subtype"] as? String == "compact_boundary" {
+                let id = obj["uuid"] as? String ?? UUID().uuidString
+                return [
+                    .toolCallStarted(name: "compact", callID: id),
+                    .toolCallFinished(name: "compact", callID: id, isError: false),
+                ]
             }
 
             let deltaObj: [String: Any]? =
@@ -551,8 +599,9 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 }
             if let deltaObj {
                 if let thinking = deltaObj["thinking"] as? String, !thinking.isEmpty {
-                    sawThinkingDelta = true
-                    return [.reasoningDelta(thinking)]
+                    let starts = hasThought && !sawThinkingDelta
+                    (sawThinkingDelta, hasThought) = (true, true)
+                    return [.reasoningDelta(starts ? "\n\n" + thinking : thinking)]
                 }
                 if let text = deltaObj["text"] as? String, !text.isEmpty {
                     finalText.append(text)
@@ -640,7 +689,10 @@ public actor ClaudeCodeHarness: WarmSessionHarness {
                 }
             }
 
+            if type == "conversation_reset" { wasCleared = true }
+
             if type == "result" {
+                if wasCleared { nextSessionID = obj["session_id"] as? String }
                 var events: [HarnessEvent] = []
                 let resultText = obj["result"] as? String ?? ""
                 let isError = (obj["is_error"] as? Bool) == true

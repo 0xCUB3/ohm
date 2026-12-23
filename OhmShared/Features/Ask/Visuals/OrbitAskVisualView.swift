@@ -22,6 +22,21 @@ struct OrbitAskVisualView: View {
     private var theme: OrbitAskVisualTheme {
         OrbitAskVisualTheme(colorScheme: colorScheme, environment: environment, fontSize: fontSize * textScale)
     }
+    /// Show complete pieces of the reply as it arrives. A program can only
+    /// start once the entire answer has been checked.
+    private var preview: OrbitAskVisualBlock? {
+        guard block.kind == .html, host.isStreaming,
+            !block.source.contains("data-steps"), !block.isComplete || block.needsPreflight
+        else { return nil }
+        let text = block.source.prefix(
+            upTo: block.source.range(of: "<script", options: .caseInsensitive)?.lowerBound ?? block.source.endIndex)
+        guard let end = text.matches(of: /<\/(?:div|section|article|p|h[1-6]|figure|tr|table|output|label|ul|ol)>/).last
+        else {
+            return nil
+        }
+        return OrbitAskVisualBlock(kind: .html, source: String(text[..<end.range.upperBound]), isComplete: true)
+    }
+
     private var chart: OrbitAskChartSpec? {
         block.kind == .chart && block.isComplete ? OrbitAskChartSpec.parse(json: block.source) : nil
     }
@@ -35,27 +50,49 @@ struct OrbitAskVisualView: View {
 
     var body: some View {
         let chart = chart
+        let preview = preview
         let failure = failureText(chart: chart)
-        Group {
+        ZStack(alignment: .topLeading) {
             if let failure {
                 failureRow(failure)
             } else if let chart {
                 OrbitAskChartView(spec: chart, theme: theme)
                     .transition(.opacity)
                     .modifier(controls(chart: chart))
-            } else if block.kind == .chart || !block.isComplete {
+            } else if preview == nil
+                && (block.kind == .chart || !block.isComplete
+                    || (host.isStreaming && block.needsPreflight))
+            {
                 OrbitAskVisualBuildingView(block: block)
                     .frame(height: reservedHeight)
                     .transition(.opacity)
             } else {
-                drawn.modifier(controls(chart: nil))
+                // The same native surface stays attached as each preview
+                // becomes interactive. A fading copy could take its page back.
+                drawn(preview ?? block)
+                    .frame(minHeight: preview == nil ? nil : reservedHeight, alignment: .top)
+                    .modifier(controls(chart: nil))
+                    .allowsHitTesting(preview == nil)
+                    .accessibilityHidden(preview != nil)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
+        // A streaming preview becoming interactive keeps the same viewport.
+        .onDisappear { model.moved(isNear: false, width: 0) }
+        .onGeometryChange(for: Placement.self) { proxy in
+            let bounds = CGRect(origin: .zero, size: proxy.size)
+            // Close enough to the screen that it is ready by the time it gets there.
+            let reach = proxy.bounds(of: .scrollView)?.insetBy(dx: 0, dy: -240)
+            return Placement(isNear: reach?.intersects(bounds) ?? true, width: proxy.size.width)
+        } action: { placement in
+            width = placement.width
+            model.moved(isNear: placement.isNear, width: placement.width)
+        }
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: block.isComplete)
         .sheet(item: $sheet) { page in
-            OrbitAskVisualSheet(block: block, theme: theme, page: page, hasMoments: host.videoPage() != nil) {
+            OrbitAskVisualSheet(
+                block: block, theme: theme, page: page, model: model, hasMoments: host.videoPage() != nil
+            ) {
                 perform($0)
             }
         }
@@ -63,7 +100,7 @@ struct OrbitAskVisualView: View {
 
     // MARK: - Actions - Subviews
 
-    private var drawn: some View {
+    private func drawn(_ shown: OrbitAskVisualBlock) -> some View {
         ZStack(alignment: .topLeading) {
             // One too far away to be drawn yet only keeps its room.
             Color.clear
@@ -87,20 +124,15 @@ struct OrbitAskVisualView: View {
         // The model moves the height itself, outside the fade's animation.
         .frame(height: model.height ?? reservedHeight, alignment: .top)
         .clipped()
-        .onGeometryChange(for: Placement.self) { proxy in
-            let bounds = CGRect(origin: .zero, size: proxy.size)
-            // Close enough to the screen that it is ready by the time it gets there.
-            let reach = proxy.bounds(of: .scrollView)?.insetBy(dx: 0, dy: -240)
-            return Placement(isNear: reach?.intersects(bounds) ?? true, width: proxy.size.width)
-        } action: { placement in
-            model.moved(isNear: placement.isNear, width: placement.width)
-        }
-        .onChange(of: DrawingKey(block: block, theme: theme), initial: true) {
+        .onChange(of: DrawingKey(block: shown, theme: theme, turnID: host.turnID), initial: true) {
             model.glides = !reduceMotion
+            model.onState = shown == block ? host.remember : nil
             model.onRequest = { perform($0) }
-            model.set(OrbitAskVisualDrawing(block: block, theme: theme, hasMoments: host.videoPage() != nil))
+            model.set(
+                OrbitAskVisualDrawing(
+                    block: shown, theme: theme, state: host.states?[shown.key], turnID: host.turnID,
+                    hasMoments: host.videoPage() != nil))
         }
-        .onDisappear { model.moved(isNear: false, width: 0) }
     }
 
     private func controls(chart: OrbitAskChartSpec?) -> OrbitAskVisualControls {
@@ -146,7 +178,7 @@ struct OrbitAskVisualView: View {
         return switch model.phase {
         case .failed(.empty): String(localized: "Visual is empty")
         case .failed(.diagram): String(localized: "Diagram can’t be drawn")
-        case .failed(.stopped): String(localized: "Visual stopped")
+        case .failed(.stopped), .failed(.program): String(localized: "Visual stopped")
         case .waiting, .ready: nil
         }
     }
@@ -171,4 +203,5 @@ private struct Placement: Equatable {
 private struct DrawingKey: Equatable {
     let block: OrbitAskVisualBlock
     let theme: OrbitAskVisualTheme
+    let turnID: UUID?
 }

@@ -16,9 +16,14 @@ internal sealed class SyncUrgency {
 
     /// Staged once edits pause: a drag or a rename.
     public static readonly SyncUrgency Coalesced = new(delay: TimeSpan.FromMilliseconds(150), durability: Durability.WriteBehind);
+    /// Staged once a page settles, and soon after even while it does not: a
+    /// page report, so a tab shows the page it is on when the person picks up
+    /// another device.
+    public static readonly SyncUrgency Settled = new(delay: TimeSpan.FromSeconds(1.5), durability: Durability.WriteBehind,
+        maximumWait: TimeSpan.FromSeconds(10));
     /// Staged once the browser has been quiet for a while, and at the latest a
-    /// few minutes after the first such edit: a tab shown or a page report,
-    /// which another device need not see soon.
+    /// few minutes after the first such edit: a tab shown, which another
+    /// device need not see soon.
     public static readonly SyncUrgency Deferred = new(delay: TimeSpan.FromSeconds(30), durability: Durability.WriteBehind,
         maximumWait: TimeSpan.FromMinutes(5));
     /// Staged as soon as the worker is free: a new tab, folder or Space, and deletions.
@@ -28,7 +33,7 @@ internal sealed class SyncUrgency {
     /// which an upload or an engine's data erasure follows.
     public static readonly SyncUrgency WithSave = new(delay: TimeSpan.Zero, durability: Durability.BeforeReturn);
 
-    public static IReadOnlyList<SyncUrgency> All { get; } = [Coalesced, Deferred, Immediate, WithSave];
+    public static IReadOnlyList<SyncUrgency> All { get; } = [Coalesced, Settled, Deferred, Immediate, WithSave];
 
     #endregion
 

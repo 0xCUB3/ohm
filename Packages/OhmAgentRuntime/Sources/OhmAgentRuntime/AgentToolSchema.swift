@@ -24,8 +24,11 @@ public struct AgentToolResult: Sendable, Codable, Hashable {
     public let toolName: String
     public let isError: Bool
     public let contentJSON: String
+    /// The one tab it is about, by title and address.
+    public let source: String?
 
-    public init(callID: String, toolName: String, isError: Bool, contentJSON: String) {
+    public init(callID: String, toolName: String, isError: Bool, contentJSON: String, source: String? = nil) {
+        self.source = source
         self.callID = callID
         self.toolName = toolName
         self.isError = isError
@@ -112,8 +115,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
     public let opensNewSite: Bool
     public let signedInTextSource: String?
     public let isSwitchedOff: Bool
-    /// Every later chat in a Space would follow what the action sets.
-    public let steersLaterChats: Bool
     /// Why the person is asked, in one sentence.
     public private(set) var reason: String?
     /// What the person is asked about another Mac app, for `computer`.
@@ -137,7 +138,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
         isSwitchedOff: Bool = false,
-        steersLaterChats: Bool = false,
         reason: String? = nil
     ) {
         self.requestID = requestID
@@ -155,7 +155,6 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
         self.isSwitchedOff = isSwitchedOff
-        self.steersLaterChats = steersLaterChats
         self.reason = reason
     }
 
@@ -179,7 +178,7 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
             ?? domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ProposedBrowserAction(
             kind: kind, origin: canonicalTarget, targetSummary: actionSummary, opensNewSite: opensNewSite,
-            signedInTextSource: signedInTextSource, isSwitchedOff: isSwitchedOff, steersLaterChats: steersLaterChats)
+            signedInTextSource: signedInTextSource, isSwitchedOff: isSwitchedOff)
     }
 
     private static func canonicalOriginString(from raw: String) -> String? {
@@ -437,13 +436,13 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_spaces",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"space":{"type":"string","description":"ID or name; a new name makes one. Leave out to list."},"name":{"type":"string","description":"Rename it"},"symbol":{"type":"string","description":"SF Symbol"},"color":{"type":"string","enum":["indigo","orange","teal","rose"]},"pages":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Address or full file path"},"as":{"type":"string","enum":["pinned","saved","open"],"default":"pinned"},"folder":{"type":"string","description":"Saves it in this folder"},"title":{"type":"string"}},"required":["url"]}},"chat":{"type":"object","properties":{"folder":{"type":"string","description":"Project folder it works in"},"message":{"type":"string","description":"Sent right away"}}},"note":{"type":"string","description":"For memory, in the chat's project or else the Space"},"instructions":{"type":"string","description":"What every chat in the Space follows; blank clears it. The person always reads it first."},"projectFolder":{"type":"string","description":"Folder its new chats work in"},"tracker":{"type":"string","description":"Markdown or text file in projectFolder that tracks the work"},"sharesSignIns":{"type":"boolean","default":true,"description":"A new Space shares the current one's sign-ins and history"}},"additionalProperties":false}"#,
+                #"{"type":"object","properties":{"space":{"type":"string","description":"ID or name; a new name makes one. Leave out to list."},"name":{"type":"string","description":"Rename it"},"symbol":{"type":"string","description":"SF Symbol"},"color":{"type":"string","enum":["indigo","orange","teal","rose"]},"pages":{"type":"array","items":{"type":"object","properties":{"url":{"type":"string","description":"Address or full file path"},"as":{"type":"string","enum":["pinned","saved","open"],"default":"pinned"},"folder":{"type":"string","description":"Saves it in this folder"},"title":{"type":"string"}},"required":["url"]}},"chat":{"type":"object","properties":{"folder":{"type":"string","description":"Project folder it works in"},"message":{"type":"string","description":"Sent right away"}}},"note":{"type":"string","description":"For memory, in the chat's project or else the Space"},"sharesSignIns":{"type":"boolean","default":true,"description":"A new Space shares the current one's sign-ins and history"}},"additionalProperties":false}"#,
             isIdempotent: true
         ),
         AgentToolDefinition(
             name: "computer",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","tree","click","type","key","open","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes."},"bundleId":{"type":"string","description":"e.g. com.apple.Notes."},"pid":{"type":"integer"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"Element ref from the latest tree."},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string","maxLength":8000},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s."},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"depth":{"type":"integer","minimum":1,"maximum":30},"maxNodes":{"type":"integer","minimum":1,"maximum":2000},"front":{"type":"boolean","description":"Bring the app forward first."},"full":{"type":"boolean"},"picture":{"type":"boolean","description":"For `screenshot`: what matters is only in the picture."},"steps":{"type":"array","maxItems":20,"description":"For `steps`: objects with `action` and that action's own arguments. The app is named once, outside.","items":{"type":"object","properties":{"action":{"type":"string","enum":["click","type","key","tree"]},"ref":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"text":{"type":"string"},"key":{"type":"string"},"modifiers":{"type":"array","items":{"type":"string"}},"front":{"type":"boolean"}},"required":["action"]}}},"required":["action"]}"#,
+                #"{"type":"object","properties":{"action":{"type":"string","enum":["apps","windows","open","tree","click","type","key","scroll","drag","set","select","menu","read","wait","screenshot","steps"]},"app":{"type":"string","description":"App name, e.g. Notes"},"bundleId":{"type":"string"},"windowId":{"type":"integer"},"ref":{"type":"string","description":"From the outline, or the control's exact name"},"x":{"type":"number"},"y":{"type":"number"},"button":{"type":"string","enum":["left","right"]},"count":{"type":"integer","description":"2 double-clicks"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"text":{"type":"string"},"replace":{"type":"boolean"},"key":{"type":"string","description":"e.g. Enter, Tab, ArrowDown, s"},"modifiers":{"type":"array","items":{"type":"string","enum":["command","shift","option","control","fn"]}},"direction":{"type":"string","enum":["up","down","left","right","top","bottom"]},"pages":{"type":"integer"},"path":{"type":"array","items":{"type":"string"},"description":"Menu names, e.g. File, Save"},"gone":{"type":"boolean"},"seconds":{"type":"number"},"front":{"type":"boolean"},"full":{"type":"boolean"},"picture":{"type":"boolean"},"inPicture":{"type":"boolean","description":"x and y are pixels of the last screenshot"},"region":{"type":"array","items":{"type":"number"},"description":"x, y, width, height in the last screenshot, to see it closer"},"steps":{"type":"array","items":{"type":"object","properties":{"action":{"type":"string"}},"required":["action"]}}},"required":["action"]}"#,
             isReadOnly: false,
             isDestructive: true,
             isIdempotent: false
@@ -591,6 +590,12 @@ public actor AgentToolDispatcher {
     public private(set) var allowedToolNames: Set<String>?
     public private(set) var attachedTabID: UUID?
     public private(set) var attachedTabIDs: Set<UUID> = []
+    /// The tab a script or the agent said it works in from here on, until the turn ends.
+    private var pickedTabID: UUID?
+    /// The tab a call last reached, in this turn or an earlier one, and whether it was in this one.
+    private var usedTab: (id: UUID, isThisTurn: Bool)?
+    /// The tab of the turn's last outline, whose refs the next action names.
+    private var outlinedTabID: UUID?
     /// The copies this dispatcher opened that no window shows.
     public private(set) var hiddenCopyIDs: Set<UUID> = []
     /// Which turn's work a copy still loading belongs to.
@@ -723,6 +728,7 @@ public actor AgentToolDispatcher {
 
     public func setAttachedTabID(_ id: UUID?) {
         attachedTabID = id
+        pickedTabID = id
         if let id {
             attachedTabIDs.insert(id)
         } else {
@@ -737,9 +743,13 @@ public actor AgentToolDispatcher {
         return true
     }
 
-    /// Starts over with tab `id`, the one actions go to, and any others the person attached beside it.
-    public func replaceAttachedTab(_ id: UUID?, with others: [UUID] = []) {
+    /// Starts over with tab `id` and any others the person attached beside it. `isShown` says the person asked from
+    /// `id`, rather than that the chat began there.
+    public func replaceAttachedTab(_ id: UUID?, with others: [UUID] = [], isShown: Bool = true) {
         attachedTabID = id
+        pickedTabID = nil
+        outlinedTabID = nil
+        usedTab = (isShown ? id : usedTab?.id ?? id).map { ($0, false) }
         attachedTabIDs = Set([id].compactMap { $0 } + others)
         inScopeOrigins.removeAll()
         invalidatePendingGrantsOnMutation()
@@ -785,9 +795,19 @@ public actor AgentToolDispatcher {
                 outcome = .failure(error)
             }
             // What a call read of a page the person took out meanwhile stays here, a failed one's account included.
-            for tabID in reached.ids.withLock({ $0 }) { try await refuseTakenOut(tabID) }
-            return AgentToolResult(
-                callID: call.id, toolName: call.name, isError: false, contentJSON: try outcome.get())
+            let tabIDs = reached.ids.withLock { $0 }
+            for tabID in tabIDs { try await refuseTakenOut(tabID) }
+            let source = tabIDs.count == 1 ? await describeSource(tabIDs.first) : nil
+            do {
+                return AgentToolResult(
+                    callID: call.id, toolName: call.name, isError: false,
+                    contentJSON: Self.naming(source, in: try outcome.get()), source: source)
+            } catch let error where !(error is AgentDispatchError || error is RichToolError) {
+                let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                return AgentToolResult(
+                    callID: call.id, toolName: call.name, isError: true,
+                    contentJSON: Self.naming(source, in: encodeJSON(["error": message])), source: source)
+            }
         } catch RichToolError.stopped(let payload) {
             return AgentToolResult(callID: call.id, toolName: call.name, isError: true, contentJSON: payload)
         } catch let error as AgentDispatchError where error == .humanDriving {
@@ -813,6 +833,20 @@ public actor AgentToolDispatcher {
             return AgentToolResult(
                 callID: call.id, toolName: call.name, isError: true, contentJSON: encodeJSON(["error": message]))
         }
+    }
+
+    /// The tab `id` by its title, address and ID, so an agent notices when an answer is another page's than it thinks.
+    private func describeSource(_ id: UUID?) async -> String? {
+        guard let id, let tab = await bridge?.listTabs(includePrivate: false).first(where: { $0.id == id }) else {
+            return nil
+        }
+        return "“\(tab.customTitle ?? tab.title)” \(tab.urlString) [tabID: \(id.uuidString)]"
+    }
+
+    /// The JSON object `answer` with the tab it is about first.
+    private static func naming(_ source: String?, in answer: String) -> String {
+        guard let source, answer.hasPrefix("{"), answer != "{}" else { return answer }
+        return "\(OhmJSON.string(["tab": source]).dropLast()),\(answer.dropFirst())"
     }
 
     private func executeTool(name: String, args: [String: Any], context: AgentPolicyContext) async throws -> String {
@@ -1522,7 +1556,7 @@ public actor AgentToolDispatcher {
                     "openedTabs": opened.map { ["id": $0.id.uuidString, "title": $0.title, "url": $0.urlString] },
                     "ok": result.ok, "ref": result.ref, "action": result.action, "detail": result.detail,
                     "url": snap.url, "title": snap.title, "generation": snap.generation,
-                    "diff": snap.diff,
+                    "diff": Self.compactSnapshotTree(snap.diff, maxChars: Self.outlineChars),
                     "tree": Self.compactSnapshotTree(
                         snap.tree, maxChars: (navigated || snap.diff.isEmpty) ? 4000 : 2000),
                     "refsCount": snap.refsCount,
@@ -1885,31 +1919,24 @@ public actor AgentToolDispatcher {
         guard setup.note == nil || memoryVault != nil else {
             throw AgentDispatchError.invalidArguments("Memory vault unavailable")
         }
-        var newFolders: Set<String> = []
+        var newFolder: String?
         if let raw = setup.chat?.folder {
             let folder = try await workspaceService.folderForChat(raw)
             setup.chat?.folder = folder.path
-            if !folder.isApproved { newFolders.insert(folder.path) }
-        }
-        if let raw = setup.projectFolder {
-            let folder = try await workspaceService.folderForChat(raw)
-            setup.projectFolder = folder.path
-            if !folder.isApproved { newFolders.insert(folder.path) }
+            newFolder = folder.isApproved ? nil : folder.path
         }
 
         var (changes, current) = try await missing(from: setup, bridge: bridge)
         guard !changes.isEmpty else { return try encodeCodable(SpaceSetupReport(changes, of: current)) }
         try enforceTrustDial(toolName: Self.spaceSetupGate, mode: await context.currentPermissions().mode)
         let isApproved = changes.isOnlyLook ? false : try await authorizeSpaceSetup(changes, context: context)
-        for folder in newFolders where changes.chat?.folder == folder || changes.folder?.path == folder {
+        if let newFolder, changes.chat != nil {
             if isApproved {
-                _ = await workspaceService.approveUserSelectedFolder(folder)
-                continue
+                _ = await workspaceService.approveUserSelectedFolder(newFolder)
+            } else {
+                setup.chat?.folder = try await workspaceService.askForChatFolder(newFolder, context: context)
+                changes = try await missing(from: setup, bridge: bridge).changes
             }
-            let allowed = try await workspaceService.askForChatFolder(folder, context: context)
-            if setup.chat?.folder == folder { setup.chat?.folder = allowed }
-            if setup.projectFolder == folder { setup.projectFolder = allowed }
-            changes = try await missing(from: setup, bridge: bridge).changes
         }
         try await checkStillAllowed(Self.spaceSetupGate, context: context)
         // Only what was asked about is done.
@@ -1951,14 +1978,6 @@ public actor AgentToolDispatcher {
         }
         let changes = SpaceSetupChanges(
             setup, in: space, noteID: noteID, partner: space == nil ? await bridge.spaceToShare() : nil)
-        if let tracker = setup.tracker, let folder = changes.folder ?? space?.folder {
-            guard folder.noteURL != nil else {
-                throw AgentDispatchError.invalidArguments(
-                    "There is no Markdown or text file “\(tracker)” in \(folder.path).")
-            }
-        } else if setup.tracker != nil {
-            throw AgentDispatchError.invalidArguments("Name the projectFolder the tracker is in.")
-        }
         return (changes, space)
     }
 
@@ -1985,8 +2004,7 @@ public actor AgentToolDispatcher {
         return try await authorize(
             AgentApprovalRequest(
                 toolName: "browser_spaces", domain: "", actionSummary: question, reversibility: .ohmCanUndo,
-                detail: changes.instructions.flatMap { $0.isEmpty ? nil : $0 }, signedInTextSource: source,
-                steersLaterChats: changes.instructions != nil, reason: reason),
+                signedInTextSource: source, reason: reason),
             asksAlways: true, context: context)
     }
 
@@ -2009,17 +2027,62 @@ public actor AgentToolDispatcher {
         }
         await withCheckedContinuation { computerUse.enter($0) }
         defer { computerUse.leave() }
-        if action == .steps { return try await runComputerSteps(arguments, bridge: bridge, context: context) }
         var allowed: ComputerApp?
-        return try await useComputer(action, arguments, allowed: &allowed, bridge: bridge, context: context)
+        let payload =
+            action == .steps
+            ? try await runComputerSteps(arguments, allowed: &allowed, bridge: bridge, context: context)
+            : try await useComputer(action, arguments, allowed: &allowed, bridge: bridge, context: context)
+        guard !action.isReadOnly, let allowed else { return payload }
+        return await addingWhatChanged(to: payload, in: allowed, after: action, arguments, bridge: bridge)
+    }
+
+    /// `payload` with what its action left on screen, so an agent that has the app's outline needn't ask again. It
+    /// waits for the app to come to rest, as a person does before they look.
+    private func addingWhatChanged(
+        to payload: String, in app: ComputerApp, after action: BrowserComputerAction, _ arguments: [String: JSONValue],
+        bridge: any OhmBrowserBridge
+    ) async -> String {
+        let opens = action == .open || BrowserComputerAction.steps(in: arguments).contains { $0.action == .open }
+        let windowID = arguments["windowId"]?.intValue
+        guard opens || computerTrees.knows(app, windowID: windowID), arguments["nodes"]?.boolValue != true,
+            var reply = OhmJSON.parseObject(payload), reply["items"] == nil
+        else { return payload }
+        let target = arguments.filter { ["app", "bundleId", "windowId"].contains($0.key) }
+        let began = ContinuousClock.now
+        var last: String?
+        while computerUse.gate.acts, !Task.isCancelled {
+            guard let tree = try? await bridge.computerAction(action: "tree", arguments: target) else { break }
+            let isAtRest = tree == last
+            last = tree
+            let waited = ContinuousClock.now - began
+            let hasCome =
+                opens ? tree.contains(#""AXWindow""#) : !computerTrees.isShown(tree, of: app, windowID: windowID)
+            if isAtRest && hasCome || waited > (opens && !hasCome ? .seconds(6) : .milliseconds(hasCome ? 1_500 : 350))
+            {
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        guard let last else { return payload }
+        let hasChanged = !computerTrees.isShown(last, of: app, windowID: windowID)
+        scopeTaintGate.markReadUntrusted()
+        scopeTaintGate.markReadCredentialed()
+        let seen = computerTrees.answer(last, of: app, windowID: windowID, isFull: false)
+        reply.merge(OhmJSON.parseObject(seen) ?? [:]) { $1 }
+        // What changed says that it arrived, and how is only news when the app came forward.
+        if hasChanged { reply["note"] = nil }
+        if reply["method"] as? String != ComputerOutcome.Method.front.rawValue { reply["method"] = nil }
+        reply["unchanged"] = nil
+        return encodeJSON(reply)
     }
 
     /// Runs one action on an app, once the person allows it and macOS does. `allowed` is the app they already allowed
     /// in this call, and `call` the call the action is a step of.
     private func useComputer(
-        _ action: BrowserComputerAction, _ arguments: [String: JSONValue], of call: [String: JSONValue]? = nil,
+        _ action: BrowserComputerAction, _ given: [String: JSONValue], of call: [String: JSONValue]? = nil,
         allowed: inout ComputerApp?, bridge: any OhmBrowserBridge, context: AgentPolicyContext
     ) async throws -> String {
+        let arguments = try computerTrees.placingOnScreen(given)
         // The names the agent gave can be refused before anything looks for the app.
         try computerUse.propose(ComputerTarget(arguments))
         if !action.isReadOnly { try await enforceDrivingSession(for: Self.computerControlGate, context: context) }
@@ -2049,18 +2112,43 @@ public actor AgentToolDispatcher {
         await bridge.showComputerUse(
             ComputerUse(app: found.app, chatID: computerUse.chatID) { [weak self] in await self?.stopComputerTask() })
         try computerUse.act()
-        let payload = try await bridge.computerAction(action: action.rawValue, arguments: arguments)
+        let payload =
+            action == .wait
+            ? try await waitForComputer(arguments, in: found.app, bridge: bridge)
+            : try await bridge.computerAction(action: action.rawValue, arguments: arguments)
         scopeTaintGate.markReadUntrusted()
-        if action == .tree || action == .screenshot { markPrivate(found.app.name) }
-        if !action.isReadOnly { invalidatePendingGrantsOnMutation() }
-        if action == .screenshot { return try saveComputerScreenshot(payload) }
-        guard action == .tree else { return payload }
+        if action.isReadOnly { markPrivate(found.app.name) } else { invalidatePendingGrantsOnMutation() }
+        if action == .screenshot {
+            computerTrees.keepPicture(payload, of: arguments)
+            return try saveComputerScreenshot(payload)
+        }
+        guard action == .tree || action == .wait else { return payload }
         // A script reads the nodes itself, so its agent hasn't seen them.
         let isScript = arguments["nodes"]?.boolValue == true
         let outline = computerTrees.answer(
             payload, of: found.app, windowID: arguments["windowId"]?.intValue,
             isFull: arguments["full"]?.boolValue == true, isShown: !isScript)
         return isScript ? payload : outline
+    }
+
+    /// The app's controls once `text` shows in them, or is `gone`, or once anything changed, looking a few times a
+    /// second. Time running out is no failure: the agent sees what is there.
+    private func waitForComputer(
+        _ arguments: [String: JSONValue], in app: ComputerApp, bridge: any OhmBrowserBridge
+    ) async throws -> String {
+        let target = arguments.filter { ["app", "bundleId", "windowId"].contains($0.key) }
+        let text = arguments["text"]?.stringValue
+        let isGone = arguments["gone"]?.boolValue == true
+        let deadline = ContinuousClock.now + .seconds(max(0, arguments["seconds"]?.doubleValue ?? 10))
+        while true {
+            let tree = try await bridge.computerAction(action: "tree", arguments: target)
+            let isThere =
+                text.map { ComputerTreeMemory.shows($0, in: tree) != isGone }
+                ?? !computerTrees.isShown(tree, of: app, windowID: arguments["windowId"]?.intValue)
+            if isThere || ContinuousClock.now >= deadline { return tree }
+            try await Task.sleep(for: .milliseconds(300))
+            guard computerUse.gate.acts else { throw AgentDispatchError.sessionStopped }
+        }
     }
 
     /// Asks whether agents may use the app of `target` at all, or for what macOS wants for it. What the person answered
@@ -2093,7 +2181,7 @@ public actor AgentToolDispatcher {
     ) async throws {
         let app = target.app.name
         let texts = BrowserComputerAction.texts(typedBy: arguments) + (call.map(BrowserComputerAction.texts) ?? [])
-        let carried = action == .type ? signedInTextCarried(by: texts, to: nil, target: target.app.bundleID) : nil
+        let carried = action.entersText ? signedInTextCarried(by: texts, to: nil, target: target.app.bundleID) : nil
         // Terminal and the like run commands, which the person allows or not with a switch of its own.
         let runsCommands = target.protection == .alwaysAsk
         guard runsCommands || target.pays || carried != nil else { return }
@@ -2112,16 +2200,19 @@ public actor AgentToolDispatcher {
 
     /// Runs the steps of `call` in order, up to the first that fails. A stop ends them before the next one.
     private func runComputerSteps(
-        _ call: [String: JSONValue], bridge: any OhmBrowserBridge, context: AgentPolicyContext
+        _ call: [String: JSONValue], allowed: inout ComputerApp?, bridge: any OhmBrowserBridge,
+        context: AgentPolicyContext
     ) async throws -> String {
         let steps = BrowserComputerAction.steps(in: call)
-        var allowed: ComputerApp?
         var results: [Any] = []
         for (index, step) in steps.enumerated() {
             do {
                 let payload = try await useComputer(
                     step.action, step.arguments, of: call, allowed: &allowed, bridge: bridge, context: context)
-                results.append(OhmJSON.parseObject(payload) ?? ["reply": payload])
+                // Only what a step has to tell is worth its words, and the outline that follows tells what opened.
+                if step.action == .open { continue }
+                let result = OhmJSON.parseObject(payload) ?? ["reply": payload]
+                if result.count > 2 || result["ok"] == nil { results.append(result.filter { $0.key != "ok" }) }
             } catch AgentDispatchError.sessionStopped {
                 throw AgentDispatchError.sessionStopped
             } catch {
@@ -2132,7 +2223,7 @@ public actor AgentToolDispatcher {
                 ])
             }
         }
-        return encodeJSON(["ok": true, "results": results])
+        return encodeJSON(results.isEmpty ? ["ok": true] : ["ok": true, "results": results])
     }
 
     private func saveComputerScreenshot(_ payload: String) throws -> String {
@@ -2183,6 +2274,7 @@ public actor AgentToolDispatcher {
         attachedTabIDs.remove(tabID)
         hiddenCopyIDs.remove(tabID)
         if attachedTabID == tabID { attachedTabID = attachedTabIDs.first }
+        if pickedTabID == tabID { pickedTabID = nil }
         latestRefsByTabID.removeValue(forKey: tabID)
         latestGenerationByTabID.removeValue(forKey: tabID)
         latestTreeByTabID.removeValue(forKey: tabID)
@@ -2769,6 +2861,7 @@ public actor AgentToolDispatcher {
             tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden,
             selector: selector, rootRef: rootRef)
         await recordSnapshot(snap, tabID: tabID, rootRef: rootRef, context: context)
+        outlinedTabID = tabID
         return snap
     }
 
@@ -2815,7 +2908,10 @@ public actor AgentToolDispatcher {
             background
             ? try await bridge.openBackgroundTab(url: url) : try await bridge.openTab(url: url, background: false)
         attachedTabIDs.insert(tab.id)
-        if !background || attachedTabID == nil { attachedTabID = tab.id }
+        if !background || attachedTabID == nil {
+            attachedTabID = tab.id
+            usedTab = (tab.id, true)
+        }
         if !context.isPrivateSpace, !scopeTaintGate.readCredentialed { inScopeOrigins.insert(targetOrigin) }
         invalidatePendingGrantsOnMutation()
         return try await describeOpened(
@@ -3055,6 +3151,8 @@ public actor AgentToolDispatcher {
                 throw AgentDispatchError.invalidArguments("Invalid 'tabID'")
             }
             candidateID = parsed
+        } else if let meant = await tabMeant(by: args, bridge: bridge, acts: context != nil) {
+            candidateID = meant
         } else if let attachedTabID {
             candidateID = attachedTabID
         } else if attachedTabIDs.count == 1, let onlyID = attachedTabIDs.first {
@@ -3107,12 +3205,35 @@ public actor AgentToolDispatcher {
         return candidateID
     }
 
+    /// The tab a call means that names none. A ref is the last outline's. Then comes the tab the agent picked, for an
+    /// action the one it last looked at, the one the person looks at when it is the chat's or attached, and the one the
+    /// chat used last.
+    private func tabMeant(by args: [String: Any], bridge: any OhmBrowserBridge, acts: Bool) async -> UUID? {
+        let tabs = await bridge.listTabs(includePrivate: false).filter { !$0.isPrivate }
+        let used = usedTab.flatMap { used in tabs.contains { $0.id == used.id } ? used : nil }
+        if args["ref"] != nil || args["actions"] != nil, let outlinedTabID,
+            tabs.contains(where: { $0.id == outlinedTabID })
+        {
+            return outlinedTabID
+        }
+        if let pickedTabID { return pickedTabID }
+        if acts, let used, used.isThisTurn { return used.id }
+        if let shownID = await bridge.activeTabID(), let shown = tabs.first(where: { $0.id == shownID }),
+            attachedTabIDs.contains(shownID) || (personRequest != nil && (shown.isAgentTab || asksFor(shown)))
+        {
+            return shownID
+        }
+        return used?.id
+    }
+
     /// The open tab `id`, unless it is private or the person took it out of the chat.
     func readableTab(_ id: UUID, bridge: any OhmBrowserBridge) async throws -> AgentTabSummary {
         try await refuseTakenOut(id)
         guard let tab = await bridge.listTabs(includePrivate: false).first(where: { $0.id == id && !$0.isPrivate })
         else { throw AgentDispatchError.privateSpaceReadBlocked }
         Self.reachedTabs?.ids.withLock { _ = $0.insert(id) }
+        // A hidden copy is only ever used by its ID, or a ref of its outline.
+        if !hiddenCopyIDs.contains(id) { usedTab = (id, true) }
         return tab
     }
 

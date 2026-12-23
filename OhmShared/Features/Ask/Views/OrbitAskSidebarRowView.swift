@@ -54,7 +54,10 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     /// Every agent that answered, the latest last.
     let agents: [Agent]
     let contextLabel: String?
-    /// Whether it works in a project folder rather than on a website.
+    /// The Space it lives in, where that isn't the one on screen.
+    let spaceName: String?
+    let spaceSymbol: String?
+    /// Whether it works in a folder rather than on a website.
     let hasWorkspace: Bool
     let isPinned: Bool
     let status: BrowserAskLifecycleState
@@ -67,6 +70,7 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
     static func from(
         thread: BrowserAskThread,
         ask: AskSessionStore,
+        space: SpaceModel? = nil,
         now: Date = Date()
     ) -> OrbitAskSidebarRowSnapshot {
         let host = ask.host(of: thread)
@@ -82,11 +86,13 @@ struct OrbitAskSidebarRowSnapshot: Identifiable, Hashable, Sendable {
             id: thread.id.uuidString,
             title: title.isEmpty ? String(localized: "New Chat") : title,
             hostName: host.flatMap { $0.isLocal ? nil : $0.name },
-            hostSymbol: host.flatMap { $0.isLocal ? nil : $0.symbol },
+            hostSymbol: host.flatMap { $0.isLocal ? nil : $0.isReachable ? $0.symbol : "wifi.slash" },
             providerID: providerID,
             providerSymbol: providerSymbol,
             agents: Array(agents.suffix(3)),
             contextLabel: thread.contextLabel,
+            spaceName: space?.settings.name,
+            spaceSymbol: space.map { $0.settings.symbol.isEmpty ? "circle.grid.2x2" : $0.settings.symbol },
             hasWorkspace: thread.workspaceName?.isEmpty == false,
             isPinned: thread.isPinned,
             status: thread.lifecycleState,
@@ -172,20 +178,37 @@ struct OrbitAskRowDetails: View {
     let snapshot: OrbitAskSidebarRowSnapshot
     let showHost: Bool
 
+    private var host: (name: String, symbol: String)? {
+        guard showHost, let name = snapshot.hostName, let symbol = snapshot.hostSymbol else { return nil }
+        return (name, symbol)
+    }
+
     // MARK: - Body
 
     var body: some View {
         HStack(spacing: 5) {
+            #if os(iOS)
+                if let host {
+                    Image(systemName: host.symbol).imageScale(.small)
+                    Text(verbatim: host.name).lineLimit(1).padding(.trailing, 5)
+                }
+            #endif
+            if let name = snapshot.spaceName, let symbol = snapshot.spaceSymbol {
+                Image(systemName: symbol).imageScale(.small)
+                Text(verbatim: name).lineLimit(1).layoutPriority(1).padding(.trailing, 5)
+            }
             if let context = snapshot.contextLabel, !context.isEmpty {
                 Image(systemName: snapshot.hasWorkspace ? "folder" : "globe").imageScale(.small)
                 Text(verbatim: context).lineLimit(1).truncationMode(.middle)
-            } else {
+            } else if host == nil, snapshot.spaceName == nil {
                 Text("No page").foregroundStyle(.tertiary)
             }
             Spacer(minLength: 6)
-            if showHost, let symbol = snapshot.hostSymbol, let name = snapshot.hostName {
-                Image(systemName: symbol).imageScale(.small).help(name).accessibilityLabel(name)
-            }
+            #if os(macOS)
+                if let host {
+                    Image(systemName: host.symbol).imageScale(.small).help(host.name).accessibilityLabel(host.name)
+                }
+            #endif
             HStack(spacing: -3) {
                 ForEach(snapshot.agents) { agent in
                     OrbitProviderIcon(

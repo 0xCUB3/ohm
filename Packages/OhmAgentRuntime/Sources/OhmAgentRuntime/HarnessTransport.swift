@@ -246,8 +246,19 @@ public enum SubprocessLifecycle {
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
         posix_spawnattr_setflags(
-            &attr, Int16((ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT))
+            &attr,
+            Int16(
+                (ownSession ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT
+                    | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
         posix_spawnattr_setpgroup(&attr, 0)
+        // Swift's worker threads block signals, and a child inherits that. Without SIGCHLD an agent never hears that
+        // a hook or command it ran has ended, and sits out that command's whole time limit.
+        var noSignals = sigset_t()
+        var allSignals = sigset_t()
+        sigemptyset(&noSignals)
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigmask(&attr, &noSignals)
+        posix_spawnattr_setsigdefault(&attr, &allSignals)
 
         let envStrings = environment.map { "\($0.key)=\($0.value)" }
         var pid: pid_t = 0
@@ -818,7 +829,8 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
     /// Extracts the leading executable token (basename without path) from a shell command string,
     /// unwrapping outer shell wrappers (`sh`, `bash`, `zsh`, `env`, ...) and skipping `KEY=VALUE` assignments.
     public static func firstProgramToken(from command: String) -> String? {
-        var tokens = shellTokens(from: command)
+        // A folder it only moves to first says nothing of what it did.
+        var tokens = shellTokens(from: AgentStepWork(command: innerCommand(command)).headline ?? command)
         let shellNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh"]
         for _ in 0..<4 {
             var idx = 0
@@ -891,6 +903,15 @@ public enum HarnessToolKind: String, Sendable, Codable, Equatable, Hashable {
             return progName
         }
         return nil
+    }
+
+    /// `command` without the shell an agent hands it to, such as `/bin/zsh -lc '…'`.
+    static func innerCommand(_ command: String) -> String {
+        let tokens = shellTokens(from: command)
+        guard tokens.count == 3, ["sh", "bash", "zsh"].contains((tokens[0] as NSString).lastPathComponent),
+            tokens[1].hasPrefix("-"), tokens[1].hasSuffix("c")
+        else { return command }
+        return tokens[2]
     }
 
     /// The `intent` an agent gave a tool call, found wherever it hands its arguments over, cut to one short line.
@@ -1034,6 +1055,10 @@ public enum HarnessEvent: Sendable, Equatable {
     case toolCallDetail(callID: String, kind: HarnessToolKind, target: String?, count: Int?, intent: String? = nil)
     /// `failure` is what a failed call told the agent, as `failureText` cuts it.
     case toolCallFinished(name: String, callID: String, isError: Bool, failure: String? = nil)
+    /// What a call ran, changed or found, as far as its agent has said, for the person to open.
+    case toolCallWork(callID: String, AgentStepWork)
+    /// What a running command printed since the last of these.
+    case toolCallOutput(callID: String, String)
     case approvalRequired(AgentApprovalRequest)
     /// What the agent counts for its session so far, which `ohm exec --json` prints.
     case usage(inputTokens: Int, outputTokens: Int, costMicros: Int64)
@@ -1090,6 +1115,11 @@ public struct HarnessRequest: Sendable {
     public let mcpNonce: String?
     public let resumeSessionID: String?
     public let persistSession: Bool
+    /// The words of the prompt when they run a command of the agent's, which reads one only on its own, and
+    /// everything the prompt says besides.
+    public let command: (words: String, rest: String)?
+    /// Whether someone is there to see what the agent suggests they say next, which costs it a little work.
+    private let showsSuggestions: Bool
     /// Whether the turn only writes text: the agent runs with its own tools
     /// off, no MCP server, and none of the person's instruction files.
     public let forbidsTools: Bool
@@ -1227,6 +1257,17 @@ public struct HarnessRequest: Sendable {
         resumeFallbackPrompt ?? prompt
     }
 
+    /// The person's command, and what Ohm says beside it in a part of its own. Guard has no commands.
+    var commandParts: (words: String, context: String?)? {
+        guard let command, effectivePermissionMode == .fullAccess else { return nil }
+        let context = [dynamicContextPrompt, command.rest]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return (command.words, context.isEmpty ? nil : context.joined(separator: "\n\n"))
+    }
+
+    /// Only a kept session can still say something once its turn is over.
+    var asksForSuggestion: Bool { showsSuggestions && persistSession && !forbidsTools }
+
     func withPrompt(_ newPrompt: String) -> HarnessRequest {
         var request = self
         request.prompt = newPrompt
@@ -1250,6 +1291,8 @@ public struct HarnessRequest: Sendable {
         mcpNonce: String? = nil,
         resumeSessionID: String? = nil,
         persistSession: Bool = false,
+        command: (words: String, rest: String)? = nil,
+        showsSuggestions: Bool = false,
         forbidsTools: Bool = false,
         pack: AskPack = .current,
         isToolCallBusy: (@Sendable () -> Bool)? = nil,
@@ -1271,6 +1314,8 @@ public struct HarnessRequest: Sendable {
         self.mcpNonce = mcpNonce
         self.resumeSessionID = policyContext.isPrivateSpace ? nil : resumeSessionID
         self.persistSession = policyContext.isPrivateSpace ? false : persistSession
+        self.command = command
+        self.showsSuggestions = showsSuggestions
         self.forbidsTools = forbidsTools
         self.pack = pack
         self.isToolCallBusy = isToolCallBusy
@@ -1280,6 +1325,8 @@ public struct HarnessRequest: Sendable {
 
 public protocol HarnessTransport: AnyObject, Sendable {
     var kind: HarnessKind { get }
+    /// What the agent offers the person who writes to it.
+    var offers: HarnessOffers { get }
     var hasWarmSession: Bool { get async }
     var lastSessionID: String? { get async }
     func canResumeSession(sessionID: UUID) async -> Bool
@@ -1290,6 +1337,7 @@ public protocol HarnessTransport: AnyObject, Sendable {
 }
 
 extension HarnessTransport {
+    public var offers: HarnessOffers { HarnessOffers() }
     public var hasWarmSession: Bool {
         get async { false }
     }

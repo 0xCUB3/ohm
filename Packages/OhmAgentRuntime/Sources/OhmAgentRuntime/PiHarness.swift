@@ -6,7 +6,7 @@ import OhmCore
 public actor PiHarness: WarmSessionHarness {
     // MARK: - Types
 
-    struct WarmKey: Equatable, Sendable {
+    struct WarmKey: WarmSessionKey {
         let sessionID: UUID?
         let permissionMode: HarnessPermissionMode
         let workingDirPath: String
@@ -106,6 +106,7 @@ public actor PiHarness: WarmSessionHarness {
     // MARK: - Variables
 
     public nonisolated let kind: HarnessKind = .pi
+    public nonisolated let offers = HarnessOffers()
     private let executablePath: String
     private let ohmBinaryPath: String
     private let ohmMCPBaseArgs: [String]
@@ -209,10 +210,16 @@ public actor PiHarness: WarmSessionHarness {
             var message = (isStale ? request.withPrompt(request.fallbackPrompt) : request).userMessageForPersistentTurn
             // Guard has no slash commands. Pi reads one only at the very start.
             if message.hasPrefix("/"), request.effectivePermissionMode == .guardMode { message = "\n" + message }
+            if let command = request.commandParts {
+                // A skill reads on past its name. Whatever follows another command's is taken as its arguments.
+                let context = command.words.hasPrefix("/skill:") ? command.context : nil
+                message = [command.words, context].compactMap(\.self).joined(separator: " \n\n")
+            }
 
             var output = TurnOutput()
+            var work = AgentWorkReader()
             func handle(_ record: [String: Any]) {
-                for event in output.events(from: record) { continuation.yield(event) }
+                for event in output.events(from: record) + work.pi(record) { continuation.yield(event) }
             }
             let answer = try call("prompt", ["message": message], on: &session, clock: clock, onEvent: handle)
             turn.allowInterrupt(["type": "abort"])
@@ -223,6 +230,8 @@ public actor PiHarness: WarmSessionHarness {
             if let usage = output.usage { continuation.yield(usage) }
             outcome = output.outcome
             canPark = request.persistSession
+            // An extension can add a command at any time, and Pi doesn't say so.
+            askForCommands(on: session)
         } catch {
             outcome = .failed(message: clock.timeoutMessage(agentName: "Pi") ?? error.message)
         }
@@ -316,6 +325,7 @@ public actor PiHarness: WarmSessionHarness {
             let state: State = try decoded(try call("get_state", on: &session, clock: clock))
             session.state = state
             session.model = state.model
+            askForCommands(on: session)
         }
         let named = request.model.flatMap { $0.isEmpty || $0 == "default" ? nil : $0 }
         if request.policyContext.isPrivateSpace {
@@ -341,6 +351,20 @@ public actor PiHarness: WarmSessionHarness {
                 "set_thinking_level", ["level": request.reasoningEffort.rawValue], on: &session, clock: clock)
             session.effort = request.reasoningEffort
         }
+    }
+
+    private nonisolated func askForCommands(on session: WarmSession) {
+        guard session.key.permissionMode == .fullAccess else { return }
+        _ = SubprocessLifecycle.writeJSONLine(["id": "offers", "type": "get_commands"], to: session.child.inWriteFD)
+    }
+
+    nonisolated func offer(
+        in message: [String: Any], from _: SubprocessLifecycle.PersistentChild
+    ) -> HarnessOffer? {
+        guard message["type"] as? String == "response", message["command"] as? String == "get_commands" else {
+            return nil
+        }
+        return .commands(from: (message["data"] as? [String: Any])?["commands"] as? [[String: Any]] ?? [])
     }
 
     /// Sends one command and reads until its answer, handing on every event that comes first.
@@ -372,6 +396,7 @@ public actor PiHarness: WarmSessionHarness {
     ) throws(CallError) -> [String: Any] {
         while !Task.isCancelled, let line = session.readBuffer.next(from: session.child.outReadFD, clock: clock) {
             guard let record = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            if hears(record, from: session.child, in: session.key.permissionMode) { continue }
             guard record["type"] as? String == "extension_ui_request" else { return record }
             if let id = record["id"], Self.dialogMethods.contains(record["method"] as? String ?? "") {
                 _ = SubprocessLifecycle.writeJSONLine(
@@ -427,6 +452,11 @@ public actor PiHarness: WarmSessionHarness {
     }
 
     // MARK: - Actions - Stream Parsing
+
+    /// `name` without what marks a tool as Ohm's own.
+    static func plainToolName(_ name: String) -> String {
+        name.hasPrefix(toolPrefix) ? String(name.dropFirst(toolPrefix.count)) : name
+    }
 
     /// What a turn has said so far.
     struct TurnOutput {
@@ -505,10 +535,7 @@ public actor PiHarness: WarmSessionHarness {
 
         private func call(in record: [String: Any]) -> (name: String, callID: String) {
             let name = record["toolName"] as? String ?? "tool"
-            return (
-                name.hasPrefix(PiHarness.toolPrefix) ? String(name.dropFirst(PiHarness.toolPrefix.count)) : name,
-                record["toolCallId"] as? String ?? ""
-            )
+            return (PiHarness.plainToolName(name), record["toolCallId"] as? String ?? "")
         }
     }
 }

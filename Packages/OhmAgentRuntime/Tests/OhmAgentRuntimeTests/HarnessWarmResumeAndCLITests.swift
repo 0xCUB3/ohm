@@ -627,6 +627,19 @@ struct OhmCLIErgonomicsTests {
         }
     }
 
+    @Test("ohm exec works in the folder it is given, asking about the web as ever")
+    func execWorksInItsFolder() throws {
+        let plain = try OhmCLIArgParser.parseExec(["hi"])
+        #expect(plain.permissionMode == .guardMode)
+        let folder = try OhmCLIArgParser.parseExec(["--cwd", "/tmp/work", "hi"])
+        #expect(folder.permissionMode == .fullAccess && folder.trustDialMode == plain.trustDialMode)
+        #expect(
+            try OhmCLIArgParser.parseExec(["--cwd", "/tmp/work", "--incognito", "hi"]).permissionMode == .guardMode)
+        #expect(throws: (any Error).self) {
+            try OhmCLIArgParser.parseExec(["--permission", "guard", "--cwd", "/tmp/work", "hi"])
+        }
+    }
+
     @Test("--socket/--nonce are hoisted from anywhere and never reach an agent prompt")
     func liveTargetIsHoisted() throws {
         let copied = ["--socket", "/tmp/ohm.sock", "--nonce", "s3cr3t-key", "tabs", "--json"]
@@ -642,6 +655,8 @@ struct OhmCLIErgonomicsTests {
         let opts = try OhmCLIArgParser.parseExec(promptArgs)
         #expect(opts.prompt == "Summarize this")
         #expect(!opts.prompt.contains("s3cr3t"))
+        let placed = try OhmCLIArgParser.parseExec(["--space", "Prep", "--folder", "/tmp/prep", "Quiz me"])
+        #expect(placed.space == "Prep" && placed.workingDirectoryPath == "/tmp/prep" && placed.prompt == "Quiz me")
 
         // The bare command Connect Terminal Tools copies checks status in a terminal and serves MCP for a client.
         let (bareTarget, bareRest) = OhmCLIArgParser.extractLiveTarget(["--socket", "/tmp/ohm.sock", "--nonce", "k"])
@@ -1966,6 +1981,7 @@ struct HarnessPrewarmAndSteerTests {
         #!/usr/bin/env python3
         import json, sys
         log_path = \(String(reflecting: claudeLog.path))
+        sys.stdin.readline()  # initialize
         line = sys.stdin.readline()
         payload = json.loads(line)
         with open(log_path, "a") as f:

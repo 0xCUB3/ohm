@@ -38,7 +38,7 @@ struct BrowserBlockingPopover: View {
     private var action: OrbitAdBlockAction? {
         guard page.pageEngine.registration.supports(.contentBlocking) else { return nil }
         _ = core.state.blockingSites
-        guard core.state.filterLists.level.blocksContent else { return nil }
+        guard core.state.filterLists.isOn else { return nil }
         return OrbitAdBlockAction(core: core, spaceID: target.spaceID, url: target.url)
     }
 

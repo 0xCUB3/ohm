@@ -1,8 +1,5 @@
-// The one script a visual ever runs with. It is Ohm's, not the model's: it
-// lives in a content world a visual cannot see, inside a document where page
-// scripts are off and every network request is refused. It cleans what the
-// model wrote, dresses it for the chat, and gives it controls that need no
-// code of its own. Nothing here evaluates text as code.
+// The page and its native bridge belong exclusively to Ohm. An opt-in
+// program runs in a separate worker and returns untrusted markup.
 "use strict";
 (() => {
 
@@ -23,6 +20,21 @@ class Safe {
 
 /** Turns what a model wrote into nodes that can neither run nor load anything. */
 class Cleaner {
+  // Simple strokes inherit the surrounding type size, color and contrast.
+  static icons = new Map(Object.entries({
+    check: "M3 8l3 3 7-7",
+    up: "M3 8l5-5 5 5M8 3v10",
+    down: "M3 8l5 5 5-5M8 3v10",
+    next: "M8 3l5 5-5 5M3 8h10",
+    back: "M8 3L3 8l5 5M3 8h10",
+    reset: "M2 7a6 6 0 1 1 1.6 5.2M2 3v4h4",
+    play: "M4 2l9 6-9 6Z",
+    pause: "M5 3v10M11 3v10",
+    clock: "M14 8a6 6 0 1 1-12 0 6 6 0 1 1 12 0M8 4v4l3 1.5",
+    warning: "M8 2l6.5 12h-13ZM8 6v3m0 2.5v.1",
+    trend: "M2 12l4-5 3 2 5-6M10 3h4v4",
+  }));
+
   static blocked = new Set([
     "script", "link", "meta", "base", "title", "iframe", "frame", "frameset", "object", "embed", "applet",
     "portal", "noscript", "template", "audio", "video", "source", "track", "param", "fencedframe", "webview",
@@ -34,8 +46,23 @@ class Cleaner {
   static resources = new Set(["src", "poster", "background", "srcset", "lowsrc", "dynsrc", "longdesc", "cite"]);
 
   /** The cleaned nodes. The parser's document has no window, so nothing in it loads. */
-  static nodes(source) {
+  static nodes(source, scripts) {
+    // WebKit strips every script, including inert types, when page JavaScript
+    // is disabled. Keep only opt-in bodies with a real element in the parsed tree.
+    const programs = new Map();
+    if (scripts && source.includes("text/ohm")) {
+      source = source.replace(/<script\s+type\s*=\s*(["'])text\/ohm\1\s*>([\s\S]*?)<\/script\s*>/gi,
+        (_, quote, body) => {
+          const key = crypto.getRandomValues(new Uint32Array(4)).join("-");
+          programs.set(key, body);
+          return `<template data-program="${key}"></template>`;
+        });
+    }
     const parsed = new DOMParser().parseFromString(source, "text/html");
+    if (programs.size) for (const node of Safe.all(parsed, "template[data-program]")) {
+      const program = programs.get(node.dataset.program);
+      if (typeof program === "string") scripts.push(program);
+    }
     for (const form of Safe.all(parsed, "form")) {
       const div = Document.prototype.createElement.call(parsed, "div");
       for (const name of Element.prototype.getAttributeNames.call(form)) {
@@ -50,6 +77,13 @@ class Cleaner {
     const head = Safe.get(Document, "head", parsed), body = Safe.get(Document, "body", parsed);
     const page = document.createDocumentFragment();
     page.append(...Safe.all(head, "style"), ...(body ? Safe.get(Node, "childNodes", body) : []));
+    for (const holder of page.querySelectorAll("i[data-icon]")) {
+      const path = this.icons.get(holder.dataset.icon);
+      if (path) holder.replaceWith(Ink.node("svg", {
+        viewBox: "0 0 16 16", class: "ohm-icon", stroke: "currentColor", "stroke-width": 1.5, fill: "none",
+        "stroke-linejoin": "round", "stroke-linecap": "round", "aria-hidden": "true",
+      }, Ink.node("path", { d: path })));
+    }
     return page;
   }
 
@@ -169,6 +203,7 @@ class NumberText {
   static of(value, style = "") {
     if (!Number.isFinite(value)) return "–";
     const [kind, detail] = style.split(":").map((part) => part.trim());
+    if (kind === "date" && Number.isFinite(new Date(value).getTime())) return new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(value);
     const options = { maximumFractionDigits: Math.abs(value) < 10 ? 2 : Math.abs(value) < 1000 ? 1 : 0 };
     if (/^\d+$/.test(kind)) options.minimumFractionDigits = options.maximumFractionDigits = Math.min(+kind, 12);
     if (kind === "percent") options.style = "percent";
@@ -685,8 +720,8 @@ class WorldMap {
   static drawing(spec, width) {
     const { world } = this;
     const total = Math.min(Math.max(width, 280), 736), height = total * 0.5;
-    const places = (spec.places ?? []).filter((place) => Number.isFinite(place.lat) && Number.isFinite(place.lon)).slice(0, 200);
-    const view = this.#view(places), size = total / view.width;
+    const places = (spec.places ?? []).filter((place) => Number.isFinite(place.lat) && Number.isFinite(place.lon)).map((place) => ({ ...place }));
+    const view = this.#view(places, spec.route), size = total / view.width;
     const project = ([longitude, latitude]) => [(longitude - view.left) * size, (view.top - latitude) * size];
     const svg = Ink.canvas(total, height, spec.title ?? "Map");
     const shaded = new Map(Object.entries(spec.countries ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
@@ -694,7 +729,12 @@ class WorldMap {
     for (const country of world.countries) {
       const found = [...country.names].find((name) => shaded.has(name)), value = found && shaded.get(found);
       const strength = Number.isFinite(value) && high > low ? 30 + 45 * (value - low) / (high - low) : 60;
-      const path = country.rings.map((ring) => {
+      // Repeat only the land crossing the edge of a Pacific-centered view.
+      const path = country.rings.flatMap((ring) => {
+        const west = Math.min(...ring.map(([lon]) => lon)), east = Math.max(...ring.map(([lon]) => lon));
+        return [-360, 0, 360].filter((offset) => east + offset >= view.left && west + offset <= view.left + view.width)
+          .map((offset) => ring.map(([lon, lat]) => [lon + offset, lat]));
+      }).map((ring) => {
         let previous = null;
         return ring.map((point) => {
           const [x, y] = project(point), jumps = previous !== null && Math.abs(x - previous) > 180 * size;
@@ -718,26 +758,42 @@ class WorldMap {
       }).join(" "), fill: "none", stroke: "var(--fg)", "stroke-opacity": 0.65, "stroke-width": 1.4, "stroke-dasharray": "4 4",
     }));
     const taken = places.map(({ at: [x, y] }) => [x - 6, y - 6, 12, 12]);
-    for (const place of places) {
+    const priority = places.length < 3 ? places : [places[0], places.at(-1), ...places.slice(1, -1)];
+    for (const place of priority) {
       const [x, y] = place.at, name = String(place.name ?? ""), text = Ink.width(name, "11.5px -apple-system"), flips = x + text + 12 > total;
-      const box = [flips ? x - text - 8 : x + 7, y - 7, text, 14];
-      const clear = name && !taken.some((other) => box[0] < other[0] + other[2] && other[0] < box[0] + box[2] && box[1] < other[1] + other[3] && other[1] < box[1] + box[3]);
+      const left = Math.max(1, Math.min(total - text - 1, x - text / 2));
+      const box = [[flips ? x - text - 8 : x + 8, y - 7], [left, y - 23], [left, y + 9]]
+        .find(([a, b]) => name && a >= 0 && b >= 0 && b + 14 <= height && a + text <= total &&
+          !taken.some(([u, v, w, h]) => a < u + w && u < a + text && b < v + h && v < b + 14));
       svg.append(Ink.node("circle", { cx: x, cy: y, r: 4, fill: "var(--accent)", stroke: "var(--accent-fg)", "stroke-width": 1.2, "data-tip": [name, place.note].filter(Boolean).join("\n") }));
-      if (clear) {
-        taken.push(box);
-        svg.append(Ink.node("text", { x: flips ? x - 8 : x + 8, y: y + 4, class: "label place", "text-anchor": flips ? "end" : "start" }, name));
+      if (box) {
+        taken.push([...box, text, 14]);
+        svg.append(Ink.node("text", { x: box[0], y: box[1] + 11, class: "label place" }, name));
       }
     }
     return svg;
   }
 
   /** The part of the world, twice as wide as tall, that holds every place with air around it. */
-  static #view(places) {
+  static #view(places, route) {
+    // Cut through the largest empty longitude interval, never across the subject.
+    if (route && places.length > 1) {
+      const sorted = places.map(({ lon }) => lon).sort((a, b) => a - b);
+      let gap = sorted[0] + 360 - sorted.at(-1), start = sorted[0];
+      for (let i = 1; i < sorted.length; i++) {
+        if (sorted[i] - sorted[i - 1] > gap) {
+          gap = sorted[i] - sorted[i - 1];
+          start = sorted[i];
+        }
+      }
+      for (const place of places) if (place.lon < start) place.lon += 360;
+    }
     if (places.length < 2) return { left: -180, top: 84, width: 360 };
     const longitudes = places.map((place) => place.lon), latitudes = places.map((place) => place.lat);
     const [west, east] = [Math.min(...longitudes), Math.max(...longitudes)], [south, north] = [Math.min(...latitudes), Math.max(...latitudes)];
     const width = Math.min(360, Math.max(24, (east - west) * 1.35, (north - south) * 2.7));
-    const left = Math.min(Math.max(-180, (west + east - width) / 2), 180 - width);
+    const center = (west + east - width) / 2;
+    const left = route ? center : Math.min(Math.max(-180, center), 180 - width);
     return { left, width, top: Math.max(width / 2 - 90, Math.min(84, (north + south + width / 2) / 2)) };
   }
 
@@ -762,10 +818,109 @@ class WorldMap {
   }
 }
 
+/** A trace keeps its one control and focus while values move between slots. */
+function walkthrough(root) {
+  const {frames, labels = [], start = 0} = JSON.parse(root.dataset.steps);
+  if (!Array.isArray(frames) || !frames.length || frames.some(f => !Array.isArray(f?.cells))) throw new Error("Expected frames with cells");
+  // Keep a pointer or other annotation below its value on a narrow screen.
+  for (const frame of frames) {
+    frame.labels = [...(frame.labels ?? labels)];
+    frame.cells = frame.cells.map((raw, j) => {
+      if (raw == null || frame.labels[j]) return raw;
+      const [value, label] = String(raw).split(/\s+·\s+(.+)/);
+      if (label) frame.labels[j] = label;
+      return value;
+    });
+  }
+  const node = (tag, text = "", name = "") => Object.assign(document.createElement(tag), { textContent: text, className: name });
+  const position = Object.assign(node("input"), { type: "hidden", value: start });
+  const strip = node("div", "", "sequence"), row = node("div", "", "slots"), note = node("div", "", "change");
+  note.setAttribute("aria-live", "polite");
+  const controls = node("div", "", "stepper"), progress = node("small");
+  const back = node("button", "‹"), next = node("button", "›");
+  back.setAttribute("aria-label", "Back");
+  controls.append(back, progress, next);
+  // Short steps, such as A B C A, all show, so it's clear where the current one is. Longer ones show one at a time.
+  const names = frames.map((frame, i) => String(frame.step ?? i + 1).replace(/^\d+\s+·\s+/, ""));
+  const steps = names.every(name => name.length < 4) ? names.map(name => node("span", name)) : null;
+  strip.append(...(steps ?? []));
+  const head = node("div", "", "walkthrough");
+  head.append(controls, strip);
+  root.replaceChildren(position, head, row, note);
+  root.tabIndex = 0;
+  root.addEventListener("click", () => root.focus({preventScroll:true}));
+  const draw = (index) => {
+    const previous = frames[+position.value];
+    const i = Math.max(0, Math.min(frames.length - 1, Math.trunc(index) || 0)), frame = frames[i];
+    position.value = i;
+    if (steps) steps.forEach((step, j) => {
+      step.className = j < i ? "done" : "";
+      step.setAttribute("aria-current", j === i ? "step" : "false");
+    });
+    else strip.textContent = names[i];
+    const old = [...row.children], motion = old.length && !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const before = motion ? old.map(cell => cell.offsetLeft) : [];
+    const cells = frame.cells.map((value, j) => {
+      const from = previous?.cells.indexOf(value) ?? -1;
+      const active = [frame.active].flat().includes(j);
+      const cell = node("div", "", value == null ? "empty" : active ? "active" : from < 0 ? "new" : "");
+      cell.append(node("b", value ?? "–"), node("small", frame.labels[j] ?? ""));
+      return cell;
+    });
+    row.replaceChildren(...cells);
+    if (motion) {
+      const duration = { duration: 230, easing: "ease-out" };
+      cells.forEach((cell, j) => {
+        const value = frame.cells[j], from = previous.cells.indexOf(value);
+        if (value == null || (from === j && frame.labels[j] === previous.labels[j])) return;
+        const x = before[from] - cell.offsetLeft;
+        const origin = from < 0 || from === j ? { transform: "translateY(8px)", opacity: 0 } : { transform: `translateX(${x}px)` };
+        cell.firstChild.animate([origin, { transform: "none", opacity: 1 }], duration);
+      });
+      previous.cells.forEach((value, j) => {
+        if (value == null || frame.cells.includes(value) || !cells[j]) return;
+        const ghost = node("b", value, "leaving");
+        ghost.setAttribute("aria-hidden", "true");
+        cells[j].append(ghost);
+        ghost.animate([{opacity: 1}, {transform: "translateY(-1.25em)", opacity: 0}], duration).onfinish = () => ghost.remove();
+      });
+    }
+    note.textContent = frame.note ?? "";
+    const isLast = i === frames.length - 1;
+    progress.textContent = `${i + 1} of ${frames.length}`;
+    back.disabled = i === 0;
+    next.textContent = isLast ? "↺" : "›";
+    next.setAttribute("aria-label", isLast ? "Start Over" : "Next");
+  };
+  back.addEventListener("click", () => draw(+position.value - 1));
+  next.addEventListener("click", () => draw((+position.value + 1) % frames.length));
+  root.addEventListener("keydown", e => {
+    if (e.metaKey || e.ctrlKey || e.altKey || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    draw(+position.value + (e.key === "ArrowRight" ? 1 : -1));
+  });
+  return () => draw(+position.value);
+}
+
+function ticks(low, high, count = 5) {
+  const rough = (high - low) / count, power = 10 ** Math.floor(Math.log10(rough));
+  const step = [1, 2, 5, 10].map((unit) => unit * power).find((unit) => unit >= rough);
+  const ticks = [];
+  if (!(step > 0 && Number.isFinite(step))) return ticks;
+  const start = Math.ceil(low / step) * step;
+  for (let i = 0; i <= count + 1; i++) {
+    const at = start + i * step;
+    if (at > high + step / 1e6) break;
+    ticks.push(Math.abs(at) < step / 1e6 ? 0 : at);
+  }
+  return ticks;
+}
+
 /** A function of x, drawn again whenever a control it reads moves. */
 class Plot {
   #svg;
   #curves;
+  #mark;
   #range;
   #names;
   #values = new Map();
@@ -774,6 +929,7 @@ class Plot {
 
   constructor(svg) {
     this.#svg = svg;
+    if (svg.dataset.mark) this.#mark = new Expression(svg.dataset.mark);
     this.#curves = svg.getAttribute("data-plot").split(";").filter((text) => text.trim()).slice(0, 6).map((text) => new Expression(text));
     const range = (name) => svg.getAttribute(name)?.split(",").map(Number).filter(Number.isFinite);
     this.#range = { x: range("data-x")?.length === 2 ? range("data-x") : [-10, 10], y: range("data-y")?.length === 2 ? range("data-y") : null };
@@ -807,14 +963,6 @@ class Plot {
     this.#svg.setAttribute("data-tip", [NumberText.of(x), ...values].join("\n"));
   }
 
-  static ticks([low, high], count = 5) {
-    const rough = (high - low) / count, power = 10 ** Math.floor(Math.log10(rough));
-    const step = [1, 2, 5, 10].map((unit) => unit * power).find((unit) => unit >= rough);
-    const ticks = [];
-    for (let at = Math.ceil(low / step) * step; at <= high + step / 1e6; at += step) ticks.push(Math.abs(at) < step / 1e6 ? 0 : at);
-    return ticks;
-  }
-
   update(names, width) {
     const height = Math.min(260, Math.max(180, width * 0.5));
     this.#svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
@@ -822,23 +970,29 @@ class Plot {
       const x = left + (right - left) * index / 300;
       return [x, curve.value(new Map([...names, ["x", x]]))];
     }));
+    const mark = this.#mark?.value(names);
+    const marked = mark >= left && mark <= right ? this.#curves.map((curve) => curve.value(new Map([...names, ["x", mark]]))) : [];
     const finite = points.flat().map(([, y]) => y).filter(Number.isFinite).sort((a, b) => a - b);
     const cut = (share) => finite[Math.floor((finite.length - 1) * share)] ?? 0;
     let [low, high] = this.#range.y ?? [cut(0.01), cut(0.99)];
+    if (!this.#range.y) for (const value of marked.filter(Number.isFinite)) {
+      low = Math.min(low, value);
+      high = Math.max(high, value);
+    }
     if (!(high > low)) [low, high] = [low - 1, high + 1];
     if (!this.#range.y) [low, high] = [low - (high - low) * 0.06, high + (high - low) * 0.06];
-    const ticks = Plot.ticks([low, high]), label = (tick) => NumberText.of(tick, Math.abs(high) >= 10000 ? "compact" : "");
-    const inset = Math.max(...ticks.map((tick) => Ink.width(label(tick), "11.5px -apple-system"))) + 8;
+    const marks = ticks(low, high), label = (tick) => NumberText.of(tick, Math.abs(high) >= 10000 ? "compact" : "");
+    const inset = Math.max(0, ...marks.map((tick) => Ink.width(label(tick), "11.5px -apple-system"))) + 8;
     this.#frame = { inset, width, height };
     this.#values = names;
     const place = ([x, y]) => [inset + (x - left) / (right - left) * (width - inset - 8), height - 26 - (y - low) / (high - low) * (height - 36)];
     const parts = [];
-    for (const tick of ticks) {
+    for (const tick of marks) {
       const y = place([0, tick])[1];
       parts.push(Ink.node("path", { d: `M${inset},${y} H${width - 8}`, stroke: "var(--border)", "stroke-width": tick === 0 ? 1.4 : 0.6 }),
         Ink.node("text", { x: inset - 6, y: y + 4, class: "label", "text-anchor": "end" }, label(tick)));
     }
-    for (const tick of Plot.ticks([left, right], Math.min(8, width / 70))) {
+    for (const tick of ticks(left, right, Math.min(8, width / 70))) {
       parts.push(Ink.node("text", { x: place([tick, 0])[0], y: height - 6, class: "label", "text-anchor": "middle" }, NumberText.of(tick)));
     }
     points.forEach((curve, index) => {
@@ -850,7 +1004,158 @@ class Plot {
       }
       parts.push(Ink.node("path", { d: path, fill: "none", stroke: Ink.color(index), "stroke-width": 2, "stroke-linejoin": "round" }));
     });
+    marked.forEach((value, index) => {
+      if (!Number.isFinite(value) || value < low || value > high) return;
+      const [x, y] = place([mark, value]);
+      if (!index) parts.push(Ink.node("path", { d: `M${x},10 V${height - 26}`, stroke: "var(--muted)", "stroke-dasharray": "3 4" }));
+      parts.push(Ink.node("circle", { cx: x, cy: y, r: 4.5, fill: Ink.color(index), stroke: "var(--fg)", "stroke-width": 1.5,
+        "data-tip": [NumberText.of(mark), label(value)].join(" · ") }));
+    });
     this.#svg.replaceChildren(...parts);
+  }
+}
+
+/** Only the worker sees the program. Its output goes through exactly the same
+ * parser as the initial reply. There is no message route from it to Swift. */
+class Program {
+  #worker;
+  #timer;
+  #heartbeat;
+  #ping = false;
+  #pending;
+  #next = [];
+  #frame;
+  #lifetime = new AbortController();
+  #root;
+  #output;
+  #ready;
+  #failed;
+  #colors;
+  #running = false;
+  state;
+
+  constructor(root, colors, state, failed) {
+    this.#root = root;
+    this.#colors = colors;
+    this.state = state;
+    this.#failed = failed;
+    this.#output = root.querySelector("[data-output]") ?? root.appendChild(document.createElement("div"));
+  }
+
+  async start(source) {
+    if (self.origin !== "null") throw new Error("Expected isolated drawing");
+    const body = `"use strict";
+      // An isolated WebKit content world may bypass the page CSP. WebKit's
+      // offline rules are mandatory. Remove network APIs at their definitions
+      // too, including inherited methods, before evaluating any drawing.
+      for (const name of ["Worker", "SharedWorker", "fetch", "XMLHttpRequest", "WebSocket",
+        "WebTransport", "EventSource", "importScripts", "BroadcastChannel", "RTCPeerConnection"]) {
+        for (let owner = self; owner; owner = Object.getPrototypeOf(owner)) {
+          if (Object.hasOwn(owner, name)) Object.defineProperty(owner, name, { value: undefined, configurable: false });
+        }
+      }
+      ${ticks.toString()}
+      let state, canvas;
+      onmessage = ({data}) => {
+        if (data === null) return postMessage(null);
+        state ??= data.saved ? JSON.parse(data.saved) : {};
+        canvas ??= data.canvas;
+        const {width, values, event, colors, reducedMotion, time} = data;
+        let again = false;
+        const animate = () => { again = true; };
+        const html = (() => {
+          ${source}
+        })();
+        postMessage({ html, state: JSON.stringify(state), again });
+      };`;
+    const url = URL.createObjectURL(new Blob([body], { type: "text/javascript" }));
+    try { this.#worker = new Worker(url); } finally { URL.revokeObjectURL(url); }
+    this.#worker.onerror = (event) => this.#fail(event.message);
+    this.#worker.onmessage = ({data}) => {
+      if (!this.#running) return;
+      if (data === null && this.#ping) {
+        this.#ping = false;
+        return;
+      }
+      if (!this.#pending || !data || typeof data.state !== "string" || data.state.length > 65536 ||
+          (data.html != null && typeof data.html !== "string")) return this.#fail("Invalid drawing");
+      clearTimeout(this.#timer);
+      this.#pending = false;
+      this.state = data.state;
+      try {
+        if (data.html != null) this.#output.replaceChildren(document.importNode(Cleaner.nodes(data.html), true));
+      } catch { return this.#fail("Invalid output"); }
+      this.#ready?.(true);
+      this.#ready = null;
+      if (this.#next.length) this.#send(this.#next.shift());
+      else if (data.again === true) this.#frame = requestAnimationFrame(() => this.#send({ type: "frame" }));
+    };
+    const surface = this.#root.querySelector("canvas");
+    const canvas = surface?.transferControlToOffscreen();
+    const ready = new Promise((resolve) => { this.#ready = resolve; });
+    this.#running = true;
+    // A timer or a promise in the program can also hang between input events.
+    this.#heartbeat = setInterval(() => {
+      if (this.#pending) return;
+      if (this.#ping) return this.#fail("Drawing timed out");
+      this.#ping = true;
+      this.#worker.postMessage(null);
+    }, 2000);
+    this.#send({ type: "start" }, canvas);
+    const handle = (e) => {
+      if (!e.isTrusted) return;
+      const target = e.target.closest("[data-action], canvas, input, select, textarea");
+      if (!target || !this.#root.contains(target)) return;
+      if (e.type.startsWith("pointer") && target.localName !== "canvas" && !target.hasAttribute("data-drag")) return;
+      if (e.type === "pointerdown") target.setPointerCapture(e.pointerId);
+      const box = target.getBoundingClientRect();
+      this.#send({ type: e.type, action: target.dataset.action ?? target.name, key: e.key, buttons: e.buttons,
+        x: (e.clientX - box.left) * (target.width || box.width) / box.width,
+        y: (e.clientY - box.top) * (target.height || box.height) / box.height });
+    };
+    for (const name of ["click", "input", "keydown", "pointerdown", "pointermove", "pointerup", "pointercancel"]) {
+      this.#root.addEventListener(name, handle, { signal: this.#lifetime.signal });
+    }
+    return ready;
+  }
+
+  refresh(colors) {
+    this.#colors = colors ?? this.#colors;
+    this.#send({type: "resize"});
+  }
+
+  #send(event, canvas) {
+    if (!this.#running) return;
+    cancelAnimationFrame(this.#frame);
+    if (this.#pending) {
+      if (["pointermove", "resize", "input"].includes(event.type) && this.#next.at(-1)?.type === event.type) this.#next.pop();
+      this.#next.push(event);
+      return;
+    }
+    this.#pending = true;
+    const fields = [...this.#root.querySelectorAll("input[name], select[name], textarea[name]")];
+    const values = Object.fromEntries(fields.filter((e) => e.type !== "radio" || e.checked)
+      .map((e) => [e.name, e.type === "checkbox" ? e.checked : /^(range|number)$/.test(e.type) ? e.valueAsNumber : e.value]));
+    this.#worker.postMessage({ event, values, canvas, colors: this.#colors, width: this.#root.clientWidth,
+      time: performance.now(), reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+      saved: event.type === "start" ? this.state : undefined }, canvas ? [canvas] : []);
+    this.#timer = setTimeout(() => this.#fail("Drawing timed out"), 2000);
+  }
+
+  #fail(reason) {
+    if (!this.#running) return;
+    this.#failed(reason);
+    this.stop();
+  }
+
+  stop() {
+    this.#running = false;
+    clearInterval(this.#heartbeat);
+    this.#worker?.terminate();
+    this.#lifetime.abort();
+    cancelAnimationFrame(this.#frame);
+    clearTimeout(this.#timer);
+    this.#ready?.(false);
   }
 }
 
@@ -864,11 +1169,21 @@ class Visual {
   #width = 0;
   #measured = 0;
   #redraws = [];
+  #save;
   #generation = 0;
+  #request;
+  #program;
 
   constructor() {
     this.#tip.id = "ohm-tip";
     document.addEventListener("click", (event) => this.#click(event), true);
+    for (const name of ["input", "click", "toggle", "pointerup", "keydown"]) {
+      this.#root.addEventListener(name, (event) => {
+        if (!event.isTrusted || !Visual.#chat) return;
+        clearTimeout(this.#save);
+        this.#save = setTimeout(() => this.#post({ state: this.state() }), 300);
+      }, true);
+    }
     document.addEventListener("keydown", (event) => this.#key(event), true);
     document.addEventListener("input", (event) => this.#input(event), true);
     document.addEventListener("pointermove", (event) => this.#point(event), true);
@@ -880,8 +1195,10 @@ class Visual {
   // Actions - Rendering
 
   /** Shows `source`, answering what the chat needs to know about it. */
-  async render({ source, kind, theme, state, moments, full, map }) {
-    const generation = ++this.#generation;
+  async render({ source, kind, theme, state, moments, full, map, generation: request }) {
+    this.clear();
+    this.#request = request;
+    const generation = this.#generation, scripts = [];
     this.theme(theme);
     document.documentElement.classList.toggle("ohm-full", Boolean(full));
     if (map && !WorldMap.world) WorldMap.load(JSON.parse(map));
@@ -896,20 +1213,45 @@ class Visual {
       this.#root.replaceChildren(holder);
       if (!this.#diagram(holder)) return { failure: "diagram" };
     } else {
-      this.#root.replaceChildren(document.importNode(Cleaner.nodes(source), true));
+      this.#root.replaceChildren(document.importNode(Cleaner.nodes(source, kind === "html" ? scripts : null), true));
       if (kind === "html") this.#settle(full);
       for (const holder of this.#root.querySelectorAll("pre.mermaid, pre > code.language-mermaid, [data-diagram]")) this.#diagram(holder);
     }
-    if (!this.#root.querySelector("*:not(style)") && !this.#root.textContent.trim()) return { failure: "empty" };
+    if (!scripts.length && !this.#root.querySelector("*:not(style)") && !this.#root.textContent.trim()) return { failure: "empty" };
     for (const figure of this.#root.querySelectorAll("[data-map]")) this.#map(figure);
     for (const table of this.#root.querySelectorAll("table")) this.#table(table);
+    for (const strip of this.#root.querySelectorAll("[data-spark]")) {
+      const series = strip.dataset.spark.split(",").map(Number);
+      if (series.length < 2 || !series.every(Number.isFinite)) continue;
+      const low = Math.min(...series), span = Math.max(...series) - low || 1;
+      const points = series.map((v, i) => [3 + i * 114 / (series.length - 1), 25 - (v - low) * 22 / span]);
+      const svg = Ink.canvas(120, 28, strip.getAttribute("aria-label") || series.join(", "));
+      svg.append(Ink.node("polyline", { points: points.join(" "), stroke: "currentColor", "stroke-width": 1.7, fill: "none" }),
+        Ink.node("circle", { cx: 117, cy: points.at(-1)[1], r: 2.8, fill: "currentColor" }));
+      strip.replaceChildren(svg);
+    }
     for (const link of this.#root.querySelectorAll("a[href^='http' i]")) link.setAttribute("title", link.getAttribute("href"));
     this.#tabs();
     this.#bind();
     if (moments) this.#moments();
     // There is no chat to ask in a tab.
     if (!Visual.#chat) for (const button of this.#root.querySelectorAll("[data-ask]")) button.hidden = true;
+    let steps;
+    try { steps = [...this.#root.querySelectorAll("[data-steps]")].map(walkthrough); }
+    catch { return { failure: "program", reason: "data-steps needs JSON frames with cells" }; }
     if (state) this.#restore(state);
+    for (const draw of steps) draw();
+    if (scripts.length) {
+      let error = null;
+      this.#program = new Program(this.#root, theme.values, state?.program, (reason) => { error = reason; });
+      try {
+        if (!await this.#program.start(scripts.join("\n"))) return { failure: "program", reason: error };
+      } catch {
+        this.#program.stop();
+        return { failure: "program" };
+      }
+      if (generation !== this.#generation) return null;
+    }
     this.#update();
     if (!full) for (const [side, next] of [["top", "firstElementChild"], ["bottom", "lastElementChild"]]) this.#trim(side, next);
     this.#root.append(this.#tip);
@@ -918,7 +1260,7 @@ class Visual {
     for (const scroller of this.#root.querySelectorAll(".ohm-scroll")) this.#hint(scroller);
     this.#height = 0;
     this.#resized();
-    const drawings = [...this.#root.querySelectorAll("svg")].filter((svg) => !svg.closest("button, a"));
+    const drawings = [...this.#root.querySelectorAll("svg")].filter((svg) => !svg.closest("button, a, .ohm-icon"));
     return {
       height: this.#height,
       width: this.#root.clientWidth,
@@ -930,11 +1272,16 @@ class Visual {
 
   theme({ scheme, values }) {
     const rules = Object.entries(values).map(([name, value]) => `--${name}: ${value} !important;`).join("");
+    this.#program?.refresh(values);
     this.#style.textContent = `:root { color-scheme: ${scheme} !important; ${rules} }`;
   }
 
   clear() {
+    clearTimeout(this.#save);
     this.#generation += 1;
+    this.#request = null;
+    this.#program?.stop();
+    this.#program = null;
     this.#root.replaceChildren();
   }
 
@@ -1041,7 +1388,9 @@ class Visual {
     try { spec = JSON.parse(figure.getAttribute("data-map")); } catch { return; }
     if (!WorldMap.world || !spec || typeof spec !== "object") return;
     const caption = figure.querySelector("figcaption");
-    figure.replaceChildren(WorldMap.drawing(spec, this.#width), ...(caption ? [caption] : []));
+    const redraw = () => figure.replaceChildren(WorldMap.drawing(spec, figure.clientWidth || this.#width), ...(caption ? [caption] : []));
+    redraw();
+    this.#redraws.push(redraw);
   }
 
   // Actions - Controls
@@ -1054,6 +1403,7 @@ class Visual {
       scroller.append(table);
     }
     const headers = table.tHead?.rows.length === 1 ? [...table.tHead.rows[0].cells] : [], body = table.tBodies[0];
+    if (body && table.hasAttribute("data-chart")) this.#bars(table, headers, body);
     if (!body || body.rows.length < 3 || table.getAttribute("data-sort") === "off" || table.querySelector("tbody [rowspan], tbody [colspan]")) return;
     for (const header of headers) {
       if (header.colSpan > 1 || !header.textContent.trim()) continue;
@@ -1062,6 +1412,44 @@ class Visual {
       header.setAttribute("role", "columnheader");
       header.setAttribute("aria-sort", "none");
     }
+  }
+
+  /** A numeric column as bars in the table's current order, including filters. */
+  #bars(table, headers, body) {
+    const read = (cell) => NumberText.sortKey(cell?.dataset.value ?? cell?.textContent ?? "");
+    const columns = headers.filter((header, i) => i > 0 && [...body.rows].some((row) => typeof read(row.cells[i]) === "number"));
+    if (!columns.length) return;
+    const view = document.createElement("div"), select = document.createElement("select");
+    select.setAttribute("aria-label", table.getAttribute("aria-label") || "Chart");
+    select.add(new Option("Table", ""));
+    for (const column of columns) select.add(new Option(column.textContent.trim(), column.cellIndex));
+    const scroller = table.closest(".ohm-scroll");
+    scroller.before(select, view);
+    const draw = () => {
+      view.hidden = !select.value;
+      scroller.hidden = !!select.value;
+      if (view.hidden) return;
+      const rows = [...body.rows].filter((row) => !row.hidden);
+      const points = rows.map((row) => read(row.cells[select.value]));
+      const numbers = points.filter(Number.isFinite);
+      const low = Math.min(0, ...numbers), high = Math.max(0, ...numbers);
+      const scale = (value) => (value - low) / (high - low || 1) * 100;
+      view.replaceChildren(...rows.map((row, i) => {
+        const line = document.createElement("div"), label = document.createElement("span"), mark = document.createElement("div");
+        const value = points[i], text = row.cells[select.value]?.textContent.trim();
+        line.className = "ohm-bar";
+        label.textContent = row.cells[0].textContent.trim();
+        if (Number.isFinite(value)) {
+          const from = scale(Math.min(0, value)), to = scale(Math.max(0, value));
+          mark.style.background = `linear-gradient(to right, transparent ${from}%, var(--chart-${value < 0 ? 2 : 1}) ${from}% ${to}%, transparent ${to}%)`;
+        }
+        line.append(label, mark, text || "–");
+        return line;
+      }));
+    };
+    select.addEventListener("change", draw);
+    new MutationObserver(draw).observe(body, { subtree: true, attributes: true, attributeFilter: ["hidden"], childList: true });
+    this.#outputs.push(draw);
   }
 
   #sort(header, direction) {
@@ -1163,7 +1551,7 @@ class Visual {
   // Actions - Input
 
   static #chat = window.webkit?.messageHandlers?.ohmVisual;
-  #post(message) { Visual.#chat?.postMessage(message); }
+  #post(message) { Visual.#chat?.postMessage({ generation: this.#request, ...message }); }
 
   /** Every request a visual can make starts here, with a press only a person can make. */
   #click(event) {
@@ -1218,6 +1606,7 @@ class Visual {
     const width = this.#root.clientWidth, isWider = width !== this.#measured;
     if (Math.abs(width - this.#width) > 8) {
       this.#width = width;
+      this.#program?.refresh();
       for (const redraw of this.#redraws) redraw();
       this.#update();
     }
@@ -1233,6 +1622,8 @@ class Visual {
   /** What the person changed, so a visual that was put away comes back the same. */
   state() {
     return {
+      text: this.#root.innerText.replace(/\s+/g, " ").trim(),
+      program: this.#program?.state ?? null,
       fields: [...this.#root.querySelectorAll("input, select, textarea")].map((field) => (/checkbox|radio/.test(field.type) ? field.checked : field.value)),
       open: [...this.#root.querySelectorAll("details")].map((details) => details.open),
       shown: [...this.#root.querySelectorAll("[data-show]")].map((button) => button.getAttribute("aria-selected") === "true"),
@@ -1253,7 +1644,7 @@ class Visual {
 
   /** The one drawing in the visual as a file that needs nothing else, or nil. */
   drawing() {
-    const svg = [...this.#root.querySelectorAll("svg")].find((each) => !each.closest("button, a"));
+    const svg = [...this.#root.querySelectorAll("svg")].find((each) => !each.closest("button, a, .ohm-icon"));
     if (!svg) return null;
     const copy = svg.cloneNode(true), box = svg.viewBox.baseVal, frame = svg.getBoundingClientRect();
     copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");

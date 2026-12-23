@@ -102,7 +102,7 @@ internal abstract class SyncPayloadType {
 
     /// Whether a device leaves the record `value` out of its session while it
     /// holds nothing there, so that a session lacking it is no evidence it
-    /// went: a group, or a folder marked emptied, of the open tabs.
+    /// went: a folder of the open tabs.
     public virtual bool HidesWhenEmpty(JsonObject value) => false;
 
     /// The value of this type that holds `tab`, the tab a record of the
@@ -232,12 +232,12 @@ internal abstract class SyncPayloadType {
             return marked;
         }
 
-        /// Read leniently, since a record an earlier build stored may spell
-        /// what it holds otherwise.
+        /// A folder of the open tabs shows where a tab sits in it. Read
+        /// leniently, since a record an earlier build stored may spell what it
+        /// holds otherwise.
         public override bool HidesWhenEmpty(JsonObject value) =>
             value[StoredSessionCodec.Key.Location] is JsonValue location && location.TryGetValue<string>(out var placed)
-            && TabPlacement.Named(placed)?.IsDurable == false && (value[SyncPayload.Key.EmptiedAt] is not null
-                || value[StoredSessionCodec.Key.IsGroup] is JsonValue group && group.TryGetValue<bool>(out var isGroup) && isGroup);
+            && TabPlacement.Named(placed)?.IsDurable == false;
     }
 
     private sealed class TabType() : SyncPayloadType(SyncRecordKind.Tab, TabPayload.Read) {
@@ -274,6 +274,14 @@ internal abstract class SyncPayloadType {
                 result[split] ??= (first[split] ?? second[split])?.DeepClone();
             }
             LatestFields(result, first, second, StoredSessionCodec.Key.TitleModifiedAt, StoredSessionCodec.Key.CustomTitle);
+            // An open tab belongs to the device that used it last, of those that say it's theirs.
+            result.Remove(SyncPayload.Key.OpenOn);
+            if (NativeSyncEvaluator.Placement(result).IsDurable) return;
+            var claims = new[] { first, second }.Where(side => TabPayload.Owner(side) is not null).ToArray();
+            if (claims.Length == 0) return;
+            int owner = claims.Length == 1 ? 0
+                : SyncRecordStamp.Later(NativeSyncEvaluator.Date(first, activated), NativeSyncEvaluator.Date(second, activated)) ?? winner;
+            Copy(result, claims[owner], SyncPayload.Key.OpenOn);
         }
 
         public override SyncDeletionReason? DeletionReason(JsonObject value, ArchiveReason? archiveReason, bool owningSpaceRemains,

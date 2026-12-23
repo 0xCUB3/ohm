@@ -7,6 +7,9 @@ import SwiftUI
 final class OrbitMobileCardFrames {
     // MARK: - Variables
 
+    /// Whether the fingers have the shown page away from its card, which
+    /// leaves its place empty.
+    var isShownAway = false
     @ObservationIgnored private var frames: [UUID: CGRect] = [:]
     /// Counts the shown tab's moves alone, so scrolling the other cards
     /// redraws nothing.
@@ -64,6 +67,7 @@ struct OrbitMobilePageZoom: ViewModifier, Animatable {
     func body(content: Content) -> some View {
         let path = Path(progress: reduceMotion ? 0 : progress, card: card)
         content
+            .environment(\.pageLanded, card == nil || reduceMotion ? 0 : progress)
             .clipShape(Window(path: path))
             .modifier(Placement(path: path).ignoredByLayout())
             // It already follows the page's spring, so it takes none of its own.
@@ -125,6 +129,12 @@ struct OrbitMobilePageZoom: ViewModifier, Animatable {
     }
 }
 
+extension EnvironmentValues {
+    /// How far the page is into its card, for what the finger did to it to
+    /// wear off by the time it is there.
+    @Entry var pageLanded: CGFloat = 0
+}
+
 /// The tab overview coming up behind the page as it shrinks, and going back as
 /// the page grows. It only changes how the overview is drawn: its scroll view
 /// would lay out again, and jump, for anything more.
@@ -136,6 +146,7 @@ struct OrbitMobileOverviewReveal: Transition {
     func body(content: Content, phase: TransitionPhase) -> some View {
         content
             .modifier(Depth(scale: phase.isIdentity || reduceMotion ? 1 : 0.94).ignoredByLayout())
+            .blur(radius: phase.isIdentity || reduceMotion ? 0 : OrbitMobileTokens.revealBlur)
             .opacity(phase.isIdentity ? 1 : 0)
     }
 

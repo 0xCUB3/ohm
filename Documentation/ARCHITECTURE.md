@@ -45,6 +45,8 @@ Space deletion is coordinated across browser state, website data, sync records, 
 
 Local state is durable first. CloudKit synchronizes portable Space, tab, history, and preference records while secrets remain in the Keychain. Ordered collections use fractional positions so independent devices can insert and reorder without renumbering every record. Merge behavior is deterministic, and deletion wins through tombstones.
 
+While an iPhone or iPad is linked and sync with iCloud is on, a Mac also keeps what its agents are doing in two zones of their own in the same private database, over records of a type sync already uses, so iCloud can push them to a device where Ohm is closed: titles, a few words of what an agent does, asks or came to, all in encrypted values. A chat in a Space that takes unlocking keeps its words to itself, and one in a private Space is never there. A run leaves once the person saw how it went. An answer that comes back that way is signed with the linked device's key, and a payment is never answered from outside its chat.
+
 Ohm can import browser bookmarks and sessions, and its portable archive format keeps migration separate from live CloudKit records. Archive readers validate identifiers and relationships before applying imported state.
 
 The core reads other browsers' data. Its import readers share URL and whitespace sanitation while retaining their own title limits, fallback rules, and errors. An import is one core intent, saved with its sync journal before it returns.

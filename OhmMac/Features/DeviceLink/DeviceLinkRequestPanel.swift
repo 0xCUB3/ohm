@@ -78,9 +78,11 @@ private struct DeviceLinkRequestView: View {
             : String(localized: "Now tap Connect on your \(device).")
     }
 
-    private var access: LocalizedStringKey {
+    /// A device its owner once limited stays so when it connects again.
+    private var access: String {
         request.scope >= .approve
-            ? "It can see and send tabs, and run Ask on this Mac." : "It can see and send tabs, and read Ask."
+            ? BrowserDeviceLinkAccess.linkingGrants
+            : String(localized: "It can see and send tabs and read Ask here, and they sync.")
     }
 
     // MARK: - Body
@@ -100,7 +102,7 @@ private struct DeviceLinkRequestView: View {
                 .accessibilityIdentifier("device-link-number")
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: instruction)
-                Text(access)
+                Text(verbatim: access)
             }
             .font(.callout)
             HStack {

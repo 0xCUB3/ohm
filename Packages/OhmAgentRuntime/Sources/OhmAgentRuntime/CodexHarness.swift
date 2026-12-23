@@ -26,8 +26,9 @@ public struct CodexLeanProfile: Sendable, Equatable {
 /// and supports `stop()` (`killpg` + reap) and warm-session idle hibernation.
 public actor CodexHarness: WarmSessionHarness {
     public nonisolated let kind: HarnessKind = .codex
+    public nonisolated let offers = HarnessOffers()
 
-    struct WarmKey: Equatable, Sendable {
+    struct WarmKey: WarmSessionKey {
         let permissionMode: HarnessPermissionMode
         let approvalPolicy: String
         let workingDirPath: String
@@ -309,6 +310,8 @@ public actor CodexHarness: WarmSessionHarness {
 
         await recordSpawn(pid: pid)
         var finalText = ""
+        var work = AgentWorkReader()
+        var hasThought = false
         var threadID: String?
         var rawTail = ""
         var sawFailure = false
@@ -329,9 +332,15 @@ public actor CodexHarness: WarmSessionHarness {
                     return false
                 }
                 if let id = Self.threadID(from: obj) { threadID = id }
-                for event in Self.events(from: obj, finalText: &finalText) {
+                for event in Self.events(from: obj, finalText: &finalText) + work.codexExec(obj) {
                     if case .failed = event { sawFailure = true }
-                    continuation.yield(event)
+                    if case .reasoningDelta(let thought) = event {
+                        // Each thought is a paragraph of its own.
+                        continuation.yield(.reasoningDelta(hasThought ? "\n\n" + thought : thought))
+                        hasThought = true
+                    } else {
+                        continuation.yield(event)
+                    }
                 }
                 return (obj["type"] as? String) == "turn.completed"
             })
@@ -687,10 +696,35 @@ public actor CodexHarness: WarmSessionHarness {
         }
         let model = ((opened.result?["model"] as? String) ?? (thread?["model"] as? String))?
             .trimmingCharacters(in: .whitespacesAndNewlines)
+        if request.effectivePermissionMode == .fullAccess { Self.askForSkills(on: child) }
         return .started(
             WarmSession(
                 key: key, child: child, configDirectory: catalog?.0, readBuffer: buffer, threadID: threadID,
                 resolvedModel: model?.isEmpty == true ? nil : model))
+    }
+
+    /// Codex answers for the folder it runs in.
+    private static func askForSkills(on child: SubprocessLifecycle.PersistentChild) {
+        _ = SubprocessLifecycle.writeJSONLine(
+            ["jsonrpc": "2.0", "id": "ohm-skills", "method": "skills/list", "params": [:]], to: child.inWriteFD)
+    }
+
+    nonisolated func offer(
+        in message: [String: Any], from child: SubprocessLifecycle.PersistentChild
+    ) -> HarnessOffer? {
+        let params = message["params"] as? [String: Any]
+        switch message["method"] as? String {
+        case "skills/changed":
+            Self.askForSkills(on: child)
+            return nil
+        case "thread/prediction/updated":
+            return .suggestion(from: (params?["result"] as? [String: Any])?["text"] as? String)
+        default:
+            guard message["id"] as? String == "ohm-skills",
+                let folders = (message["result"] as? [String: Any])?["data"] as? [[String: Any]]
+            else { return nil }
+            return .commands(from: folders.flatMap { $0["skills"] as? [[String: Any]] ?? [] })
+        }
     }
 
     static let supportedApprovalMethods: Set<String> = [
@@ -874,6 +908,7 @@ public actor CodexHarness: WarmSessionHarness {
         if let emittedModel, !emittedModel.isEmpty { continuation.yield(.modelResolved(emittedModel)) }
 
         var turnState = AppServerTurnState()
+        var work = AgentWorkReader()
         var usage: HarnessEvent?
         var sawFailure = false
         var sawTurnCompleted = false
@@ -884,8 +919,10 @@ public actor CodexHarness: WarmSessionHarness {
         defer { watchdog.cancel() }
 
         let threadID = warm.threadID
+        var turnID: String?
         func noteTurnID(_ raw: String?) {
             guard let id = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return }
+            turnID = id
             turn.allowInterrupt([
                 "jsonrpc": "2.0", "id": rpcID + 1, "method": "turn/interrupt",
                 "params": ["threadId": threadID, "turnId": id],
@@ -893,7 +930,9 @@ public actor CodexHarness: WarmSessionHarness {
         }
 
         while !Task.isCancelled, let line = warm.readBuffer.next(from: warm.child.outReadFD, clock: clock) {
-            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
+            guard let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any],
+                !hears(obj, from: warm.child, in: warm.key.permissionMode)
+            else { continue }
 
             if let reqMethod = obj["method"] as? String, let reqID = obj["id"] {
                 let reply: [String: Any]
@@ -952,8 +991,9 @@ public actor CodexHarness: WarmSessionHarness {
                     continuation.yield(.modelResolved(model))
                 }
             case "item/started", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
-                "item/agentMessage/delta", "item/completed":
-                for event in turnState.processNotification(method: method, params: params) {
+                "item/agentMessage/delta", "item/completed", "item/commandExecution/outputDelta", "turn/plan/updated":
+                for event in turnState.processNotification(method: method, params: params) + work.codex(method, params)
+                {
                     continuation.yield(event)
                 }
             case "thread/tokenUsage/updated":
@@ -995,6 +1035,14 @@ public actor CodexHarness: WarmSessionHarness {
                 ?? warm.child.stderr.annotate("codex app-server exited before turn.completed")
             continuation.yield(.failed(message: message))
             return (true, false, false)
+        }
+        if request.asksForSuggestion, let turnID {
+            // A Codex that can't predict says so, and nothing comes of it.
+            _ = SubprocessLifecycle.writeJSONLine(
+                [
+                    "jsonrpc": "2.0", "id": "ohm-prediction", "method": "thread/prediction/request",
+                    "params": ["threadId": threadID, "sourceTurnId": turnID],
+                ], to: warm.child.inWriteFD)
         }
         continuation.yield(.completed(finalText: turnState.finalText))
         return (true, true, true)
@@ -1067,8 +1115,9 @@ public actor CodexHarness: WarmSessionHarness {
             case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
                 guard let delta = params?["delta"] as? String, !delta.isEmpty else { return [] }
                 let itemID = (params?["itemId"] as? String) ?? ""
-                if !itemID.isEmpty { streamedReasoningItemIDs.insert(itemID) }
-                var out = delta
+                let isNew = itemID.isEmpty ? false : streamedReasoningItemIDs.insert(itemID).inserted
+                // Each thought is a paragraph of its own, or its title runs into the last one's.
+                var out = isNew && hasEmittedReasoning && !reasoningEndsWithNewline ? "\n\n" + delta : delta
                 if method == "item/reasoning/summaryTextDelta",
                     let summaryIndex = (params?["summaryIndex"] as? Int) ?? (params?["summary_index"] as? Int)
                 {
@@ -1120,7 +1169,9 @@ public actor CodexHarness: WarmSessionHarness {
                             intent: HarnessToolKind.intent(in: item)),
                     ]
                 } else if itemType == "reasoning" {
-                    if !streamedReasoningItemIDs.contains(itemID), let text = CodexHarness.reasoningText(from: item) {
+                    if !streamedReasoningItemIDs.contains(itemID), let thought = CodexHarness.reasoningText(from: item)
+                    {
+                        let text = hasEmittedReasoning && !reasoningEndsWithNewline ? "\n\n" + thought : thought
                         hasEmittedReasoning = true
                         reasoningEndsWithNewline = text.hasSuffix("\n")
                         return [.reasoningDelta(text)]
@@ -1208,6 +1259,26 @@ public actor CodexHarness: WarmSessionHarness {
     private static func appendExternalMCPServersOff(to args: inout [String], codexHome: URL) {
         for server in configuredExternalMCPServerNames(configURL: codexHome.appendingPathComponent("config.toml")) {
             args.append(contentsOf: ["-c", "mcp_servers.\(server).enabled=false"])
+        }
+        for plugin in rivalPlugins(codexHome: codexHome) {
+            args.append(contentsOf: ["-c", "plugins.\(plugin).enabled=false"])
+        }
+    }
+
+    /// The person's Codex plugins that stand in for what Ohm does, or bring a tool server of their own. Codex's computer
+    /// use tells its agent to use nothing else, which leaves Ohm's out. The others, such as for documents, stay.
+    static func rivalPlugins(codexHome: URL) -> [String] {
+        let config = (try? String(contentsOf: codexHome.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
+        let names = config.matches(of: /(?m)^\[plugins\."([\w@-]+)"\]/).map { String($0.1) }
+        return names.filter { plugin in
+            let parts = plugin.split(separator: "@", maxSplits: 1).map(String.init)
+            guard let name = parts.first, let source = parts.dropFirst().first else { return false }
+            if ["browser", "computer-use", "visualize"].contains(where: name.hasSuffix) { return true }
+            let versions = codexHome.appendingPathComponent("plugins/cache/\(source)/\(name)")
+            return (try? FileManager.default.contentsOfDirectory(at: versions, includingPropertiesForKeys: nil))?
+                .contains {
+                    FileManager.default.fileExists(atPath: $0.appendingPathComponent(".mcp.json").path)
+                } == true
         }
     }
 
@@ -1376,9 +1447,13 @@ public actor CodexHarness: WarmSessionHarness {
     }
 
     static func appServerTurnStartParams(threadID: String, request: HarnessRequest) -> [String: Any] {
+        // What Codex lists are skills, which it knows by a `$` before the name.
+        let parts =
+            request.commandParts.map { [$0.context, "$" + $0.words.dropFirst()].compactMap(\.self) }
+            ?? [request.userMessageForPersistentTurn]
         var turnParams: [String: Any] = [
             "threadId": threadID,
-            "input": [["type": "text", "text": request.userMessageForPersistentTurn]],
+            "input": parts.map { ["type": "text", "text": $0] },
             "effort": request.reasoningEffort.codexValue,
             "summary": "auto",
         ]
@@ -1727,6 +1802,17 @@ public actor CodexHarness: WarmSessionHarness {
                     nil
                 }
             return (tool, kind, target.map(HarnessToolKind.scrubURLTarget), extracted.count)
+
+        case "collabAgentToolCall":
+            let prompt = (item["prompt"] as? String)?.split(whereSeparator: \.isNewline).first.map(String.init)
+            switch item["tool"] as? String {
+            case "spawnAgent", "sendInput", "sendMessage", "followupTask": return ("agent", .agent, prompt, nil)
+            case "wait": return ("agent_wait", .agent, nil, nil)
+            default: return nil
+            }
+
+        case "contextCompaction": return ("compact", .other, nil, nil)
+        case "imageView": return ("read", .read, item["path"] as? String, nil)
 
         default:
             return nil

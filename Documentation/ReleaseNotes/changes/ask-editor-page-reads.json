@@ -1,0 +1,22 @@
+{
+  "entries": [
+    {
+      "id": "ask-code-editors",
+      "category": "fixed",
+      "message": "Ask reads the code you have in an editor, such as LeetCode's, whole and in order, and fills one with exactly the text you asked for.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-page-in-view",
+      "category": "fixed",
+      "message": "Ask looks at the page you are on when it is one of the chat's, and reads it again after you change it.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "ask-long-lists",
+      "category": "improved",
+      "message": "Ask reads long tables and chat logs in the order you see them, and knows when a page shows only part of one.",
+      "platforms": ["mac"]
+    }
+  ]
+}

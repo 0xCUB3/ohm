@@ -41,7 +41,6 @@ struct OrbitAIMemorySettingsPane: View {
     #if os(iOS)
         @State private var chosenScope: ProviderSettingsScope?
         @AppStorage("ohm.ask.attachesPage") private var attachesPageByDefault = true
-        @AppStorage("ohm.ask.defaultMac") private var defaultMacIDRaw = ""
         @AppStorage(OrbitGeneralSettingsPane.workingShelfKey) private var workingShelfEnabled = true
     #endif
 
@@ -309,8 +308,8 @@ struct OrbitAIMemorySettingsPane: View {
                 if let deviceLink = ohm?.intelligence?.deviceLink {
                     mobileAskSection(deviceLink)
                     AskChatSwipeSettings()
-                    if let ask = ohm?.intelligence?.ask, let macID = defaultMacID(deviceLink) {
-                        mobileMacSections(macScope(ask, deviceLink, defaultMacID: macID))
+                    if let ask = ohm?.intelligence?.ask, let mac = ask.macForNewChat(in: browser.selectedSpaceID) {
+                        mobileMacSections(macScope(ask, deviceLink, baseID: mac.id))
                     }
                 } else {
                     Section("Ask") {
@@ -429,19 +428,6 @@ struct OrbitAIMemorySettingsPane: View {
 
                 if deviceLink.pairedMacs.isEmpty {
                     Button("Open Devices Settings", action: onOpenDevices)
-                } else {
-                    Picker(
-                        "Default Mac",
-                        selection: Binding(
-                            get: { defaultMacID(deviceLink) ?? UUID() },
-                            set: { defaultMacIDRaw = $0.uuidString }
-                        )
-                    ) {
-                        ForEach(deviceLink.pairedMacs) { mac in
-                            Text(mac.isReachable ? mac.name : "\(mac.name) (Offline)")
-                                .tag(mac.id)
-                        }
-                    }
                 }
             } header: {
                 Text("Ask on Your Mac")
@@ -454,20 +440,15 @@ struct OrbitAIMemorySettingsPane: View {
             }
         }
 
-        private func defaultMacID(_ deviceLink: DeviceLinkSessionStore) -> UUID? {
-            let macs = deviceLink.pairedMacs.map(\.id)
-            return UUID(uuidString: defaultMacIDRaw).flatMap { macs.contains($0) ? $0 : nil } ?? macs.first
-        }
-
-        private func macScope(
-            _ ask: AskSessionStore, _ deviceLink: DeviceLinkSessionStore, defaultMacID: UUID
-        ) -> OrbitAskMacScope {
+        private func macScope(_ ask: AskSessionStore, _ deviceLink: DeviceLinkSessionStore, baseID: UUID)
+            -> OrbitAskMacScope
+        {
             let macs = deviceLink.pairedMacs
-            var scope = chosenScope ?? .linkedMac(defaultMacID)
+            var scope = chosenScope ?? .linkedMac(baseID)
             if case .linkedMac(let id) = scope, !macs.contains(where: { $0.id == id }) {
-                scope = .linkedMac(defaultMacID)
+                scope = .linkedMac(baseID)
             }
-            return OrbitAskMacScope(ask: ask, macs: macs, scope: scope, baseID: defaultMacID)
+            return OrbitAskMacScope(ask: ask, macs: macs, scope: scope, baseID: baseID)
         }
 
         /// The settings a linked Mac keeps for the chats it runs, for that Mac or all of them.

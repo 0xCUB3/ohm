@@ -235,6 +235,59 @@ final class BrowserAskMathRendererTests: XCTestCase {
         XCTAssertTrue(BrowserAskMathParser.isQuoteLine(firstLine))
     }
 
+    @MainActor
+    func testAReplyReadsTheSameInPartsAsWholeAtEveryLength() {
+        let reply = """
+            Intro, then a list:
+
+            1. One
+
+               with more
+            2. Two
+               - nested
+
+            After it.
+
+            ```swift
+            let a = 1
+
+            let b = 2
+            ```
+
+            $$
+            x = 1
+
+            y = 2
+            $$
+
+            | A | B |
+            |---|---|
+            | 1 | 2 |
+
+            <details><summary>Why</summary>
+
+            Because.
+
+            </details>
+
+            > Quoted
+
+            Done.
+            """
+        XCTAssertGreaterThan(OrbitAskMarkdown.parts(of: reply).count, 5)
+        for length in 1...reply.count {
+            let text = String(reply.prefix(length))
+            XCTAssertEqual(OrbitAskMarkdown.parts(of: text).joined(), text)
+            let blocks = OrbitAskMarkdown.pieces(of: text).flatMap { piece -> [BrowserAskMathParser.Block] in
+                if case .blocks(let blocks) = piece { blocks } else { [] }
+            }
+            let whole = OrbitAskRichBlockParser.parse(text).flatMap { segment -> [BrowserAskMathParser.Block] in
+                if case .markdown(let text) = segment { BrowserAskMathParser.blocks(in: text) } else { [] }
+            }
+            XCTAssertEqual(blocks, whole)
+        }
+    }
+
     func testListsKeepTheirMarkersNestingAndWrappedLines() {
         let markdown = """
             Here is why:
@@ -347,25 +400,22 @@ final class BrowserAskMathRendererTests: XCTestCase {
         )
     }
 
-    @MainActor
-    func testInlineMathCacheCachesFailedRenders() {
-        let cache = BrowserAskInlineMathCache()
-        let invalid = ""
-        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 1)
-        XCTAssertNil(cache.render(latex: invalid, fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 1)
-
-        let malformed = #"\frac{"#
-        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 2)
-        XCTAssertNil(cache.render(latex: malformed, fontSize: 14.5, colorScheme: .dark, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 2)
-
-        let valid = cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light, scale: 2.0)
-        XCTAssertNotNil(valid)
-        XCTAssertEqual(cache.renderAttemptCount, 3)
-        XCTAssertTrue(valid === cache.render(latex: "x^2", fontSize: 14.5, colorScheme: .light, scale: 2.0))
-        XCTAssertEqual(cache.renderAttemptCount, 3)
+    /// The math library drops part of a formula it has to break, which a width rounded to the screen's pixels is enough
+    /// for.
+    func testAFormulaIsNeverBrokenByARoundedWidth() {
+        for formula in [#"x = \frac{1}{2}"#, "O(n)", "a + b = c", "x^2"] {
+            let whole = BrowserAskDisplayMathBlock.unbroken(#"\displaystyle "# + formula)
+            for step in 0...20 {
+                let font = Math.Font(name: .latinModern, size: 13 + CGFloat(step) * 0.15)
+                func size(_ latex: String, fitting width: CGFloat?) -> CGSize {
+                    Math.typographicBounds(
+                        for: latex, fitting: .init(width: width, height: nil), font: font, style: .display
+                    ).size
+                }
+                let natural = size(whole, fitting: nil)
+                XCTAssertEqual(natural.width, size(formula, fitting: nil).width, accuracy: 0.5)
+                XCTAssertEqual(size(whole, fitting: natural.width - 0.5), natural, formula)
+            }
+        }
     }
 }

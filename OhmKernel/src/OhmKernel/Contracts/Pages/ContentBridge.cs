@@ -49,8 +49,16 @@ public sealed class ContentBridge {
         mainFrameOnly: true,
         resourceName: "first-paint.js");
 
+    /// Draws a Markdown or text file as a page to read. The platform reads
+    /// the file and opens the files it links to.
+    public static readonly ContentBridge Note = new(
+        name: "note",
+        handlerName: "ohmNote",
+        mainFrameOnly: true,
+        resourceName: "note.js");
+
     public static IReadOnlyList<ContentBridge> All { get; } =
-        [CosmeticFilter, Credentials, ReaderMode, Translation, FirstPaint];
+        [CosmeticFilter, Credentials, ReaderMode, Translation, FirstPaint, Note];
 
     #endregion
 

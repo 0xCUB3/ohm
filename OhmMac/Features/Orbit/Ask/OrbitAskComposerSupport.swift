@@ -7,7 +7,7 @@ import SwiftUI
 /// - `Return` sends (or queues when running); `⌘Return` steers immediately.
 /// - `⇧Return` / `⌥Return` inserts a newline natively.
 /// - `Esc` dismisses open suggestions, stops a running turn when empty, closes the Side drawer, or unfocuses while keeping the draft intact.
-/// - Arrows and Backspace go to the composer first, which moves through suggestions, chips and earlier prompts.
+/// - Arrows, Tab and Backspace go to the composer first, which moves through suggestions, chips and earlier prompts.
 struct OrbitAskComposerTextView: NSViewRepresentable {
     // MARK: - Types
 
@@ -18,6 +18,14 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         case down = 125
         case up = 126
         case delete = 51
+        case tab = 48
+    }
+
+    struct Ghost: Equatable {
+        /// The text it belongs to. While the field has any other, there is nothing to say.
+        let text: String
+        let words: String
+        var takesTab = false
     }
 
     // MARK: - Variables
@@ -25,7 +33,8 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
     @Binding var text: String
     /// Where the insertion point is, in UTF-16 units.
     @Binding var caret: Int
-    let placeholder: String
+    /// Gray words after the text: what to type, or what the agent suggests, which Tab takes.
+    let ghost: Ghost
     let fontSize: CGFloat
     let focusRequest: Int
     @Binding var isFocused: Bool
@@ -78,7 +87,7 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         textView.textColor = .labelColor
         textView.insertionPointColor = .labelColor
         textView.string = text
-        textView.placeholder = placeholder
+        textView.ghost = ghost
         textView.isVisible = isVisible
         textView.coordinator = context.coordinator
 
@@ -96,10 +105,7 @@ struct OrbitAskComposerTextView: NSViewRepresentable {
         textView.maxSize = NSSize(
             width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
 
-        if textView.placeholder != placeholder {
-            textView.placeholder = placeholder
-            textView.needsDisplay = true
-        }
+        textView.ghost = ghost
         let targetFont = NSFont.systemFont(ofSize: fontSize)
         if textView.font != targetFont {
             textView.font = targetFont
@@ -210,7 +216,13 @@ final class OrbitAskComposerNSTextView: NSTextView {
     private static let escapeKeyCode: UInt16 = 53
 
     weak var coordinator: OrbitAskComposerTextView.Coordinator?
-    var placeholder: String = ""
+    var ghost: OrbitAskComposerTextView.Ghost? {
+        didSet {
+            guard ghost != oldValue else { return }
+            setAccessibilityPlaceholderValue(ghost?.words)
+            needsDisplay = true
+        }
+    }
     var isVisible: Bool = true
     private var pendingFocus = false
     private var focusGeneration: UInt64 = 0
@@ -256,16 +268,25 @@ final class OrbitAskComposerNSTextView: NSTextView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
-        guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: font ?? NSFont.systemFont(ofSize: 13.5),
-            .foregroundColor: NSColor.secondaryLabelColor,
-        ]
-        let origin = NSPoint(
-            x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0),
-            y: textContainerInset.height
-        )
-        (placeholder as NSString).draw(at: origin, withAttributes: attrs)
+        guard let ghost, string == ghost.text, !hasMarkedText(), let textContainer, let layoutManager else { return }
+        var origin = NSPoint(
+            x: textContainerInset.width + textContainer.lineFragmentPadding, y: textContainerInset.height)
+        if !string.isEmpty {
+            let last = NSRange(location: layoutManager.numberOfGlyphs - 1, length: 1)
+            let end = layoutManager.boundingRect(forGlyphRange: last, in: textContainer)
+            origin = NSPoint(x: origin.x + end.maxX, y: origin.y + end.minY)
+        }
+        let font = font ?? NSFont.systemFont(ofSize: 13.5)
+        let words = NSMutableAttributedString(
+            string: ghost.words, attributes: [.font: font, .foregroundColor: NSColor.secondaryLabelColor])
+        if ghost.takesTab {
+            words.append(
+                NSAttributedString(
+                    string: "  ⇥", attributes: [.font: font, .foregroundColor: NSColor.tertiaryLabelColor]))
+        }
+        words.draw(
+            with: NSRect(x: origin.x, y: origin.y, width: bounds.width - origin.x, height: bounds.height - origin.y),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
     override func paste(_ sender: Any?) {
@@ -348,7 +369,6 @@ struct OrbitAskHostMenu: View {
 
     let ask: AskSessionStore
     let selectedHostID: UUID?
-    var isDisabled: Bool = false
     let onSelect: (UUID?) -> Void
 
     private var selectedHost: BrowserAskHost? {
@@ -384,7 +404,6 @@ struct OrbitAskHostMenu: View {
         .menuStyle(.button)
         .buttonStyle(.borderless)
         .fixedSize()
-        .disabled(isDisabled)
         .help("Switch Mac")
     }
 }

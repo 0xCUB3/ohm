@@ -28,6 +28,7 @@ final class OhmIntelligence {
             local: local(bridge, vault), remote: OhmRemoteAskBackend(bridge: bridge), deviceLink: deviceLink)
         let memory = MemorySessionStore(backend: vault)
         memory.onForget = { [weak ask] in ask?.concealMemory($0) }
+        deviceLink.onRevoke = { [weak ask] in ask?.forgetChats(of: $0) }
         askStore = ask
         self.ask = ask
         self.memory = memory
@@ -253,15 +254,6 @@ struct OhmAskTrust: Hashable, Sendable {
     var dial: TrustDialMode
     /// Hosts where agents act without asking, sorted.
     private(set) var trustedSites: [String]
-    /// Whether Ask itself acts, whose chats say what was paid. Turning its questions off is for it alone.
-    private(set) var isAsks = true
-
-    /// The same for agents that reach Ohm from the command line.
-    static var commandLine: OhmAskTrust {
-        var trust = saved
-        trust.isAsks = false
-        return trust
-    }
 
     // MARK: - Actions
 
@@ -270,7 +262,7 @@ struct OhmAskTrust: Hashable, Sendable {
 
     @MainActor func permissions(asking questions: FullAccessQuestions) -> AgentPermissions {
         AgentPermissions(
-            mode: dial, questions: isAsks ? questions : .standard,
+            mode: dial, questions: questions,
             runsCommands: UserDefaults.standard.bool(forKey: AskSessionStore.fullAccessKey))
     }
 
@@ -340,6 +332,8 @@ extension UUID {
 @MainActor
 final class OhmIntelligenceHost {
     private(set) var intelligence: OhmIntelligence?
+    /// Called once Ohm's intelligence is made, whatever asked for it.
+    @ObservationIgnored var onActivate: ((OhmIntelligence) -> Void)?
     #if os(macOS)
         /// Why the `ohm` command line tool can't reach Ohm though the person
         /// turned it on, which Settings shows.
@@ -357,22 +351,21 @@ final class OhmIntelligenceHost {
         if let intelligence { return intelligence }
         let made = make()
         intelligence = made
+        onActivate?(made)
         return made
     }
 
-    /// Makes Ohm's intelligence at launch only when the person left Device
-    /// Link hosting or peer sync on, and resumes them.
+    /// Makes Ohm's intelligence at launch on a device linked with another, whose chats it shows.
+    func activateIfLinked() {
+        if OhmDeviceLinkBridge.hasDevices { activate() }
+    }
+
+    /// Makes Ohm's intelligence at launch only when the person lets other
+    /// devices connect to this Mac, and does so again.
     func resumeHostingIfChosen() {
-        let wantsHosting = UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey)
-        let wantsPeerSync = UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.peerSyncPreferenceKey)
-        guard wantsHosting || wantsPeerSync else { return }
+        guard UserDefaults.standard.bool(forKey: DeviceLinkSessionStore.hostingPreferenceKey) else { return }
         let deviceLink = activate().deviceLink
-        if wantsHosting && deviceLink.canHost {
-            Task { await deviceLink.setHosting(true) }
-        }
-        if wantsPeerSync && !deviceLink.syncEligibleMacs.isEmpty {
-            Task { _ = await deviceLink.syncNow() }
-        }
+        if deviceLink.canHost { Task { await deviceLink.setHosting(true) } }
     }
 
     func shutdown() async {

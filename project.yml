@@ -370,6 +370,8 @@ targets:
     dependencies:
       - target: OhmShareExtension
       - target: OhmCredentialProviderExtensionMobile
+      - target: OhmNoticeExtension
+      - target: OhmWidgetExtension
       - sdk: AuthenticationServices.framework
       - sdk: CloudKit.framework
       - sdk: CoreLocation.framework
@@ -411,6 +413,57 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MOBILE_BUNDLE_IDENTIFIER).share
         PRODUCT_MODULE_NAME: OhmShareExtension
         PRODUCT_NAME: OhmShareExtension
+        TARGETED_DEVICE_FAMILY: "1,2"
+  # Words an agent's notification, which iCloud pushes while Ohm is closed.
+  OhmNoticeExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: OhmNoticeExtension
+      - path: OhmMobile/Features/AgentRuns/AgentNotice.swift
+      - path: OhmShared/Features/Ask/Models/AgentRun.swift
+      - path: OhmShared/Infrastructure/AgentRuns
+      - path: OhmShared/Resources/Localizable.xcstrings
+    dependencies:
+      - sdk: CloudKit.framework
+      - sdk: UserNotifications.framework
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: OhmNoticeExtension/Info.plist
+        # As the app's, for a team Ohm's iCloud container is closed to.
+        OHM_NOTICE_ENTITLEMENTS: OhmNoticeExtension/OhmNoticeExtension.entitlements
+        CODE_SIGN_ENTITLEMENTS: "$(OHM_NOTICE_ENTITLEMENTS)"
+        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
+        OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser
+        PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MOBILE_BUNDLE_IDENTIFIER).notices
+        PRODUCT_MODULE_NAME: OhmNoticeExtension
+        PRODUCT_NAME: OhmNoticeExtension
+        TARGETED_DEVICE_FAMILY: "1,2"
+  # The Live Activity for the agents on the person's Macs.
+  OhmWidgetExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: OhmWidgetExtension
+      - path: OhmMobile/Features/AgentRuns/AgentActivity.swift
+      - path: OhmShared/Features/Ask/Models/AgentRun.swift
+      - path: OhmShared/Resources/Localizable.xcstrings
+      - path: OhmMobile/Resources/Assets.xcassets
+    dependencies:
+      - sdk: ActivityKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: WidgetKit.framework
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: OhmWidgetExtension/Info.plist
+        IPHONEOS_DEPLOYMENT_TARGET: "26.1"
+        OHM_MOBILE_BUNDLE_IDENTIFIER: app.ohm.browser
+        PRODUCT_BUNDLE_IDENTIFIER: $(OHM_MOBILE_BUNDLE_IDENTIFIER).widgets
+        PRODUCT_MODULE_NAME: OhmWidgetExtension
+        PRODUCT_NAME: OhmWidgetExtension
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
   OhmCredentialProviderExtensionMobile:
     type: app-extension

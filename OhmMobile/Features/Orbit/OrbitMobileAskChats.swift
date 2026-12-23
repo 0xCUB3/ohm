@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// This Space's chats, beside the chat on a wide iPad and in a sheet
-/// elsewhere.
+/// This Space's chats on every Mac, or on the one the person picked, beside
+/// the chat on a wide iPad and in a sheet elsewhere.
 struct OrbitMobileAskChatList: View {
     // MARK: - Types
 
@@ -42,6 +42,7 @@ struct OrbitMobileAskChatList: View {
             section("Pinned", shelves.pinned)
             section("Active", shelves.active)
             section("Working", shelves.working)
+            section("Other Spaces", shelves.elsewhere)
             if !shelves.settled.isEmpty {
                 Section(isExpanded: query.isEmpty ? $showsSettled : .constant(true)) {
                     ForEach(shelves.settled, content: row)
@@ -71,7 +72,7 @@ struct OrbitMobileAskChatList: View {
             presenting: dialog?.renaming
         ) { chat in
             TextField("Chat title", text: $newTitle)
-            Button("Save") { if model.offers(chat) { model.askStore?.renameThread(chat.id, to: newTitle) } }
+            Button("Save") { model.askStore?.renameThread(chat.id, to: newTitle) }
             Button("Cancel", role: .cancel) {}
         }
         .onChange(of: model.presentation.surface == .locked) { _, isLocked in
@@ -93,13 +94,14 @@ struct OrbitMobileAskChatList: View {
     @ViewBuilder
     private func row(_ chat: BrowserAskThread) -> some View {
         if let ask = model.askStore {
-            let snapshot = OrbitAskSidebarRowSnapshot.from(thread: chat, ask: ask)
+            let snapshot = OrbitAskSidebarRowSnapshot.from(
+                thread: chat, ask: ask, space: model.browser.otherSpace(of: chat, in: ask))
             let isShown = chat.id == model.shownChat?.id
             Button {
                 model.openChat(chat)
             } label: {
                 OrbitAskSidebarRowContent(
-                    snapshot: snapshot, showHost: model.pairedMacs.count > 1, isSelected: isShown
+                    snapshot: snapshot, showHost: model.pairedMacs.count > 1 && ask.shownMac == nil, isSelected: isShown
                 )
                 .contentShape(.rect)
             }
@@ -152,6 +154,28 @@ private struct OrbitMobileAskChatSearch: ViewModifier {
     }
 }
 
+/// Whose chats the list shows: every Mac's, or one's.
+private struct OrbitMobileAskMacPicker: View {
+    let ask: AskSessionStore
+    let macs: [BrowserLinkedDevice]
+
+    var body: some View {
+        Picker("Mac", selection: Binding(get: { ask.shownMac?.id }, set: { ask.shownMacID = $0 })) {
+            Label("All Macs", systemImage: "desktopcomputer.and.macbook").tag(UUID?.none)
+            ForEach(macs) { mac in
+                Label(
+                    mac.isReachable ? mac.name : String(localized: "\(mac.name) (Offline)"),
+                    systemImage: mac.isReachable ? mac.symbol : "wifi.slash"
+                )
+                .tag(Optional(mac.id))
+            }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+        .labelStyle(.titleAndIcon)
+    }
+}
+
 private struct OrbitMobileAskChatHeader: View {
     let model: MobileBrowserRootModel
     @Binding var query: String
@@ -159,7 +183,21 @@ private struct OrbitMobileAskChatHeader: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                if let ask = model.askStore, model.pairedMacs.count > 1 {
+                    Menu {
+                        OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(verbatim: model.chatListTitle).font(.title2.bold()).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.footnote.bold()).foregroundStyle(.secondary)
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(.isHeader)
+                } else {
+                    Text("Chats").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                }
                 Spacer()
                 Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
                     .labelStyle(.iconOnly)
@@ -197,8 +235,13 @@ struct OrbitMobileAskChatSheet: View {
                     }
                 }
                 .animation(reduceMotion ? nil : OrbitMobileTokens.contentMotion, value: model.pages.notices.shown)
-                .navigationTitle("Chats")
+                .navigationTitle(model.chatListTitle)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbarTitleMenu {
+                    if let ask = model.askStore, model.pairedMacs.count > 1 {
+                        OrbitMobileAskMacPicker(ask: ask, macs: model.pairedMacs)
+                    }
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("New Chat", systemImage: "square.and.pencil") { model.startNewChat() }
@@ -216,16 +259,20 @@ struct OrbitMobileAskChatSheet: View {
 struct OrbitMobileAskChatMenu: View {
     let model: MobileBrowserRootModel
     let chat: BrowserAskThread
-    var offersTakeOver = false
+    /// Whether it is the menu of the chat on screen, which can also be looked through and taken over.
+    var isOpen = false
     /// Whether the list is beside the chat, which moves on to the next one when it is settled.
     var opensNext = false
 
     var body: some View {
-        if model.offers(chat), let ask = model.askStore {
+        if let ask = model.askStore, ask.isVisible(chat) {
+            if isOpen {
+                Button("Find in Chat", systemImage: "magnifyingglass") { model.askFinder.isShown = true }
+            }
             ForEach(AskChatAction.allCases.filter { $0 != .delete }) { action in
                 AskChatActionButton(action: action, chat: chat) { model.perform($0, on: $1, opensNext: opensNext) }
             }
-            if offersTakeOver, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
+            if isOpen, chat.boundTabID != nil, chat.isRunning || chat.leaseHeldByUser {
                 Button(
                     chat.leaseHeldByUser ? "Resume" : "Take Over",
                     systemImage: chat.leaseHeldByUser ? "play.circle" : "hand.raised"
@@ -233,6 +280,7 @@ struct OrbitMobileAskChatMenu: View {
                     if chat.leaseHeldByUser { ask.handBack(chat.id) } else { ask.takeOver(chat.id) }
                 }
             }
+            AskChatSpaceMenu(chat: chat, ask: ask, browser: model.browser)
         }
     }
 }

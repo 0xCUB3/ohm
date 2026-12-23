@@ -36,6 +36,9 @@ public sealed partial class NativeSessionAuthority {
 
     #region Variables
 
+    /// The last state seen to hold no tab another device closed.
+    private SessionState? settled;
+
     /// Whether this session is the disposable seed a first launch made, which
     /// never syncs.
     internal bool IsDisposableSeed {
@@ -182,9 +185,29 @@ public sealed partial class NativeSessionAuthority {
         if (!replacing) records.RequireSameSpaces(journal);
         var emptySpace = SpaceTemplate.Ordinary.Make(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid, number: 1, now);
         var result = NativeSyncSessionTransition.Prepare(journal, basis, records.Batch(), replacing, now, emptySpace, Access, ids,
-            pendingRemovals.Reasons(SyncDeletionReason.Superseded), pendingRemovals.Emptied, markPending: markPending);
+            Device?.OnScreen(WorkspaceId, basis) ?? new HashSet<Guid>(), pendingRemovals.Reasons(SyncDeletionReason.Superseded), pendingRemovals.Emptied, markPending: markPending);
         _ = result.Journal.Read();
         return new(result.Journal, result.Session, new(Copies(basis, result.Session, result.Origins), Favicon: null));
+    }
+
+    /// Closes each tab another device closed that no window shows any more, as
+    /// a merge does with one no window showed. Called with no lock held.
+    internal void LeaveClosedTabs() {
+        SessionState previous, next;
+        lock (Gate) {
+            if (ReferenceEquals(session, settled) || !TakesEdits()) return;
+            var closed = session.Spaces.SelectMany(space => space.ClosedElsewhere).ToHashSet();
+            if (closed.Count == 0) {
+                settled = session;
+                return;
+            }
+            closed.ExceptWith(device?.OnScreen(workspaceId, session) ?? new HashSet<Guid>());
+            if (closed.Count == 0) return;
+            var now = Stamp(sync?.Clock.Now ?? DateTimeOffset.UtcNow);
+            next = session with { Spaces = [.. session.Spaces.Select(space => space.Closing(closed, now))] };
+            previous = Accept(next);
+        }
+        Published(previous, next, followUp: null, SessionTabEvents.None);
     }
 
     /// The tabs repair gave a new identity that the session held before, each
@@ -246,6 +269,20 @@ public sealed partial class NativeSessionAuthority {
         var transaction = sync.BeginTransaction();
         try {
             transaction.Acknowledge(uploaded);
+            _ = transaction.Seal();
+            transaction.CommitDurably();
+        } catch (Exception error) {
+            transaction.Dispose();
+            throw Refusal(error);
+        }
+    }
+
+    /// Has this device's tabs carry its `name` and `symbol`, saved before it returns.
+    internal static void Naming(NativeSyncAuthority sync, string name, string symbol) {
+        if (ReferenceEquals(sync.Snapshot.Named(name, symbol), sync.Snapshot)) return;
+        var transaction = sync.BeginTransaction();
+        try {
+            transaction.Name(name, symbol);
             _ = transaction.Seal();
             transaction.CommitDurably();
         } catch (Exception error) {

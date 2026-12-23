@@ -49,6 +49,7 @@ struct OrbitMobileAskConversation: View {
         .task { ohm?.activate() }
         .task(id: model.shownChat?.id) {
             guard let id = model.shownChat?.id else { return }
+            await ask?.loadTurns(of: id)
             await ask?.refreshMemoryReceipts(in: id)
         }
         .task(id: shownMacID) {
@@ -76,10 +77,13 @@ struct OrbitMobileAskConversation: View {
             scrollIdentity: chat.id,
             isRunning: chat.isRunning,
             bottomInset: 12,
-            scrollToBottomTrigger: chat.turns.count
-        ) {
-            LazyVStack(alignment: .leading, spacing: 20) {
-                ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
+            scrollToBottomTrigger: chat.turns.count,
+            finder: model.askFinder,
+            quoting: model.askQuoting,
+            turnIDs: chat.turns.map(\.id)
+        ) { first in
+            VStack(alignment: .leading, spacing: 20) {
+                ForEach(Array(chat.turns.enumerated().dropFirst(first)), id: \.element.id) { index, turn in
                     VStack(alignment: .leading, spacing: 14) {
                         if index > 0,
                             let handoff = OrbitAskHandoffRow.transition(
@@ -94,6 +98,7 @@ struct OrbitMobileAskConversation: View {
                             turn: turn,
                             thread: chat,
                             ask: ask,
+                            found: model.askFinder.found(in: turn),
                             isCompact: horizontalSizeClass != .regular,
                             bodyFontSize: bodySize,
                             onEditAndResend: { model.send(.typedPrompt($0)) },
@@ -109,8 +114,19 @@ struct OrbitMobileAskConversation: View {
             .frame(maxWidth: Self.readingWidth, alignment: .leading)
             .padding(.horizontal, margin)
             .frame(maxWidth: .infinity)
+            .environment(\.orbitAskQuoting, model.askQuoting)
         }
+        .onChange(of: chat.id, initial: true) {
+            model.askQuoting.open(chat.id, in: ask)
+            model.askQuoting.lose = {
+                model.pages.notices.show(
+                    BrowserNotice(
+                        message: String(localized: "The quoted words have changed"), systemImage: "text.quote"))
+            }
+        }
+        .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
         .scrollDismissesKeyboard(.interactively)
+        .modifier(OrbitAskFinding(finder: model.askFinder, turns: chat.turns))
     }
 }
 
@@ -140,7 +156,7 @@ struct OrbitMobileAskToolbar: ToolbarContent {
                 Button("Open as Tab", systemImage: "arrow.up.left.and.arrow.down.right", action: expand)
             } else if let chat = model.shownChat {
                 Menu {
-                    OrbitMobileAskChatMenu(model: model, chat: chat, offersTakeOver: true)
+                    OrbitMobileAskChatMenu(model: model, chat: chat, isOpen: true)
                 } label: {
                     Label("More", systemImage: "ellipsis")
                 }

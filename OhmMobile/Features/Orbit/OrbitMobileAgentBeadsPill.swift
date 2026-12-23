@@ -13,7 +13,7 @@ struct OrbitMobileAgentBeadsPill: View {
     }
 
     private var liveThreads: [BrowserAskThread] {
-        Self.liveThreads(ohm: ohm, core: model.browser.core, spaceAccess: model.spaceAccess, isBlocked: isBlocked)
+        Self.liveThreads(ohm: ohm, isBlocked: isBlocked)
     }
 
     var body: some View {
@@ -55,22 +55,17 @@ struct OrbitMobileAgentBeadsPill: View {
     @MainActor
     fileprivate static func liveThreads(
         ohm: OhmIntelligenceHost?,
-        core: OhmKernel,
-        spaceAccess: BrowserSpaceAccessController,
         isBlocked: Bool
     ) -> [BrowserAskThread] {
         guard !isBlocked, let ask = ohm?.intelligence?.ask else { return [] }
-        let locked = spaceAccess.lockedSpaceIDs
-        return ask.visibleThreads(
-            within: AskScope(isSpaceLocked: locked.contains, spaceIDForTab: { core.state.spaceID(forTab: $0) })
-        )
-        .filter { $0.pendingApproval != nil || $0.isRunning }
-        .sorted { lhs, rhs in
-            let lp = lhs.pendingApproval != nil ? 1 : 0
-            let rp = rhs.pendingApproval != nil ? 1 : 0
-            if lp != rp { return lp > rp }
-            return lhs.updatedAt > rhs.updatedAt
-        }
+        return ask.visibleThreads
+            .filter { $0.pendingApproval != nil || $0.isRunning }
+            .sorted { lhs, rhs in
+                let lp = lhs.pendingApproval != nil ? 1 : 0
+                let rp = rhs.pendingApproval != nil ? 1 : 0
+                if lp != rp { return lp > rp }
+                return lhs.updatedAt > rhs.updatedAt
+            }
     }
 }
 
@@ -89,7 +84,7 @@ struct OrbitMobileAgentsSheet: View {
 
     private var liveThreads: [BrowserAskThread] {
         OrbitMobileAgentBeadsPill.liveThreads(
-            ohm: ohm, core: model.browser.core, spaceAccess: model.spaceAccess, isBlocked: isBlocked)
+            ohm: ohm, isBlocked: isBlocked)
     }
 
     var body: some View {

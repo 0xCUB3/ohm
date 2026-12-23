@@ -55,9 +55,7 @@ struct OrbitMobilePromptButton: View {
     let model: MobileBrowserRootModel
 
     private var isRunning: Bool { model.shownChat?.runningTurn != nil }
-    private var hasDraft: Bool {
-        !model.presentation.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    private var hasDraft: Bool { model.hasPrompt }
 
     // MARK: - Body
 
@@ -92,14 +90,15 @@ struct OrbitMobilePromptButton: View {
     }
 }
 
-/// What the next prompt goes with: the page, the Mac that runs it, the model
-/// and its effort.
+/// What the next prompt goes with: the page, the folder and Mac it runs in, the
+/// model and its effort.
 struct OrbitMobilePromptOptions: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
 
     @State private var showsModels = false
+    @State private var showsFolders = false
 
     private var ask: AskSessionStore? { model.askStore }
     private var isRunning: Bool { model.shownChat?.isRunning == true }
@@ -128,7 +127,7 @@ struct OrbitMobilePromptOptions: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 if let page = model.askPageContext { pageToggle(page) }
-                if model.pairedMacs.count > 1 || model.askMac?.isReachable == false { macMenu }
+                if let ask { folderButton(ask) }
                 if let mac = model.askMac, let permissions = ask?.settingsSnapshot(for: mac.id)?.permissions {
                     permissionMenu(permissions, on: mac)
                 }
@@ -175,28 +174,32 @@ struct OrbitMobilePromptOptions: View {
         .accessibilityValue(attaches ? Text("Attached") : Text("Not attached"))
     }
 
-    private var macMenu: some View {
-        Menu {
-            Picker(
-                "Mac",
-                selection: Binding(get: { model.askMac?.id }, set: { if let id = $0 { model.chooseMac(id) } })
-            ) {
-                ForEach(model.pairedMacs) { mac in
-                    Label(
-                        mac.isReachable ? mac.name : String(localized: "\(mac.name) (Offline)"),
-                        systemImage: mac.symbol
-                    )
-                    .tag(Optional(mac.id))
-                    .selectionDisabled(!mac.isReachable)
-                }
-            }
+    private func folderButton(_ ask: AskSessionStore) -> some View {
+        let folder = model.askFolder
+        let mac = model.askMac
+        let macSymbol = mac?.isReachable == false ? "wifi.slash" : mac?.symbol ?? "desktopcomputer"
+        return Button {
+            showsFolders = true
         } label: {
-            Label(
-                model.askMac?.name ?? String(localized: "Mac"),
-                systemImage: model.askMac?.isReachable == false
-                    ? "wifi.slash" : model.askMac?.symbol ?? "desktopcomputer")
+            Label {
+                HStack(spacing: 6) {
+                    if folder.path != nil { Text(verbatim: folder.name) }
+                    Text(verbatim: mac?.name ?? String(localized: "Mac"))
+                        .foregroundStyle(folder.path == nil ? .primary : .secondary)
+                }
+            } icon: {
+                Image(systemName: folder.path == nil || mac?.isReachable == false ? macSymbol : "folder")
+            }
         }
-        .disabled(isRunning)
+        .popover(isPresented: $showsFolders) {
+            OrbitAskFolderPicker(
+                ask: ask, selected: folder,
+                isRunning: isRunning && model.shownChat?.lifecycleState != .unreachable, onSelect: model.chooseFolder
+            )
+            .presentationCompactAdaptation(.popover)
+        }
+        .accessibilityLabel(Text("Folder"))
+        .accessibilityValue(Text(verbatim: [folder.name, mac?.name].compactMap(\.self).joined(separator: ", ")))
     }
 
     /// How far agents go on their own on the Mac that answers, which is that

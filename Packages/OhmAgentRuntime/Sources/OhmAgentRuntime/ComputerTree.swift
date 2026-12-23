@@ -33,6 +33,8 @@ public struct ComputerNode: Codable, Sendable, Hashable {
     /// A password field, whose value is never read.
     public let secure: Bool?
     public let bounds: ComputerBounds?
+    /// How many more rows it holds than are in view. Only given when there are some.
+    public var hiddenRows: Int?
 }
 
 /// The controls an app shows, in reading order.
@@ -64,8 +66,6 @@ public struct ComputerOutcome: Codable, Sendable, Equatable {
     // MARK: - Variables
 
     public var ok = true
-    public var app = ""
-    public var pid: Int32 = 0
     public let method: Method
     /// Only given when the app doesn't show whether the action arrived.
     public var note: String?

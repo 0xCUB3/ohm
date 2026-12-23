@@ -10,6 +10,11 @@ struct BrowserFileInputOptions {
 
 @MainActor
 final class BrowserDialogPresenter {
+    // MARK: - Static Variables
+
+    /// The color of the page a window shows, as its composition knows it.
+    static var colorBehind: (NSWindow) -> NSColor? = { _ in nil }
+
     // MARK: - Variables
 
     /// The window a question attaches to as a sheet: the key or main window,
@@ -497,7 +502,6 @@ final class BrowserDialogPresenter {
             let summary = lines.joined(separator: "\n").prefix(2_200)
             alert.informativeText = [String(summary), site]
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
-            if let text = action.text { alert.accessoryView = Self.scrolling(text) }
             alert.alertStyle = .warning
             alert.addButton(
                 withTitle: action.isThePersons ? String(localized: "Not Now") : String(localized: "Don’t Allow"))
@@ -517,24 +521,6 @@ final class BrowserDialogPresenter {
                 continuation.resume(returning: alwaysAllow ? .always : .once)
             }
         }
-    }
-
-    /// `text`, all of it, in a box that scrolls when it is long.
-    private static func scrolling(_ text: String) -> NSView {
-        let scroll = NSTextView.scrollableTextView()
-        scroll.frame = NSRect(x: 0, y: 0, width: 360, height: 160)
-        scroll.borderType = .bezelBorder
-        guard let view = scroll.documentView as? NSTextView else { return scroll }
-        view.string = text
-        view.isEditable = false
-        view.font = .systemFont(ofSize: NSFont.systemFontSize)
-        view.textContainerInset = NSSize(width: 4, height: 6)
-        if let container = view.textContainer, let layout = view.layoutManager {
-            layout.ensureLayout(for: container)
-            let height = layout.usedRect(for: container).height + 2 * view.textContainerInset.height + 4
-            scroll.frame.size.height = min(height, 200)
-        }
-        return scroll
     }
 
     /// `name` as a question may show it: without control or formatting
@@ -597,7 +583,9 @@ final class BrowserDialogPresenter {
         if comesForward, !NSApp.isActive {
             NSApp.activate(ignoringOtherApps: true)
         }
-        guard let window = preferred ?? hostWindow else {
+        let host = preferred ?? hostWindow
+        Self.adapt(alert, to: host)
+        guard let window = host else {
             dismissal?.attach { [weak alert] in
                 guard let alert, alert.window.isVisible else { return }
                 NSApp.stopModal(withCode: .cancel)
@@ -610,6 +598,13 @@ final class BrowserDialogPresenter {
             window.endSheet(alert.window, returnCode: .cancel)
         }
         alert.beginSheetModal(for: window, completionHandler: completion)
+    }
+
+    /// An alert is glass, which takes on what is behind it, so its text is light over a dark page and dark over a light one.
+    private static func adapt(_ alert: NSAlert, to window: NSWindow?) {
+        guard let window, let behind = colorBehind(window)?.usingColorSpace(.sRGB) else { return }
+        let light = 0.2126 * behind.redComponent + 0.7152 * behind.greenComponent + 0.0722 * behind.blueComponent
+        alert.window.appearance = NSAppearance(named: light < 0.4 ? .darkAqua : .aqua)
     }
 
     private func present(

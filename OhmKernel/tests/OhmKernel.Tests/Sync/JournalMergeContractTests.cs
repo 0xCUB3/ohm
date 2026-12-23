@@ -246,6 +246,10 @@ public sealed partial class BrowserContractsTests {
         forward.Merge(second);
         backward.Merge(second);
         backward.Merge(first);
+        // Each wrote what it made of the two as its own version; one of them stands once they meet.
+        Assert.True(NativeSyncEvaluator.Equivalent(forward.Value(kind, id), backward.Value(kind, id)));
+        forward.Merge(backward.Records);
+        backward.Merge(forward.Records);
         AssertSameRecords(forward, backward);
         return forward.Value(kind, id)!;
     }

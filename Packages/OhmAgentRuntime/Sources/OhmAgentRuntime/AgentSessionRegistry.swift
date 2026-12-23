@@ -515,16 +515,21 @@ public enum OhmCLIArgParser {
         "service", "computer", "sign-in", "space",
     ]
     private static let execValueFlags: Set<String> = [
-        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--space",
+        "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",
     ]
     private static let execSwitchFlags: Set<String> = ["--json", "--incognito"]
     private static let liveTargetFlags: Set<String> = ["--socket", "--nonce", "--chat", "--home-space"]
     private static let computerStringFlags: [String: String] = [
         "--app": "app", "--bundle-id": "bundleId", "--ref": "ref", "--text": "text", "--key": "key",
+        "--to-ref": "toRef", "--button": "button", "--direction": "direction", "--path": "path",
     ]
     private static let computerNumberFlags: [String: String] = [
         "--pid": "pid", "--window-id": "windowId", "--x": "x", "--y": "y", "--depth": "depth",
-        "--max-nodes": "maxNodes",
+        "--max-nodes": "maxNodes", "--to-x": "toX", "--to-y": "toY", "--count": "count", "--pages": "pages",
+        "--seconds": "seconds",
+    ]
+    private static let computerSwitchFlags: [String: String] = [
+        "--front": "front", "--replace": "replace", "--gone": "gone", "--picture": "picture", "--full": "full",
     ]
 
     /// Removes every `--socket <path>` / `--nonce <key>` pair so a pasted Connect Terminal Tools command works
@@ -648,9 +653,8 @@ public enum OhmCLIArgParser {
             let value = args[i + 1]
             i += 2
             switch flag {
-            case "--name", "--symbol", "--color", "--note", "--instructions", "--tracker":
+            case "--name", "--symbol", "--color", "--note":
                 setup[String(flag.dropFirst(2))] = value
-            case "--project-folder": setup["projectFolder"] = path(value)
             case "--folder": folder = value
             case "--pin", "--save", "--open":
                 let isFile =
@@ -716,8 +720,8 @@ public enum OhmCLIArgParser {
             } else if flag == "--modifiers" {
                 arguments["modifiers"] = .array(
                     value.split(whereSeparator: { $0 == "," || $0 == "+" }).map { .string(String($0)) })
-            } else if flag == "--front" {
-                arguments["front"] = .bool(value == "true")
+            } else if let name = computerSwitchFlags[flag] {
+                arguments[name] = .bool(value == "true")
             } else if flag == "--steps" {
                 guard let steps = try? JSONDecoder().decode(JSONValue.self, from: Data(value.utf8)) else {
                     throw AgentSessionRegistryError.invalidInput("Invalid --steps (expected a JSON array)")
@@ -829,9 +833,9 @@ public enum OhmCLIArgParser {
                         "Invalid --permission '\(args[i + 1])' (expected ask|guard|full-access)")
                 }
                 i += 2
-            case "--cwd":
+            case "--cwd", "--folder":
                 guard i + 1 < args.count else {
-                    throw AgentSessionRegistryError.invalidInput("Missing value for --cwd")
+                    throw AgentSessionRegistryError.invalidInput("Missing value for \(arg)")
                 }
                 opts.workingDirectoryPath = args[i + 1]
                 i += 2
@@ -854,6 +858,13 @@ public enum OhmCLIArgParser {
         }
         if opts.isPrivate {
             opts.permissionMode = .guardMode
+        } else if opts.workingDirectoryPath?.isEmpty == false {
+            // Whoever names a folder wants the agent to work in it. What it does on the web is asked as ever.
+            guard opts.trustDialMode != .look else {
+                throw AgentSessionRegistryError.invalidInput(
+                    "Guard mode uses no folder. Leave out --permission guard to work in one.")
+            }
+            opts.permissionMode = .fullAccess
         }
         opts.prompt = promptParts.joined(separator: " ")
         return opts

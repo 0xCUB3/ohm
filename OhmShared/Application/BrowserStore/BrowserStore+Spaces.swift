@@ -24,14 +24,6 @@ extension BrowserStore {
             SetSeparatePinnedTabs(workspaceID: workspaceID, spaceID: id, separates: true), from: self)
     }
 
-    /// Sets what every chat in a Space is told; blank text clears it.
-    func setInstructions(_ text: String, in spaceID: UUID) throws(Rejection) {
-        let owner = profileSettingsBrowser
-        try owner.family.commit(
-            SetSpaceInstructions(workspaceID: owner.family.workspaceID, spaceID: spaceID, instructions: text),
-            from: owner)
-    }
-
     /// Deletes a Space in two steps the core saves before each returns: the
     /// deletion begins, the platform erases the data of the profiles it
     /// erases, then the Space goes. Passwords and passkeys are no Space's, so
@@ -62,6 +54,8 @@ extension BrowserStore {
             throw BrowserSpaceDeletionError.missingSpace
         }
 
+        // The core's Space goes once its data has, and its chats follow the person to one that stays.
+        family.spaceWent?(id, deletion.successorID ?? heir(of: id))
         try await dataDeleter.deleteData(for: deletion)
 
         try family.commit(
@@ -69,8 +63,14 @@ extension BrowserStore {
                 workspaceID: family.workspaceID, windowID: windowID, spaceID: id,
                 operationID: operationID),
             from: self)
-        // Only where the folder is goes, never the folder.
-        BrowserSpaceFolders.shared[id] = nil
+    }
+
+    /// The Space that takes the chats of the Space `id`, which goes: the default one, or the first that stays.
+    private func heir(of id: UUID) -> UUID? {
+        guard spaceModel(id)?.settings.requiresAuthentication == false else { return nil }
+        let leaving = Set((workspaceModel?.spaceDeletions ?? []).map(\.spaceID))
+        let staying = spaceModels.map(\.id).filter { $0 != id && !leaving.contains($0) }
+        return staying.first { $0 == workspaceModel?.defaultSpaceID } ?? staying.first
     }
 
     func resumePendingSpaceDeletions(dataDeleter: any BrowserSpaceDataDeleting) async {

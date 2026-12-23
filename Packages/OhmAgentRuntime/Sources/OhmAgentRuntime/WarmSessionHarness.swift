@@ -2,15 +2,21 @@ import Darwin
 import Foundation
 import Synchronization
 
+protocol WarmSessionKey: Equatable, Sendable {
+    var permissionMode: HarnessPermissionMode { get }
+}
+
 /// An agent process that outlives the turn it was started for, so the next one skips its startup.
 protocol WarmAgentSession: Sendable {
-    associatedtype Key: Equatable, Sendable
+    associatedtype Key: WarmSessionKey
 
     /// What the process was started with. Only a turn that asks for exactly this can go on in it.
     var key: Key { get }
     var child: SubprocessLifecycle.PersistentChild { get }
     /// The private folder with the config files the process was started with.
     var configDirectory: URL? { get }
+    /// What the process printed that nobody has read yet.
+    var readBuffer: LineBuffer { get set }
 }
 
 extension WarmAgentSession {
@@ -84,6 +90,8 @@ struct WarmSessionState<Session: WarmAgentSession> {
     private(set) var idleTimeout: TimeInterval
     private(set) var spareIdleTimeout: TimeInterval
     var session: Session?
+    /// Hears what `session` says while no turn runs.
+    var idleReader: IdleReader?
     var activePID: pid_t?
     var turn: InterruptibleTurn?
     /// The private folder of a one-shot turn's config files.
@@ -113,6 +121,10 @@ protocol WarmSessionHarness: Actor, HarnessTransport {
 
     /// Ends a process that is still starting, which no session holds yet.
     func endHandshake()
+
+    /// What `message` offers the person, or nil when it is about something else. An agent that only says that its
+    /// offer changed is asked for it on `child`.
+    nonisolated func offer(in message: [String: Any], from child: SubprocessLifecycle.PersistentChild) -> HarnessOffer?
 }
 
 extension WarmSessionHarness {
@@ -122,6 +134,15 @@ extension WarmSessionHarness {
     public var hasWarmSession: Bool { warm.session?.isRunning == true }
 
     func endHandshake() {}
+
+    /// Passes on what `message` offers. Answers whether it did, and the message is done with.
+    nonisolated func hears(
+        _ message: [String: Any], from child: SubprocessLifecycle.PersistentChild, in mode: HarnessPermissionMode
+    ) -> Bool {
+        guard let offer = offer(in: message, from: child) else { return false }
+        offers.take(offer, in: mode)
+        return true
+    }
 
     // MARK: - Actions - Turns
 
@@ -183,10 +204,12 @@ extension WarmSessionHarness {
 
     /// The kept session when a turn with `key` can go on in it. One that it can't use ends.
     func takeWarmSession(key: Session.Key, where canResume: (Session) -> Bool) -> Session? {
-        guard let session = warm.session, session.key == key, canResume(session), session.isRunning else {
+        guard var session = warm.session, session.key == key, canResume(session), session.isRunning else {
             endWarmSession()
             return nil
         }
+        if let unread = warm.idleReader?.stop() { session.readBuffer = unread }
+        warm.idleReader = nil
         warm.session = nil
         warm.reuseCount += 1
         return session
@@ -276,6 +299,9 @@ extension WarmSessionHarness {
         endWarmSession()
         warm.session = session
         warm.activePID = session.child.pid
+        warm.idleReader = IdleReader(fd: session.child.outReadFD, unread: session.readBuffer) { [weak self] message in
+            self?.hears(message, from: session.child, in: session.key.permissionMode) ?? false
+        }
         scheduleIdleReap(after: isSpare ? warm.spareIdleTimeout : warm.idleTimeout)
         return true
     }
@@ -301,6 +327,8 @@ extension WarmSessionHarness {
     private func endWarmSession() {
         guard let session = warm.session else { return }
         warm.session = nil
+        _ = warm.idleReader?.stop()
+        warm.idleReader = nil
         if warm.activePID == session.child.pid { warm.activePID = nil }
         session.end()
     }

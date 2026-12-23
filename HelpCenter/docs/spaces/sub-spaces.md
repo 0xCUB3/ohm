@@ -25,7 +25,7 @@ Every Space of a group uses the same:
 Each Space keeps its own:
 
 - Current, saved and archived tabs, folders and Split View groups
-- Name, instructions, folder and note
+- Name
 - Download folder, and when it archives unused tabs
 
 Each Space of a new group has its own pinned tabs. In a group from an earlier version, they show the primary's.

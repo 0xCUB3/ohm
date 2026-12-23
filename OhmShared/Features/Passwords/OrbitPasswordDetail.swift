@@ -161,7 +161,7 @@ private struct OrbitPasswordDetail: View {
 
     private var header: some View {
         HStack(spacing: 14) {
-            OrbitPasswordSiteIcon(item: item, size: 56)
+            OrbitSiteIcon(name: item.title, sites: item.sites, size: 56)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: item.title).font(.title2.bold()).lineLimit(2).textSelection(.enabled)
                 Text("Last modified \(item.changedAt, format: Self.dateFormat)")

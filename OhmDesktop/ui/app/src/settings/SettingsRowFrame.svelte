@@ -53,7 +53,7 @@
     accessory={reset}
     onContextMenu={(event) => frame.openMenu(row, event)}
 >
-    {#if row.item === SettingsItem.contentBlockingLevel || row.note}
+    {#if row.item === SettingsItem.contentBlocking || row.note}
         <span class="settings-row-note" class:shown={row.note} style:transition={frame.fade} aria-hidden={!row.note}>
             {row.note ?? SettingsLabel.customized.text}
         </span>
