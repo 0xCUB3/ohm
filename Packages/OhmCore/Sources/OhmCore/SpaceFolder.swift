@@ -66,7 +66,7 @@ public struct SpaceFolder: Codable, Hashable, Sendable {
         return made
     }
 
-    /// The note's first lines with something in them, and when the file last changed, or nil when it can't be read.
+    /// The note's title and what comes first under its headings, up to the first divider, and when the file last changed, or nil when it can't be read.
     public func preview(ifChangedSince date: Date? = nil) -> (lines: [String], changedAt: Date)? {
         guard let noteURL,
             let changedAt = (try? FileManager.default.attributesOfItem(atPath: noteURL.path))?[.modificationDate]
@@ -75,16 +75,28 @@ public struct SpaceFolder: Codable, Hashable, Sendable {
         else { return nil }
         defer { try? file.close() }
         let text = String(decoding: (try? file.read(upToCount: Self.previewBytes)) ?? Data(), as: UTF8.self)
-        let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+        return (Self.preview(of: text), changedAt)
+    }
+
+    /// The lines of `text` worth a look: its title, then from its first heading, past any introduction, to the first
+    /// divider. A note without headings shows from the top. Properties above the title are left out.
+    static func preview(of text: String) -> [String] {
+        let isDivider = { (line: String) in line.count > 2 && Set(line).count == 1 && "-*_".contains(line.first!) }
+        var lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        if lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") { lines.removeFirst(end + 1) }
+        let title = lines.first.flatMap { $0.hasPrefix("# ") ? $0 : nil }
+        lines.removeFirst(title == nil ? 0 : 1)
+        let start = lines.firstIndex { $0.hasPrefix("#") } ?? 0
+        let shown = lines.dropFirst(start).drop(while: isDivider).prefix { !isDivider($0) }
             .filter { $0.contains { $0.isLetter || $0.isNumber } }
-        return (Array(lines.prefix(Self.previewLines)), changedAt)
+        return [title].compactMap(\.self) + shown.prefix(previewLines - 1)
     }
 
     // MARK: - Actions - Agents
 
-    /// What an agent is told of its Space's own instructions, and of this Mac's folder and note when its chat works
-    /// there. Only an unlocked Space that isn't private has any to tell.
-    public static func agentContext(instructions: String, folder: SpaceFolder?) -> String? {
+    /// What an agent is told of its Space's own instructions, the pages the person keeps there, and this Mac's folder
+    /// and note when its chat works there. Only an unlocked Space that isn't private has any to tell.
+    public static func agentContext(instructions: String, folder: SpaceFolder?, pages: [String] = []) -> String? {
         var parts: [String] = []
         if !instructions.isEmpty {
             // The tag ends where Ohm ends it, whatever the text says.
@@ -97,6 +109,13 @@ public struct SpaceFolder: Codable, Hashable, Sendable {
                 \(text)
                 </space_instructions>
                 """)
+        }
+        if !pages.isEmpty {
+            let more = pages.count > maximumListed ? "\nbrowser_tabs has the other \(pages.count - maximumListed)." : ""
+            parts.append(
+                "The person keeps these pages and files in this Space. When the work needs one, open it from here "
+                    + "instead of looking for it elsewhere:\n"
+                    + pages.prefix(maximumListed).map { "- \($0)" }.joined(separator: "\n") + more)
         }
         if let folder {
             if !folder.isThere {
