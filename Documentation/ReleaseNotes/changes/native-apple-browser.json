@@ -1524,6 +1524,18 @@
       "category": "fixed",
       "message": "The model's name stays on one line when Ask's sidebar is narrow.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "agent-tab-opens-in-place",
+      "category": "improved",
+      "message": "In the Compact layout, an agent's tab opens out of the agents' button, so your own tabs stay where they are.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "queued-message-one-click",
+      "category": "improved",
+      "message": "Send Now, Edit and Remove are one click away on a message waiting its turn in Ask.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
