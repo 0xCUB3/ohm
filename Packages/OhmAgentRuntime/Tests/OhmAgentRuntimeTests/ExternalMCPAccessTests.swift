@@ -423,7 +423,7 @@ struct ExternalClientAccessTests {
             dispatcherFactory: { identity in
                 made.increment()
                 identities.withLock { $0.append(identity) }
-                return AgentToolDispatcher(loopThreshold: 2)
+                return AgentToolDispatcher()
             },
             clientAuthorizationHandler: { identity in
                 identity.clientName == "blocked-app" ? .deny(reason: "The user hasn't allowed this app.") : .allow
@@ -453,15 +453,12 @@ struct ExternalClientAccessTests {
         #expect(server.connectedClients.map(\.identity.displayName) == ["Claude Code"])
         #expect(snapshots.withLock { $0.contains { $0.count == 1 } })
 
-        // Same connection reuses its dispatcher; with loopThreshold 2 the second identical call trips its breaker...
-        let repeatCall = try await bridge.request(
-            4, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])
+        // The same connection reuses its dispatcher, and a second client has its own.
         #expect(
-            toolText(repeatCall).contains(
-                AgentDispatchError.loopBreakerTripped(tool: "skills_list", consecutiveCount: 2).description))
+            !isToolError(
+                try await bridge.request(4, "tools/call", ["name": "skills_list", "arguments": [String: Any]()])))
         #expect(made.count == 1)
 
-        // ...but a second client has its own dispatcher and loop breaker.
         let other = try connectRaw(dir.appendingPathComponent("mcp.sock").path)
         defer { close(other) }
         let auth = try await rawRPC(
@@ -712,10 +709,6 @@ struct NewMCPToolTests {
                     AgentDispatchError.deniedByTrustDial(mode: .look, tool: "browser_evaluate").description)
         )
 
-        let tooLong = await call(
-            AgentToolDispatcher(bridge: browser), "browser_evaluate",
-            ["tabID": local, "expression": String(repeating: "x", count: 8_193)])
-        #expect(tooLong.isError && tooLong.contentJSON.contains("8192"))
         #expect(await browser.evaluatedScripts.count == 3)
 
         // Legacy typed presets still go through the read-only path.
@@ -805,9 +798,10 @@ struct NewMCPToolTests {
             await call(dispatcher, "browser_network", ["urlContains": "secret-tok"]).contentJSON)
         #expect((oracleCheck?["count"] as? Int) == 0)
 
-        for blocked in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,hi"] {
-            let result = await call(dispatcher, "browser_open", ["url": blocked, "returnSnapshot": false])
-            #expect(result.isError && result.contentJSON.contains("http or https"), "\(blocked)")
+        // A file on this Mac opens only once the person allows it, and a script is no address.
+        for blocked in ["file:///etc/passwd", "/etc/passwd", "javascript:alert(1)", "data:text/html,hi"] {
+            #expect(
+                await call(dispatcher, "browser_open", ["url": blocked, "returnSnapshot": false]).isError, "\(blocked)")
         }
         let allowed = await call(dispatcher, "browser_open", ["url": "https://example.com/", "returnSnapshot": false])
         #expect(!allowed.isError)

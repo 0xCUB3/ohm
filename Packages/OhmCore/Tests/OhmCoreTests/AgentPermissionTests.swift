@@ -6,8 +6,9 @@ import Testing
 @Suite("What agents may do in each permission mode")
 struct AgentPermissionTests {
     private func disposition(
-        _ kind: ProposedBrowserAction.Kind, _ mode: TrustDialMode, pays: Bool = false, newSite: Bool = false,
-        signedInText: String? = nil, isSwitchedOff: Bool = false, steers: Bool = false, isPrivate: Bool = false
+        _ kind: ProposedBrowserAction.Kind, _ mode: TrustDialMode, questions: FullAccessQuestions = .standard,
+        newSite: Bool = false, signedInText: String? = nil, isSwitchedOff: Bool = false, steers: Bool = false,
+        isPrivate: Bool = false
     ) -> BlastRadiusDisposition {
         var taint = ScopeTaintGate()
         taint.configure(attachedTabs: 1, isPrivate: isPrivate)
@@ -18,7 +19,7 @@ struct AgentPermissionTests {
                 kind: kind, origin: "https://shop.example", targetSummary: "x", opensNewSite: newSite,
                 signedInTextSource: signedInText, isSwitchedOff: isSwitchedOff, steersLaterChats: steers),
             taint: taint, sourceOrigin: "https://mail.example",
-            permissions: AgentPermissions(mode: mode, paysWithoutAsking: pays)
+            permissions: AgentPermissions(mode: mode, questions: questions)
         ).disposition
     }
 
@@ -36,10 +37,24 @@ struct AgentPermissionTests {
             #expect(asks(disposition(kind, .handsFree, steers: true)), "\(kind)")
         }
         #expect(asks(disposition(.pay, .handsFree)))
-        #expect(disposition(.pay, .handsFree, pays: true) == .allowSilently)
-        #expect(asks(disposition(.pay, .handsFree, pays: true, signedInText: "mail.example")))
+        #expect(disposition(.pay, .handsFree, questions: .exceptPayments) == .allowSilently)
+        #expect(asks(disposition(.pay, .handsFree, questions: .exceptPayments, signedInText: "mail.example")))
         #expect(asks(disposition(.command, .handsFree, isSwitchedOff: true)))
-        #expect(disposition(.pay, .handsFree, pays: true, isPrivate: true).isBlocked)
+        #expect(disposition(.pay, .handsFree, questions: .exceptPayments, isPrivate: true).isBlocked)
+    }
+
+    @Test("With every question off, Full Access asks nothing, and the switch means nothing in another mode")
+    func noQuestions() {
+        for kind in ProposedBrowserAction.Kind.allCases {
+            #expect(
+                disposition(
+                    kind, .handsFree, questions: .none, newSite: true, signedInText: "mail.example", isSwitchedOff: true
+                )
+                    == .allowSilently, "\(kind)")
+            #expect(disposition(kind, .handsFree, questions: .none, isPrivate: true).isBlocked, "\(kind)")
+            #expect(asks(disposition(kind, .ask, questions: .none, signedInText: "mail.example")), "\(kind)")
+        }
+        #expect(disposition(.pay, .look, questions: .none).isBlocked)
     }
 
     @Test("Ask browses freely and asks before changes, payments and new sites, whatever the payments switch says")
@@ -47,7 +62,7 @@ struct AgentPermissionTests {
         #expect(disposition(.navigate, .ask) == .allowSilently)
         #expect(asks(disposition(.navigate, .ask, newSite: true)))
         for kind in ProposedBrowserAction.Kind.allCases where kind.tier == .tier2Irreversible {
-            #expect(asks(disposition(kind, .ask, pays: true)), "\(kind)")
+            #expect(asks(disposition(kind, .ask, questions: .exceptPayments)), "\(kind)")
         }
     }
 
@@ -55,12 +70,13 @@ struct AgentPermissionTests {
     func readOnly() {
         #expect(disposition(.read, .look) == .allowSilently)
         for kind in ProposedBrowserAction.Kind.allCases where kind.tier == .tier2Irreversible {
-            #expect(disposition(kind, .look, pays: true).isBlocked, "\(kind)")
+            #expect(disposition(kind, .look, questions: .exceptPayments).isBlocked, "\(kind)")
         }
         var gate = AgentActionGate()
         gate.propose(
-            isPrivateSpace: false, isReadOnly: true, hasFullAccess: true, paysWithoutAsking: true, isPayment: true,
-            carriesSignedInText: false, isSwitchedOff: false, steersLaterChats: false, opensNewSite: false,
+            isPrivateSpace: false, isReadOnly: true, hasFullAccess: true, paysWithoutAsking: true, asksNothing: true,
+            isPayment: true, carriesSignedInText: false, isSwitchedOff: false, steersLaterChats: false,
+            opensNewSite: false,
             changesSomething: true)
         gate.approve()
         #expect(!gate.runs)

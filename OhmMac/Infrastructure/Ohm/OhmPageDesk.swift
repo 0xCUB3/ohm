@@ -1,0 +1,141 @@
+import Foundation
+
+/// Takes what a page asks while an agent works in it, such as a dialog or a file, so none of it comes up in front of the
+/// person. A page they use themselves asks them as always.
+@MainActor
+final class OhmPageDesk {
+    // MARK: - Types
+
+    typealias Reply = @MainActor @Sendable (Bool, String?) -> Void
+
+    /// What the page and the agent have for each other now.
+    private enum Waiting {
+        case nothing
+        /// The files the agent has for the chooser its next press opens.
+        case files([URL])
+        case dialog(ScriptDialogQuestion, Reply)
+    }
+
+    // MARK: - Static Variables
+
+    /// How long what a page asks still answers the agent's last action.
+    private static let echo: Duration = .seconds(1)
+
+    static let fileHint = "The page asks for a file. Use the upload action on the same ref, with `paths`."
+
+    // MARK: - Variables
+
+    private var waiting = Waiting.nothing
+    /// What the page said or wanted since the agent last heard.
+    private var notes: [String] = []
+    private var actions = 0
+    private var lastAction: ContinuousClock.Instant?
+    /// The actions under way, each until it ends or a dialog holds it up.
+    private var waits: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Whether no window shows the page.
+    private let isUnseen: () -> Bool
+
+    /// The question the page waits on an answer to, which holds up everything else in it.
+    var question: ScriptDialogQuestion? { if case .dialog(let question, _) = waiting { question } else { nil } }
+    /// Whether the chooser took the agent's files.
+    var hasFiles: Bool { if case .files = waiting { true } else { false } }
+
+    private var isAgents: Bool {
+        isUnseen() || actions > 0 || lastAction.map { $0 + Self.echo > .now } == true
+    }
+
+    // MARK: - Initializers
+
+    init(isUnseen: @escaping () -> Bool) { self.isUnseen = isUnseen }
+
+    // MARK: - Actions - The agent
+
+    /// Runs `work`, whose dialogs are the agent's. Nil when the page opened one, which `work` goes on behind.
+    func whileActing<Value: Sendable>(_ work: @escaping @MainActor () async throws -> Value) async throws -> Value? {
+        actions += 1
+        let id = UUID()
+        let task = Task { @MainActor in
+            defer {
+                actions -= 1
+                lastAction = .now
+                waits.removeValue(forKey: id)?.resume()
+            }
+            return try await work()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { waits[id] = $0 }
+        } onCancel: {
+            task.cancel()
+        }
+        return question == nil ? try await task.value : nil
+    }
+
+    func note(_ text: String) { notes.append(text) }
+
+    func give(_ files: [URL]) { waiting = .files(files) }
+
+    func takeBackFiles() { if hasFiles { waiting = .nothing } }
+
+    /// Answers the page's dialog. False when it shows none.
+    func answer(_ accepts: Bool, text: String?) -> Bool {
+        guard case .dialog(_, let reply) = waiting else { return false }
+        waiting = .nothing
+        lastAction = .now
+        reply(accepts, text)
+        return true
+    }
+
+    /// What the page said since the last time and what it asks now, for the action's result.
+    var report: String {
+        defer { notes = [] }
+        return (notes + [question?.agentPrompt].compactMap { $0 }).joined(separator: " ")
+    }
+
+    /// The agent did something here of its own, such as leaving the page.
+    func touch() { lastAction = .now }
+
+    /// The agent leaves, so nothing of the page's waits for it.
+    func close() {
+        _ = answer(false, text: nil)
+        waiting = .nothing
+    }
+
+    // MARK: - Actions - The page
+
+    /// Takes the page's dialog, or leaves it to the person.
+    func takes(_ asked: ScriptDialogQuestion, reply: @escaping Reply) -> Bool {
+        guard isAgents else { return false }
+        switch asked.kind {
+        case .alert:
+            notes.append("The page said: “\(asked.message)”.")
+            reply(true, nil)
+        case .beforeUnload:
+            reply(true, nil)
+        case .confirm, .prompt:
+            waiting = .dialog(asked, reply)
+            for wait in waits.values { wait.resume() }
+            waits = [:]
+        }
+        return true
+    }
+
+    /// The files for a chooser the page opened, none when the agent has none, or nil when the person opened it.
+    func files() -> [URL]? {
+        guard isAgents else { return nil }
+        guard case .files(let files) = waiting else {
+            notes.append(Self.fileHint)
+            return []
+        }
+        waiting = .nothing
+        return files
+    }
+}
+
+extension ScriptDialogQuestion {
+    /// The dialog as the agent reads it, with how to answer.
+    var agentPrompt: String {
+        let typed =
+            kind == .prompt ? ", with `text` to type\(defaultText.isEmpty ? "" : " instead of “\(defaultText)”")" : ""
+        return "The page asks: “\(message)”. Answer with the action accept or dismiss\(typed)."
+    }
+}

@@ -94,20 +94,31 @@ public struct BlastRadiusDecision: Sendable, Codable, Equatable {
     }
 }
 
-/// What the person lets agents do on their own: the permission mode, whether Full Access may pay on this Mac, and
+/// What Full Access still asks the person about on this Mac.
+public enum FullAccessQuestions: String, Sendable, CaseIterable {
+    /// Payments, and text from a signed-in page on its way to another site.
+    case standard
+    /// Everything but payments, as someone chose before one switch turned every question off.
+    case exceptPayments
+    case none
+}
+
+/// What the person lets agents do on their own: the permission mode, what Full Access still asks on this Mac, and
 /// whether agents may run commands. Only the person's settings make one; nothing an agent or a page says changes it.
 public struct AgentPermissions: Sendable, Equatable {
     public let mode: TrustDialMode
-    public let paysWithoutAsking: Bool
+    public let questions: FullAccessQuestions
     public let runsCommands: Bool
 
-    public init(mode: TrustDialMode, paysWithoutAsking: Bool = false, runsCommands: Bool = false) {
+    public init(mode: TrustDialMode, questions: FullAccessQuestions = .standard, runsCommands: Bool = false) {
         self.mode = mode
-        self.paysWithoutAsking = paysWithoutAsking
+        self.questions = questions
         self.runsCommands = runsCommands
     }
 
     public var hasFullAccess: Bool { mode == .handsFree }
+    /// Whether nothing at all waits for the person.
+    public var asksNothing: Bool { hasFullAccess && questions == .none }
 }
 
 /// Weighs each proposed agent action by blast radius and decides whether it runs silently, is staged as a diff, needs
@@ -125,8 +136,9 @@ public enum ActionBlastRadiusGate {
         var gate = AgentActionGate()
         gate.propose(
             isPrivateSpace: taint.isPrivateSpace, isReadOnly: permissions.mode == .look,
-            hasFullAccess: permissions.hasFullAccess, paysWithoutAsking: permissions.paysWithoutAsking,
-            isPayment: action.kind == .pay, carriesSignedInText: action.signedInTextSource != nil,
+            hasFullAccess: permissions.hasFullAccess, paysWithoutAsking: permissions.questions == .exceptPayments,
+            asksNothing: permissions.asksNothing, isPayment: action.kind == .pay,
+            carriesSignedInText: action.signedInTextSource != nil,
             isSwitchedOff: action.isSwitchedOff, steersLaterChats: action.steersLaterChats,
             opensNewSite: action.opensNewSite,
             changesSomething: tier == .tier2Irreversible)

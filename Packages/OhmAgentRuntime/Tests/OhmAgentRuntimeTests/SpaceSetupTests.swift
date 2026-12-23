@@ -126,7 +126,6 @@ private final class Desk: Sendable {
         _ arguments: [String: Any], mode: TrustDialMode = .ask, allows: Bool = true, isPrivate: Bool = false,
         whileAsked: (@Sendable () async -> Void)? = nil
     ) async -> AgentToolResult {
-        await dispatcher.resetLoopBreaker()
         return await dispatcher.dispatch(
             AgentToolCall(name: "browser_spaces", argumentsJSON: OhmJSON.string(arguments)),
             context: AgentPolicyContext(

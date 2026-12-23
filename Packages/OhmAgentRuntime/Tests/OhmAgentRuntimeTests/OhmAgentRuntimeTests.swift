@@ -196,20 +196,10 @@ struct OhmAgentRuntimeCoreTests {
         )
     }
 
-    @Test("Loop breaker trips after 3 identical consecutive calls and resets cleanly")
-    func loopBreakerTrips() async {
-        let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge(), loopThreshold: 3)
-        let call = AgentToolCall(name: "skills_list")
-        #expect(!(await dispatcher.dispatch(call)).isError)
-        #expect(!(await dispatcher.dispatch(call)).isError)
-        let third = await dispatcher.dispatch(call)
-        #expect(
-            third.isError
-                && third.contentJSON.contains(
-                    AgentDispatchError.loopBreakerTripped(tool: "skills_list", consecutiveCount: 3).description)
-        )
-        await dispatcher.resetLoopBreaker()
-        #expect(!(await dispatcher.dispatch(call)).isError)
+    @Test("The same call runs as often as it is asked for")
+    func repeatedCalls() async {
+        let dispatcher = AgentToolDispatcher(bridge: MockBrowserBridge())
+        for _ in 0..<12 { #expect(!(await dispatcher.dispatch(AgentToolCall(name: "skills_list"))).isError) }
     }
 
     @Test("Lean AgentToolCatalog keeps workspace tools off external MCP and removes speculative tools")

@@ -146,7 +146,6 @@ struct ComputerPermissionTests {
         }
         #expect(person.questions == ["use"])
         await dispatcher.resetScopeForNewRun()
-        await dispatcher.resetLoopBreaker()
         _ = await dispatcher.dispatch(call("tree"), context: person.context)
         #expect(person.questions == ["use", "use"])
         #expect(await mac.calls.isEmpty)
