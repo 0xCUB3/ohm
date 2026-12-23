@@ -50,7 +50,10 @@ struct OrbitAskTurnView: View {
     /// A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
     private var showsTimeline: Bool { turn.hasWorkLog || (turn.state.isRunning && reply.isEmpty) }
     /// The reply as far as it shows yet.
-    private var reply: String { pace?.reply(of: turn) ?? turn.reply }
+    private var reply: String {
+        let reply = pace?.reply(of: turn) ?? turn.reply
+        return turn.state.isRunning ? OrbitAskMarkdown.withWholeLinks(reply) : reply
+    }
 
     private var showsUserActions: Bool {
         #if os(iOS)
@@ -154,6 +157,7 @@ struct OrbitAskTurnView: View {
         )
         .environment(\.orbitAskVisualHost, visualHost)
         .environment(\.orbitAskHostFiles, hostFiles)
+        .environment(\.orbitAskLinks, ask.links(of: turn, in: thread))
         .environment(\.orbitAskPace, pace?.isComing(turn) == true ? pace : nil)
         .onChange(of: latest, initial: true) {
             guard running != nil || latest.state.isRunning else { return }

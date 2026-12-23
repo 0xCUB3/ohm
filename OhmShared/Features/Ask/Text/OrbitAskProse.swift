@@ -61,16 +61,6 @@ struct OrbitAskProse {
         case text([NSAttributedString])
         case block(BrowserAskMathParser.Block)
 
-        /// The texts Find in Chat looks through, in the order they are marked.
-        @MainActor var findable: [String] {
-            switch self {
-            case .text(let parts): [parts.map(\.string).joined()]
-            case .block(.code(_, let code)): [code]
-            case .block(.table(let headers, _, let rows)):
-                (headers + rows.flatMap(\.self)).map { String(BrowserAskRichParagraph.inlineMarkdown($0).characters) }
-            case .block: []
-            }
-        }
     }
 
     /// What a quote that starts with `[!NOTE]` and the like is.
@@ -114,6 +104,8 @@ struct OrbitAskProse {
     let metrics: OrbitAskTextMetrics
     let colorScheme: ColorScheme
     var isMuted = false
+    /// How the links in it show.
+    var links: OrbitAskLinks?
 
     private var color: OrbitPlatformColor { isMuted ? .orbitSecondary : .orbitPrimary }
 
@@ -121,6 +113,18 @@ struct OrbitAskProse {
 
     nonisolated private func isLike(_ other: OrbitAskProse) -> Bool {
         metrics == other.metrics && colorScheme == other.colorScheme && isMuted == other.isMuted
+            && links == other.links
+    }
+
+    /// The texts Find in Chat looks through in `section`, in the order they are marked.
+    func findable(in section: Section) -> [String] {
+        switch section {
+        case .text(let parts): [parts.map(\.string).joined()]
+        case .block(.code(_, let code)): [code]
+        case .block(.table(let headers, _, let rows)):
+            (headers + rows.flatMap(\.self)).map { cell($0, isHeader: false, alignment: .natural).string }
+        case .block: []
+        }
     }
 
     func sections(of blocks: [BrowserAskMathParser.Block]) -> [Section] {
@@ -257,10 +261,14 @@ struct OrbitAskProse {
         -> NSAttributedString
     {
         let text = NSMutableAttributedString()
+        // A site named twice in a sentence or an item shows its icon once.
+        var sites: Set<String> = []
         for run in BrowserAskRichParagraph.inlineRuns(in: words) {
             switch run {
             case .attributed(let words):
+                var last: URL?
                 for run in words.runs {
+                    defer { last = run.link }
                     // A break inside a paragraph keeps to it, and an item's lines to their item.
                     let piece = String(words[run.range].characters).replacing("\n", with: "\u{2028}")
                     let intent = run.inlinePresentationIntent ?? []
@@ -273,8 +281,21 @@ struct OrbitAskProse {
                     var look: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
                     if isCode { look[.orbitChip] = OrbitPlatformColor.orbit(light: 0, dark: 0xFFFFFF, alpha: 0.08) }
                     if intent.contains(.strikethrough) { look[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-                    if let link = run.link { look[.link] = link }
-                    text.append(NSAttributedString(string: piece, attributes: look))
+                    guard let link = run.link else {
+                        text.append(NSAttributedString(string: piece, attributes: look))
+                        continue
+                    }
+                    look[.link] = link
+                    if link != last, !isCode, !isMuted, let site = links?.site(of: link), sites.insert(site).inserted {
+                        text.append(OrbitAskSiteMark.text(site, size: size, like: look))
+                    }
+                    let isBare = !isCode && [piece, "http://" + piece].contains(link.absoluteString)
+                    if isBare, let links {
+                        look[.orbitSource] = piece
+                        text.append(NSAttributedString(string: links.name(of: link), attributes: look))
+                    } else {
+                        text.append(NSAttributedString(string: piece, attributes: look))
+                    }
                 }
             case .math(let latex, let raw, let link):
                 text.append(equation(latex, raw: raw, link: link, size: size))

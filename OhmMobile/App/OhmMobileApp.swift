@@ -93,6 +93,9 @@ private final class BrowserMobileApplication {
                 // A Space that is gone locks nothing, so its chats go on.
                 return core.state.space(spaceID).map(spaceAccess.isLocked) ?? false
             }
+            if let core, let spaceAccess {
+                intelligence.ask.sites = OrbitAskSites(core: core, isLocked: spaceAccess.isLocked)
+            }
             intelligence.ask.spaceIDForTab = { [weak core] tabID in
                 core?.state.spaceID(forTab: tabID)
             }

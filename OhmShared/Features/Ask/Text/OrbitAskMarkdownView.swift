@@ -13,6 +13,7 @@ struct OrbitAskMarkdownView: View {
     var page: BrowserAskReadPage?
 
     @Environment(\.orbitAskFound) private var found
+    @Environment(\.orbitAskLinks) private var links
 
     private var metrics: OrbitAskTextMetrics { OrbitAskTextMetrics(size: fontSize) }
 
@@ -38,7 +39,7 @@ struct OrbitAskMarkdownView: View {
     /// How many places Find in Chat has in the pieces before piece `index`.
     private func places(before index: Int, in pieces: [OrbitAskMarkdown.Piece]) -> Int {
         guard found.current != nil else { return 0 }
-        return OrbitAskFinder.texts(in: Array(pieces[..<index])).reduce(0) {
+        return OrbitAskFinder.texts(in: Array(pieces[..<index]), links: isMuted ? nil : links).reduce(0) {
             $0 + OrbitAskTextView.places(of: found.words, in: $1).count
         }
     }
@@ -88,18 +89,23 @@ private struct OrbitAskBlocksView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.orbitAskFound) private var found
+    @Environment(\.orbitAskLinks) private var links
+
+    private var prose: OrbitAskProse {
+        OrbitAskProse(
+            metrics: metrics, colorScheme: colorScheme, isMuted: isMuted, links: isMuted ? nil : links)
+    }
 
     // MARK: - Body
 
     var body: some View {
-        let prose = OrbitAskProse(metrics: metrics, colorScheme: colorScheme, isMuted: isMuted)
         let sections = prose.sections(of: blocks)
         VStack(alignment: .leading, spacing: metrics.blockSpacing) {
             ForEach(Array(sections.enumerated()), id: \.offset) { index, section in
                 let found = found.current == nil ? found : found.after(places(before: index, in: sections))
                 switch section {
                 case .text(let parts):
-                    OrbitAskText(parts: parts, found: found)
+                    OrbitAskText(parts: parts, found: found, icons: links?.sites.icons ?? [:])
                 case .block(let block):
                     view(of: block).environment(\.orbitAskFound, found).modifier(OrbitAskEaseIn())
                 }
@@ -110,7 +116,7 @@ private struct OrbitAskBlocksView: View {
     // MARK: - Actions - Subviews
 
     private func places(before index: Int, in sections: [OrbitAskProse.Section]) -> Int {
-        sections[..<index].flatMap(\.findable).reduce(0) {
+        sections[..<index].flatMap(prose.findable).reduce(0) {
             $0 + OrbitAskTextView.places(of: found.words, in: $1).count
         }
     }

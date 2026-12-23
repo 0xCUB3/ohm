@@ -786,7 +786,7 @@ private struct OrbitAskTabContent: View {
                 }
             }
             .modifier(
-                OrbitAskFinding(finder: finder, turns: thread.turns, isEnabled: !isDrawer || isComposerFocused))
+                OrbitAskFinding(finder: finder, thread: thread, ask: ask, isEnabled: !isDrawer || isComposerFocused))
         } else {
             // The composer's own placeholder already says what to do.
             Group {

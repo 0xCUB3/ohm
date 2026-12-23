@@ -2144,6 +2144,12 @@
       "category": "new",
       "message": "Pictures, videos and sounds in a chat on your Mac now show on your iPhone and iPad, and stay there when the Mac is away.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-links-show-their-site",
+      "category": "new",
+      "message": "Links in Ask's replies show their site's icon, and on the Mac a card with the page's title and address when you rest the pointer on one.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

@@ -39,6 +39,9 @@ final class BrowserMacApplication {
                 return self.browser.spaceModel(spaceID).map(self.spaceAccess.isLocked)
                     ?? (self.browser.core.state.space(spaceID) != nil)
             }
+            if let self {
+                made.ask.sites = OrbitAskSites(core: self.browser.core, isLocked: self.spaceAccess.isLocked)
+            }
             made.ask.onThreadOver = { [weak self] threadID in
                 self?.browser.closeAgentTabs(of: threadID, keepingShown: true)
             }

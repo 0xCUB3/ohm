@@ -8,6 +8,11 @@ import Synchronization
 struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     let url: URL
 
+    /// The same place in the caches folder, for what can be had again.
+    var cachesURL: URL {
+        URL(filePath: url.path().replacing(URL.applicationSupportDirectory.path(), with: URL.cachesDirectory.path()))
+    }
+
     init(url: URL) {
         self.url = url
     }

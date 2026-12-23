@@ -225,6 +225,8 @@ final class AskSessionStore {
     @ObservationIgnored private let works: AskStepWorkArchive
     /// What chats that run on paired Macs show.
     @ObservationIgnored let files: AskFileCache
+    /// What Ohm knows of the sites replies link to.
+    @ObservationIgnored var sites: OrbitAskSites?
     @ObservationIgnored private let macArchive: OhmLocalArchive<[UUID: AskMacModels]>
     @ObservationIgnored let lastFolders: AskLastFolders
     /// What this Mac's folders say of themselves and what the person chose for each, by path. Only the choices are kept.
@@ -293,8 +295,7 @@ final class AskSessionStore {
             url: archive.url.deletingLastPathComponent().appending(path: "mac-models.json"))
         let folder = archive.url.deletingLastPathComponent()
         works = AskStepWorkArchive(folder: folder.appending(path: "Work"))
-        let caches = folder.path().replacing(URL.applicationSupportDirectory.path(), with: URL.cachesDirectory.path())
-        files = AskFileCache(folder: URL(filePath: caches).appending(path: "Files"))
+        files = AskFileCache(folder: OhmLocalArchive<Data>(url: folder.appending(path: "Files")).cachesURL)
         folderArchive = OhmLocalArchive(url: archive.url.deletingLastPathComponent().appending(path: "folders.json"))
         self.reconnectDelays = reconnectDelays
         _ = OrbitGeneralSettingsPane.migrateWorkingShelfPreference()

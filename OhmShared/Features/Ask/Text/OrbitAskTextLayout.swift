@@ -5,6 +5,8 @@ extension NSAttributedString.Key {
     static let orbitLine = NSAttributedString.Key("ohm.ask.line")
     /// A ground with round corners behind inline code, given as its color.
     static let orbitChip = NSAttributedString.Key("ohm.ask.chip")
+    /// The host of the site whose icon is drawn there.
+    static let orbitSite = NSAttributedString.Key("ohm.ask.site")
     /// What a list marker, an equation or a picture is copied as.
     static let orbitSource = NSAttributedString.Key("ohm.ask.source")
 }
@@ -28,6 +30,60 @@ final class OrbitAskLineMark: NSObject {
         self.number = number
         self.numberEnd = numberEnd
         self.bar = bar
+    }
+}
+
+/// The room a site's icon takes before a link's words: one letter of no width that a line never breaks after, widened.
+/// The icon is drawn there, so it neither makes the line taller nor moves a word when it comes later.
+enum OrbitAskSiteMark {
+    static let letter = "\u{2060}"
+
+    /// As tall as a capital letter, which stands on the same line.
+    static func side(in font: OrbitPlatformFont) -> CGFloat { (font.capHeight * 1.15).rounded() }
+
+    static func text(_ site: String, size: CGFloat, like look: [NSAttributedString.Key: Any]) -> NSAttributedString {
+        let font = look[.font] as? OrbitPlatformFont ?? .systemFont(ofSize: size)
+        return NSAttributedString(
+            string: letter,
+            attributes: look.merging([
+                .orbitSite: site, .orbitSource: "", .kern: side(in: font) + (size * 0.25).rounded(),
+            ]) { $1 })
+    }
+
+    @MainActor
+    static func draw(_ icon: FaviconAssets.Image?, in box: CGRect, isDark: Bool) {
+        guard let icon, let image = OrbitFaviconCache.shared.image(for: icon, targetPoints: box.width) else {
+            #if os(macOS)
+                let look = NSImage.SymbolConfiguration(pointSize: box.height * 0.92, weight: .regular)
+                    .applying(.init(hierarchicalColor: .secondaryLabelColor))
+                let globe = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(look)
+                globe?.draw(in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            #else
+                UIImage(systemName: "globe")?.withTintColor(.secondaryLabel).draw(in: box)
+            #endif
+            return
+        }
+        #if os(macOS)
+            let context = NSGraphicsContext.current?.cgContext
+        #else
+            let context = UIGraphicsGetCurrentContext()
+        #endif
+        context?.saveGState()
+        context?.addPath(CGPath(roundedRect: box, cornerWidth: 2, cornerHeight: 2, transform: nil))
+        context?.clip()
+        if isDark, OrbitFaviconCache.shared.isDarkMark(icon) {
+            context?.setFillColor(CGColor(gray: 1, alpha: 1))
+            context?.fill(box)
+        }
+        #if os(macOS)
+            image.draw(
+                in: box, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true,
+                hints: [.interpolation: NSImageInterpolation.high.rawValue])
+        #else
+            image.draw(in: box)
+        #endif
+        context?.restoreGState()
     }
 }
 
@@ -60,6 +116,13 @@ final class OrbitAskTextLayout: NSLayoutManager {
     /// The places Find in Chat marks, and the one it is at.
     var found: [NSRange] = []
     var current: NSRange?
+    /// The icons of the sites it links to, by host, and nil for one that has none. One not looked up yet isn't there.
+    var icons: [String: FaviconAssets.Image?] = [:] {
+        didSet { if icons != oldValue { changed() } }
+    }
+    var isDark = false {
+        didSet { if isDark != oldValue { changed() } }
+    }
     /// The part of a selection that began in another text.
     var selected: NSRange? {
         didSet { if selected != oldValue { changed() } }
@@ -180,6 +243,21 @@ final class OrbitAskTextLayout: NSLayoutManager {
         guard glyphs.length > 0, let storage = textStorage, let container = textContainers.first else { return }
         super.drawGlyphs(forGlyphRange: glyphs, at: origin)
         let characters = characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+        storage.enumerateAttribute(.orbitSite, in: characters) { site, range, _ in
+            guard let icon = (site as? String).flatMap({ self.icons[$0] }),
+                let font = storage.attribute(.font, at: range.location, effectiveRange: nil) as? OrbitPlatformFont
+            else { return }
+            let glyph = self.glyphIndexForCharacter(at: range.location)
+            let line = self.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            let place = self.location(forGlyphAt: glyph)
+            let side = OrbitAskSiteMark.side(in: font)
+            let box = CGRect(
+                x: origin.x + line.minX + place.x,
+                y: origin.y + line.minY + place.y - (font.capHeight + side) / 2, width: side, height: side)
+            let isDark = self.isDark
+            // Text is only ever drawn there.
+            MainActor.assumeIsolated { OrbitAskSiteMark.draw(icon, in: box, isDark: isDark) }
+        }
         storage.enumerateAttribute(.attachment, in: characters) { formula, range, _ in
             guard let shapes = (formula as? BrowserAskFormulaAttachment)?.shapes else { return }
             let glyph = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)

@@ -25,14 +25,14 @@ final class OrbitAskFinder {
     // MARK: - Actions
 
     /// Looks through `turns` again, staying at the place shown while it is still there.
-    func look(in turns: [BrowserAskTurn]) {
+    func look(in turns: [BrowserAskTurn], links: (BrowserAskTurn) -> OrbitAskLinks?) {
         let shown = place
         places =
             words.isEmpty || !isShown
             ? []
             : turns.flatMap { turn in
                 let reply = OrbitAskMarkdown.pieces(of: turn.reply, about: turn.citedPage)
-                let texts = [turn.displayPrompt] + Self.texts(in: reply)
+                let texts = [turn.displayPrompt] + Self.texts(in: reply, links: links(turn))
                 let count = texts.reduce(0) { $0 + OrbitAskTextView.places(of: words, in: $1).count }
                 return (0..<count).map { Place(turnID: turn.id, index: $0) }
             }
@@ -58,11 +58,11 @@ final class OrbitAskFinder {
     }
 
     /// The texts `pieces` of a reply are set as, in order.
-    static func texts(in pieces: [OrbitAskMarkdown.Piece]) -> [String] {
-        let prose = OrbitAskProse(metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light)
+    static func texts(in pieces: [OrbitAskMarkdown.Piece], links: OrbitAskLinks?) -> [String] {
+        let prose = OrbitAskProse(metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light, links: links)
         return pieces.flatMap { piece -> [String] in
             guard case .blocks(let blocks) = piece else { return [] }
-            return prose.sections(of: blocks).flatMap(\.findable)
+            return prose.sections(of: blocks).flatMap(prose.findable)
         }
     }
 }
@@ -137,7 +137,8 @@ struct OrbitAskFinding: ViewModifier {
     // MARK: - Variables
 
     let finder: OrbitAskFinder
-    let turns: [BrowserAskTurn]
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
     /// Whether ⌘F means this chat, rather than the page beside it.
     var isEnabled = true
 
@@ -148,14 +149,15 @@ struct OrbitAskFinding: ViewModifier {
             .background {
                 Button("Find in Chat") { finder.isShown = true }
                     .keyboardShortcut("f")
-                    .disabled(!isEnabled || turns.isEmpty)
+                    .disabled(!isEnabled || thread.turns.isEmpty)
                     .opacity(0)
                     .accessibilityHidden(true)
             }
             .onChange(of: [
-                finder.words, "\(finder.isShown)", "\(turns.count)", "\(turns.last?.state.isRunning == true)",
+                finder.words, "\(finder.isShown)", "\(thread.turns.count)",
+                "\(thread.turns.last?.state.isRunning == true)",
             ]) {
-                finder.look(in: turns)
+                finder.look(in: thread.turns) { ask.links(of: $0, in: thread) }
             }
     }
 }

@@ -44,6 +44,23 @@ enum OrbitAskMarkdown {
         return pieces
     }
 
+    /// `text` without a link at its end that is still being written, which would change its words as it closes.
+    static func withWholeLinks(_ text: String) -> String {
+        let line = text.suffix(from: text.lastIndex(where: \.isNewline).map(text.index(after:)) ?? text.startIndex)
+        // `[words`, `[words]`, `[words](address`, or an address that goes on.
+        guard
+            let link = line.firstMatch(of: /!?\[[^\[\]]{0,300}(?:\](?:\([^()\s]*)?)?$/)?.range
+                ?? line.firstMatch(of: /https?:\/\/\S*$/)?.range,
+            // Code has brackets of its own, and so has an equation.
+            !line[..<link.lowerBound].hasSuffix("\\"),
+            // The address of a link that just closed isn't one by itself.
+            !line[..<link.lowerBound].hasSuffix("]("),
+            line[..<link.lowerBound].count(where: { $0 == "`" }).isMultiple(of: 2),
+            text.ranges(of: "\n```").count.isMultiple(of: 2) != text.hasPrefix("```")
+        else { return text }
+        return String(text[..<link.lowerBound])
+    }
+
     /// The files of the device the chat runs on that `text` shows as pictures, videos and sounds.
     static func files(in text: String) -> [String] {
         guard text.contains("![") else { return [] }

@@ -97,7 +97,23 @@ extension OrbitAskTextView {
 
     func deselect() { if selectedRange().length > 0 { setSelectedRange(NSRange(location: 0, length: 0)) } }
 
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        OrbitAskLinkCard.shared.point(at: convert(event.locationInWindow, from: nil), in: self)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        OrbitAskLinkCard.shared.point(at: nil, in: self)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        OrbitAskLinkCard.shared.hide()
+        super.scrollWheel(with: event)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        OrbitAskLinkCard.shared.hide()
         press = event.locationInWindow
         wasScrolled = true
         quoting?.begin(in: self)
@@ -194,6 +210,13 @@ extension OrbitAskTextView: NSTextViewDelegate {
         guard let url = link as? URL ?? (link as? String).flatMap(URL.init(string:)) else { return false }
         openURL?(url)
         return true
+    }
+
+    /// The card says where a link goes.
+    func textView(
+        _ textView: NSTextView, willDisplayToolTip tooltip: String, forCharacterAt characterIndex: Int
+    ) -> String? {
+        nil
     }
 }
 
