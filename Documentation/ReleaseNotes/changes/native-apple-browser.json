@@ -1928,6 +1928,12 @@
       "category": "new",
       "message": "A long chat in a wide window has a mark for each of your messages at its side. Point at one to see what it says, and click to go there.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "ask-footnotes",
+      "category": "improved",
+      "message": "Footnotes in Ask's replies show as small raised numbers.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
