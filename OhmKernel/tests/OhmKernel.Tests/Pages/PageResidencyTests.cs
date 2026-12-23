@@ -51,6 +51,25 @@ public sealed partial class BrowserContractsTests {
         [.. binding.Commands.OfType<ClosePage>().Where(closing => closing.KeepsState).Select(closing => closing.PageId)];
 
     [Fact]
+    public void PressureLeavesAnAgentsOwnPagesUntilThePersonTakesThem() {
+        var (app, engine, binding, clock, workspace, window, space, _) = ResidentHost();
+        using var disposal = app;
+        var (tab, page) = (Guid.NewGuid(), Guid.NewGuid());
+        app.Send(new OpenAgentTab(workspace, space, tab, Guid.NewGuid(), "https://agent.example/"));
+        app.Send(new OpenPage(page, workspace, space, tab, window));
+        app.Report(engine, new PageCreated(page));
+        app.Report(engine, new PageStateChanged(page, Showing("https://agent.example/")));
+        ShowNewTab(app, engine, clock, workspace, window, space, "https://shown.example/");
+        app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical));
+        Assert.DoesNotContain(page, UnloadedPages(binding));
+
+        app.Send(new MoveTab(workspace, space, tab, TabPlacement.Current, null, null, LeavesSplit: false));
+        clock.Now += TimeSpan.FromMinutes(1);
+        app.Send(new ReportMemoryPressure(MemoryPressureLevel.Critical));
+        Assert.Contains(page, UnloadedPages(binding));
+    }
+
+    [Fact]
     public void PressureUnloadsThePagesOffScreenLongestAndNeverOneShownPlayingOrKeptLoaded() {
         var (app, engine, binding, clock, workspace, window, space, keptTab) = ResidentHost();
         using var disposal = app;
