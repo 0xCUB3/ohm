@@ -297,6 +297,8 @@ struct OrbitUnboxedTabListView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    /// The card the finger picked up to move.
+    @State private var heldID: UUID?
 
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
@@ -361,6 +363,9 @@ struct OrbitUnboxedTabListView: View {
                         }
                     }
                 }
+                // As in Safari, a tap beside the cards goes back to the page.
+                .contentShape(.rect)
+                .onTapGesture { model.send(.close) }
                 // The page shrinks into its card, so the card has to be there.
                 .onAppear { if let selectedTabID { scroll.scrollTo(selectedTabID, anchor: .center) } }
             }
@@ -467,7 +472,9 @@ struct OrbitUnboxedTabListView: View {
                     alignment: .top)
         ]
         return LazyVGrid(columns: columns, spacing: 20) {
-            ForEach(tabs) { tabCard($0) }
+            ForEach(tabs) { tab in
+                tabCard(tab).modifier(OrbitMobileTabReorder(tab: tab, browser: browser, heldID: $heldID))
+            }
         }
         .frame(maxWidth: .infinity)
     }

@@ -13,7 +13,7 @@ struct OrbitIPhoneShellView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var scrollObserver = OrbitWebViewScrollObserver()
-    @State private var swipe = OrbitMobileTabSwipe()
+    @State private var drag = OrbitMobilePageDrag()
     @State private var cardFrames = OrbitMobileCardFrames()
     /// The safe areas with the keyboard down, which the page keeps while the
     /// keyboard comes and goes.
@@ -27,6 +27,8 @@ struct OrbitIPhoneShellView: View {
     private var activePage: MobileBrowserPage? { model.selectedSpaceIsLocked ? nil : model.selectedPage }
     private var isShowingEmptyState: Bool { browser.shownTab.map(OrbitMobileTokens.isStartSurface) ?? true }
     private var isShowingOverview: Bool { presentation.surface == .overview }
+    /// The tabs are behind the page before the finger lets go of it.
+    private var showsTabs: Bool { isShowingOverview || drag.showsTabs }
 
     /// The bar over the page. It collapses only over a page that scrolls.
     private var bars: BrowserPresentation.Bars {
@@ -73,25 +75,30 @@ struct OrbitIPhoneShellView: View {
             browser.shownSpace.flatMap {
                 spaceAccess.isLocked($0) ? nil : OrbitUnboxedTabListView.orderedTabs(in: $0)
             } ?? []
+        // Past the last tab a swipe makes a new one, unless that one is empty.
+        let canAddTab = !isShowingEmptyState && !model.selectedSpaceIsLocked && tabs.last?.id == browser.shownTab?.id
 
         ZStack(alignment: barIsOnTop ? .top : .bottom) {
             Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
 
             ZStack {
-                if isShowingOverview {
+                if showsTabs {
                     OrbitMobileTabOverview(
                         model: model, hasDownloads: hasActiveDownloads, frames: cardFrames,
                         togglePrivateBrowsing: onTogglePrivateBrowsing
                     )
+                    .modifier(OrbitMobileHeldOverview(isHeld: !isShowingOverview))
                     .transition(OrbitMobileOverviewReveal(reduceMotion: reduceMotion))
                 }
             }
-            .animation(OrbitMobileTokens.pageMotion, value: isShowingOverview)
+            .animation(OrbitMobileTokens.pageMotion, value: showsTabs)
 
             OrbitMobilePageStage(
                 model: model,
                 tabs: tabs,
-                swipe: swipe,
+                drag: drag,
+                isInCard: isShowingOverview,
+                canAddTab: canAddTab,
                 topBarInset: topBarInset,
                 safeArea: safeArea,
                 coversBottomSafeArea: !(bars == .hidden && presentation.isKeyboardShown),
@@ -105,8 +112,8 @@ struct OrbitIPhoneShellView: View {
             ZStack(alignment: .bottom) {
                 if showsBar {
                     OrbitIPhoneBar(
-                        model: model, tabs: tabs, swipe: swipe, scroll: scrollObserver, bars: bars,
-                        isOnTop: barIsOnTop, onTogglePrivateBrowsing: onTogglePrivateBrowsing
+                        model: model, tabs: tabs, drag: drag, canAddTab: canAddTab, scroll: scrollObserver,
+                        bars: bars, isOnTop: barIsOnTop, onTogglePrivateBrowsing: onTogglePrivateBrowsing
                     )
                     .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
                     .padding(.horizontal, barIsOnTop ? 8 : 16)
@@ -119,10 +126,13 @@ struct OrbitIPhoneShellView: View {
                     }
                     .transition(.opacity)
                 }
-                if isShowingOverview {
-                    OrbitMobileOverviewBar(model: model).transition(.opacity)
+                if showsTabs {
+                    OrbitMobileOverviewBar(model: model)
+                        .modifier(OrbitMobileHeldOverview(isHeld: !isShowingOverview))
+                        .transition(.opacity)
                 }
             }
+            .animation(OrbitMobileTokens.pageMotion, value: showsTabs)
             .animation(reduceMotion ? nil : OrbitMobileTokens.tabMotion, value: bars)
             // The field rides up with the keyboard. The bar it came out of stays.
             .frame(maxHeight: .infinity, alignment: barIsOnTop ? .top : .bottom)
@@ -153,6 +163,7 @@ struct OrbitIPhoneShellView: View {
                     safeArea = $0
                 }
         }
+        .onChange(of: drag.showsTabs) { _, showsTabs in cardFrames.isShownAway = showsTabs }
         .onChange(of: activePage?.tabID, initial: true) { _, _ in
             scrollObserver.observe(activePage?.webView)
         }
@@ -160,6 +171,19 @@ struct OrbitIPhoneShellView: View {
             scrollObserver.isCollapsed = { [model] in model.presentation.bars == .collapsed }
             scrollObserver.settle = { [model] in model.send(.scrolled(isCollapsed: $0)) }
         }
+    }
+}
+
+/// The tab overview behind a page the finger still has: out of focus, and out
+/// of reach until the finger lets go.
+private struct OrbitMobileHeldOverview: ViewModifier {
+    let isHeld: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .blur(radius: isHeld ? OrbitMobileTokens.revealBlur : 0)
+            .allowsHitTesting(!isHeld)
+            .accessibilityHidden(isHeld)
     }
 }
 

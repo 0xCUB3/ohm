@@ -1706,6 +1706,24 @@
       "category": "improved",
       "message": "Notes and other files you click in a chat open in a tab in Ohm. Markdown shows as a page you can read, and follows the file as it changes.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "iphone-swipe-up-opens-tabs",
+      "category": "fixed",
+      "message": "Swipe up from the address bar to see your tabs. The page follows your finger the whole way, and swiping past the last tab opens a new one, as in Safari.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "mobile-drag-tabs-to-reorder",
+      "category": "new",
+      "message": "Hold a tab and drag it to put it somewhere else, in the tab overview on iPhone and in the tab strip on iPad.",
+      "platforms": ["ios"]
+    },
+    {
+      "id": "iphone-address-and-tabs-menus",
+      "category": "improved",
+      "message": "Hold the address to copy it or paste and go, hold the Tabs button to close this tab or all of them, and tap beside the tabs to go back to your page.",
+      "platforms": ["ios"]
     }
   ]
 }
