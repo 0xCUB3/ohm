@@ -1634,6 +1634,12 @@
       "category": "fixed",
       "message": "Formulas in Ask are never cut short, whatever their size.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "agent-tab-back-after-quit",
+      "category": "fixed",
+      "message": "The page you're working in with Ask comes back with its chat when you reopen Ohm.",
+      "platforms": ["mac"]
     }
   ]
 }
