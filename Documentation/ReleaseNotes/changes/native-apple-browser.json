@@ -2048,6 +2048,12 @@
       "category": "new",
       "message": "Videos and sound files in Ask's replies play right in the chat, once you press play.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-reads-quotes-aloud",
+      "category": "fixed",
+      "message": "Reading a reply aloud no longer says the marks of a quote in it.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
