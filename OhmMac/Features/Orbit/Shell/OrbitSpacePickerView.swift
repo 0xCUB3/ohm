@@ -156,12 +156,10 @@ struct OrbitSpacePickerMenu: View {
 
             Divider()
 
-            Button("New Space", systemImage: "plus") {
-                do {
-                    try model.browser.addSpace()
-                } catch {
-                    model.chrome.showNotice(.failure(error.localizedDescription))
-                }
+            Button("New Space…", systemImage: "plus") { model.spaceSheet = .new }
+
+            if let space = activeSpace, !model.spaceAccess.isLocked(space) {
+                Button("Edit Space…", systemImage: "pencil") { model.spaceSheet = .edit(space.id) }
             }
 
             Button("Manage Spaces…", systemImage: "gearshape") {

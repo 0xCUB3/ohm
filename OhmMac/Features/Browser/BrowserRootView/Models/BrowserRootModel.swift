@@ -40,6 +40,8 @@ final class BrowserRootModel {
     }
 
     let extensionSidePanel = BrowserExtensionSidePanelHost()
+    /// The Space the window makes or edits in a sheet.
+    var spaceSheet: SpaceSheet.Subject?
 
     init(
         browser: BrowserStore,

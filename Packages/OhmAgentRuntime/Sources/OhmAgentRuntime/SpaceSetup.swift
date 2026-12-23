@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import OhmCore
 import OhmMemory
 
 // MARK: - Types
@@ -40,14 +41,21 @@ public struct AgentSpaceContents: Sendable, Equatable {
     public let color: String
     public let pages: [Page]
     public let chats: [Chat]
+    public let instructions: String
+    public let folder: SpaceFolder?
 
-    public init(id: UUID, name: String, symbol: String?, color: String, pages: [Page] = [], chats: [Chat] = []) {
+    public init(
+        id: UUID, name: String, symbol: String?, color: String, pages: [Page] = [], chats: [Chat] = [],
+        instructions: String = "", folder: SpaceFolder? = nil
+    ) {
         self.id = id
         self.name = name
         self.symbol = symbol
         self.color = color
         self.pages = pages
         self.chats = chats
+        self.instructions = instructions
+        self.folder = folder
     }
 }
 
@@ -78,6 +86,8 @@ public struct SpaceSetup: Sendable, Equatable, Decodable {
     private static let maximumPages = 400
     /// What fits in the one question the person answers, which leaves nothing out.
     static let maximumQuestion = 2_000
+    /// The core holds no more.
+    private static let maximumInstructions = 4_000
 
     // MARK: - Variables
 
@@ -89,6 +99,14 @@ public struct SpaceSetup: Sendable, Equatable, Decodable {
     public private(set) var pages: [Page]?
     public internal(set) var chat: Chat?
     public let note: String?
+    /// What every chat in the Space is told, or blank for nothing.
+    public private(set) var instructions: String?
+    /// The folder the Space's new chats work in on this Mac.
+    public internal(set) var projectFolder: String?
+    /// The note in that folder that keeps track of the work.
+    public let tracker: String?
+    /// Whether a new Space shares the sign-ins of the one the agent works in, as one the person makes does.
+    public let sharesSignIns: Bool?
 
     // MARK: - Initializers
 
@@ -97,7 +115,7 @@ public struct SpaceSetup: Sendable, Equatable, Decodable {
             self = try JSONDecoder().decode(Self.self, from: JSONSerialization.data(withJSONObject: arguments))
         } catch {
             throw AgentDispatchError.invalidArguments(
-                "A setup is {space, name?, symbol?, color?, pages?: [{url, as?: pinned|saved|open, folder?, title?}], chat?: {folder?, message?}, note?}."
+                "A setup is {space, name?, symbol?, color?, pages?: [{url, as?: pinned|saved|open, folder?, title?}], chat?: {folder?, message?}, note?, instructions?, projectFolder?, tracker?, sharesSignIns?}."
             )
         }
         guard !space.allSatisfy(\.isWhitespace), name?.allSatisfy(\.isWhitespace) != true else {
@@ -106,12 +124,32 @@ public struct SpaceSetup: Sendable, Equatable, Decodable {
         guard pages?.count ?? 0 <= Self.maximumPages else {
             throw AgentDispatchError.invalidArguments("Set up at most \(Self.maximumPages) pages at a time.")
         }
+        instructions = instructions.map(Self.visible)
+        guard instructions?.utf16.count ?? 0 <= Self.maximumInstructions else {
+            throw AgentDispatchError.invalidArguments(
+                "Instructions can have up to \(Self.maximumInstructions) characters. Keep the rest in the project's files."
+            )
+        }
         var known: Set<String> = []
         pages = try pages?.map { page in
             var page = page
             page.url = try Self.address(page.url)
             return page
         }.filter { known.insert(Self.key($0.url)).inserted }
+    }
+
+    // MARK: - Actions - Instructions
+
+    /// `text` without the characters a person reading it wouldn't see, so what they allow is all that is kept.
+    private static func visible(_ text: String) -> String {
+        let shown = text.replacing("\r\n", with: "\n").unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control: scalar == "\n"
+            case .format, .lineSeparator, .paragraphSeparator, .surrogate, .privateUse, .unassigned: false
+            default: !scalar.properties.isDefaultIgnorableCodePoint
+            }
+        }
+        return String(String.UnicodeScalarView(shown)).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: - Actions - Notes
@@ -188,16 +226,22 @@ public struct SpaceSetupChanges: Sendable, Equatable {
     public let note: String?
     /// The note memory has already.
     let noteID: String?
+    /// The instructions to set, blank to clear them.
+    public let instructions: String?
+    public let folder: SpaceFolder?
+    /// The Space a new one shares its sign-ins, history and lock with.
+    public let partner: AgentSpaceSummary?
 
     public var isEmpty: Bool {
         spaceID != nil && newName == nil && symbol == nil && color == nil && added.isEmpty && moved.isEmpty
-            && chat == nil && note == nil
+            && chat == nil && note == nil && instructions == nil && folder == nil
     }
 
-    /// Every change, one a line.
+    /// Every change, one a line. The instructions themselves go with the question, whole.
     var question: String {
         let title = Self.shown(newName ?? spaceName)
         var lines = [spaceID == nil ? "Set up a new Space, “\(title)”" : "Change the Space “\(Self.shown(spaceName))”"]
+        if let partner { lines.append("• Share sign-ins, history and the lock with “\(Self.shown(partner.name))”") }
         if newName != nil, spaceID != nil { lines.append("• Rename it “\(title)”") }
         if let symbol { lines.append("• Give it the symbol \(Self.shown(symbol))") }
         if let color { lines.append("• Make it \(color)") }
@@ -212,13 +256,26 @@ public struct SpaceSetupChanges: Sendable, Equatable {
             lines.append("• Start a chat\(folder)" + (chat.message.map { ": “\(Self.shown($0))”" } ?? ""))
         }
         if let note { lines.append("• Remember “\(Self.shown(note))”") }
+        if let folder {
+            lines.append("• Have new chats work in \(Self.shown(folder.path))")
+            if let note = folder.note { lines.append("• Track the work in \(Self.shown(note))") }
+        }
+        if let instructions {
+            lines.append(
+                instructions.isEmpty
+                    ? "• Clear the instructions its chats follow" : "• Have every chat in it follow these instructions:"
+            )
+        }
         return lines.joined(separator: "\n")
     }
 
     // MARK: - Initializers
 
     /// What `setup` changes in `space`, or makes when there is none. `noteID` is its note's when memory has it.
-    init(_ setup: SpaceSetup, in space: AgentSpaceContents?, noteID: String? = nil) {
+    init(
+        _ setup: SpaceSetup, in space: AgentSpaceContents?, noteID: String? = nil, partner: AgentSpaceSummary? = nil
+    ) {
+        self.partner = space == nil && setup.sharesSignIns != false ? partner : nil
         func new(_ wanted: String?, from current: String?) -> String? { wanted == current ? nil : wanted }
         spaceID = space?.id
         spaceName = space?.name ?? setup.name ?? setup.space
@@ -245,12 +302,24 @@ public struct SpaceSetupChanges: Sendable, Equatable {
         }
         (self.added, self.moved, self.kept) = (added, moved, kept)
 
-        chatID = setup.chat.flatMap { chat in
+        if let path = setup.projectFolder ?? (setup.tracker == nil ? nil : space?.folder?.path) {
+            let current = space?.folder?.path == path ? space?.folder : nil
+            let wanted = SpaceFolder(path: path, note: setup.tracker ?? current?.note)
+            folder = wanted == current ? nil : wanted
+        } else {
+            folder = nil
+        }
+        instructions = new(setup.instructions, from: space?.instructions ?? "")
+
+        // A chat that names no folder works in the Space's.
+        var wantedChat = setup.chat
+        wantedChat?.folder = setup.chat?.folder ?? folder?.path ?? space?.folder?.path
+        chatID = wantedChat.flatMap { chat in
             space?.chats.first {
                 $0.folder == chat.folder && (chat.message.map($0.messages.contains) ?? true)
             }?.id
         }
-        chat = chatID == nil ? setup.chat : nil
+        chat = chatID == nil ? wantedChat : nil
         note = noteID == nil ? setup.note : nil
         self.noteID = noteID
     }
@@ -301,9 +370,17 @@ public struct SpaceSetupReport: Sendable, Encodable {
     public var pages: [Page]
     public var chat: Item?
     public var note: Item?
+    /// What the Space holds now.
+    public let instructions: String?
+    public let projectFolder: String?
+    public let tracker: String?
 
     /// How things stand when `changes` leaves everything as it is.
-    init(_ changes: SpaceSetupChanges) {
+    init(_ changes: SpaceSetupChanges, of current: AgentSpaceContents? = nil) {
+        let folder = changes.folder ?? current?.folder
+        instructions = changes.instructions ?? current?.instructions
+        projectFolder = folder?.path
+        tracker = folder?.note
         space = Item(id: changes.spaceID?.uuidString ?? "", status: "unchanged")
         pages = changes.kept.map { Page($0.page, tabID: $0.id, status: "unchanged") }
         chat = changes.chatID.map { Item(id: $0.uuidString, status: "unchanged") }
@@ -314,7 +391,9 @@ public struct SpaceSetupReport: Sendable, Encodable {
     public init(_ changes: SpaceSetupChanges, in spaceID: UUID) {
         self.init(changes)
         changed = true
-        let changesSpace = changes.newName != nil || changes.symbol != nil || changes.color != nil
+        let changesSpace =
+            changes.newName != nil || changes.symbol != nil || changes.color != nil
+            || changes.instructions != nil || changes.folder != nil
         space = Item(
             id: spaceID.uuidString,
             status: changes.spaceID == nil ? "created" : changesSpace ? "changed" : "unchanged")

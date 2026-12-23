@@ -34,15 +34,4 @@ extension BrowserStore {
     func credentialSpaceIDs(of spaceID: UUID) -> [UUID] {
         (try? credentialAccess(.read, in: spaceID).vaults) ?? [spaceID]
     }
-
-    // MARK: - Actions - Changing groups
-
-    /// Adds a Sub-Space right after `spaceID`, which joins that Space's group,
-    /// and shows it in this window. Throws the rule that refused it, such as
-    /// the Space limit.
-    func addSubSpace(after spaceID: UUID) throws(Rejection) {
-        try family.commit(
-            AddSubSpace(workspaceID: family.workspaceID, windowID: windowID, spaceID: UUID(), fromSpaceID: spaceID),
-            from: self)
-    }
 }

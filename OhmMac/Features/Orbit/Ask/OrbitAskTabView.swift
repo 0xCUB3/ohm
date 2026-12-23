@@ -337,12 +337,15 @@ private struct OrbitAskTabContent: View {
 
     private func startFreshThread() -> BrowserAskThread {
         let created = ask.startThread(select: boundThreadID == nil, adoptsUnsavedComposer: true)
-        if let boundThreadID {
-            ask.bindThread(created.id, toTab: model?.browser.shownTab?.id, spaceID: model?.browser.shownSpace?.id)
-            boundThreadID.wrappedValue = created.id
-        }
+        joinSpace(created.id, with: boundThreadID == nil ? nil : model?.browser.shownTab?.id)
+        boundThreadID?.wrappedValue = created.id
         header.showsThreadList = false
         return created
+    }
+
+    /// Puts new chat `id` in the Space the window shows, whose folder and instructions it starts with.
+    private func joinSpace(_ id: UUID, with tabID: UUID? = nil) {
+        ask.bindThread(id, toTab: tabID, spaceID: model?.browser.shownSpace?.id)
     }
 
     // MARK: - Actions - Header & Threads
@@ -486,6 +489,7 @@ private struct OrbitAskTabContent: View {
 
     private func newThread() {
         let created = ask.startThread(select: boundThreadID == nil)
+        joinSpace(created.id)
         selectThread(created.id)
         requestComposerFocus()
     }

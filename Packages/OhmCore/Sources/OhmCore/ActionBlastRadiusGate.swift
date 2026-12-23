@@ -40,6 +40,8 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
     public var signedInTextSource: String?
     /// A separate switch the person left off covers the action, such as running commands.
     public var isSwitchedOff: Bool
+    /// Every later chat in a Space would follow what the action sets, so the person reads it first in every mode.
+    public var steersLaterChats: Bool
 
     public init(
         kind: Kind,
@@ -49,7 +51,8 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         isUndoable: Bool = false,
         opensNewSite: Bool = false,
         signedInTextSource: String? = nil,
-        isSwitchedOff: Bool = false
+        isSwitchedOff: Bool = false,
+        steersLaterChats: Bool = false
     ) {
         self.kind = kind
         self.origin = origin
@@ -59,6 +62,7 @@ public struct ProposedBrowserAction: Sendable, Codable, Equatable {
         self.opensNewSite = opensNewSite
         self.signedInTextSource = signedInTextSource
         self.isSwitchedOff = isSwitchedOff
+        self.steersLaterChats = steersLaterChats
     }
 
     public var tier: ActionBlastRadiusTier { kind.tier }
@@ -123,7 +127,8 @@ public enum ActionBlastRadiusGate {
             isPrivateSpace: taint.isPrivateSpace, isReadOnly: permissions.mode == .look,
             hasFullAccess: permissions.hasFullAccess, paysWithoutAsking: permissions.paysWithoutAsking,
             isPayment: action.kind == .pay, carriesSignedInText: action.signedInTextSource != nil,
-            isSwitchedOff: action.isSwitchedOff, opensNewSite: action.opensNewSite,
+            isSwitchedOff: action.isSwitchedOff, steersLaterChats: action.steersLaterChats,
+            opensNewSite: action.opensNewSite,
             changesSomething: tier == .tier2Irreversible)
 
         if taint.isPrivateSpace {
@@ -152,6 +157,9 @@ public enum ActionBlastRadiusGate {
             if action.isSwitchedOff {
                 return decision(
                     .requireExplicitApproval(reason: "Running commands is turned off for agents in Settings."))
+            }
+            if action.steersLaterChats {
+                return decision(.requireExplicitApproval(reason: "Every chat in this Space would follow it."))
             }
             if action.kind == .pay {
                 return decision(.requireExplicitApproval(reason: "This is a payment. It may not be refundable."))

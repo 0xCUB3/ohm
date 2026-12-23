@@ -619,6 +619,8 @@ public protocol OhmBrowserBridge: Sendable {
     func offerUndo(ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void) async
     /// The Space with this ID or name, or nil when there is none. Throws for one out of the agent's reach.
     func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents?
+    /// The Space a new one shares its sign-ins with unless told not to: the one the agent works in, while it is open.
+    func spaceToShare() async -> AgentSpaceSummary?
     /// Makes `changes` without moving the person to them, and offers to take them back. `remember` keeps the setup's note
     /// in the Space and answers what forgets it.
     func setUpSpace(
@@ -800,6 +802,7 @@ extension OhmBrowserBridge {
         ofForgetting note: String, bringingBack: @escaping @Sendable () async throws -> Void
     ) async {}
 
+    public func spaceToShare() async -> AgentSpaceSummary? { nil }
     public func spaceContents(of space: String, includingChats: Bool) async throws -> AgentSpaceContents? {
         throw BrowserBridgeError.unsupportedAction("browser_spaces")
     }

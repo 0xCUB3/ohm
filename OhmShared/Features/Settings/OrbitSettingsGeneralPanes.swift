@@ -638,16 +638,15 @@ struct OrbitSpacesSettingsPane: View {
 
     #if os(macOS)
         @State private var selectedSpaceID: UUID?
-    #else
-        @State private var renamingSpace: SpaceModel?
-        @State private var draftName = ""
+        @State private var renameError: String?
     #endif
-    @State private var renameError: String?
+    @State private var editedSpace: SpaceSheet.Subject?
     @State private var deletingSpace: SpaceModel?
     @State private var errorMessage: String?
 
     var body: some View {
         content
+            .sheet(item: $editedSpace) { SpaceSheet($0, browser: browser, access: spaceAccess) }
             .confirmationDialog(
                 "Delete “\(deletingSpace?.settings.name ?? "")”?",
                 isPresented: .isPresent($deletingSpace),
@@ -707,6 +706,7 @@ struct OrbitSpacesSettingsPane: View {
                                 OrbitSpaceNameField(name: space.settings.name) { rename(space, to: $0) }
                             }
                             OrbitSettingsCaption(failure: renameError)
+                            Button("Edit Space…") { editedSpace = .edit(space.id) }
                             OrbitSpaceBrowsingRows(browser: browser, space: space)
                         }
                     }
@@ -714,7 +714,7 @@ struct OrbitSpacesSettingsPane: View {
                     .frame(maxHeight: .infinity, alignment: .top)
                 }
             } footer: {
-                Button("New Space", systemImage: "plus", action: addSpace)
+                Button("New Space…", systemImage: "plus") { editedSpace = .new }
                     .orbitSettingsListButton()
                     .help("New Space")
                 Button("Delete Space", systemImage: "minus") { deletingSpace = selectedSpace }
@@ -753,15 +753,13 @@ struct OrbitSpacesSettingsPane: View {
                                 .tint(.red)
                             }
                             if !isLocked {
-                                Button("Rename", systemImage: "pencil") {
-                                    beginRenaming(space)
-                                }
-                                .tint(.accentColor)
+                                Button("Edit", systemImage: "pencil") { editedSpace = .edit(space.id) }
+                                    .tint(.accentColor)
                             }
                         }
                     }
 
-                    Button("New Space", systemImage: "plus", action: addSpace)
+                    Button("New Space…", systemImage: "plus") { editedSpace = .new }
 
                     if let errorMessage {
                         Text(errorMessage)
@@ -775,33 +773,6 @@ struct OrbitSpacesSettingsPane: View {
                 }
             }
             .formStyle(.grouped)
-            .sheet(item: $renamingSpace) { space in
-                NavigationStack {
-                    Form {
-                        TextField("Space Name", text: $draftName)
-                            .onSubmit { rename(space, to: draftName) }
-                        if let renameError {
-                            Text(renameError)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
-                    }
-                    .formStyle(.grouped)
-                    .navigationTitle("Rename Space")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") {
-                                renameError = nil
-                                renamingSpace = nil
-                            }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Save") { rename(space, to: draftName) }
-                                .disabled(draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
-                    }
-                }
-            }
         }
 
         private func spaceRow(_ space: SpaceModel, isLocked: Bool) -> some View {
@@ -833,9 +804,7 @@ struct OrbitSpacesSettingsPane: View {
             let isLocked = spaceAccess.isLocked(space)
             Group {
                 if !isLocked {
-                    Button("Rename", systemImage: "pencil") {
-                        beginRenaming(space)
-                    }
+                    Button("Edit Space…", systemImage: "pencil") { editedSpace = .edit(space.id) }
                 }
                 if browser.spaceModels.count > 1 {
                     if !isLocked {
@@ -848,56 +817,35 @@ struct OrbitSpacesSettingsPane: View {
             }
             .labelStyle(.titleAndIcon)
         }
-
-        private func beginRenaming(_ space: SpaceModel) {
-            guard !spaceAccess.isLocked(space) else { return }
-            renameError = nil
-            draftName = space.settings.name
-            renamingSpace = space
-        }
     #endif
 
-    // MARK: - Actions - Spaces
+    #if os(macOS)
+        // MARK: - Actions - Spaces
 
-    private func addSpace() {
-        do {
-            try browser.addSpace()
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+        private func rename(_ space: SpaceModel, to name: String) {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let current = browser.spaceModel(space.id) ?? space
+            if trimmed == current.settings.name {
+                renameError = nil
+                return
+            }
+            guard !spaceAccess.isLocked(current) else {
+                renameError = String(localized: "Unlock this Space before renaming it.")
+                return
+            }
+            if let rejection = browser.updateSpaceIdentity(
+                current.id,
+                name: trimmed,
+                symbol: current.settings.symbol,
+                accent: current.settings.accent
+            ) {
+                renameError = rejection.localizedDescription
+            } else {
+                renameError = nil
+            }
         }
-    }
-
-    private func rename(_ space: SpaceModel, to name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let current = browser.spaceModel(space.id) ?? space
-        if trimmed == current.settings.name {
-            finishRenaming()
-            return
-        }
-        guard !spaceAccess.isLocked(current) else {
-            renameError = String(localized: "Unlock this Space before renaming it.")
-            return
-        }
-        if let rejection = browser.updateSpaceIdentity(
-            current.id,
-            name: trimmed,
-            symbol: current.settings.symbol,
-            accent: current.settings.accent
-        ) {
-            renameError = rejection.localizedDescription
-        } else {
-            finishRenaming()
-        }
-    }
-
-    private func finishRenaming() {
-        renameError = nil
-        #if os(iOS)
-            renamingSpace = nil
-        #endif
-    }
+    #endif
 }
 
 extension SiteOrigin {

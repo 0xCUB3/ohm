@@ -494,6 +494,7 @@ final class BrowserDialogPresenter {
             let summary = lines.joined(separator: "\n").prefix(2_200)
             alert.informativeText = [String(summary), site]
                 .filter { !$0.isEmpty }.joined(separator: "\n\n")
+            if let text = action.text { alert.accessoryView = Self.scrolling(text) }
             alert.alertStyle = .warning
             alert.addButton(withTitle: String(localized: "Don’t Allow"))
             alert.addButton(withTitle: String(localized: "Allow"))
@@ -511,6 +512,24 @@ final class BrowserDialogPresenter {
                 continuation.resume(returning: alwaysAllow ? .always : .once)
             }
         }
+    }
+
+    /// `text`, all of it, in a box that scrolls when it is long.
+    private static func scrolling(_ text: String) -> NSView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 360, height: 160)
+        scroll.borderType = .bezelBorder
+        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        view.string = text
+        view.isEditable = false
+        view.font = .systemFont(ofSize: NSFont.systemFontSize)
+        view.textContainerInset = NSSize(width: 4, height: 6)
+        if let container = view.textContainer, let layout = view.layoutManager {
+            layout.ensureLayout(for: container)
+            let height = layout.usedRect(for: container).height + 2 * view.textContainerInset.height + 4
+            scroll.frame.size.height = min(height, 200)
+        }
+        return scroll
     }
 
     /// `name` as a question may show it: without control or formatting

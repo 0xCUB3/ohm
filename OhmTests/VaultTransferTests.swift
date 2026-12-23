@@ -234,7 +234,7 @@ final class VaultTransferTests: XCTestCase {
     /// A Sub-Space saves new passwords in its group's first Space, so that is where they are looked for.
     func testImportingIntoASubSpaceTwiceAddsNothingTwice() async throws {
         let fixture = try Fixture()
-        try fixture.browser.addSubSpace(after: fixture.spaceID)
+        try fixture.browser.addSpace(sharingWith: fixture.spaceID)
         let subSpaceID = try XCTUnwrap(fixture.browser.selectedSpaceID)
         XCTAssertNotEqual(subSpaceID, fixture.spaceID)
         let batch = CXFImportBatch(exporterDisplayName: "Passwords", items: [login("a.example", "a")])

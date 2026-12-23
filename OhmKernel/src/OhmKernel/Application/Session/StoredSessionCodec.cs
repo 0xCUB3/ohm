@@ -129,6 +129,8 @@ internal static partial class StoredSessionCodec {
         public const string PrefersSitesOverSearch = "prefersSitesOverSearch";
         public const string PrimarySpaceId = "primarySpaceID";
         public const string ProtectionModifiedAt = "protectionModifiedAt";
+        public const string Instructions = "instructions";
+        public const string InstructionsModifiedAt = "instructionsModifiedAt";
         public const string ProviderSpaceTrigger = "providerSpaceTrigger";
         public const string Profile = "profile";
         public const string ProfileId = "profileID";
