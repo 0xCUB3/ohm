@@ -250,6 +250,16 @@ struct OhmDeviceLinkTests {
         } else {
             Issue.record("Expected Tailscale direct route")
         }
+        if case .directRoute(let tcpDNS)? = UniversalLinkInputParser.parse("mini.tailnet.ts.net") {
+            #expect(tcpDNS.kind == .tailscaleTCP && tcpDNS.endpoint == "mini.tailnet.ts.net" && tcpDNS.port == 48_921)
+        } else {
+            Issue.record("Expected bare MagicDNS to resolve as Tailscale TCP route")
+        }
+        if case .directRoute(let tcpIP)? = UniversalLinkInputParser.parse("100.104.44.70:48921") {
+            #expect(tcpIP.kind == .tailscaleTCP && tcpIP.endpoint == "100.104.44.70" && tcpIP.port == 48_921)
+        } else {
+            Issue.record("Expected bare Tailscale CGNAT IP to resolve as Tailscale TCP route")
+        }
         #expect(!ceremony.invite.isExpired(now: t0.addingTimeInterval(119)))
         #expect(ceremony.invite.isExpired(now: t0.addingTimeInterval(120)))
     }
