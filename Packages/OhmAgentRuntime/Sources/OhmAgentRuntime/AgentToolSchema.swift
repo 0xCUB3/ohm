@@ -755,6 +755,60 @@ public enum AgentToolCatalog {
         schema(
             "thread_send", ["threadId": str(), "message": str(), "mode": en(["auto", "queue", "steer"], "auto")],
             required: ["threadId", "message"]),
+        schema(
+            "device_list", ["forceRefresh": bool(false), "includePhysical": bool(true)],
+            additional: false, readOnly: true, idempotent: true),
+        schema(
+            "device_open",
+            ["deviceId": str("UDID, AVD id, serial, or name"), "owner": str("default"), "returnSnapshot": bool(false)],
+            required: ["deviceId"]),
+        schema(
+            "device_snapshot",
+            [
+                "deviceId": str(), "interactiveOnly": bool(false), "diff": bool(true), "maxDepth": int(min: 6, max: 40),
+            ], required: ["deviceId"], readOnly: true, idempotent: true),
+        schema(
+            "device_act",
+            [
+                "deviceId": str(),
+                "action": en([
+                    "tap", "doubleTap", "longPress", "swipe", "type", "fill", "key", "button", "rotate",
+                    "openURL", "install", "launch", "terminate", "appearance", "location", "statusBar",
+                    "pbcopy", "pbpaste",
+                ]),
+                "ref": str(), "x": num(), "y": num(), "x2": num(), "y2": num(), "durationMs": int(min: 50, max: 5_000),
+                "text": str(), "code": str(), "button": str(), "orientation": str(), "url": str(), "path": str(),
+                "bundleId": str(), "arguments": arr(str()), "appearance": en(["light", "dark"]),
+                "latitude": num(), "longitude": num(), "time": str(), "batteryLevel": int(min: 0, max: 100),
+                "wifiBars": int(min: 0, max: 3), "cellularBars": int(min: 0, max: 4),
+            ], required: ["deviceId", "action"]),
+        schema(
+            "device_logs",
+            [
+                "deviceId": str(), "lastSeconds": int(30, min: 1, max: 600),
+                "maxLines": int(120, min: 1, max: 1_000), "maxChars": int(8_000, min: 128, max: 32_000),
+                "filter": str(),
+            ], required: ["deviceId"], readOnly: true, idempotent: true),
+        schema(
+            "device_screenshot",
+            [
+                "deviceId": str(), "maxWidth": int(1_024, min: 128, max: 2_048),
+                "format": en(["jpeg", "png"], "jpeg"), "show": bool(false),
+            ], required: ["deviceId"], readOnly: true, idempotent: true),
+        schema(
+            "device_close", ["deviceId": str(), "owner": str("default"), "shutdown": bool(false)],
+            required: ["deviceId"]),
+        schema(
+            "schedule_task",
+            [
+                "action": en(["list", "create", "update", "pause", "resume", "delete", "run_now"]),
+                "id": str("Task UUID for update/pause/resume/delete/run_now"),
+                "title": str(), "prompt": str(), "scheduleType": en(["interval", "fixed_time", "once"]),
+                "everySeconds": int(min: 1), "hour": int(min: 0, max: 23), "minute": int(min: 0, max: 59),
+                "weekdays": arr(int(min: 1, max: 7)), "runAt": str("ISO-8601 timestamp for once"),
+                "enabled": bool(), "freshSession": bool(true), "workspacePath": str(), "gateScript": str(),
+            ], required: ["action"]),
+        requestSecretTool,
     ]
 
     public static let mcpToolNames: Set<String> = [
@@ -764,6 +818,8 @@ public enum AgentToolCatalog {
         "browser_fetch", "browser_search", "browser_console", "browser_network", "browser_spaces", "computer",
         "vault_new_password", "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
         "activity_recent", "activity_search",
+        "device_list", "device_open", "device_snapshot", "device_act", "device_logs", "device_screenshot",
+        "device_close", "schedule_task", requestSecretToolName,
     ]
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     public static let workspaceToolNames: Set<String> = [
@@ -849,6 +905,8 @@ public actor AgentToolDispatcher {
     public var orchestrationHost: (any AgentOrchestrationHost)?
     public var secretPromptHandler: SecretPromptHandler?
     public let secretVault: EphemeralSecretVault
+    private var ownedDeviceController: OhmDeviceController?
+    private var ownedScheduledTaskStore: OhmScheduledTaskStore?
     public private(set) var drivingSession = DrivingSession()
     public private(set) var scopeTaintGate = ScopeTaintGate()
     public private(set) var dispatchGrantGate = DispatchGrantGate()
@@ -890,7 +948,8 @@ public actor AgentToolDispatcher {
         artifactsDirectory: URL = FileManager.default.temporaryDirectory.appendingPathComponent(
             "ohm-artifacts", isDirectory: true),
         picturesDirectory: URL? = nil, workspaceService: OhmWorkspaceService? = nil,
-        allowedToolNames: Set<String>? = nil, pack: AskPack? = nil, secretVault: EphemeralSecretVault? = nil
+        allowedToolNames: Set<String>? = nil, pack: AskPack? = nil, secretVault: EphemeralSecretVault? = nil,
+        deviceController: OhmDeviceController? = nil, scheduledTaskStore: OhmScheduledTaskStore? = nil
     ) {
         self.bridge = bridge
         self.memoryVault = memoryVault
@@ -900,6 +959,25 @@ public actor AgentToolDispatcher {
         self.allowedToolNames = allowedToolNames
         self.ownPack = pack
         self.secretVault = secretVault ?? EphemeralSecretVault()
+        self.ownedDeviceController = deviceController
+        self.ownedScheduledTaskStore = scheduledTaskStore
+    }
+
+    public func setDeviceController(_ controller: OhmDeviceController?) { ownedDeviceController = controller }
+    public func setScheduledTaskStore(_ store: OhmScheduledTaskStore?) { ownedScheduledTaskStore = store }
+
+    private func resolvedDeviceController() -> OhmDeviceController {
+        if let existing = ownedDeviceController { return existing }
+        let created = OhmDeviceController()
+        ownedDeviceController = created
+        return created
+    }
+
+    private func resolvedScheduledTaskStore() -> OhmScheduledTaskStore {
+        if let existing = ownedScheduledTaskStore { return existing }
+        let created = OhmScheduledTaskStore()
+        ownedScheduledTaskStore = created
+        return created
     }
 
     public func restrictTools(to allowed: Set<String>?) {
@@ -1523,6 +1601,13 @@ public actor AgentToolDispatcher {
         case AgentToolCatalog.requestSecretToolName:
             return try await executeRequestSecret(args: args, context: context)
 
+        case "device_list", "device_open", "device_snapshot", "device_act", "device_logs", "device_screenshot",
+            "device_close":
+            return try await executeDeviceTool(name: name, args: args, context: context)
+
+        case "schedule_task":
+            return try await executeScheduleTask(args: args, context: context)
+
         case "vault_new_password":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
@@ -1649,6 +1734,196 @@ public actor AgentToolDispatcher {
                 "ttlSeconds": ttlSeconds, "oneUse": true,
                 "note": "Values stay only in memory under a one-use reference and expire automatically.",
             ])
+        }
+    }
+
+    // MARK: - Devices & Schedule
+
+    private func executeDeviceTool(name: String, args: [String: Any], context: AgentPolicyContext) async throws
+        -> String
+    {
+        try requireNonPrivate(context)
+        let devices = resolvedDeviceController()
+        switch name {
+        case "device_list":
+            let report = await devices.listDevices(
+                forceRefresh: args["forceRefresh"] as? Bool ?? false,
+                includePhysical: args["includePhysical"] as? Bool ?? true)
+            return try encodeCodable(report)
+        case "device_open":
+            let id = try Self.string("deviceId", in: args)
+            let owner = (args["owner"] as? String) ?? "default"
+            let opened = try await devices.openDevice(id: id, owner: owner)
+            var payload = OhmJSON.parseObject(try encodeCodable(opened)) ?? [:]
+            if args["returnSnapshot"] as? Bool ?? false {
+                let snap = try await devices.snapshot(deviceID: opened.device.id, diffFromPrevious: false)
+                payload["snapshot"] = snap.text
+            }
+            return OhmJSON.string(payload)
+        case "device_snapshot":
+            let snap = try await devices.snapshot(
+                deviceID: try Self.string("deviceId", in: args),
+                interactiveOnly: args["interactiveOnly"] as? Bool ?? false,
+                diffFromPrevious: args["diff"] as? Bool ?? true,
+                maxDepth: Self.intArg(args["maxDepth"]))
+            return try encodeCodable(snap)
+        case "device_act":
+            let id = try Self.string("deviceId", in: args)
+            let action = try Self.parseDeviceAction(args)
+            return try encodeCodable(try await devices.act(deviceID: id, action: action))
+        case "device_logs":
+            let entries = try await devices.logs(
+                deviceID: try Self.string("deviceId", in: args),
+                lastSeconds: Self.intArg(args["lastSeconds"]) ?? 30,
+                maxLines: Self.intArg(args["maxLines"]) ?? 120,
+                maxChars: Self.intArg(args["maxChars"]) ?? 8_000,
+                filter: args["filter"] as? String)
+            return try encodeCodable(entries)
+        case "device_screenshot":
+            let id = try Self.string("deviceId", in: args)
+            let format: ScreenshotFormat = (args["format"] as? String)?.lowercased() == "png" ? .png : .jpeg
+            let shot = try await devices.screenshot(
+                deviceID: id, maxWidth: Self.intArg(args["maxWidth"]) ?? 1_024, format: format)
+            var out: [String: Any] = [
+                "deviceId": shot.deviceID, "width": shot.width, "height": shot.height,
+                "byteCount": shot.data.count, "mimeType": shot.mimeType,
+                shot.format == .jpeg ? "base64JPEG" : "base64PNG": shot.data.base64EncodedString(),
+            ]
+            if args["show"] as? Bool ?? false {
+                let folder = picturesDirectory ?? artifactsDirectory.appending(path: "pictures")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let ext = shot.format == .jpeg ? "jpg" : "png"
+                let file = folder.appending(path: "device-\(UUID().uuidString.prefix(8)).\(ext)")
+                try shot.data.write(to: file, options: .atomic)
+                out["path"] = file.path
+                out["markdown"] = "![Device screenshot](\(file.absoluteString))"
+            }
+            return OhmJSON.string(out)
+        case "device_close":
+            let id = try Self.string("deviceId", in: args)
+            let owner = (args["owner"] as? String) ?? "default"
+            let shutdown = args["shutdown"] as? Bool ?? false
+            await devices.closeDevice(id: id, owner: owner, forceShutdown: shutdown)
+            return OhmJSON.string(["ok": true, "deviceId": id, "shutdown": shutdown])
+        default:
+            throw AgentDispatchError.unknownTool(name)
+        }
+    }
+
+    private static func parseDeviceAction(_ args: [String: Any]) throws -> OhmDeviceAction {
+        let kind = try string("action", in: args)
+        let x = doubleArg(args["x"])
+        let y = doubleArg(args["y"])
+        let ref = args["ref"] as? String
+        switch kind {
+        case "tap": return .tap(x: x, y: y, ref: ref)
+        case "doubleTap": return .doubleTap(x: x, y: y, ref: ref)
+        case "longPress": return .longPress(x: x, y: y, ref: ref, durationMs: intArg(args["durationMs"]) ?? 800)
+        case "swipe":
+            guard let x, let y, let x2 = doubleArg(args["x2"]), let y2 = doubleArg(args["y2"]) else {
+                throw AgentDispatchError.invalidArguments("swipe requires x, y, x2, and y2")
+            }
+            return .swipe(x1: x, y1: y, x2: x2, y2: y2, durationMs: intArg(args["durationMs"]) ?? 300)
+        case "type": return .type(text: try string("text", in: args))
+        case "fill": return .fill(ref: try string("ref", in: args), text: try string("text", in: args))
+        case "key": return .key(code: try string("code", in: args))
+        case "button":
+            guard let button = OhmDeviceButton(rawValue: try string("button", in: args)) else {
+                throw AgentDispatchError.invalidArguments("Unknown button name")
+            }
+            return .button(button)
+        case "rotate":
+            guard let o = OhmDeviceOrientation(rawValue: try string("orientation", in: args)) else {
+                throw AgentDispatchError.invalidArguments("Unknown orientation")
+            }
+            return .rotate(o)
+        case "openURL": return .openURL(try string("url", in: args))
+        case "install": return .installApp(path: try string("path", in: args))
+        case "launch":
+            return .launchApp(
+                bundleID: try string("bundleId", in: args), arguments: args["arguments"] as? [String] ?? [])
+        case "terminate": return .terminateApp(bundleID: try string("bundleId", in: args))
+        case "appearance":
+            guard let a = OhmDeviceAppearance(rawValue: try string("appearance", in: args)) else {
+                throw AgentDispatchError.invalidArguments("appearance must be 'light' or 'dark'")
+            }
+            return .setAppearance(a)
+        case "location":
+            guard let lat = doubleArg(args["latitude"]), let lon = doubleArg(args["longitude"]) else {
+                throw AgentDispatchError.invalidArguments("location requires latitude and longitude")
+            }
+            return .setLocation(latitude: lat, longitude: lon)
+        case "statusBar":
+            return .setStatusBar(
+                time: args["time"] as? String, batteryLevel: intArg(args["batteryLevel"]),
+                wifiBars: intArg(args["wifiBars"]), cellularBars: intArg(args["cellularBars"]))
+        case "pbcopy": return .pasteboardCopy(try string("text", in: args))
+        case "pbpaste": return .pasteboardPaste
+        default: throw AgentDispatchError.invalidArguments("Unknown device action '\(kind)'")
+        }
+    }
+
+    private func executeScheduleTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        try requireNonPrivate(context)
+        let store = resolvedScheduledTaskStore()
+        let action = try Self.string("action", in: args)
+        switch action {
+        case "list": return try encodeCodable(store.list())
+        case "create":
+            let schedule = try Self.parseTaskSchedule(args)
+            let task = try store.create(
+                title: try Self.string("title", in: args), prompt: try Self.string("prompt", in: args),
+                schedule: schedule, enabled: args["enabled"] as? Bool ?? true,
+                freshSession: args["freshSession"] as? Bool ?? true,
+                workspacePath: args["workspacePath"] as? String, gateScript: args["gateScript"] as? String)
+            return try encodeCodable(task)
+        case "update":
+            let id = try Self.uuidArg("id", in: args)
+            let schedule = args["scheduleType"] != nil ? try Self.parseTaskSchedule(args) : nil
+            let task = try store.update(id: id) { t in
+                if let v = args["title"] as? String { t.title = v }
+                if let v = args["prompt"] as? String { t.prompt = v }
+                if let schedule { t.schedule = schedule }
+                if let v = args["enabled"] as? Bool { t.enabled = v }
+                if let v = args["freshSession"] as? Bool { t.freshSession = v }
+                if let v = args["workspacePath"] as? String { t.workspacePath = v }
+                if let v = args["gateScript"] as? String { t.gateScript = v.isEmpty ? nil : v }
+            }
+            return try encodeCodable(task)
+        case "pause": return try encodeCodable(try store.pause(id: try Self.uuidArg("id", in: args)))
+        case "resume": return try encodeCodable(try store.resume(id: try Self.uuidArg("id", in: args)))
+        case "delete":
+            let id = try Self.uuidArg("id", in: args)
+            try store.delete(id: id)
+            return OhmJSON.string(["ok": true, "deleted": id.uuidString])
+        case "run_now":
+            let status = try await store.runNow(id: try Self.uuidArg("id", in: args))
+            return OhmJSON.string(["ok": true, "status": status.rawValue])
+        default: throw AgentDispatchError.invalidArguments("Unknown schedule_task action '\(action)'")
+        }
+    }
+
+    private static func parseTaskSchedule(_ args: [String: Any]) throws -> OhmTaskSchedule {
+        let kind = try string("scheduleType", in: args)
+        switch kind {
+        case "interval":
+            guard let seconds = intArg(args["everySeconds"]) else {
+                throw AgentDispatchError.invalidArguments("interval requires everySeconds")
+            }
+            return .interval(everySeconds: seconds)
+        case "fixed_time":
+            guard let hour = intArg(args["hour"]), let minute = intArg(args["minute"]) else {
+                throw AgentDispatchError.invalidArguments("fixed_time requires hour and minute")
+            }
+            let weekdays = (args["weekdays"] as? [Any])?.compactMap(intArg)
+            return .fixedTime(hour: hour, minute: minute, weekdays: weekdays)
+        case "once":
+            let raw = try string("runAt", in: args)
+            guard let date = ISO8601DateFormatter().date(from: raw) else {
+                throw AgentDispatchError.invalidArguments("runAt must be ISO-8601")
+            }
+            return .once(runAt: date)
+        default: throw AgentDispatchError.invalidArguments("scheduleType must be interval, fixed_time, or once")
         }
     }
 
@@ -2882,6 +3157,7 @@ public actor AgentToolDispatcher {
             "browser_network", "memory_recall", "memory_search", "memory_read",
             "workspace_locate", "workspace_list", "workspace_read",
             "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
+            "device_list", "device_snapshot", "device_logs", "device_screenshot",
         ]
         if !readOnlyTools.contains(toolName) {
             throw AgentDispatchError.deniedByTrustDial(mode: mode, tool: toolName)

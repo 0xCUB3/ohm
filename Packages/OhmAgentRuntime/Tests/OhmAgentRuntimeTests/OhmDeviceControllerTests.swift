@@ -309,6 +309,46 @@ struct OhmDeviceControllerTests {
         }
     }
 
+    // MARK: - Actions - Tool & CLI Wiring
+
+    @Test("Dispatches device_list, schedule_task CRUD, and routes ohm device/schedule subcommands")
+    func toolAndCLIWiring() async throws {
+        let dir = tempDir()
+        let deviceController = OhmDeviceController(
+            runDirectoryURL: dir,
+            commandRunner: { _, _, _ in OhmCommandOutput(stdout: Data(), stderr: Data(), exitCode: 1) },
+            fileExists: { _ in false })
+        let taskStore = OhmScheduledTaskStore(storeURL: dir.appendingPathComponent("tasks.json"))
+        let dispatcher = AgentToolDispatcher(
+            artifactsDirectory: dir, deviceController: deviceController, scheduledTaskStore: taskStore)
+
+        let devList = await dispatcher.dispatch(AgentToolCall(id: "d1", name: "device_list", argumentsJSON: "{}"))
+        #expect(devList.isError == false)
+        #expect(devList.contentJSON.contains("\"devices\""))
+
+        let created = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "s1", name: "schedule_task",
+                argumentsJSON:
+                    #"{"action":"create","title":"Check","prompt":"ping","scheduleType":"interval","everySeconds":60}"#
+            ))
+        #expect(created.isError == false)
+        let listed = await dispatcher.dispatch(
+            AgentToolCall(id: "s2", name: "schedule_task", argumentsJSON: #"{"action":"list"}"#))
+        #expect(listed.contentJSON.contains("Check"))
+
+        let lookContext = AgentPolicyContext(trustDialMode: .look)
+        let blockedAct = await dispatcher.dispatch(
+            AgentToolCall(
+                id: "d2", name: "device_act",
+                argumentsJSON: #"{"deviceId":"X","action":"tap","x":0.5,"y":0.5}"#),
+            context: lookContext)
+        #expect(blockedAct.isError == true)
+
+        #expect(OhmCLIArgParser.routeTopLevel(["device", "list"]) == .subcommand("device", ["list"]))
+        #expect(OhmCLIArgParser.routeTopLevel(["schedule", "list"]) == .subcommand("schedule", ["list"]))
+    }
+
     // MARK: - Actions - Helpers
 
     private func tempDir() -> URL {

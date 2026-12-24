@@ -1,0 +1,1 @@
+List available iOS, watchOS, tvOS, and visionOS simulators, physical Apple devices, Android emulators, and AVDs, plus active leases and detected toolchains. Pass `forceRefresh: true` to bypass the short discovery cache, or `includePhysical: false` to skip `devicectl`.

@@ -1,0 +1,1 @@
+Capture a scaled PNG or JPEG screenshot from a simulator or Android device. Pass `show: true` to save the image file and return `path` and a `markdown` line you can include directly in your reply as visual proof.

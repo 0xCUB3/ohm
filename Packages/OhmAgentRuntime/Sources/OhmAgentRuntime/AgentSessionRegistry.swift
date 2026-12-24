@@ -474,7 +474,7 @@ public enum OhmCLIArgParser {
         "guide", "skills", "memory", "activity", "doctor", "session", "repl", "mcp", "connect", "exec",
         "status", "tabs", "open", "browse", "snapshot", "act", "screenshot", "devices", "sync",
         "adblock",
-        "service", "computer", "sign-in", "space",
+        "service", "computer", "sign-in", "space", "device", "schedule",
     ]
     private static let execValueFlags: Set<String> = [
         "--model", "--harness", "--effort", "--speed", "--timeout", "--permission", "--cwd", "--folder", "--space",

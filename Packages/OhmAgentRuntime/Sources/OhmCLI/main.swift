@@ -57,6 +57,16 @@ struct OhmCLI {
                        [--path "File > Save"] [--seconds <n>] [--gone true] [--steps <json>]
                        [--depth <n>] [--max-nodes <n>]
           ohm sign-in [--tab <id>] [--account <name>]
+          ohm device list [--refresh] [--no-physical] [--json]
+                     | open <id> [--owner <name>] [--snapshot] [--json]
+                     | snapshot <id> [--interactive] [--no-diff] [--depth <n>] [--json]
+                     | act <id> <action> [args...] [--ref <r>] [--x <n>] [--y <n>] [--x2 <n>] [--y2 <n>] [--duration <ms>] [--text <s>] [--code <s>] [--button <b>] [--url <u>] [--bundle-id <id>] [--path <p>] [--appearance light|dark] [--json]
+                     | logs <id> [--last <s>] [--lines <n>] [--max-chars <n>] [--filter <s>] [--json]
+                     | screenshot <id> [--max-width <n>] [--format jpeg|png] [--out <path>] [--json]
+                     | close <id> [--owner <name>] [--shutdown] [--json]
+          ohm schedule list [--json]
+                       | create --title <t> --prompt <p> (--every <s> | --at <HH:MM> [--weekdays 1,2,...] | --once <iso8601>) [--gate <script>] [--cwd <path>] [--json]
+                       | pause <id> [--json] | resume <id> [--json] | delete <id> [--json] | run <id> [--json]
           ohm mcp
           ohm connect [--install|--uninstall claude|codex|cursor|opencode|all]
                       [--scope user|project] [--binary <path>] [--json]
@@ -119,6 +129,8 @@ struct OhmCLI {
         case "service": handleService(rest)
         case "computer": handleComputer(rest, target: target)
         case "sign-in": handleSignIn(rest, target: target)
+        case "device": await handleDevice(rest)
+        case "schedule": await handleSchedule(rest)
         case "mcp": handleMCP(target: target)
         case "connect": handleConnect(rest)
         case "exec": await handleExec(rest, target: target)
@@ -754,6 +766,227 @@ struct OhmCLI {
     private static func handleSignIn(_ args: [String], target: OhmLiveTarget) {
         let arguments: [String: Any] = parseOrFail("ohm sign-in") { try OhmCLIArgParser.parseSignIn(args) }
         print(callTool("browser_sign_in", command: "sign-in", arguments: arguments, target: target))
+    }
+
+    // MARK: - Simulators, Devices & Schedule
+
+    private static func handleDevice(_ args: [String]) async {
+        let parsed = parseFlags(
+            args,
+            bools: ["--json", "--refresh", "--no-physical", "--snapshot", "--interactive", "--no-diff", "--shutdown"],
+            valued: [
+                "--owner", "--depth", "--ref", "--x", "--y", "--x2", "--y2", "--duration", "--text", "--code",
+                "--button", "--orientation", "--url", "--bundle-id", "--path", "--appearance", "--lat", "--lon",
+                "--last", "--lines", "--max-chars", "--filter", "--max-width", "--format", "--out",
+            ],
+            usage: usage(for: "device")
+        )
+        let sub = parsed.positional.first ?? "list"
+        let asJSON = parsed.has("--json")
+        let controller = OhmDeviceController()
+        func requireID(_ idx: Int = 1) -> String {
+            guard parsed.positional.count > idx else { fail("ohm device \(sub): missing device id.", code: 2) }
+            return parsed.positional[idx]
+        }
+        do {
+            switch sub {
+            case "list":
+                let report = await controller.listDevices(
+                    forceRefresh: parsed.has("--refresh"), includePhysical: !parsed.has("--no-physical"))
+                if asJSON { return printJSON(report) }
+                if report.devices.isEmpty { return print("No simulators, emulators, or devices found.") }
+                for d in report.devices {
+                    let ver = d.osVersion.map { " \($0)" } ?? ""
+                    let lease = report.activeLeases[d.id].map { " [lease: \($0.joined(separator: ","))]" } ?? ""
+                    print("\(d.id)\t\(d.platform.rawValue)\(ver)\t\(d.state.rawValue)\t\(d.name)\(lease)")
+                }
+            case "open":
+                let opened = try await controller.openDevice(id: requireID(), owner: parsed.value("--owner") ?? "cli")
+                if asJSON { return printJSON(opened) }
+                print("\(opened.device.id) (\(opened.device.name)) \(opened.device.state.rawValue)")
+                if parsed.has("--snapshot") {
+                    print(try await controller.snapshot(deviceID: opened.device.id, diffFromPrevious: false).text)
+                }
+            case "snapshot":
+                let snap = try await controller.snapshot(
+                    deviceID: requireID(), interactiveOnly: parsed.has("--interactive"),
+                    diffFromPrevious: !parsed.has("--no-diff"), maxDepth: parsed.value("--depth").flatMap(Int.init))
+                if asJSON { return printJSON(snap) }
+                print(snap.text)
+            case "act":
+                let id = requireID()
+                guard parsed.positional.count > 2 else { fail("ohm device act: missing action.", code: 2) }
+                let action = try parseCLIDeviceAction(
+                    parsed.positional[2], extra: Array(parsed.positional.dropFirst(3)), parsed: parsed)
+                let res = try await controller.act(deviceID: id, action: action)
+                if asJSON { return printJSON(res) }
+                print("\(res.ok ? "ok" : "failed") (\(res.method))\(res.note.map { ": \($0)" } ?? "")")
+                if let out = res.output, !out.isEmpty { print(out) }
+            case "logs":
+                let entries = try await controller.logs(
+                    deviceID: requireID(),
+                    lastSeconds: parsed.value("--last").flatMap(Int.init) ?? 30,
+                    maxLines: parsed.value("--lines").flatMap(Int.init) ?? 120,
+                    maxChars: parsed.value("--max-chars").flatMap(Int.init) ?? 8_000,
+                    filter: parsed.value("--filter"))
+                if asJSON { return printJSON(entries) }
+                for e in entries { print(e.line) }
+            case "screenshot":
+                let format: ScreenshotFormat = parsed.value("--format")?.lowercased() == "png" ? .png : .jpeg
+                let shot = try await controller.screenshot(
+                    deviceID: requireID(), maxWidth: parsed.value("--max-width").flatMap(Int.init) ?? 1_024,
+                    format: format)
+                let ext = shot.format == .png ? "png" : "jpg"
+                let outPath =
+                    parsed.value("--out")
+                    ?? FileManager.default.temporaryDirectory.appendingPathComponent(
+                        "ohm-device-\(UUID().uuidString.prefix(8)).\(ext)"
+                    ).path
+                try shot.data.write(to: URL(fileURLWithPath: outPath), options: .atomic)
+                printJSONOr(
+                    asJSON,
+                    [
+                        "deviceId": shot.deviceID, "path": outPath, "width": shot.width, "height": shot.height,
+                        "byteCount": shot.data.count, "mimeType": shot.mimeType,
+                    ]
+                ) { print(outPath) }
+            case "close":
+                let id = requireID()
+                await controller.closeDevice(
+                    id: id, owner: parsed.value("--owner") ?? "cli", forceShutdown: parsed.has("--shutdown"))
+                printJSONOr(asJSON, ["ok": true, "deviceId": id, "shutdown": parsed.has("--shutdown")]) {
+                    print("closed \(id)")
+                }
+            default:
+                fail("ohm device: unknown subcommand '\(sub)'. Run `ohm device --help`.", code: 2)
+            }
+        } catch {
+            fail("ohm device: \(error)")
+        }
+    }
+
+    private static func parseCLIDeviceAction(_ kind: String, extra: [String], parsed: ParsedFlags) throws
+        -> OhmDeviceAction
+    {
+        let x = parsed.value("--x").flatMap(Double.init)
+        let y = parsed.value("--y").flatMap(Double.init)
+        let ref = parsed.value("--ref")
+        switch kind {
+        case "tap": return .tap(x: x, y: y, ref: ref)
+        case "doubleTap", "doubletap": return .doubleTap(x: x, y: y, ref: ref)
+        case "longPress", "longpress":
+            return .longPress(x: x, y: y, ref: ref, durationMs: parsed.value("--duration").flatMap(Int.init) ?? 800)
+        case "swipe":
+            guard let x, let y, let x2 = parsed.value("--x2").flatMap(Double.init),
+                let y2 = parsed.value("--y2").flatMap(Double.init)
+            else { throw AgentSessionRegistryError.invalidInput("swipe requires --x, --y, --x2, --y2") }
+            return .swipe(x1: x, y1: y, x2: x2, y2: y2, durationMs: parsed.value("--duration").flatMap(Int.init) ?? 300)
+        case "type": return .type(text: parsed.value("--text") ?? extra.joined(separator: " "))
+        case "fill":
+            guard let ref else { throw AgentSessionRegistryError.invalidInput("fill requires --ref") }
+            return .fill(ref: ref, text: parsed.value("--text") ?? extra.joined(separator: " "))
+        case "key": return .key(code: parsed.value("--code") ?? extra.first ?? "")
+        case "button":
+            guard let raw = parsed.value("--button") ?? extra.first, let b = OhmDeviceButton(rawValue: raw) else {
+                throw AgentSessionRegistryError.invalidInput("button requires a valid button name")
+            }
+            return .button(b)
+        case "rotate":
+            guard let raw = parsed.value("--orientation") ?? extra.first, let o = OhmDeviceOrientation(rawValue: raw)
+            else { throw AgentSessionRegistryError.invalidInput("rotate requires a valid orientation") }
+            return .rotate(o)
+        case "openURL", "openurl": return .openURL(parsed.value("--url") ?? extra.first ?? "")
+        case "install": return .installApp(path: parsed.value("--path") ?? extra.first ?? "")
+        case "launch": return .launchApp(bundleID: parsed.value("--bundle-id") ?? extra.first ?? "")
+        case "terminate": return .terminateApp(bundleID: parsed.value("--bundle-id") ?? extra.first ?? "")
+        case "appearance":
+            guard let raw = parsed.value("--appearance") ?? extra.first, let a = OhmDeviceAppearance(rawValue: raw)
+            else { throw AgentSessionRegistryError.invalidInput("appearance requires light or dark") }
+            return .setAppearance(a)
+        case "location":
+            guard let lat = parsed.value("--lat").flatMap(Double.init),
+                let lon = parsed.value("--lon").flatMap(Double.init)
+            else { throw AgentSessionRegistryError.invalidInput("location requires --lat and --lon") }
+            return .setLocation(latitude: lat, longitude: lon)
+        case "pbcopy": return .pasteboardCopy(parsed.value("--text") ?? extra.joined(separator: " "))
+        case "pbpaste": return .pasteboardPaste
+        default: throw AgentSessionRegistryError.invalidInput("unknown device action '\(kind)'")
+        }
+    }
+
+    private static func handleSchedule(_ args: [String]) async {
+        let parsed = parseFlags(
+            args,
+            bools: ["--json"],
+            valued: ["--title", "--prompt", "--every", "--at", "--weekdays", "--once", "--gate", "--cwd"],
+            usage: usage(for: "schedule"))
+        let sub = parsed.positional.first ?? "list"
+        let asJSON = parsed.has("--json")
+        let store = OhmScheduledTaskStore()
+        func requireID() -> UUID {
+            guard parsed.positional.count > 1, let id = UUID(uuidString: parsed.positional[1]) else {
+                fail("ohm schedule \(sub): missing or invalid task UUID.", code: 2)
+            }
+            return id
+        }
+        do {
+            switch sub {
+            case "list":
+                let tasks = store.list()
+                if asJSON { return printJSON(tasks) }
+                if tasks.isEmpty { return print("No scheduled tasks.") }
+                for t in tasks {
+                    let next = t.nextRunAt.map { $0.ISO8601Format() } ?? "-"
+                    print("\(t.id.uuidString)\t\(t.enabled ? "on" : "paused")\t\(next)\t\(t.title)")
+                }
+            case "create":
+                guard let title = parsed.value("--title"), let prompt = parsed.value("--prompt") else {
+                    fail("ohm schedule create: requires --title and --prompt.", code: 2)
+                }
+                let schedule: OhmTaskSchedule
+                if let raw = parsed.value("--every"), let secs = Int(raw) {
+                    schedule = .interval(everySeconds: secs)
+                } else if let hhmm = parsed.value("--at") {
+                    let parts = hhmm.split(separator: ":").compactMap { Int($0) }
+                    guard parts.count == 2 else { fail("ohm schedule create: --at must be HH:MM.", code: 2) }
+                    let days = parsed.value("--weekdays")?.split(separator: ",").compactMap {
+                        Int($0.trimmingCharacters(in: .whitespaces))
+                    }
+                    schedule = .fixedTime(hour: parts[0], minute: parts[1], weekdays: days)
+                } else if let iso = parsed.value("--once"), let date = ISO8601DateFormatter().date(from: iso) {
+                    schedule = .once(runAt: date)
+                } else {
+                    fail("ohm schedule create: specify --every, --at HH:MM, or --once <ISO-8601>.", code: 2)
+                }
+                let task = try store.create(
+                    title: title, prompt: prompt, schedule: schedule,
+                    workspacePath: parsed.value("--cwd"), gateScript: parsed.value("--gate"))
+                if asJSON { return printJSON(task) }
+                print(task.id.uuidString)
+            case "pause":
+                let task = try store.pause(id: requireID())
+                if asJSON { return printJSON(task) }
+                print("paused \(task.id.uuidString)")
+            case "resume":
+                let task = try store.resume(id: requireID())
+                if asJSON { return printJSON(task) }
+                print("resumed \(task.id.uuidString)")
+            case "delete":
+                let id = requireID()
+                try store.delete(id: id)
+                printJSONOr(asJSON, ["ok": true, "deleted": id.uuidString]) { print("deleted \(id.uuidString)") }
+            case "run":
+                let id = requireID()
+                let status = try await store.runNow(id: id)
+                printJSONOr(asJSON, ["ok": true, "id": id.uuidString, "status": status.rawValue]) {
+                    print("\(id.uuidString)\t\(status.rawValue)")
+                }
+            default:
+                fail("ohm schedule: unknown subcommand '\(sub)'. Run `ohm schedule --help`.", code: 2)
+            }
+        } catch {
+            fail("ohm schedule: \(error)")
+        }
     }
 
     // MARK: - Memory, Activity & Doctor
