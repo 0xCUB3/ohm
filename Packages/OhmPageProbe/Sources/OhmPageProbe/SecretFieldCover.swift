@@ -97,6 +97,13 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
 
     // MARK: - Covering
 
+    /// The same places from the document's top left, on a page scrolled by `scroll`.
+    public func boxes(scrolledBy scroll: CGPoint) -> [CGRect] {
+        boxes.map {
+            CGRect(x: $0[0] + scroll.x, y: $0[1] + scroll.y, width: $0[2], height: $0[3]).insetBy(dx: -2, dy: -2)
+        }
+    }
+
     /// What to paint over in a picture of the page `size` large, measured from its top left. A picture taller than the
     /// page's own viewport shows the page behind a toolbar, so each cover reaches as far as the page may have moved.
     public func covers(in size: CGSize) -> [CGRect] {

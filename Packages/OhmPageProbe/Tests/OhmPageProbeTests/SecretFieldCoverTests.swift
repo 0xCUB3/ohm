@@ -43,6 +43,8 @@
                 SecretFieldCover(answer: #"{"width":100,"height":50,"boxes":[[10,10,20,5],[10,900,20,5]]}"#))
             #expect(cover.covers(in: CGSize(width: 200, height: 100)) == [CGRect(x: 18, y: 18, width: 44, height: 14)])
             #expect(cover.covers(in: CGSize(width: 200, height: 130)) == [CGRect(x: 18, y: 18, width: 44, height: 44)])
+            // In a picture of the whole page, however far it is scrolled, one out of view is covered too.
+            #expect(cover.boxes(scrolledBy: CGPoint(x: 0, y: 300)).map(\.minY) == [308, 1198])
         }
     }
 #endif

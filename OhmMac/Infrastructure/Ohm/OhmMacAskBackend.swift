@@ -1144,6 +1144,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             let dispatcher = AgentToolDispatcher(
                 bridge: hand, memoryVault: memory.vault,
                 artifactsDirectory: directory.appending(path: "artifacts", directoryHint: .isDirectory),
+                picturesDirectory: OhmLocalArchive<Data>("Ask", "Pictures", threadID.uuidString).url,
                 pack: .latest())
             let server = OhmUnixMCPServer(
                 socketURL: directory.appending(path: "ohm.sock"), dispatcher: dispatcher, requireNonceHandshake: true,

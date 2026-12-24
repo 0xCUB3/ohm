@@ -48,7 +48,7 @@ final class OrbitAskSpeaker: NSObject, AVSpeechSynthesizerDelegate {
             case .paragraph(let text): [text.replacing(/(?m)^(?:[ \t]*>)+[ \t]?/, with: "")]
             case .heading(_, let text): [text]
             case .list(let items): items.map(\.text)
-            case .code, .displayMath, .table, .picture, .details, .divider: []
+            case .code, .displayMath, .table, .pictures, .details, .divider: []
             }
         }.map { String(BrowserAskRichParagraph.inlineMarkdown($0).characters) }.joined(separator: "\n\n")
     }

@@ -416,7 +416,7 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_screenshot",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"annotated":{"type":"boolean","default":false},"fullPage":{"type":"boolean","default":false},"part":{"type":"integer","default":1},"format":{"type":"string","enum":["jpeg","png","pdf"],"default":"jpeg"}}}"#,
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"annotated":{"type":"boolean","default":false},"fullPage":{"type":"boolean","default":false},"ref":{"type":"string","description":"Only this element"},"selector":{"type":"string"},"show":{"type":"boolean","default":false,"description":"Also saves it sharp for the user and answers `markdown`, which shows it when put on a line of the reply as is"},"part":{"type":"integer","default":1},"format":{"type":"string","enum":["jpeg","png","pdf"],"default":"jpeg"}}}"#,
             isReadOnly: true, isIdempotent: true
         ),
         AgentToolDefinition(
@@ -602,6 +602,8 @@ public actor AgentToolDispatcher {
     public let bridge: (any OhmBrowserBridge)?
     public let memoryVault: MemoryVault?
     public let artifactsDirectory: URL
+    /// Where the pictures a reply shows are kept, for as long as its chat.
+    public let picturesDirectory: URL?
     public let workspaceService: OhmWorkspaceService
     /// What Ohm tells this dispatcher's agent, or nil for the current pack.
     private let ownPack: AskPack?
@@ -660,6 +662,7 @@ public actor AgentToolDispatcher {
         memoryVault: MemoryVault? = nil,
         artifactsDirectory: URL = FileManager.default.temporaryDirectory.appendingPathComponent(
             "ohm-artifacts", isDirectory: true),
+        picturesDirectory: URL? = nil,
         workspaceService: OhmWorkspaceService? = nil,
         allowedToolNames: Set<String>? = nil,
         pack: AskPack? = nil
@@ -667,6 +670,7 @@ public actor AgentToolDispatcher {
         self.bridge = bridge
         self.memoryVault = memoryVault
         self.artifactsDirectory = artifactsDirectory
+        self.picturesDirectory = picturesDirectory
         self.workspaceService = workspaceService ?? OhmWorkspaceService()
         self.allowedToolNames = allowedToolNames
         self.ownPack = pack
@@ -1030,12 +1034,20 @@ public actor AgentToolDispatcher {
                     $0 == "jpg" ? .jpeg : ScreenshotFormat(rawValue: $0)
                 } ?? .png
             let isFullPage = (args["fullPage"] as? Bool) ?? false
-            var (rawData, parts) = (
-                try await bridge.screenshot(tabID: tabID, annotated: annotated, fullPage: isFullPage), 1
-            )
+            let (ref, selector) = (args["ref"] as? String, args["selector"] as? String)
+            let shows = (args["show"] as? Bool) ?? false
+            let isPart = ref != nil || selector != nil
+            let picture =
+                shows || isPart
+                ? try await bridge.picture(tabID: tabID, fullPage: isFullPage, ref: ref, selector: selector) : nil
+            var rawData =
+                if let picture { picture.data } else {
+                    try await bridge.screenshot(tabID: tabID, annotated: annotated, fullPage: isFullPage)
+                }
+            var parts = 1
             // One pixel of the picture is one of the page's, so a point in it is where a press goes.
             var side = 1_280
-            if isFullPage {
+            if isFullPage, !isPart {
                 (rawData, parts) = await ScreenshotScaler.part(Self.intArg(args["part"]) ?? 1, of: rawData)
                 side = 1_800
             } else if let size = try? await bridge.evaluateReadOnly(tabID: tabID, expression: Self.viewportQuery),
@@ -1045,16 +1057,26 @@ public actor AgentToolDispatcher {
             }
             let image = await ScreenshotScaler.encode(rawData, maxDimension: side, format: requested)
             // The refs drawn on it are a new outline's, which the next action names.
-            if annotated { _ = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context) }
+            if annotated, picture == nil {
+                _ = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
+            }
             let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
             recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
-            return encodeJSON([
+            var output: [String: Any] = [
                 "tabID": tabID.uuidString,
                 "byteCount": image.data.count,
                 "parts": parts,
                 "mimeType": image.format.mimeType,
                 image.format == .jpeg ? "base64JPEG" : "base64PNG": image.data.base64EncodedString(),
-            ])
+            ]
+            if shows, let picture {
+                let folder = picturesDirectory ?? artifactsDirectory.appending(path: "pictures")
+                output["markdown"] = try await Task.detached { try picture.save(in: folder) }.value
+                output["parts"] = nil
+                output["note"] =
+                    "The user sees nothing yet. They see this picture, all of it, once your reply has the line in `markdown` as it is."
+            }
+            return encodeJSON(output)
 
         case "browser_evaluate":
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }

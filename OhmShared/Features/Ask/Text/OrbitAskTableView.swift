@@ -83,6 +83,9 @@ struct OrbitAskTableView: View {
                 )
                 .lineSpacing(metrics.lineSpacing)
                 .multilineTextAlignment(alignment.textAlignment)
+            } else if let pictures = BrowserAskMathParser.pictures(in: text) {
+                // Its row and column say what it is of.
+                OrbitAskPicturesView(pictures: pictures, isInTable: true).frame(minWidth: 140)
             } else {
                 OrbitAskText(
                     parts: [prose.cell(text, isHeader: place.row == 0, alignment: alignment.nsAlignment)], shape: .hug,
@@ -96,10 +99,15 @@ struct OrbitAskTableView: View {
         .padding(.trailing, column == headers.count - 1 ? 0 : 12)
         // The last column takes what the others leave.
         .frame(
-            maxWidth: column == headers.count - 1 ? .infinity : nil,
+            maxWidth: column == headers.count - 1 || hasPictures(column) ? .infinity : nil,
             alignment: Alignment(horizontal: alignment.horizontalAlignment, vertical: .top)
         )
         .gridColumnAlignment(alignment.horizontalAlignment)
+    }
+
+    /// Columns with pictures share the room.
+    private func hasPictures(_ column: Int) -> Bool {
+        rows.contains { column < $0.count && BrowserAskMathParser.pictures(in: $0[column]) != nil }
     }
 
     #if os(macOS)

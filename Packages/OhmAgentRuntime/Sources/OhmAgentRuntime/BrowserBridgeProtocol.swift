@@ -727,6 +727,9 @@ public protocol OhmBrowserBridge: Sendable {
     func screenshot(tabID: UUID, annotated: Bool) async throws -> Data
     /// `fullPage` captures the whole document rather than the viewport.
     func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data
+    /// A sharp picture of the page for the person, with its secrets covered: of what is in view, of the whole page, or
+    /// of the element `ref` or `selector` names.
+    func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws -> BrowserPagePicture
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String
     func listSpaces() async -> [AgentSpaceSummary]
     /// Whether the person has a window here that can take back what an agent did.
@@ -832,6 +835,12 @@ extension OhmBrowserBridge {
 
     public func screenshot(tabID: UUID, annotated: Bool, fullPage: Bool) async throws -> Data {
         try await screenshot(tabID: tabID, annotated: annotated)
+    }
+
+    public func picture(tabID: UUID, fullPage: Bool, ref: String?, selector: String?) async throws
+        -> BrowserPagePicture
+    {
+        throw AgentDispatchError.invalidArguments("This browser makes no pictures to show.")
     }
 
     public func consoleEntries(tabID: UUID, level: AgentConsoleLevel?, limit: Int, clear: Bool) async throws

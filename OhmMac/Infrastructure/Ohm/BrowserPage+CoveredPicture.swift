@@ -49,7 +49,7 @@ extension BrowserPage {
         return covered
     }
 
-    private func secretFields() async -> SecretFieldCover? {
+    func secretFields() async -> SecretFieldCover? {
         let scripts = OhmEnginePageScripts(page: enginePage, timeout: Self.coverTimeout)
         return SecretFieldCover(
             answer: try? await OhmPageProbeExecutor(page: scripts).evaluate(SecretFieldCover.script))

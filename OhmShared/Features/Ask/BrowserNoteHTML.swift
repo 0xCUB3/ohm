@@ -57,9 +57,13 @@ struct BrowserNoteHTML {
             case .heading(let level, let text):
                 return "<h\(level) id=\"\(place(of: text))\">\(inline(text))</h\(level)>"
             case .divider: return "<hr>"
-            case .picture(let name, let source):
-                guard let source = URL(string: source).flatMap(address) else { return "<p>\(escaped(name))</p>" }
-                return "<p><img src=\"\(escaped(source))\" alt=\"\(escaped(name))\"></p>"
+            case .pictures(let pictures):
+                return pictures.map { picture in
+                    guard let source = URL(string: picture.source).flatMap(address) else {
+                        return "<p>\(escaped(picture.name))</p>"
+                    }
+                    return "<p><img src=\"\(escaped(source))\" alt=\"\(escaped(picture.name))\"></p>"
+                }.joined()
             case .details(let summary, let body):
                 return "<details><summary>\(inline(summary))</summary>"
                     + BrowserAskMathParser.blocks(in: body).map(html(of:)).joined() + "</details>"

@@ -36,8 +36,11 @@ struct OrbitAskMadeFilesView: View {
         .task(id: turn.finishedAt) {
             guard turn.finishedAt != nil else { return }
             let (turn, workspacePath) = (turn, workspacePath)
+            // What the reply shows is there already.
+            let shown = Set(OrbitAskMarkdown.files(in: turn.reply))
             files = await Task.detached(priority: .utility) {
                 BrowserAskMadeFiles(of: turn, workspacePath: workspacePath).urls
+                    .filter { !shown.contains($0.path(percentEncoded: false)) }
             }.value
         }
     }

@@ -2210,6 +2210,12 @@
       "category": "new",
       "message": "Links in Ask's replies show their site's icon, and on the Mac a card with the page's title and address when you rest the pointer on one.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-shows-pages",
+      "category": "new",
+      "message": "Ask can show you a page, all of it or just a part, as a picture in its reply. Click it to look closer, or its caption to open the page.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }
