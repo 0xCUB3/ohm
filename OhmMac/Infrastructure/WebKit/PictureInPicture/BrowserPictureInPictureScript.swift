@@ -47,6 +47,7 @@ enum BrowserPictureInPictureScript {
           const interestedFrames = makeElementPool();
           const frameVisibility = new WeakMap();
           const observedRoots = new WeakSet();
+          const listedRoots = new WeakSet([document]);
           const roots = new Set([new WeakRef(document)]);
           let discoveryPending = false;
           let discoveryTimer = null;
@@ -283,8 +284,12 @@ enum BrowserPictureInPictureScript {
           const walkInto = (shadow, scannedRoots) => {
             if (!observedRoots.has(shadow)) {
               observedRoots.add(shadow);
-              roots.add(new WeakRef(shadow));
               shadow.addEventListener('playing', observeMedia, { capture: true, passive: true });
+            }
+            // One that left the page and came back is listed again.
+            if (!listedRoots.has(shadow)) {
+              listedRoots.add(shadow);
+              roots.add(new WeakRef(shadow));
               if (observesAttributes) attributeObserver.observe(shadow, observerOptions);
             }
             // A known root is walked again: nothing watches it for new players or roots.
@@ -295,14 +300,13 @@ enum BrowserPictureInPictureScript {
             const liveRoots = [];
             for (const ref of roots) {
               const root = ref.deref();
-              if (!root) {
-                roots.delete(ref);
-                removedRoot = true;
-              } else if (root === document || root.host?.isConnected) {
+              if (root === document || root?.host?.isConnected) {
                 liveRoots.push(root);
-              } else {
-                removedRoot = true;
+                continue;
               }
+              roots.delete(ref);
+              if (root) listedRoots.delete(root);
+              removedRoot = true;
             }
             const needed = connected(knownVideos).length > 0 || connected(interestedFrames).length > 0;
             if (needed === observesAttributes && !removedRoot) return;

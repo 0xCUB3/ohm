@@ -726,7 +726,7 @@
     while (texts.nextNode()) {
       try {
         const raw = texts.currentNode.data;
-        if (raw.length > 120 || !adLabel.test(raw.trim())) continue;
+        if (raw.length > 400 || !adLabel.test(raw.trim())) continue;
         let holder = parentOf.call(texts.currentNode);
         for (let level = 0; holder && level < 3; level++, holder = parentOf.call(holder)) {
           if (holder.getBoundingClientRect().height >= 40) { collapseIfEmpty(holder); break; }
