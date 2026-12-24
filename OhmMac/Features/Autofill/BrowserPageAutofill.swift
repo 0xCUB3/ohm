@@ -451,6 +451,28 @@ final class BrowserPageAutofill: PageAutofilling {
         }
     }
 
+    /// The live request for the form `request` came from, once `reason` was
+    /// authenticated. The page asks again when its window takes the focus
+    /// back, so the request may be a newer one of the same form and origin.
+    func liveRequest(
+        after request: BrowserCredentialFillRequest, formID: String?, asking reason: String,
+        with authenticator: any BrowserDeviceAuthenticating
+    ) async throws -> BrowserCredentialFillRequest {
+        do {
+            guard try await authenticator.authenticate(reason: reason) else {
+                throw BrowserCredentialSensitiveAccessError.authenticationDenied
+            }
+        } catch {
+            throw BrowserCredentialSensitiveAccessError.authenticationDenied
+        }
+        guard let page, let live = page.credentialState.fillRequest, live.origin == request.origin,
+            live.topLevelOrigin == request.topLevelOrigin, live.passwordKind == request.passwordKind,
+            let formID, page.credentialState.fillTarget(for: live.id)?.formID == formID,
+            store(offering: live) != nil
+        else { throw BrowserCredentialFillError.staleOrMismatchedRequest }
+        return live
+    }
+
     // MARK: - Actions - Agents
 
     /// Hides `secret`, which now fills the page, from the agents that may

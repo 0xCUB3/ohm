@@ -11,7 +11,9 @@ final class SystemAutofill {
     // MARK: - Static Variables
 
     static let shared = SystemAutofill()
-    private static let askedKey = "ohm.autofill.asked"
+    private static let askedKey = "ohm.autofill.askedAt"
+    /// How long a no, or a question the system never showed, holds.
+    private static let patience: TimeInterval = 7 * 24 * 60 * 60
 
     // MARK: - Variables
 
@@ -24,14 +26,15 @@ final class SystemAutofill {
 
     // MARK: - Actions - Turning on
 
-    /// Asks the person to turn Ohm on for AutoFill, once ever, as they first
-    /// come to a field Ohm could fill. Answers whether they just did.
+    /// Asks the person to turn Ohm on for AutoFill as they come to a field Ohm
+    /// could fill, at most once a week. Answers whether they just did.
     func askOnce() async -> Bool {
-        guard isAvailable, !isAsking, !UserDefaults.standard.bool(forKey: Self.askedKey) else { return false }
+        let asked = UserDefaults.standard.double(forKey: Self.askedKey)
+        guard isAvailable, !isAsking, Date.now.timeIntervalSince1970 - asked > Self.patience else { return false }
         isAsking = true
         defer { isAsking = false }
         guard await !ASCredentialIdentityStore.shared.state().isEnabled else { return false }
-        UserDefaults.standard.set(true, forKey: Self.askedKey)
+        UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: Self.askedKey)
         return await turnOn()
     }
 
