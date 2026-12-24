@@ -687,13 +687,33 @@ final class BrowserDesktopWebView: WKWebView {
 // WebKit's hover observer remains with its adapter. Other native engine views
 // use the same host without inheriting WebKit-specific presentation work.
 extension BrowserDesktopWebView: BrowserNativePageSurfaceLifecycle {
-    func didAttach(to host: BrowserWebHostView) { linkHover?.attach(to: host) }
+    /// A detached or backgrounded tab's web view leaves its window immediately
+    /// instead of remaining hidden behind content with live IOSurface backing.
+    var shouldKeepInWindowOnDismantle: Bool {
+        guard let menuHost else { return false }
+        guard let pool = menuHost.host,
+            let context = menuHost.navigationContext,
+            pool.presentationWindow === window
+        else { return true }
+        return pool.presentedTabIDs.contains(context.tabID)
+    }
+
+    func didAttach(to host: BrowserWebHostView) {
+        if host.presentation == .presented {
+            linkHover?.attach(to: host)
+        }
+    }
     func willDetach(from host: BrowserWebHostView) {
         linkHover?.detach(from: host)
         cancelBackSwipe()
     }
 
     func presentationDidChange(in host: BrowserWebHostView) {
-        if host.presentation != .presented { cancelBackSwipe() }
+        if host.presentation == .presented {
+            linkHover?.attach(to: host)
+        } else {
+            linkHover?.detach(from: host)
+            cancelBackSwipe()
+        }
     }
 }

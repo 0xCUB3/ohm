@@ -83,10 +83,11 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
     /// How long automatic Picture in Picture waits for the page to report a
     /// floating video before it gives up.
     private static let automaticPictureInPictureTimeout: Duration = .seconds(4)
+    private static let decoder = JSONDecoder()
     private static let messageDecoders: [String: (Data) -> (any BridgeMessage)?] = [
-        "removed": { try? JSONDecoder().decode(RemovedMessage.self, from: $0) },
-        "request": { try? JSONDecoder().decode(RequestMessage.self, from: $0) },
-        "state": { try? JSONDecoder().decode(StateMessage.self, from: $0) },
+        "removed": { try? decoder.decode(RemovedMessage.self, from: $0) },
+        "request": { try? decoder.decode(RequestMessage.self, from: $0) },
+        "state": { try? decoder.decode(StateMessage.self, from: $0) },
     ]
 
     // MARK: - Variables
@@ -199,7 +200,7 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
     private static func decodeMessage(from body: Any) -> (any BridgeMessage)? {
         guard JSONSerialization.isValidJSONObject(body),
             let data = try? JSONSerialization.data(withJSONObject: body),
-            let envelope = try? JSONDecoder().decode(BridgeEnvelope.self, from: data),
+            let envelope = try? decoder.decode(BridgeEnvelope.self, from: data),
             let decode = messageDecoders[envelope.kind],
             let message = decode(data),
             message.documentID.count <= 64

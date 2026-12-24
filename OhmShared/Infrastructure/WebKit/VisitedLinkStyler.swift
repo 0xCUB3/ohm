@@ -35,12 +35,20 @@ enum BrowserVisitedLinkStyler {
         #if os(macOS)
             guard let store = BrowserNativeVisitedLinkStore(configuration: webView.configuration) else { return }
             let known = store.known
+            if history.isEmpty {
+                if !known.addresses.isEmpty || !known.normalized.isEmpty {
+                    store.removeAll()
+                    known.addresses.removeAll()
+                    known.normalized.removeAll()
+                }
+                return
+            }
             let addresses = history.prefix(maximumVisitedURLCount).map(\.url)
             let gone = known.addresses.subtracting(addresses)
             if !gone.isEmpty, !gone.isSubset(of: history.dropFirst(maximumVisitedURLCount).map(\.url)) {
                 store.removeAll()
-                known.addresses = []
-                known.normalized = []
+                known.addresses.removeAll()
+                known.normalized.removeAll()
             }
             let new = addresses.filter { known.addresses.insert($0).inserted }
             if !new.isEmpty {
@@ -51,6 +59,7 @@ enum BrowserVisitedLinkStyler {
                 known.normalized.formUnion(kept)
                 store.add(kept.compactMap(URL.init(string:)))
             }
+            guard !known.normalized.isEmpty else { return }
             let variants =
                 (try? await webView.callAsyncJavaScript(
                     pageURLVariantScript, arguments: [:], in: nil, contentWorld: contentWorld)) as? [[String]]

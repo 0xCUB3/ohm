@@ -28,6 +28,8 @@ final class WebKitExtensionStorefront {
     private nonisolated static let host = "chromewebstore.google.com"
     private static let handlerName = "ohmExtensionStore"
     private static let world = WKContentWorld.world(name: "OhmExtensionStore")
+    private static let userScript = WKUserScript(
+        source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
 
     // MARK: - Variables
 
@@ -47,8 +49,7 @@ final class WebKitExtensionStorefront {
         installed.add(controller)
         let proxy = BrowserScriptMessageProxy { [weak self] in self?.receive($0) }
         controller.add(proxy, contentWorld: Self.world, name: Self.handlerName)
-        controller.addUserScript(
-            WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
+        controller.addUserScript(Self.userScript)
     }
 
     /// Installs the storefront bridge on demand for Chrome Web Store pages and

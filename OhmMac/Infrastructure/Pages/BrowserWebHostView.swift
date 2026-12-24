@@ -351,11 +351,15 @@ protocol BrowserNativePageSurfaceLifecycle: AnyObject {
     /// draws nothing for a few frames after it is shown again sets it, so a
     /// tab switch never shows the page's bare background in between.
     var holdsReplacedPageUntilDrawn: Bool { get }
+    /// Whether a dismantled host should keep this view hidden inside its window
+    /// briefly while a replacement host mounts (for example, fullscreen exit).
+    var shouldKeepInWindowOnDismantle: Bool { get }
 }
 
 extension BrowserNativePageSurfaceLifecycle {
     func presentationDidChange(in host: BrowserWebHostView) {}
     var holdsReplacedPageUntilDrawn: Bool { false }
+    var shouldKeepInWindowOnDismantle: Bool { true }
 }
 
 /// Shows a page's engine-owned view where SwiftUI placed this host.
@@ -403,8 +407,9 @@ final class BrowserWebHostView: NSView {
     private static var keepCount = 0
     /// How long a kept page view waits for a host before it leaves its
     /// window: longer than SwiftUI takes to make and place the host replacing
-    /// a dismantled one, which can take several turns of the main queue.
-    private static let keptWebViewWait = Duration.milliseconds(500)
+    /// a dismantled one, without pinning unpresented web views and their
+    /// backing surfaces inside the window for half a second.
+    private static let keptWebViewWait = Duration.milliseconds(150)
     /// How long the page keeps its final place while a sidebar moves, a little longer than one takes, and
     /// how its old picture fades meanwhile.
     private static let layoutHold = Duration.milliseconds(500)
@@ -560,9 +565,13 @@ final class BrowserWebHostView: NSView {
         guard showsHostedWebView else { return }
         (hostedWebView as? any BrowserNativePageSurfaceLifecycle)?.willDetach(from: self)
         let successor = Self.successor(for: hostedWebView, in: placement)
+        let allowsKeep =
+            (hostedWebView as? any BrowserNativePageSurfaceLifecycle)?.shouldKeepInWindowOnDismantle ?? true
         if let successor, successor.window != nil || hostedWebView.window == nil {
             successor.show(hostedWebView, focusRestoration: focusRestoration)
-        } else if let window = hostedWebView.window, presentation != .hidden, successor != nil || keepingInWindow {
+        } else if allowsKeep, let window = hostedWebView.window, presentation != .hidden,
+            successor != nil || keepingInWindow
+        {
             Self.keep(hostedWebView, in: window)
         } else {
             hostedWebView.removeFromSuperview()
@@ -639,7 +648,8 @@ final class BrowserWebHostView: NSView {
         releaseReplacedWebView()
         guard let hostedWebView, hostedWebView.superview === self, window != nil,
             (hostedWebView as? any BrowserNativePageSurfaceLifecycle)?.holdsReplacedPageUntilDrawn == true,
-            !Self.claimants.allObjects.contains(where: { $0 !== self && $0.hostedWebView === hostedWebView })
+            Self.claimants.count <= 1
+                || !Self.claimants.allObjects.contains(where: { $0 !== self && $0.hostedWebView === hostedWebView })
         else { return nil }
         return hostedWebView
     }
@@ -737,7 +747,10 @@ final class BrowserWebHostView: NSView {
     /// Ends the hold for a page that leaves, with what is left of its picture.
     private func dropHold() {
         endHold()
-        for case let picture as PagePicture in subviews { picture.removeFromSuperview() }
+        for case let picture as PagePicture in subviews {
+            picture.layer?.contents = nil
+            picture.removeFromSuperview()
+        }
     }
 
     // MARK: - Actions - Showing
@@ -809,6 +822,10 @@ final class BrowserWebHostView: NSView {
     func updatePresentation(_ presentation: BrowserPagePresentation) {
         guard presentation != self.presentation else { return }
         self.presentation = presentation
+        if presentation == .hidden {
+            dropHold()
+            releaseReplacedWebView()
+        }
         guard let hostedWebView, hostedWebView.superview === self else { return }
         (hostedWebView as? any BrowserNativePageSurfaceLifecycle)?.presentationDidChange(in: self)
         if presentation == .presented, isPageActive, takesUnheldKeyboard { scheduleFocusRestoration() }
@@ -820,6 +837,7 @@ final class BrowserWebHostView: NSView {
         isPageActive: Bool,
         gate: BrowserWebFocusRestorationGate
     ) {
+        guard isPageActive != self.isPageActive || gate != focusRestorationGate else { return }
         // Becoming the window's page, or Ohm's chrome letting go of the
         // keyboard, hands the page a keyboard nothing else holds.
         let opensToPage =

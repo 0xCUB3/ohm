@@ -116,10 +116,12 @@ enum WebKitRestoredTraversalBridge {
 
     // MARK: - Actions - Installing
 
+    private static let userScript = WKUserScript(
+        source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: contentWorld)
+
     /// Installs the bridge in `userContentController`, before its web view
     /// restores saved history, so the restored document runs it from its start.
     static func install(in userContentController: WKUserContentController) {
-        userContentController.addUserScript(
-            WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: contentWorld))
+        userContentController.addUserScript(userScript)
     }
 }

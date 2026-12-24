@@ -18,6 +18,14 @@ import WebKit
 enum BrowserLinkContextContentBridge {
     static let messageHandlerName = "ohmLinkContext"
     static let contentWorld = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: source,
+        injectionTime: .atDocumentStart,
+        // A link inside an iframe opens the same menu as one in the
+        // main frame, so every frame reports for itself.
+        forMainFrameOnly: false,
+        in: contentWorld
+    )
 
     static func install(
         in userContentController: WKUserContentController,
@@ -29,16 +37,7 @@ enum BrowserLinkContextContentBridge {
             contentWorld: contentWorld,
             name: messageHandlerName
         )
-        userContentController.addUserScript(
-            WKUserScript(
-                source: source,
-                injectionTime: .atDocumentStart,
-                // A link inside an iframe opens the same menu as one in the
-                // main frame, so every frame reports for itself.
-                forMainFrameOnly: false,
-                in: contentWorld
-            )
-        )
+        userContentController.addUserScript(userScript)
         return proxy
     }
 

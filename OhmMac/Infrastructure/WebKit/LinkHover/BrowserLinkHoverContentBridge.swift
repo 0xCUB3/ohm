@@ -4,6 +4,10 @@ import WebKit
 enum BrowserLinkHoverContentBridge {
     static let name = "ohmLinkHover"
     static let world = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: source, injectionTime: .atDocumentStart,
+        forMainFrameOnly: false, in: world
+    )
 
     static func install(in controller: WKUserContentController) {
         // A popup shares this controller. Route by the sending web view rather
@@ -15,11 +19,7 @@ enum BrowserLinkHoverContentBridge {
             contentWorld: world,
             name: name
         )
-        controller.addUserScript(
-            WKUserScript(
-                source: source, injectionTime: .atDocumentStart,
-                forMainFrameOnly: false, in: world
-            ))
+        controller.addUserScript(userScript)
     }
 
     static let validation = #"""

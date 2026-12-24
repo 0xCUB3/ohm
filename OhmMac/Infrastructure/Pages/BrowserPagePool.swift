@@ -43,7 +43,11 @@ final class BrowserPagePool:
     /// Deliberately observable: a card mount reads it through
     /// `presentedPage(for:)` and has to re-render when membership changes.
     private(set) var presentedTabIDs: [UUID] = [] {
-        didSet { runtimeStore.updatePresentation(of: self) }
+        didSet {
+            if presentedTabIDs != oldValue {
+                runtimeStore.updatePresentation(of: self)
+            }
+        }
     }
     private(set) var residencyRevision: Int {
         get { runtimeStore.revision }
@@ -402,7 +406,6 @@ final class BrowserPagePool:
     /// it, each on the page the core opens for it.
     func select(at time: Date = .now) {
         startInitialNavigations(presentCards(tab: browser.shownTab, space: browser.shownSpace, at: time))
-        reconcileCredentialAccess()
     }
 
     /// Builds and presents the cards `tab` brings on screen without navigating
@@ -440,7 +443,7 @@ final class BrowserPagePool:
             let pageTab = BrowserPageTab(member, images: images)
             return page(for: pageTab, space: space).map { (tab: pageTab, page: $0) }
         }
-        activate(tab.id, presenting: members.map(\.id))
+        activate(tab.id, presenting: members.map(\.id), checksDepartures: false)
         return memberPages
     }
 
@@ -1021,15 +1024,17 @@ final class BrowserPagePool:
     }
 
     /// Puts `presentedTabIDs` on screen in order with `tabID` focused.
-    private func activate(_ tabID: UUID?, presenting presentedTabIDs: [UUID]) {
-        if tabID != activeTabID || presentedTabIDs != self.presentedTabIDs {
-            let focused = tabID?.uuidString ?? "none"
-            DiagnosticLog.pages.notice(
-                "Window \(windowID) presents \(presentedTabIDs.map(\.uuidString)), focusing \(focused)")
-            tabID.flatMap { tabRuntimes[$0]?.page }?.awaitInputSincePresented()
+    private func activate(_ tabID: UUID?, presenting presentedTabIDs: [UUID], checksDepartures: Bool = true) {
+        let changed = tabID != activeTabID || presentedTabIDs != self.presentedTabIDs
+        guard changed else { return }
+        let focused = tabID?.uuidString ?? "none"
+        DiagnosticLog.pages.notice(
+            "Window \(windowID) presents \(presentedTabIDs.map(\.uuidString)), focusing \(focused)")
+        tabID.flatMap { tabRuntimes[$0]?.page }?.awaitInputSincePresented()
+        prepareFocusTransition(to: tabID.flatMap { tabRuntimes[$0]?.page }, destinationTabID: tabID)
+        if checksDepartures {
+            requestAutomaticPictureInPicture(forDeparturesBefore: presentedTabIDs)
         }
-        prepareFocusTransition(to: tabID.flatMap { tabRuntimes[$0]?.page })
-        requestAutomaticPictureInPicture(forDeparturesBefore: presentedTabIDs)
         for arrivingTabID in presentedTabIDs where !self.presentedTabIDs.contains(arrivingTabID) {
             if let page = tabRuntimes[arrivingTabID]?.page {
                 reconcileLatePictureInPictureEntry(page, tabID: arrivingTabID)
@@ -1040,11 +1045,18 @@ final class BrowserPagePool:
     }
 
     private func requestAutomaticPictureInPicture(forDeparturesBefore arriving: [UUID]) {
-        let departed = Set(presentedTabIDs).subtracting(arriving)
+        guard !presentedTabIDs.isEmpty else { return }
         // Only pages leaving the visible set qualify. Moving focus within a
         // split must not float a video that is still visible beside the tab.
-        let departures = ([activeTabID].compactMap { $0 } + presentedTabIDs)
-            .filter { departed.contains($0) }
+        let departures: [UUID]
+        if presentedTabIDs.count == 1, let single = presentedTabIDs.first {
+            guard !arriving.contains(single) else { return }
+            departures = [single]
+        } else {
+            let departed = Set(presentedTabIDs).subtracting(arriving)
+            guard !departed.isEmpty else { return }
+            departures = ([activeTabID].compactMap { $0 } + presentedTabIDs).filter { departed.contains($0) }
+        }
         var requested: Set<UUID> = []
         for tabID in departures where requested.insert(tabID).inserted {
             guard let page = tabRuntimes[tabID]?.page, let pictureInPicture = page.pictureInPicture else { continue }
@@ -1122,12 +1134,11 @@ final class BrowserPagePool:
         ).verdict != .deny
     }
 
-    private func prepareFocusTransition(to destination: BrowserPage?) {
+    private func prepareFocusTransition(to destination: BrowserPage?, destinationTabID: UUID?) {
         let source = activePage
         guard source !== destination else { return }
-        if let destination, !isWindowFocused,
-            let runtime = tabRuntimes.values.first(where: { $0.page === destination }),
-            let owner = runtime.presentationWindowID, owner != windowID
+        if let destinationTabID, destination != nil, !isWindowFocused,
+            let owner = tabRuntimes[destinationTabID]?.presentationWindowID, owner != windowID
         {
             return
         }

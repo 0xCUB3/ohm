@@ -4,6 +4,10 @@ import WebKit
 enum BrowserLinkDragContentBridge {
     static let name = "ohmLinkDrag"
     static let world = WKContentWorld.ohm
+    private static let userScript = WKUserScript(
+        source: source, injectionTime: .atDocumentStart,
+        forMainFrameOnly: false, in: world
+    )
 
     static func install(in controller: WKUserContentController) {
         controller.add(
@@ -24,11 +28,7 @@ enum BrowserLinkDragContentBridge {
             },
             contentWorld: world, name: name
         )
-        controller.addUserScript(
-            WKUserScript(
-                source: source, injectionTime: .atDocumentStart,
-                forMainFrameOnly: false, in: world
-            ))
+        controller.addUserScript(userScript)
     }
 
     static let source = #"""
