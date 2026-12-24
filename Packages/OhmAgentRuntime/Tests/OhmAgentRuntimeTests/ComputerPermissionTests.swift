@@ -49,10 +49,18 @@ private actor FakeMac: OhmBrowserBridge {
     }
     func computerAction(action: String, arguments: [String: JSONValue]) async throws -> String {
         calls.append(action)
-        return action == "tree" ? tree : reply
+        guard action == "tree" else { return reply }
+        if looksUntilReady > 0 {
+            looksUntilReady -= 1
+            throw BrowserBridgeError.scriptError("Notes offers no controls to read.")
+        }
+        return tree
     }
     private var reply = #"{"ok":true}"#
     func answer(_ reply: String) { self.reply = reply }
+    /// How many looks an app that just launched has nothing for.
+    private var looksUntilReady = 0
+    func launch(readyAfter looks: Int) { looksUntilReady = looks }
     /// What the app shows, for an agent that reads it.
     private var tree = #"{"ok":true}"#
     func show(_ text: String) {
@@ -142,6 +150,16 @@ struct ComputerPermissionTests {
         #expect(person.questions == ["use"])
         #expect(await !AgentToolDispatcher(bridge: mac).dispatch(call("tree"), context: person.context).isError)
         #expect(person.questions == ["use", "use"])
+    }
+
+    @Test("Opening an app waits until it can be read, and answers an agent in plain lines")
+    func opensWithOutline() async throws {
+        let mac = FakeMac()
+        await mac.show("Groceries")
+        await mac.launch(readyAfter: 3)
+        let result = await AgentToolDispatcher(bridge: mac).dispatch(call("open", [:]), context: Person().context)
+        let content = OhmMCPProtocol.toolCallResult(result)["content"] as? [[String: String]]
+        #expect(content?.first?["text"]?.split(separator: "\n").last == #"c1 window "Groceries""#)
     }
 
     @Test("A no is final for the task: nothing runs, and the next try isn't asked")

@@ -32,7 +32,7 @@ final class OhmUsedApp: Identifiable {
     @ObservationIgnored fileprivate var stop: (@MainActor () -> Void)?
     /// Has macOS itself say that the window is in use.
     @ObservationIgnored private lazy var share = OhmWindowShare { [weak self] in
-        self.map(OhmUsedApps.shared.remove)
+        if let self { OhmUsedApps.shared.remove(self) }
     }
     @ObservationIgnored private var lastAct = ContinuousClock.now
 

@@ -19,12 +19,12 @@ final class OhmWindowShare: NSObject, SCStreamDelegate, SCStreamOutput {
     /// The last change, which the next waits for.
     private var change: Task<Void, Never>?
     private var leaving: Task<Void, Never>?
-    private let onStop: () -> Void
+    private let onStop: @MainActor () -> Void
 
     // MARK: - Initializers
 
     /// `onStop` hears that the person chose Stop Sharing.
-    init(onStop: @escaping () -> Void) { self.onStop = onStop }
+    init(onStop: @escaping @MainActor () -> Void) { self.onStop = onStop }
 
     // MARK: - Actions
 
