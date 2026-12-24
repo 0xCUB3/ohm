@@ -195,6 +195,22 @@ public enum AntigravityProfileSupport {
                 {
                     writePrivate(data, to: tokenURL, label: "global token")
                 }
+                // Share the person's global Gemini instructions and skills with the isolated profile
+                // so Antigravity sees `~/.gemini/GEMINI.md` and installed skills while keeping auth isolated.
+                let globalGeminiDir = userHomeDirectory.appendingPathComponent(".gemini", isDirectory: true)
+                for relative in ["GEMINI.md", "skills", "config/skills"] {
+                    let source = globalGeminiDir.appendingPathComponent(relative)
+                    let dest = profileDir.appendingPathComponent(relative)
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: source.path, isDirectory: &isDir),
+                        (try? fm.attributesOfItem(atPath: dest.path)) == nil
+                    else { continue }
+                    let parent = dest.deletingLastPathComponent()
+                    if !fm.fileExists(atPath: parent.path) {
+                        try? fm.createDirectory(at: parent, withIntermediateDirectories: true, attributes: dirAttrs)
+                    }
+                    try? fm.createSymbolicLink(at: dest, withDestinationURL: source)
+                }
             }
         } catch {
             logger.error(
