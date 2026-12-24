@@ -1,6 +1,6 @@
 import Foundation
 
-extension PageLiveState {
+extension PageLiveStateModel {
     // MARK: - Static Variables
 
     /// The longest name, before its extension, an exported page is saved as.

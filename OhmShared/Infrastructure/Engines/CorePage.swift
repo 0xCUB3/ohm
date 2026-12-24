@@ -34,7 +34,7 @@ final class CorePage {
     /// What the page shows now as the core holds it: its engine's latest
     /// report and why its latest navigation failed. Blank until the core
     /// holds the page.
-    var live: PageLiveState { state?.live ?? .blank }
+    var live: PageLiveStateModel { state?.live ?? .blank }
 
     /// What the content filter stopped of the document the page shows.
     var blocking: PageBlocking { core?.state.pageBlocking[id] ?? .none }
