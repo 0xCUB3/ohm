@@ -41,6 +41,18 @@ final class SQLiteHandleBox: @unchecked Sendable {
 /// Disposable SQLite FTS5 search index over verified accepted Markdown files.
 /// Stored separately from `browser.sqlite` and never indexes `quarantine/` or `routines/`.
 public actor MemorySearchIndex {
+    // MARK: - Static Variables
+
+    /// Filler words dropped from the any-word fallback so questions rank by their meaningful words.
+    private static let stopwords: Set<String> = [
+        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had",
+        "has", "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "our", "should", "that", "the",
+        "this", "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you",
+        "your",
+    ]
+
+    // MARK: - Variables
+
     public let databaseURL: URL
     let spy: (any MemorySearchIndexSpy)?
     let handleBox = SQLiteHandleBox()
@@ -48,10 +60,14 @@ public actor MemorySearchIndex {
     /// Owner -> FTS5 table name, cleared by `close()` and transaction rollback.
     var ftsTableCache: [MemoryOwner: String] = [:]
 
+    // MARK: - Initializers
+
     public init(databaseURL: URL, spy: (any MemorySearchIndexSpy)? = nil) {
         self.databaseURL = databaseURL.standardizedFileURL
         self.spy = spy
     }
+
+    // MARK: - Actions - Search
 
     /// Searches accepted memories using SQLite FTS5 (`porter unicode61 remove_diacritics 2`) + `bm25`.
     /// Tries, in order, until one returns hits: every whitespace-separated term as an exact phrase (so `gpt-5.5`
@@ -242,6 +258,41 @@ public actor MemorySearchIndex {
         return String(cString: ptr)
     }
 
+    /// Splits a single token on camelCase / PascalCase boundaries (e.g. `MemoryRouter` -> `["memory", "router"]`,
+    /// `NSGlassEffectView` -> `["ns", "glass", "effect", "view"]`) while keeping digits attached cleanly.
+    static func splitIdentifierSubwords(_ token: Substring) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        let scalars = Array(token.unicodeScalars)
+        for index in scalars.indices {
+            let scalar = scalars[index]
+            guard CharacterSet.alphanumerics.contains(scalar) else {
+                if !current.isEmpty {
+                    parts.append(current.lowercased())
+                    current.removeAll(keepingCapacity: true)
+                }
+                continue
+            }
+            let isUpper = CharacterSet.uppercaseLetters.contains(scalar)
+            if isUpper, !current.isEmpty {
+                let prev = scalars[index - 1]
+                let prevIsLowerOrDigit =
+                    CharacterSet.lowercaseLetters.contains(prev) || CharacterSet.decimalDigits.contains(prev)
+                let nextIsLower =
+                    index + 1 < scalars.count && CharacterSet.lowercaseLetters.contains(scalars[index + 1])
+                if prevIsLowerOrDigit || nextIsLower {
+                    parts.append(current.lowercased())
+                    current.removeAll(keepingCapacity: true)
+                }
+            }
+            current.unicodeScalars.append(scalar)
+        }
+        if !current.isEmpty {
+            parts.append(current.lowercased())
+        }
+        return parts
+    }
+
     /// Splits a query into at most 32 unique lowercased whitespace-separated terms, each broken into its
     /// alphanumeric words, so pasted paragraphs stay fast and punctuation never reaches FTS5.
     static func queryTerms(from raw: String) -> [[String]] {
@@ -257,31 +308,72 @@ public actor MemorySearchIndex {
         return result
     }
 
-    /// Ordered FTS5 match expressions (exact phrases, prefix phrases, any word), skipping repeats.
-    /// Terms are rebuilt from alphanumeric words only, so operators (`OR`, `NEAR`), quotes, hyphens, dots,
-    /// or colons never throw FTS5 syntax errors.
-    static func matchExpressions(for raw: String, columns: String = "{section content}") -> [String] {
+    /// Ordered FTS5 match plans with precision tier metadata: exact phrases, prefix phrases, camelCase/identifier
+    /// splits, keyword-AND exact/prefix, then exact OR fallback before prefix OR fallback.
+    static func matchPlans(
+        for raw: String,
+        columns: String = "{section content}"
+    ) -> [(expression: String, isFallbackOR: Bool)] {
         let terms = queryTerms(from: raw)
         guard !terms.isEmpty else { return [] }
+
         let phrases = terms.map { "\"" + $0.joined(separator: " ") + "\"" }
-        var seen = Set<String>()
-        let words = terms.flatMap { $0 }.filter { seen.insert($0).inserted }.prefix(32)
-        let keywords = words.filter { !stopwords.contains($0) }
-        let anyWord = (keywords.isEmpty ? Array(words) : keywords).map { "\"\($0)\"" }
-        let candidates = [
-            phrases.joined(separator: " "),
-            phrases.map { $0 + "*" }.joined(separator: " "),
-            anyWord.joined(separator: " OR "),
+
+        // Fast-path: only scan for camelCase / PascalCase splits when the raw query contains uppercase letters.
+        var identifierWords: [String] = []
+        var sawIdentifierSplit = false
+        if raw.unicodeScalars.contains(where: { $0.properties.isUppercase }) {
+            var tokenCount = 0
+            for token in raw.split(whereSeparator: \.isWhitespace) {
+                let subwords = splitIdentifierSubwords(token)
+                guard !subwords.isEmpty else { continue }
+                let plain = token.lowercased().split {
+                    $0.unicodeScalars.contains { !CharacterSet.alphanumerics.contains($0) }
+                }.map(String.init)
+                if subwords != plain { sawIdentifierSplit = true }
+                identifierWords.append(contentsOf: subwords)
+                tokenCount += 1
+                if tokenCount == 32 { break }
+            }
+        }
+
+        var seenWords = Set<String>()
+        let allWords = (terms.flatMap { $0 } + (sawIdentifierSplit ? identifierWords : []))
+            .filter { seenWords.insert($0).inserted }
+            .prefix(32)
+        let keywords = allWords.filter { !stopwords.contains($0) }
+        let meaningful = keywords.isEmpty ? Array(allWords) : Array(keywords)
+
+        var rawCandidates: [(body: String, isFallbackOR: Bool)] = [
+            (phrases.joined(separator: " "), false),
+            (phrases.map { $0 + "*" }.joined(separator: " "), false),
         ]
+        if sawIdentifierSplit {
+            let splitKeywords = identifierWords.filter { !stopwords.contains($0) }
+            if !splitKeywords.isEmpty {
+                rawCandidates.append((splitKeywords.map { "\"\($0)\"*" }.joined(separator: " "), false))
+            }
+        }
+        if !meaningful.isEmpty {
+            if meaningful.count > 1 {
+                rawCandidates.append((meaningful.map { "\"\($0)\"" }.joined(separator: " "), false))
+            }
+            rawCandidates.append((meaningful.map { "\"\($0)\"*" }.joined(separator: " "), false))
+            // Exact any-word OR runs last so exact words outrank unrelated prefix hits and matches backwards compat.
+            rawCandidates.append((meaningful.map { "\"\($0)\"" }.joined(separator: " OR "), true))
+        }
+
         var unique = Set<String>()
-        return candidates.filter { unique.insert($0).inserted }.map { "\(columns) : (\($0))" }
+        return rawCandidates.compactMap { candidate in
+            guard unique.insert(candidate.body).inserted else { return nil }
+            return ("\(columns) : (\(candidate.body))", candidate.isFallbackOR)
+        }
     }
 
-    /// Filler words dropped from the any-word fallback so questions rank by their meaningful words.
-    private static let stopwords: Set<String> = [
-        "a", "about", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had",
-        "has",
-        "have", "how", "i", "in", "is", "it", "me", "my", "of", "on", "or", "our", "should", "that", "the", "this",
-        "to", "was", "we", "were", "what", "when", "where", "which", "who", "why", "will", "with", "you", "your",
-    ]
+    /// Ordered FTS5 match expressions (exact phrases, prefix phrases, identifier splits, keyword prefixes, any word),
+    /// skipping repeats. Terms are rebuilt from alphanumeric words only, so operators (`OR`, `NEAR`), quotes,
+    /// hyphens, dots, or colons never throw FTS5 syntax errors.
+    static func matchExpressions(for raw: String, columns: String = "{section content}") -> [String] {
+        matchPlans(for: raw, columns: columns).map(\.expression)
+    }
 }
