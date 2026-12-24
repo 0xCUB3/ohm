@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "ios-safari-tab-overview",
+      "category": "improved",
+      "message": "Redesigned the tab overview on iPhone and iPad with a fluid zoom transition, sharp page previews, swipe-left closing, drag reordering, and a Space and Private Browsing switcher.",
+      "platforms": ["ios"]
+    }
+  ]
+}

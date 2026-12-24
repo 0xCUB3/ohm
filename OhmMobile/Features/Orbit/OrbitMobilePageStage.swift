@@ -11,6 +11,7 @@ struct OrbitMobilePageStage: View {
     let model: MobileBrowserRootModel
     let tabs: [TabStateModel]
     let drag: OrbitMobilePageDrag
+    let overviewTransition: OrbitMobileOverviewTransition
     let isInCard: Bool
     let canAddTab: Bool
     let topBarInset: CGFloat
@@ -50,11 +51,29 @@ struct OrbitMobilePageStage: View {
     }
 
     private func endPinch(speed: CGFloat) {
+        let lift = drag.pinchLift(of: speed)
+        let currentFrame = drag.drawnPageFrame()
+        let willOpen =
+            drag.phase == .pinched && (drag.place.lift - lift * 0.25 > drag.window.height / 6 || speed < -0.5)
+        if willOpen && !model.selectedSpaceIsLocked {
+            let velocity = CGVector(dx: 0, dy: min(2.0, max(-2.0, -lift / max(1, drag.window.height))))
+            let snapshot = overviewTransition.captureStageSnapshot(model: model)
+            drag.finishIntoOverview()
+            overviewTransition.open(
+                model: model,
+                startFrame: currentFrame.isEmpty ? nil : currentFrame,
+                startCornerRadius: OrbitMobileTokens.pageCornerRadius,
+                initialVelocity: velocity,
+                fromSnapshot: snapshot)
+            return
+        }
         drag.end(
-            velocity: CGSize(width: 0, height: drag.pinchLift(of: speed)),
+            velocity: CGSize(width: 0, height: lift),
             shown: browser.shownTab, isAdding: false,
             animation: reduceMotion ? OrbitMobileTokens.contentMotion : OrbitMobileTokens.pageMotion,
-            show: { _ in false }, showTabs: { model.send(.showOverview) }, rested: {})
+            show: { _ in false },
+            showTabs: { overviewTransition.open(model: model) },
+            rested: { overviewTransition.cancelInteractive() })
     }
 
     // MARK: - Actions - Pages
@@ -191,7 +210,7 @@ private struct OrbitMobileDraggedPage: ViewModifier {
 
 /// Two fingers closing on a page that is as small as it goes, which brings up
 /// the tab overview. Any other pinch is the page's own, to zoom with.
-private struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
+struct OrbitMobilePagePinch: UIGestureRecognizerRepresentable {
     // MARK: - Variables
 
     let page: MobileBrowserPage?
