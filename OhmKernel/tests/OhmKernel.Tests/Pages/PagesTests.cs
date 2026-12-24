@@ -427,6 +427,7 @@ public sealed partial class BrowserContractsTests {
         var (app, engine, binding, workspace, window) = PageHost(session);
         using var disposal = app;
         var (sourceTab, source) = LiveTab(app, engine, workspace, window, space);
+        app.Report(engine, new NavigationCommitted(source, "https://source.example/", false));
         var quick = Guid.NewGuid();
         app.Send(new OpenPage(quick, workspace, space, null, window, TransientPresentation.QuickWindow));
         app.Report(engine, new PageCreated(quick));
@@ -438,6 +439,13 @@ public sealed partial class BrowserContractsTests {
         app.Report(engine, new PageCloseRequested(quick));
         Assert.Empty(app.Drain());
         Assert.Equal(tabs, CurrentTabs(app, workspace, space).Count);
+
+        // A tab whose address went to another app before it showed anything
+        // has nothing to stay for.
+        var (emptyTab, empty) = LiveTab(app, engine, workspace, window, space);
+        app.Report(engine, new PageCloseRequested(empty));
+        app.Drain();
+        Assert.DoesNotContain(CurrentTabs(app, workspace, space), tab => tab.Id == emptyTab);
 
         // A tab a page opened closes as its close button would, and its window
         // returns to its opener's tab.

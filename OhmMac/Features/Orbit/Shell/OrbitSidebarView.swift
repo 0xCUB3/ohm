@@ -44,7 +44,8 @@ struct OrbitSidebarView: View {
                 if layout.showsSidebar, spaces.count > 1 {
                     spacePager
                 } else {
-                    spacePage(space)
+                    // Another Space's rows take these ones' place. They don't move there.
+                    spacePage(space).id(space.id)
                 }
             }
         }
