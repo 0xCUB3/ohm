@@ -285,7 +285,7 @@ private struct OrbitFavoriteTile: View {
 
     private var isLoading: Bool {
         let assignment = BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)
-        return model.pages.residentPage(matching: assignment)?.live.isLoading == true
+        return model.pages.residentPage(matching: assignment)?.showsLoading == true
     }
 
     private var tileFill: Color {

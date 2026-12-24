@@ -107,7 +107,7 @@ final class BrowserPageTranslation {
         guard let document, phase == .none else { return }
         self.document = document
         let revision = revision
-        guard let sample = try? await document.sample(), let source = BrowserPageLanguage.identifier(of: sample),
+        guard let sample = try? await document.sample(), let source = await BrowserPageLanguage.identifier(of: sample),
             revision == self.revision, phase == .none
         else { return }
         let preferred = preferredLanguages()

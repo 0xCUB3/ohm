@@ -11,7 +11,6 @@ import Observation
 /// it is announced, so a view that renders during the announcement reads the
 /// new list; see `BrowserStoreFirstObservable`.
 @MainActor
-@Observable
 final class ObservedList<Model: ObservedModel & Identifiable>
 where Model.ID == UUID, Model.Value: Identifiable, Model.Value.ID == UUID {
     // MARK: - Variables
@@ -19,12 +18,14 @@ where Model.ID == UUID, Model.Value: Identifiable, Model.Value.ID == UUID {
     /// The objects, in order. Reading them observes the list's order and
     /// membership.
     var models: [Model] {
-        access(keyPath: \.models)
+        arrangement.read()
         return modelsStorage
     }
-    @ObservationIgnored private var modelsStorage: [Model] = []
+    private var modelsStorage: [Model] = []
     /// The objects by identity, observed by no one.
-    @ObservationIgnored private var byID: [UUID: Model] = [:]
+    private var byID: [UUID: Model] = [:]
+    /// The list's order and membership as one, for those who read `models`.
+    private let arrangement = ObservedSlot()
     /// Which records the list holds, each observed on its own.
     private let membership = ObservedSet<UUID>()
 
@@ -97,7 +98,7 @@ where Model.ID == UUID, Model.Value: Identifiable, Model.Value.ID == UUID {
         byID = held
         if isRearranged { modelsStorage = next }
         membership.update(joining: joined, leaving: left)
-        if isRearranged { withMutation(keyPath: \.models) {} }
+        if isRearranged { arrangement.announce() }
     }
 
     /// Takes a whole new list, keeping the object of every record it still holds.

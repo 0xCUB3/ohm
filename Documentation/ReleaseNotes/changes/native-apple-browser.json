@@ -2204,6 +2204,18 @@
       "category": "fixed",
       "platforms": ["mac"],
       "message": "The sidebar slides when you show or hide it from the keyboard or the menu bar, as it does from its button."
+    },
+    {
+      "id": "pages-open-faster",
+      "category": "improved",
+      "message": "Pages open faster and use less memory: Ohm’s own page tools share one place, visited links are kept as you go, and nothing in the window redraws for a page that is there at once.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "idle-saves-battery",
+      "category": "improved",
+      "message": "Ohm uses less battery behind other apps, where it no longer checks for new saved passwords.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

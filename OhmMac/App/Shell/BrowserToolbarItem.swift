@@ -58,7 +58,7 @@ struct BrowserToolbarItem {
         help: String(localized: "Share"),
         isEnabled: { state in
             let actions = state.commandActions
-            return !state.isLocked && actions.canPerform(.sharePage) && actions.commandPage?.linkToCopy != nil
+            return !state.isLocked && actions.canPerform(.sharePage) && actions.commandPage?.live.documentURL != nil
         },
         perform: { $0.commandActions.perform(.sharePage) })
     static let activity = BrowserToolbarItem(

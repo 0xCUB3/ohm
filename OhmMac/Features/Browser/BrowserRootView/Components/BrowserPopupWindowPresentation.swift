@@ -38,15 +38,7 @@ struct BrowserQuickWindowView: View {
         .modifier(BrowserPagePermissionPrompts(page: page))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .top) {
-            if page.live.isLoading, page.estimatedProgress > 0, page.estimatedProgress < 1 {
-                GeometryReader { proxy in
-                    Rectangle()
-                        .fill(Color.accentColor)
-                        .frame(width: proxy.size.width * page.estimatedProgress, height: 2)
-                }
-                .frame(height: 2)
-                .allowsHitTesting(false)
-            }
+            BrowserLoadingBar(page: page).frame(height: 2)
         }
         .preferredColorScheme(
             page.isPrivateBrowsing ? .dark : BrowserDeviceAppearanceStore.shared.colorScheme

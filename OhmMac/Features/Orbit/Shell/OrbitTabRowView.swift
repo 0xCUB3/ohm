@@ -159,7 +159,7 @@ private struct OrbitTabCellView: View {
     }
 
     private var isLoading: Bool {
-        model.pages.residentPage(matching: assignment)?.live.isLoading == true
+        model.pages.residentPage(matching: assignment)?.showsLoading == true
     }
 
     private var engineBadge: EngineKind? {
