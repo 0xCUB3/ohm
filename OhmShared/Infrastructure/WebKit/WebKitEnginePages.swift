@@ -248,7 +248,11 @@ final class WebKitEnginePages: EnginePages {
     /// carry Ohm's popup decision. Ohm's own prompts enforce the rest.
     func setSitePermission(_ setting: SetSitePermission) -> Bool {
         guard setting.permission == .popups, let page = page(setting.pageID) else { return false }
-        page.webView.configuration.preferences.javaScriptCanOpenWindowsAutomatically = setting.allowed == true
+        let allows = setting.allowed == true
+        let preferences = page.webView.configuration.preferences
+        if preferences.javaScriptCanOpenWindowsAutomatically != allows {
+            preferences.javaScriptCanOpenWindowsAutomatically = allows
+        }
         return true
     }
 

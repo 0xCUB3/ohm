@@ -53,10 +53,14 @@ extension BrowserPlatformPage {
     ) {
         let sourcePresentation = linkSourcePresentation(for: navigationAction, in: webView)
         // The core decides what the link does, as it does for Chromium's.
+        // Non-user-activated navigations always load in place, so skip the
+        // core question for redirects, reloads, and app-initiated loads.
         let webKitPage = webKitEnginePage
+        let gesture = navigationAction.linkGesture
         let decision =
-            webKitPage?.linkActivation(to: navigationAction.request.url, gesture: navigationAction.linkGesture)
-            ?? .navigate
+            gesture.userActivated
+            ? (webKitPage?.linkActivation(to: navigationAction.request.url, gesture: gesture) ?? .navigate)
+            : .navigate
         // A Peek keeps its link's referrer through a staged request, as it
         // does on Chromium.
         let engineNavigation = decision.stagesLink ? webKitPage?.stageLink(navigationAction.request) : nil
@@ -80,8 +84,15 @@ extension BrowserPlatformPage {
                 navigationHistory.recordLink(to: navigationAction.request.url, in: webView.backForwardList)
             }
             let url = navigationAction.request.url
+            // `prepareToLoad` already prepared this exact app-initiated URL
+            // right before calling `webView.load`, so avoid repeating it.
+            let alreadyPrepared = url != nil && url == appInitiatedURL
             let load: @MainActor () -> Void = { [self] in
-                prepareForNavigation(to: url)
+                if alreadyPrepared {
+                    if let url, let contentRules { contentRules.navigating(to: url, in: webView) }
+                } else {
+                    prepareForNavigation(to: url)
+                }
                 decisionHandler(.allow)
             }
             guard let webKitPage, let contentRules else { return load() }

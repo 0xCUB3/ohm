@@ -1080,6 +1080,7 @@ final class BrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         beginBlockedPopupNavigation()
         synchronizePopupPermission(for: url)
         faviconSession?.invalidate()
+        topColor.cancel()
         engineAdapter.reporter?.heading(to: url)
         // A capture describes one document's DOM. A right-click whose menu
         // never opened — a page that cancelled the event to draw its own —

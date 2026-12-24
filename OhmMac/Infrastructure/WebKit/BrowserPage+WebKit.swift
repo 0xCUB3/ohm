@@ -14,9 +14,21 @@ extension BrowserPage {
     /// Pictures what the page shows, for a moment's use. WebKit hands over the image itself, which is
     /// quicker than the encoded capture any engine makes.
     func takePicture(_ completion: @escaping @MainActor (NSImage?) -> Void) {
+        takePicture(area: nil, completion)
+    }
+
+    /// Pictures `area` of what the page shows, or the whole view when nil.
+    func takePicture(area: CGRect?, _ completion: @escaping @MainActor (NSImage?) -> Void) {
         guard let webKitView else {
-            let size = nativeView.bounds.size
-            enginePage.capture { data in
+            let size = area?.size ?? nativeView.bounds.size
+            let capture: (@escaping @MainActor (Data?) -> Void) -> Void = { done in
+                if let area {
+                    self.enginePage.capture(area: area, completion: done)
+                } else {
+                    self.enginePage.capture(completion: done)
+                }
+            }
+            capture { data in
                 let picture = data.flatMap(NSImage.init(data:))
                 picture?.size = size
                 completion(picture)
@@ -25,6 +37,7 @@ extension BrowserPage {
         }
         let configuration = WKSnapshotConfiguration()
         configuration.afterScreenUpdates = false
+        if let area { configuration.rect = area }
         webKitView.takeSnapshot(with: configuration) { image, _ in MainActor.assumeIsolated { completion(image) } }
     }
 

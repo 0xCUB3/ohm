@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "faster-webkit-navigation-and-link-clicks",
+      "category": "improved",
+      "platforms": ["mac", "ios"],
+      "message": "Pages and link clicks in WebKit start faster by avoiding repeated navigation setup, unnecessary user-script reloads, and stale top-color snapshots."
+    }
+  ]
+}
