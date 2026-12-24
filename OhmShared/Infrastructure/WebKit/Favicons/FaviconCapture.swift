@@ -432,7 +432,7 @@ enum BrowserFaviconCapture {
                 credentials: 'same-origin',
                 referrer: '',
                 referrerPolicy: 'no-referrer',
-                cache: 'no-store',
+                cache: 'default',
                 headers: { Accept: accept },
                 signal: controller.signal
             });
