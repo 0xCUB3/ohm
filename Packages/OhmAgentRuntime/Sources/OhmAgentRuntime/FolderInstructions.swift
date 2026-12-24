@@ -64,6 +64,32 @@ public struct FolderInstructions: Sendable, Equatable {
         }
     }
 
+    // MARK: - Actions - Changes
+
+    /// What an agent that was told `earlier` needs to hear, or nil when that is nothing: only the lines that changed. A
+    /// folder may keep notes among its rules that agents write in all the time.
+    func changes(since earlier: FolderInstructions) -> String? {
+        let known = Dictionary(earlier.files.map { ($0.path, $0.text) }, uniquingKeysWith: { first, _ in first })
+        let kept = Set(files.map(\.path))
+        var news = files.compactMap { file -> String? in
+            guard let old = known[file.path] else { return "Contents of \(file.path), which is new:\n\n\(file.text)" }
+            guard old != file.text else { return nil }
+            let lines = file.text.split(separator: "\n", omittingEmptySubsequences: false)
+            let edits = lines.difference(from: old.split(separator: "\n", omittingEmptySubsequences: false)).map {
+                switch $0 {
+                case .remove(_, let line, _): "- \(line)"
+                case .insert(_, let line, _): "+ \(line)"
+                }
+            }.joined(separator: "\n")
+            return edits.utf8.count < file.text.utf8.count
+                ? "Lines taken out (-) and put in (+) in \(file.path):\n\(edits)"
+                : "Contents of \(file.path) now:\n\n\(file.text)"
+        }
+        news += earlier.files.filter { !kept.contains($0.path) }.map { "\($0.path) no longer applies." }
+        guard !news.isEmpty else { return nil }
+        return "The folder's instructions changed. Follow them as they are now.\n\n" + news.joined(separator: "\n\n")
+    }
+
     // MARK: - Actions - Reading
 
     private static func rules(in place: NSString) -> [String] {

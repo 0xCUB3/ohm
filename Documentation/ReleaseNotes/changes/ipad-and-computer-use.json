@@ -83,6 +83,12 @@
       "category": "fixed",
       "message": "Agents write whole messages in Mail and other rich text editors, not only the first line.",
       "platforms": ["mac"]
+    },
+    {
+      "id": "codex-chats-answer-sooner",
+      "category": "improved",
+      "message": "Codex chats answer sooner: they use its fast level, and a chat whose folder keeps notes no longer starts Codex over with every message.",
+      "platforms": ["mac"]
     }
   ]
 }

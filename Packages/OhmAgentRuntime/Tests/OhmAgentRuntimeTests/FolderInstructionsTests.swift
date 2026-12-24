@@ -142,6 +142,29 @@ final class FolderInstructionsTests {
         #expect(request.folderBrief?.contains("too long: \(folder.path)/CLAUDE.md") == true)
     }
 
+    @Test("A session keeps the instructions it began with, and hears of each change once, as the lines that changed")
+    func changes() throws {
+        let plan = (1...40).map { "- step \($0)" }
+        try write("Teach me. @PLAN.md", to: "project/AGENTS.md")
+        try write(plan.joined(separator: "\n"), to: "project/PLAN.md")
+        let first = request(.fullAccess, socket: nil)
+        let told = try #require(first.folderInstructions)
+        #expect(told.changes(since: told) == nil)
+
+        try write((plan + ["- PERSIMMON"]).joined(separator: "\n"), to: "project/PLAN.md")
+        let second = request(.fullAccess, socket: nil)
+        let now = try #require(second.folderInstructions)
+        let kept = second.keeping(told, known: told)
+        #expect(kept.staticResolvedSystemInstructions == first.staticResolvedSystemInstructions)
+        #expect(kept.dynamicContextPrompt?.contains("+ - PERSIMMON") == true)
+        #expect(kept.dynamicContextPrompt?.contains("step 7") == false)
+        #expect(second.keeping(told, known: now).dynamicContextPrompt == second.dynamicContextPrompt)
+
+        try write("Teach me less.", to: "project/AGENTS.md")
+        let last = try #require(request(.fullAccess, socket: nil).folderInstructions?.changes(since: now))
+        #expect(last.contains("Teach me less.") && last.contains("PLAN.md no longer applies."))
+    }
+
     // MARK: - Actions - Going On
 
     @Test(

@@ -74,6 +74,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         var handoffDelivered: Bool
         /// The excerpt its last turns went with, which one like it need not repeat.
         var lastPrefetchedPage: (tabID: UUID, page: PrefetchedPageExcerpt)?
+        /// What its session was told of the folder when it began, what it has heard of since, and what the prompt on its
+        /// way to it says.
+        var folder: (told: FolderInstructions, known: FolderInstructions, sent: FolderInstructions)?
     }
 
     private struct SavedSession: Codable, Equatable, Sendable {
@@ -427,6 +430,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
             for: threadID, providerID: resolvedProviderID, spawnDirectoryPath: spawnDirectoryPath)
         guard recheckOrigin() != nil else { return }
         let harnessRequest = makeHarnessRequest(
+            threadID: threadID,
             sessionID: active.sessionID,
             prompt: "",
             dynamicContextPrompt: nil,
@@ -606,6 +610,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
         if needsHandoff, transports[request.threadID]?.sessionID == active.sessionID {
             transports[request.threadID]?.lastPrefetchedPage = nil
+            transports[request.threadID]?.folder = nil
         }
         let prefetchTabID: UUID? = {
             guard !origin.access.isPrivateSpace,
@@ -686,6 +691,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 (nil, nil)
             }
         let harnessRequest = makeHarnessRequest(
+            threadID: request.threadID,
             sessionID: active.sessionID,
             prompt: prompt,
             command: request.command.flatMap { words in besideCommand.map { (words, $0) } },
@@ -719,6 +725,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
         for await event in await active.transport.start(request: harnessRequest) {
             guard !Task.isCancelled, turns.isActive(threadID: request.threadID, turnID: request.turnID) else { break }
             if !savedSession {
+                if let sent = transports[request.threadID]?.folder?.sent {
+                    transports[request.threadID]?.folder?.known = sent
+                }
                 // Kept from the first word on, so a turn cut short by a crash can go on too.
                 savedSession = await saveSession(
                     for: request.threadID, providerID: providerID, spawnDirectoryPath: spawnDirectoryPath,
@@ -795,6 +804,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     private func makeHarnessRequest(
+        threadID: UUID,
         sessionID: UUID,
         prompt: String,
         command: (words: String, rest: String)? = nil,
@@ -812,13 +822,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
         pack: AskPack,
         server: OhmUnixMCPServer
     ) -> HarnessRequest {
-        HarnessRequest(
+        let request = HarnessRequest(
             sessionID: sessionID,
             prompt: prompt,
             resumeFallbackPrompt: resumeFallbackPrompt,
             dynamicContextPrompt: dynamicContextPrompt,
             model: modelID,
             reasoningEffort: effortID.flatMap(HarnessReasoningEffort.init(rawValue:)) ?? .low,
+            // Codex answers sooner for more of the plan. Claude would charge for it.
+            fastMode: transports[threadID]?.transport.kind == .codex,
             workingDirectory: workingDirectory,
             policyContext: policy,
             permissionMode: mode,
@@ -831,6 +843,15 @@ final class OhmMacAskBackend: BrowserAskBackend {
             pack: pack,
             isToolCallBusy: { [weak server] in server?.hasActiveRequests ?? false },
             isWaitingForPerson: { [personWait] in personWait.isWaiting })
+        guard let now = request.folderInstructions else { return request }
+        guard let folder = transports[threadID]?.folder, folder.told.folder == now.folder else {
+            transports[threadID]?.folder = (now, now, now)
+            return request
+        }
+        // Only a prompt can carry the news.
+        guard !prompt.isEmpty else { return request.keeping(folder.told, known: now) }
+        transports[threadID]?.folder?.sent = now
+        return request.keeping(folder.told, known: folder.known)
     }
 
     /// Where a chat's agent works: in the folder the person chose, or in Full Access without one, from their home folder,

@@ -1115,14 +1115,14 @@ public struct HarnessRequest: Sendable {
     public let systemPrompt: String?
     /// Optional per-turn dynamic browser context (active tab, snapshot, memory recall) passed in the
     /// user turn when reusing a pre-warmed persistent harness whose static system prompt is already loaded.
-    public let dynamicContextPrompt: String?
+    public private(set) var dynamicContextPrompt: String?
     public let model: String?
     public let reasoningEffort: HarnessReasoningEffort
     public let fastMode: Bool
     public let fastTierID: String?
     public let workingDirectory: URL?
     /// What the folder tells the agent, read once so that everything the turn says of it agrees.
-    public let folderInstructions: FolderInstructions?
+    public private(set) var folderInstructions: FolderInstructions?
     public let policyContext: AgentPolicyContext
     public let permissionMode: HarnessPermissionMode
     public let mcpSocketPath: String?
@@ -1172,6 +1172,19 @@ public struct HarnessRequest: Sendable {
             folder.text.map { "Follow the folder's instructions below from your first reply on.\n\n\($0)" },
             missing.isEmpty ? nil : "Left out, since they may hold secrets, aren't text or are too long: \(missing)",
         ].compactMap(\.self).joined(separator: "\n\n")
+    }
+
+    /// The same turn for a session that was told `told` of its folder when it began and has heard of every change up to
+    /// `known`. What it was told then stays as it was, since an agent takes other instructions only by starting over
+    /// with all of them, and the news comes with the person's words.
+    public func keeping(_ told: FolderInstructions, known: FolderInstructions) -> HarnessRequest {
+        guard let now = folderInstructions, now.folder == told.folder else { return self }
+        var request = self
+        request.folderInstructions = told
+        if let news = now.changes(since: known) {
+            request.dynamicContextPrompt = [news, dynamicContextPrompt].compactMap(\.self).joined(separator: "\n\n")
+        }
+        return request
     }
 
     /// The same turn with the folder's brief ahead of the person's words, for a session that began without it.

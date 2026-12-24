@@ -4,7 +4,7 @@ import OhmCore
 /// Takes a folder's work to another Mac: packs it here, and puts it in place there. What a checkout holds that isn't
 /// committed, or that no remote has, comes along. Nothing runs from the folder on the way, no hook either, and a step
 /// that fails leaves everything as it was.
-public struct FolderMover: Sendable {
+public actor FolderMover {
     // MARK: - Types
 
     public enum Failure: Error, Equatable, LocalizedError {
@@ -40,6 +40,9 @@ public struct FolderMover: Sendable {
     private let home: String
     /// Where a folder goes whose own place is taken.
     private let elsewhere: URL
+    /// Git is waited for here, and never on a thread that everything else shares.
+    private let queue = DispatchSerialQueue(label: "app.ohm.folder-mover", qos: .userInitiated)
+    public nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
     // MARK: - Initializers
 
@@ -51,7 +54,6 @@ public struct FolderMover: Sendable {
     // MARK: - Actions - Packing
 
     /// Writes what `folder` holds to `bundle`, with its whole history when the other Mac has none of it.
-    @concurrent
     public func pack(_ folder: String, withWholeHistory isWhole: Bool, id: UUID, to bundle: URL) async throws
         -> MovedFolder
     {
@@ -148,7 +150,6 @@ public struct FolderMover: Sendable {
 
     /// Puts what `bundle` holds in place and answers the folder the chat goes on in. `checkouts` are folders that may
     /// be of the same repository, and `isBusy` says whether an agent works in one now.
-    @concurrent
     public func unpack(
         _ moved: MovedFolder, id: UUID, from bundle: URL, checkouts: [String],
         isBusy: @Sendable (String) async -> Bool = { _ in false }
@@ -302,8 +303,7 @@ public struct FolderMover: Sendable {
     // MARK: - Actions - After
 
     /// Notes what left `folder`, so the chat can come back to it while nobody has changed it since.
-    @concurrent
-    public func keep(_ moved: MovedFolder, in folder: String) async {
+    public func keep(_ moved: MovedFolder, in folder: String) {
         guard let checkout = moved.checkout else { return }
         _ = try? Git(folder)("update-ref", Self.keptRef(checkout.branch), moved.snapshot)
     }
