@@ -59,6 +59,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private let onMoveChat: @Sendable (ChatMoveRequest, PeerContext) async -> ChatMoveAnswer?
     private let onTakePiece: @Sendable (ChatMovePiece) async -> Bool
     private let onTakeChat: @Sendable (ChatMoveArrival) async -> ChatMoveAnswer?
+    private let onHearRoutes: @Sendable ([LinkRoute], PeerContext) async -> Void
     private let onViewChat: @Sendable (UUID?, PeerContext) async -> Void
     private let onFetchProviderSettings: @Sendable (Bool) async -> RemoteProviderSettingsSnapshot?
     private let onUpdateProviderSettings:
@@ -80,6 +81,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         onMoveChat: @escaping @Sendable (ChatMoveRequest, PeerContext) async -> ChatMoveAnswer? = { _, _ in nil },
         onTakePiece: @escaping @Sendable (ChatMovePiece) async -> Bool = { _ in false },
         onTakeChat: @escaping @Sendable (ChatMoveArrival) async -> ChatMoveAnswer? = { _ in nil },
+        onHearRoutes: @escaping @Sendable ([LinkRoute], PeerContext) async -> Void = { _, _ in },
         onViewChat: @escaping @Sendable (UUID?, PeerContext) async -> Void = { _, _ in },
         onFetchProviderSettings: @escaping @Sendable (Bool) async -> RemoteProviderSettingsSnapshot? = { _ in nil },
         onUpdateProviderSettings:
@@ -110,6 +112,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         self.onMoveChat = onMoveChat
         self.onTakePiece = onTakePiece
         self.onTakeChat = onTakeChat
+        self.onHearRoutes = onHearRoutes
         self.onViewChat = onViewChat
         self.onFetchProviderSettings = onFetchProviderSettings
         self.onUpdateProviderSettings = onUpdateProviderSettings
@@ -119,7 +122,8 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
 
     public func minimumScope(for method: String) -> DeviceLinkScope {
         switch method {
-        case "list", "sessions", "session", "work", "file", "settings", "requestAccess", "view": return .tabsOnly
+        case "list", "sessions", "session", "work", "file", "settings", "requestAccess", "view", "routes":
+            return .tabsOnly
         case "send", "stop", "change", "changeFolder", "browseFolders", "moveChat", "movePiece", "takeChat",
             "updateSettings", "title":
             return .approve
@@ -189,6 +193,10 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         case "takeChat":
             let arrival = try JSONDecoder().decode(ChatMoveArrival.self, from: call.payload)
             return try Self.moveReply(call, await onTakeChat(arrival))
+        case "routes":
+            let routes = try JSONDecoder().decode([LinkRoute].self, from: call.payload)
+            await onHearRoutes(Array(routes.filter(\.staysInOwnNetworks).prefix(8)), peer)
+            return LinkReply(callID: call.callID)
         case "view":
             await onViewChat(try JSONDecoder().decode(UUID?.self, from: call.payload), peer)
             return LinkReply(callID: call.callID)

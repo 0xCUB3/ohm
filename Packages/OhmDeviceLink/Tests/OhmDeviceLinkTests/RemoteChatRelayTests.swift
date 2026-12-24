@@ -94,6 +94,28 @@ struct RemoteChatRelayTests {
         await reader.close()
     }
 
+    @Test("A Mac says where it can be reached, and only within the person's own networks")
+    func routes() async throws {
+        let heard = LockedBox<[LinkRoute]>([])
+        let relay = AgentRelayCapability(
+            onHearRoutes: { routes, _ in heard.mutate { $0 = routes } },
+            onRunRemoteAsk: { _, _ in RemoteAskResponse(accepted: true, threadLabel: "Mac", summary: "ok") })
+        let (host, session, _) = try await connect(scope: .tabsOnly, relay)
+        let own = [
+            LinkRoute(kind: .bonjourLAN, endpoint: "Book"), LinkRoute(kind: .tailscaleTCP, endpoint: "a.b.ts.net"),
+            LinkRoute(kind: .tailscaleTCP, endpoint: "100.96.1.2", port: 48_921),
+        ]
+        let others = [
+            LinkRoute(kind: .tailscaleTCP, endpoint: "8.8.8.8"), LinkRoute(kind: .tailscaleTCP, endpoint: "100.1.2.3"),
+            LinkRoute(kind: .tailscaleTCP, endpoint: "ts.net.example.com"),
+            LinkRoute(kind: .directURL, endpoint: "wss://example.com"),
+        ]
+        try await DeviceLinkClient(session: session).tellRoutes(others + own)
+        #expect(heard.value == own)
+        await session.close()
+        await host.close()
+    }
+
     @Test("A chat moves with the right to run agents, to the device that asks when it names no other")
     func moving() async throws {
         let pieces = LockedBox<[ChatMovePiece]>([])

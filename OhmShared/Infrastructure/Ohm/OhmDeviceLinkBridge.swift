@@ -86,6 +86,8 @@ final class OhmDeviceLinkBridge {
     var onChange: (() -> Void)?
     /// Called once a device was linked, from either side.
     var onLink: (() -> Void)?
+    /// Where other devices can reach this one, on a Mac that takes connections.
+    var ownRoutes: (() async -> [OhmCore.LinkRoute])?
 
     private let archive = OhmDeviceLinkBridge.archive
     private lazy var devices: [LinkedDevice] = (try? loadDevicesUnlocked()) ?? []
@@ -669,6 +671,9 @@ final class OhmDeviceLinkBridge {
             }
             links[device.id] = link
             unreachable.remove(device.id)
+            if device.kind.isMac, let ownRoutes {
+                Task { try? await DeviceLinkClient(session: link.session).tellRoutes(await ownRoutes()) }
+            }
             return link
         } catch {
             if isCurrentDial(device.id, epoch: epoch, generation: generation) {
@@ -798,6 +803,34 @@ final class OhmDeviceLinkBridge {
         if updated || becameReachable {
             onChange?()
         }
+    }
+
+    /// Keeps where Mac `id` says it can be reached. A Mac that linked with this one from its side is known by nothing
+    /// else, and only the holder of its key can answer there.
+    func learn(_ routes: [OhmCore.LinkRoute], of id: UUID) async {
+        do {
+            try PairedDevicesFileLock.withExclusiveLock(for: archive.url) {
+                var current = try loadDevicesUnlocked()
+                if let index = current.firstIndex(where: { $0.id == id }), current[index].kind.isMac, !routes.isEmpty,
+                    current[index].routes != routes
+                {
+                    current[index].routes = routes
+                    try writeDevicesUnlocked(current)
+                }
+                devices = current
+            }
+        } catch {
+            recordPersistenceError(error, action: "update routes for")
+        }
+        await reach(id)
+    }
+
+    /// Tries a device that seemed gone again, as when it has just connected from its side.
+    func reach(_ id: UUID) async {
+        guard unreachable.contains(id), let device = devices.first(where: { $0.id == id }), device.kind.isMac,
+            (try? await connect(device)) != nil
+        else { return }
+        seen(id)
     }
 
     @discardableResult

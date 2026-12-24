@@ -70,10 +70,16 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         await server.startHosting()
         listeningPort = await server.waitUntilListeningPortReady(timeout: .seconds(2))
         isHosting = true
+        bridge.ownRoutes = { [weak self] in
+            guard let self, isHosting else { return [] }
+            return await TailscaleRouteDetector.buildHostRoutes(
+                serviceName: await bridge.identity().name, port: listeningPort)
+        }
     }
 
     func stop() async {
         isHosting = false
+        bridge.ownRoutes = nil
         listeningPort = nil
         accessApprovals.dismissAll()
         pendingAccessRequests.removeAll()
@@ -196,6 +202,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onMoveChat: { [weak self] request, peer in await self?.moveChat(request, for: peer.peerID) },
                 onTakePiece: { OhmChatMover.take($0) },
                 onTakeChat: { [weak self] arrival in await self?.mover.take(arrival) },
+                onHearRoutes: { [weak self] routes, peer in await self?.bridge.learn(routes, of: peer.peerID) },
                 onViewChat: { [weak self] id, peer in await self?.view(id, on: peer.peerID) },
                 onFetchProviderSettings: { [weak self] forceRefresh in
                     let snapshot = await Task.detached(priority: .userInitiated) {
@@ -261,8 +268,10 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
     private func didLink() { bridge.onLink?() }
 
     private func follow(_ connected: Set<UUID>) {
+        let arrived = connected.subtracting(self.connected)
         self.connected = connected
         bridge.onChange?()
+        for id in arrived { Task { await bridge.reach(id) } }
     }
 
     /// Shows a device's request to link, or takes the one with `id` off the screen.

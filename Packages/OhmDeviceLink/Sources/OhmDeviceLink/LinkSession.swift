@@ -1198,6 +1198,12 @@ public struct DeviceLinkClient: Sendable {
         return try JSONDecoder().decode(FolderListing.self, from: reply.payload)
     }
 
+    /// Tells the host where this device can be reached, for when the host has something to ask of it.
+    public func tellRoutes(_ routes: [LinkRoute]) async throws {
+        _ = try await session.invoke(
+            capability: "agents", method: "routes", payload: try JSONEncoder().encode(routes))
+    }
+
     /// Has the host move a chat of its own to another Mac, which takes as long as the chat's folder does.
     public func moveChat(_ request: ChatMoveRequest) async throws -> ChatMoveAnswer {
         try await answer(to: "moveChat", request)

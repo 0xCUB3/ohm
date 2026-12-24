@@ -79,6 +79,20 @@ public struct LinkRoute: Codable, Sendable, Hashable {
         self.port = port
         self.serviceName = serviceName
     }
+
+    /// Whether the route leads to the local network or the person's own tailnet, the only ones a linked device may name
+    /// for itself.
+    public var staysInOwnNetworks: Bool {
+        switch kind {
+        case .bonjourLAN: return true
+        case .tailscaleTCP:
+            if endpoint.lowercased().hasSuffix(".ts.net") { return true }
+            let parts = endpoint.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
+            guard parts.count == 4, !parts.contains(nil), let second = parts[1] else { return false }
+            return parts[0] == 100 && (64...127).contains(second)
+        case .tailscaleHTTPS, .directURL, .cloudMailbox: return false
+        }
+    }
 }
 
 /// Compact persisted identity for a paired peer. Stale approvals and other devices' tab titles
