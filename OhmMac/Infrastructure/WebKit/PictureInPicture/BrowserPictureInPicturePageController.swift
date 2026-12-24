@@ -158,7 +158,9 @@ final class BrowserPictureInPicturePageController: BrowserPagePictureInPictureCo
 
     private func refreshCandidates() {
         acceptsEvents = true
-        webView?.evaluateJavaScript(
+        // A page with no document yet has no videos, and asking it would start its process before the window shows.
+        guard let webView, webView.url != nil else { return }
+        webView.evaluateJavaScript(
             "globalThis.__ohmPictureInPicture?.emit(); null",
             in: nil, in: BrowserPictureInPictureContentBridge.contentWorld
         ) { _ in }

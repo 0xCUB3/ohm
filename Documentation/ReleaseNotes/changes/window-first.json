@@ -1,0 +1,29 @@
+{
+  "entries": [
+    {
+      "id": "mac-window-first",
+      "category": "improved",
+      "message": "Ohm’s window appears sooner when you open the app.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "closed-tabs-leave-nothing",
+      "category": "fixed",
+      "message": "Closed tabs no longer leave a little memory behind each time.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    },
+    {
+      "id": "closed-windows-leave-nothing",
+      "category": "fixed",
+      "message": "Closed windows are really gone, so Ohm stays quick however many you open in a day.",
+      "platforms": [
+        "mac"
+      ]
+    }
+  ]
+}

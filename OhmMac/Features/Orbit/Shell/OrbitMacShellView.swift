@@ -30,6 +30,8 @@ struct OrbitMacShellView: View {
     @Namespace private var shellSpace
     @State private var detail = OrbitShellDetail()
     @State private var showsAskDrawer = false
+    /// Whether Ask's sidebar is there to open. A window comes up without it, and it is made a moment later or when asked for.
+    @State private var hasAskDrawer = false
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     /// The Space and tab the drawer last took up with, so the person can close it beside an agent's tab.
     @State private var drawerPlace: [UUID?] = []
@@ -684,8 +686,12 @@ struct OrbitMacShellView: View {
                 .ignoresSafeArea(.container, edges: .top)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: accent)
         }
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            hasAskDrawer = true
+        }
         .inspector(isPresented: inspector) {
-            if canShowAskDrawer {
+            if canShowAskDrawer, hasAskDrawer || isAskDrawerVisible {
                 OrbitAskTabView(
                     isDrawerPresented: isAskDrawerVisible,
                     focusRequest: askFocusRequest,

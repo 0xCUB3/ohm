@@ -151,8 +151,7 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         core: downloadCenter.core, spaceID: spaceID)
     @ObservationIgnored let linkPeekPressCoordinator = MobileLinkPeekPressCoordinator()
     @ObservationIgnored var downloadSourceStore = BrowserDownloadSourceStore()
-    /// The bridges this page installed, by the name and world each answers in.
-    @ObservationIgnored private var bridges: [(name: String, world: WKContentWorld)] = []
+    @ObservationIgnored private var monitorsUserActivity = false
     @ObservationIgnored var mediaSessionCoordinator: BrowserMediaSessionPageCoordinator?
     @ObservationIgnored var geolocationCoordinator: BrowserGeolocationCoordinator?
     /// The system's consent the page asks before it sends the person's Allow
@@ -356,28 +355,17 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         _ = BrowserCosmeticFilterContentBridge.install(in: controller) { [weak self] in
             self?.receiveCosmeticFilterMessage($0)
         }
-        bridges = [
-            (MobileLinkActivationContentBridge.messageHandlerName, MobileLinkActivationContentBridge.contentWorld),
-            (BrowserBlockedPopupContentBridge.messageHandlerName, BrowserBlockedPopupContentBridge.contentWorld),
-            (BrowserGeolocationContentBridge.messageHandlerName, BrowserGeolocationContentBridge.contentWorld),
-            (BrowserCosmeticFilterContentBridge.messageHandlerName, BrowserCosmeticFilterContentBridge.contentWorld),
-        ]
         if mediaSessionCoordinator != nil {
             _ = BrowserMediaSessionContentBridge.install(in: controller) { [weak self] in
                 self?.receiveMediaSessionMessage($0)
             }
-            bridges.append(
-                (BrowserMediaSessionContentBridge.messageHandlerName, BrowserMediaSessionContentBridge.contentWorld))
         }
         if allowsCredentialAccess {
             _ = BrowserCredentialContentBridge.install(in: controller) { [weak self] in
                 self?.receiveCredentialMessage($0)
             }
-            bridges.append(
-                (BrowserCredentialContentBridge.messageHandlerName, BrowserCredentialContentBridge.contentWorld))
             if !Self.systemAnswersPasskeys() {
                 _ = Self.installPasskeyBridge(in: controller) { [weak self] in self?.receiveWebAuthnScriptMessage($0) }
-                bridges.append((Self.passkeyMessageHandlerName, .page))
             }
         }
     }
@@ -460,12 +448,11 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
 
     func monitorUserActivity(_ handler: @escaping () -> Void) {
         userActivityHandler = handler
-        let name = BrowserUserActivityBridge.messageHandlerName
-        guard ownsUserContentController, !bridges.contains(where: { $0.name == name }) else { return }
+        guard ownsUserContentController, !monitorsUserActivity else { return }
+        monitorsUserActivity = true
         _ = BrowserUserActivityBridge.install(in: webView.configuration.userContentController) { [weak self] in
             self?.userActivityHandler?()
         }
-        bridges.append((name, BrowserUserActivityBridge.contentWorld))
     }
 
     func stopMonitoringUserActivity() {
@@ -550,13 +537,6 @@ final class MobileBrowserPage: NSObject, BrowserMediaSessionCommandEndpoint {
         }
         observations.removeAll()
         removeGeolocationRequests()
-        // Only its own: a popup installed none, and removing the ones its
-        // opener's controller has would silence them for the opener too.
-        for bridge in bridges {
-            webView.configuration.userContentController.removeScriptMessageHandler(
-                forName: bridge.name, contentWorld: bridge.world)
-        }
-        bridges = []
         mediaSessionCoordinator = nil
         geolocationCoordinator = nil
         userActivityHandler = nil

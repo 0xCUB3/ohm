@@ -26,6 +26,7 @@ final class WebKitEnginePage: EngineHostedPage {
     /// Installing the same script message handler twice on it throws, and
     /// removing one would strip it from the opener.
     let ownsUserContentController: Bool
+    private let controllerUse: WebKitContentControllerUse
     /// Whether the page browses in private, keeping nothing once it closes.
     let isPrivate: Bool
     /// Geometry requested by `window.open` when this page was created as a popup window.
@@ -67,6 +68,7 @@ final class WebKitEnginePage: EngineHostedPage {
         self.contentRuleLists = contentRuleLists
         self.blocksSite = blocksSite
         self.ownsUserContentController = ownsUserContentController
+        controllerUse = .of(webView.configuration.userContentController)
         self.isPrivate = isPrivate
         self.restoring = restoring
         self.popupWindowGeometry = popupWindowGeometry
