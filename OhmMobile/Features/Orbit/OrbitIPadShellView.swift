@@ -336,6 +336,7 @@ struct OrbitIPadShellView: View {
         let others = CGFloat(entries.count { !$0.containsTab(shownID) })
         let room = barWidth - CGFloat(pins.count) * 52
         let width = others == 0 ? 0 : min(180, max(44, (room - 280) / others - 8))
+        let fieldWidth = max(240, room - others * (width + 8))
         return ScrollViewReader { scroll in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -349,7 +350,7 @@ struct OrbitIPadShellView: View {
                     ForEach(entries) { entry in
                         Group {
                             if entry.containsTab(shownID) {
-                                locationField.frame(width: max(240, room - others * (width + 8)))
+                                locationField.frame(width: fieldWidth)
                             } else {
                                 switch entry {
                                 case .tab(let tab): compactTab(tab, showsTitle: width > 90)
@@ -360,6 +361,10 @@ struct OrbitIPadShellView: View {
                         .frame(width: entry.containsTab(shownID) ? nil : width)
                         .id(entry.id)
                         .transition(.opacity)
+                    }
+                    // A Start Page of its own is no tab yet.
+                    if !pins.contains(where: { $0.id == shownID }), !entries.contains(where: { $0.containsTab(shownID) }) {
+                        locationField.frame(width: fieldWidth)
                     }
                 }
             }
