@@ -40,6 +40,8 @@ struct OrbitAskText {
     var followsEnd = false
     /// The words to mark, and which of their places is the current one.
     var found = OrbitAskFound()
+    /// The icons of the sites it links to.
+    var icons: [String: FaviconAssets.Image?] = [:]
     var cut: Binding<Cut>?
 
     // MARK: - Actions
@@ -61,6 +63,9 @@ struct OrbitAskText {
         view.onCut = { [cut] in if cut?.wrappedValue != $0 { cut?.wrappedValue = $0 } }
         view.followsEnd = followsEnd
         view.pace = environment.accessibilityReduceMotion ? nil : environment.orbitAskPace
+        view.links = environment.orbitAskLinks
+        view.layout.icons = icons
+        view.layout.isDark = environment.colorScheme == .dark
         view.show(parts)
         view.mark(found)
     }

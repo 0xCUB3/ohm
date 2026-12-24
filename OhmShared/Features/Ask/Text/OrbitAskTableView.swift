@@ -16,8 +16,11 @@ struct OrbitAskTableView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.orbitAskFound) private var found
+    @Environment(\.orbitAskLinks) private var links
     @State private var width: CGFloat = 0
     @State private var isHovered = false
+
+    private var prose: OrbitAskProse { OrbitAskProse(metrics: metrics, colorScheme: colorScheme, links: links) }
 
     // MARK: - Body
 
@@ -45,11 +48,10 @@ struct OrbitAskTableView: View {
     // MARK: - Actions - Subviews
 
     private func grid(width: CGFloat, isPicture: Bool = false) -> some View {
-        let prose = OrbitAskProse(metrics: metrics, colorScheme: colorScheme)
-        return Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+        Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
                 ForEach(Array(headers.enumerated()), id: \.offset) { column, header in
-                    cell(header, at: (0, column), prose, isPicture)
+                    cell(header, at: (0, column), isPicture)
                 }
             }
             ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
@@ -59,7 +61,7 @@ struct OrbitAskTableView: View {
                     .gridCellUnsizedAxes(.horizontal)
                 GridRow {
                     ForEach(Array(row.enumerated()), id: \.offset) { column, text in
-                        cell(text, at: (index + 1, column), prose, isPicture)
+                        cell(text, at: (index + 1, column), isPicture)
                     }
                 }
             }
@@ -68,7 +70,7 @@ struct OrbitAskTableView: View {
     }
 
     private func cell(
-        _ text: String, at place: (row: Int, column: Int), _ prose: OrbitAskProse, _ isPicture: Bool
+        _ text: String, at place: (row: Int, column: Int), _ isPicture: Bool
     ) -> some View {
         let column = place.column
         let alignment = column < alignments.count ? alignments[column] : .leading
@@ -84,7 +86,8 @@ struct OrbitAskTableView: View {
             } else {
                 OrbitAskText(
                     parts: [prose.cell(text, isHeader: place.row == 0, alignment: alignment.nsAlignment)], shape: .hug,
-                    found: found.current == nil ? found : found.after(places(before: place))
+                    found: found.current == nil ? found : found.after(places(before: place)),
+                    icons: links?.sites.icons ?? [:]
                 )
             }
         }
@@ -128,7 +131,10 @@ struct OrbitAskTableView: View {
     /// How many places Find in Chat has in the cells before `place`.
     private func places(before place: (row: Int, column: Int)) -> Int {
         ([headers] + rows).flatMap(\.self).prefix(place.row * headers.count + place.column).reduce(0) {
-            $0 + OrbitAskTextView.places(of: found.words, in: Self.words($1)).count
+            $0
+                + OrbitAskTextView.places(
+                    of: found.words, in: prose.cell($1, isHeader: false, alignment: .natural).string
+                ).count
         }
     }
 

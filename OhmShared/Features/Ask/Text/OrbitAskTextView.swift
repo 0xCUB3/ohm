@@ -5,6 +5,7 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
     // MARK: - Variables
 
     var openURL: ((URL) -> Void)?
+    var links: OrbitAskLinks?
     /// The part of a turn it shows, which a selection runs over and a quote names.
     var source: OrbitAskSource?
     weak var quoting: OrbitAskQuoting? {
@@ -143,6 +144,20 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         return lines
     }
 
+    /// The link at `point`, and the letters it covers.
+    func link(at point: CGPoint) -> (url: URL, range: NSRange)? {
+        guard storage.length > 0 else { return nil }
+        let index = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+        var range = NSRange()
+        guard index < storage.length,
+            let link = storage.attribute(
+                .link, at: index, longestEffectiveRange: &range, in: NSRange(location: 0, length: storage.length))
+                as? URL,
+            lines(of: range).contains(where: { $0.contains(point) })
+        else { return nil }
+        return (link, range)
+    }
+
     /// The letter nearest `point`, counted so that the end is one past the last.
     func letter(at point: CGPoint) -> Int {
         var part: CGFloat = 0
@@ -151,7 +166,18 @@ final class OrbitAskTextView: OrbitAskPlatformTextView {
         return min(letter + (part > 0.5 ? 1 : 0), storage.length)
     }
 
+    /// Where `words` are in `text`, whatever icons stand between them.
     static func places(of words: String, in text: String) -> [NSRange] {
+        let parts = text.components(separatedBy: OrbitAskSiteMark.letter)
+        guard parts.count == 1 else {
+            // Where each icon would be without the ones before it.
+            let marks = parts.dropLast().reduce(into: [Int]()) { $0.append(($0.last ?? 0) + $1.utf16.count) }
+            return places(of: words, in: parts.joined()).map { place in
+                let start = place.location + marks.count { $0 <= place.location }
+                let end = NSMaxRange(place) + marks.count { $0 < NSMaxRange(place) }
+                return NSRange(location: start, length: end - start)
+            }
+        }
         let text = text as NSString
         var places: [NSRange] = []
         var start = 0

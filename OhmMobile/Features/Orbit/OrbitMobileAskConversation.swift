@@ -123,6 +123,6 @@ struct OrbitMobileAskConversation: View {
         }
         .onChange(of: model.askQuoting.sends) { model.sendPrompt() }
         .scrollDismissesKeyboard(.interactively)
-        .modifier(OrbitAskFinding(finder: model.askFinder, turns: chat.turns))
+        .modifier(OrbitAskFinding(finder: model.askFinder, thread: chat, ask: ask))
     }
 }

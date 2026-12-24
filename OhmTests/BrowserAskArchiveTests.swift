@@ -2546,6 +2546,29 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(piece("shown.png", in: fixture.openSpaceID, from: whole)?.offset, 0, "It starts over.")
     }
 
+    func testALinkWithAnIconIsCopiedAndFoundAsTheReplyWroteIt() {
+        let store = makeStore()
+        let sites = OrbitAskSites(core: OhmKernel.hostingPages()) { _ in false }
+        let links = OrbitAskLinks(
+            sites: sites, ask: store, turn: BrowserAskTurn(id: UUID(), prompt: "Where?"), threadID: UUID(),
+            spaceID: nil)
+        let written = "See the docs, https://www.example.com/a/b and more."
+        let prose = OrbitAskProse(metrics: OrbitAskTextMetrics(size: 14), colorScheme: .light, links: links)
+        let source = written.replacing("docs", with: "[docs](https://docs.example.org/x)")
+        guard case .text(let parts)? = prose.sections(of: BrowserAskMathParser.blocks(in: source)).first else {
+            return XCTFail("It is all one text.")
+        }
+        let view = OrbitAskTextView(shape: .flow)
+        view.show(parts)
+        let text = view.storage.string
+        XCTAssertTrue(text.hasSuffix("example.com and more."), "A bare address shows as its site.")
+        XCTAssertEqual(view.plainText(in: NSRange(location: 0, length: view.storage.length)), written)
+        let place = OrbitAskTextView.places(of: "the DOCS, example.com", in: text).first
+        XCTAssertEqual(
+            place.map { (text as NSString).substring(with: $0).filter { $0 != Character(OrbitAskSiteMark.letter) } },
+            "the docs, example.com")
+    }
+
     func testDeviceLinkHostReceiveSharedTabRejectsNonWebPrivateAndLocked() {
         let fixture = makeDeviceLinkFixture()
         let initialCount = fixture.browser.spaceModel(fixture.openSpaceID)?.tabs.models.count ?? 0
