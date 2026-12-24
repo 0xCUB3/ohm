@@ -258,9 +258,8 @@ final class OhmDeviceLinkBridge {
             } catch  where Self.wasRefused(error) {
                 throw Failure.spentInvite
             }
-        case .directRoute?:
-            // A host drops a device that dials it without a pairing secret.
-            throw Failure.addressWithoutInvite
+        case .directRoute(let route)?:
+            return try await reconnectPairedMac(via: route)
         case nil:
             throw Failure.unreadableInvite
         }
@@ -432,6 +431,45 @@ final class OhmDeviceLinkBridge {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Reconnects an already-paired Mac at an own-network route (such as a Tailscale hostname or IP)
+    /// without needing a fresh pairing invite. Strictly pins against existing paired fingerprints so an
+    /// unpaired device is never accepted without an invite secret.
+    private func reconnectPairedMac(via route: OhmCore.LinkRoute) async throws -> BrowserLinkedDevice {
+        let knownMacs = devices.filter { $0.kind.isMac && !$0.publicKeyFingerprint.isEmpty }
+        guard route.staysInOwnNetworks, !knownMacs.isEmpty else {
+            throw Failure.addressWithoutInvite
+        }
+        let epoch = closeEpoch
+        let probe = LinkedDevice(
+            name: route.endpoint, kind: .macDesktop, publicKeyFingerprint: "", grantedScope: .approve, routes: [route])
+        let established: DeviceLinkRouteDialer.EstablishedLink
+        do {
+            established = try await establish(probe, preSharedSecret: nil, asksToLink: false)
+        } catch {
+            try Task.checkCancellation()
+            throw Failure.addressWithoutInvite
+        }
+        let peer = await established.channel.peer
+        guard closeEpoch == epoch,
+            let existing = knownMacs.first(where: {
+                $0.id == peer.deviceID && $0.publicKeyFingerprint == peer.fingerprint
+            })
+        else {
+            await established.channel.close()
+            throw Failure.addressWithoutInvite
+        }
+        var mergedRoutes = existing.routes
+        if !mergedRoutes.contains(route) {
+            mergedRoutes.append(route)
+        }
+        let updated = LinkedDevice(
+            id: existing.id, name: existing.name, kind: existing.kind,
+            publicKeyFingerprint: existing.publicKeyFingerprint, publicKeyData: existing.publicKeyData,
+            grantedScope: existing.grantedScope, allowsRemoteTakeover: existing.allowsRemoteTakeover,
+            routes: mergedRoutes, pairedAt: existing.pairedAt, lastSeenAt: Date())
+        return try await keep(updated, over: await open(established))
     }
 
     private func pair(_ device: LinkedDevice, preSharedSecret: Data?) async throws -> BrowserLinkedDevice {
