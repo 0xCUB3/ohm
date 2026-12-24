@@ -87,9 +87,11 @@ struct OrbitMobileAddressView: View {
     let togglePrivateBrowsing: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var engine = OrbitPaletteSearchEngine()
     @State private var library = Library.startPage
     @State private var selectedIndex: Int?
+    @State private var completes = false
     @State private var switchCount = 0
     @State private var isSearchingChats = false
     @State private var width: CGFloat = 0
@@ -107,7 +109,7 @@ struct OrbitMobileAddressView: View {
 
     private var suggestions: OrbitMobileAddressSuggestions {
         OrbitMobileAddressSuggestions(
-            model: model, engine: engine, supportsSplit: !isCompact, toggleLayout: toggleLayout,
+            model: model, engine: engine, completes: completes, supportsSplit: !isCompact, toggleLayout: toggleLayout,
             togglePrivateBrowsing: togglePrivateBrowsing)
     }
 
@@ -335,9 +337,15 @@ struct OrbitMobileAddressView: View {
                     }
                     .frame(width: openWidth)
                     .clipShape(.rect(cornerRadius: Self.cardRadius))
+                    // Glass alone lets a busy page through the words.
+                    .background(
+                        Color(uiColor: .systemBackground).opacity(0.85), in: .rect(cornerRadius: Self.cardRadius)
+                    )
                     .glassEffect(.regular, in: .rect(cornerRadius: Self.cardRadius))
                     .opacity(isOpen ? 1 : 0)
                 }
+                // The toolbar it opens out of takes a page's own light or dark.
+                .environment(\.colorScheme, model.barScheme ?? colorScheme)
                 .modifier(OrbitMobileFieldArrival(progress: isOpen ? 1 : 0))
                 .offset(x: isExpanded ? 0 : bar.midX - proxy.size.width / 2, y: bar.minY)
             }
@@ -389,7 +397,9 @@ struct OrbitMobileAddressView: View {
                 OrbitMobilePromptButton(model: model)
                     .padding(.bottom, isCompact ? 9 : 7)
             } else {
-                OrbitMobileSearchField(model: model) { submitSelection() }
+                OrbitMobileSearchField(
+                    model: model, completes: $completes, completion: selectedIndex ?? 0 == 0 ? suggestions.completion : nil
+                ) { submitSelection() }
                     .frame(
                         height: isCompact ? OrbitMobileTokens.iphoneCapsuleHeight : OrbitMobileTokens.ipadFieldHeight)
             }
@@ -528,6 +538,9 @@ private struct OrbitMobileSearchField: View {
     // MARK: - Variables
 
     let model: MobileBrowserRootModel
+    @Binding var completes: Bool
+    /// The address the words begin, whose rest shows after them as if it were selected.
+    let completion: AddressCompletion?
     let submit: () -> Void
 
     @State private var selection: TextSelection?
@@ -543,7 +556,13 @@ private struct OrbitMobileSearchField: View {
         HStack(spacing: 4) {
             TextField(
                 "Search or enter website name",
-                text: Binding(get: { text }, set: { model.send(.typedSearch($0)) }),
+                text: Binding(
+                    get: { text },
+                    set: {
+                        guard $0 != text else { return }
+                        completes = $0.count > text.count || model.presentation.search?.selectsAddress == true
+                        model.send(.typedSearch($0))
+                    }),
                 selection: $selection
             )
             .keyboardType(.webSearch)
@@ -552,6 +571,23 @@ private struct OrbitMobileSearchField: View {
             .submitLabel(.go)
             .focused($isFocused)
             .onSubmit(submit)
+            .onKeyPress(.rightArrow) {
+                guard completion != nil else { return .ignored }
+                accept()
+                return .handled
+            }
+            .overlay(alignment: .leading) {
+                if let completion {
+                    HStack(spacing: 0) {
+                        Text(verbatim: text).hidden()
+                        Text(verbatim: completion.suffix)
+                            .background(.tint.opacity(0.25))
+                            .onTapGesture(perform: accept)
+                    }
+                    .lineLimit(1)
+                    .accessibilityHidden(true)
+                }
+            }
             if !text.isEmpty {
                 Button("Clear", systemImage: "xmark.circle.fill") { model.send(.typedSearch("")) }
                     .labelStyle(.iconOnly)
@@ -575,6 +611,17 @@ private struct OrbitMobileSearchField: View {
                 selection = TextSelection(range: text.startIndex..<text.endIndex)
             }
         }
+    }
+}
+
+extension OrbitMobileSearchField {
+    /// Makes the whole address the words, to go on writing it.
+    private func accept() {
+        guard let completion else { return }
+        completes = false
+        let address = completion.typed + completion.suffix
+        model.send(.typedSearch(address))
+        selection = TextSelection(insertionPoint: address.endIndex)
     }
 }
 

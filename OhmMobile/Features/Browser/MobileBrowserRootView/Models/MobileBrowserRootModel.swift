@@ -34,6 +34,8 @@ final class MobileBrowserRootModel {
     /// What lies under the address in a wide window's toolbar, which the field opens out of. UIKit moves a toolbar
     /// without a word, so whoever needs the place asks for it then.
     @ObservationIgnored weak var barField: UIView?
+    /// The appearance the toolbar takes on over the page, or nil without one.
+    var barScheme: ColorScheme?
     /// The height of the row of tabs under it, or 0 without one.
     var tabStripHeight: CGFloat = 0
     /// Where the app keeps Ohm's intelligence, which nothing here makes until

@@ -123,6 +123,7 @@ struct OrbitIPadShellView: View {
                     value: StripState(tabs: entries.map(\.id) + pins.map(\.id), shownID: browser.shownTab?.id))
             }
             .onChange(of: stripHeight, initial: true) { _, height in model.tabStripHeight = height }
+            .onChange(of: stage.scheme, initial: true) { _, scheme in model.barScheme = scheme }
             // The sidebar keeps its own color, as Safari's does over any page.
             .background { stage.color.ignoresSafeArea(edges: model.showsSidebar ? .vertical : .all) }
             .toolbarColorScheme(stage.scheme == colorScheme ? nil : stage.scheme, for: .navigationBar)

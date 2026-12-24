@@ -31,6 +31,8 @@ struct OrbitMobileAddressSuggestions {
 
     let model: MobileBrowserRootModel
     let engine: OrbitPaletteSearchEngine
+    /// Whether the last key added to the words, which one that took from them didn't mean to complete.
+    let completes: Bool
     let supportsSplit: Bool
     let toggleLayout: (() -> Void)?
     let togglePrivateBrowsing: () -> Void
@@ -44,6 +46,16 @@ struct OrbitMobileAddressSuggestions {
     /// Whether the words are something to look up rather than the address
     /// the field opened with.
     var isSearching: Bool { model.presentation.search?.typed != nil && !trimmedText.isEmpty }
+
+    /// The known address the words begin, which Return opens.
+    var completion: AddressCompletion? {
+        guard completes, isSearching, !model.selectedSpaceIsLocked, let space = browser.shownSpace else { return nil }
+        if let found = engine.inlineCompletion, !found.suffix.isEmpty, found.typed.lowercased() == text.lowercased() {
+            return found
+        }
+        return OrbitPaletteCompletionHelper.inlineCompletion(
+            for: text, historyURLs: space.groupHistory.map(\.url), tabURLs: space.tabs.models.compactMap(\.url))
+    }
 
     var sections: [Section] {
         guard !model.selectedSpaceIsLocked, isSearching else { return [] }
@@ -94,6 +106,14 @@ struct OrbitMobileAddressSuggestions {
                 model.send(.submit)
             }
         ]
+        if let completion {
+            let address = completion.typed + completion.suffix
+            let known = library.first { $0.subtitle.map { address.hasPrefix($0) } == true }
+            suggestions.insert(
+                Row(id: "completion", symbol: "globe", title: address, faviconData: known?.faviconData) {
+                    perform(.openAddress(completion.accepted))
+                }, at: 0)
+        }
         suggestions += guesses.prefix(Self.sectionLimit - 1).map(row(from:))
         if canAsk, !Self.looksLikeAddress(raw) {
             suggestions.append(
@@ -126,7 +146,7 @@ struct OrbitMobileAddressSuggestions {
             return
         }
         engine.query(
-            text: text, origin: origin, core: browser.core, allowsCompletion: false,
+            text: text, origin: origin, core: browser.core, allowsCompletion: true,
             allowsRemoteSuggestions: !browser.isPrivateBrowsing)
     }
 
