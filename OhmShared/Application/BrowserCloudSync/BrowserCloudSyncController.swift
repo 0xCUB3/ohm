@@ -67,6 +67,7 @@ final class BrowserCloudSyncController {
     @ObservationIgnored private var comparedRecords: [SyncRecord] = []
     @ObservationIgnored private var comparedGeneration = 0
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var retryCount = 0
     @ObservationIgnored private var accountObservation: (any NSObjectProtocol)?
     /// Whether the core opened the transport's state in this process.
     @ObservationIgnored private var isTransportStateOpen = false
@@ -99,21 +100,25 @@ final class BrowserCloudSyncController {
         let advanced = ((try? core.send(configure)) ?? []).compactMap(\.cloudSyncAdvanced).last
         guard let advanced else { preconditionFailure("The core answered no iCloud sync status.") }
         status = advanced.status
+        if status.phase == .ready { retryCount = 0 }
     }
 
     // MARK: - Actions - Requests
 
     /// Brings sync up against the account that is signed in right now.
     func start() async {
+        retryCount = 0
         await run(StartCloudSync())
     }
 
     /// Fetches and sends now, or starts again a launch that couldn't.
     func refresh() async {
+        retryCount = 0
         await run(RequestCloudSync())
     }
 
     func localChangesDidStage() async {
+        retryCount = 0
         await run(NotifyCloudLocalChanges())
     }
 
@@ -150,6 +155,7 @@ final class BrowserCloudSyncController {
 
     /// Starts sync again against whichever account is signed in now.
     func accountAvailabilityDidChange() async {
+        retryCount = 0
         accountGeneration += 1
         reconciliationToken = UUID()
         await run(ObserveCloudAccountAvailability())
@@ -229,6 +235,7 @@ final class BrowserCloudSyncController {
         let previousConflict = status.conflict
         let previousEnabled = status.isEnabled
         status = advanced.status
+        if status.phase == .ready { retryCount = 0 }
         if let maxAttempt = advanced.steps.map(\.attempt).max() {
             latestAttempt = max(latestAttempt, maxAttempt)
         }
@@ -430,7 +437,9 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
     }
 
     func scheduleRetry(_ step: CloudSyncStep) async -> [CloudSyncStep] {
-        let delay = retryDelay
+        let multiplier = 1 << min(retryCount, 5)
+        let delay = retryDelay * multiplier
+        retryCount += 1
         retryTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
@@ -442,6 +451,7 @@ extension BrowserCloudSyncController: CloudSyncStepPerformer {
     func cancelRetry(_ step: CloudSyncStep) async -> [CloudSyncStep] {
         retryTask?.cancel()
         retryTask = nil
+        retryCount = 0
         return []
     }
 

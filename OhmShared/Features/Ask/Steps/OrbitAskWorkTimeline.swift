@@ -160,6 +160,14 @@ struct OrbitAskWorkTimelineView: View {
 
     // MARK: - Actions - Subviews
 
+    private func headerText(now: Date) -> some View {
+        Text(verbatim: Self.headerLabel(for: turn, now: now))
+            .font(OrbitAskStepMetrics.font)
+            .foregroundStyle(OrbitAskStepMetrics.quiet)
+            .monospacedDigit()
+            .lineLimit(1)
+    }
+
     /// The line over the work, which says how long it has taken and later opens it.
     private var header: some View {
         let isRunning = turn.state.isRunning
@@ -167,12 +175,12 @@ struct OrbitAskWorkTimelineView: View {
             toggle { places?.toggle("work", of: turn.id) }
         } label: {
             HStack(spacing: 6) {
-                TimelineView(.periodic(from: .now, by: isRunning ? 1 : 3_600)) { context in
-                    Text(verbatim: Self.headerLabel(for: turn, now: context.date))
-                        .font(OrbitAskStepMetrics.font)
-                        .foregroundStyle(OrbitAskStepMetrics.quiet)
-                        .monospacedDigit()
-                        .lineLimit(1)
+                if isRunning {
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        headerText(now: context.date)
+                    }
+                } else {
+                    headerText(now: .now)
                 }
                 if !isRunning { OrbitAskChevron(isOpen: isExpanded).transition(.opacity) }
                 Spacer(minLength: 8)

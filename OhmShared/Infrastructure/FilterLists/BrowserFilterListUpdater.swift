@@ -37,8 +37,8 @@ final class BrowserFilterListUpdater {
     // MARK: - Static Variables
 
     private static let interval: Duration = .seconds(60 * 60)
-    /// How often it asks while a list is missing.
-    private static let missingInterval: Duration = .seconds(15)
+    /// How often it asks while a list is missing, matching the core's first missing retry.
+    private static let missingInterval: Duration = .seconds(60)
     /// How long after launch the first check waits.
     private static let launchDelay: Duration = .seconds(60)
     /// How long a list's server may go silent before the update gives up. The

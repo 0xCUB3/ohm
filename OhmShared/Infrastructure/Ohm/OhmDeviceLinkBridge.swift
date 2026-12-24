@@ -75,7 +75,7 @@ final class OhmDeviceLinkBridge {
     private static let handshakeTimeout: Duration = .seconds(4)
     /// How long a link that may have died in its sleep gets to answer. Dialing again takes no longer.
     private static let wakeTimeout: Duration = .seconds(1)
-    private static let presenceInterval: Duration = .seconds(15)
+    private static let presenceInterval: Duration = .seconds(60)
     /// A Mac at full load takes a while to answer, and is there all the same.
     private static let presenceTimeout: Duration = .seconds(10)
     nonisolated private static let logger = Logger(subsystem: "app.ohm.browser", category: "DeviceLink")

@@ -142,7 +142,10 @@ struct OrbitCommandPaletteOverlay: View {
         if fieldOnly {
             let rows = activeMode == .search ? buildSections().flatMap(\.rows) : []
             addressField(flatRows: rows)
-                .background { ToolbarFieldAnchor(controller: controller).allowsHitTesting(false) }
+                .background {
+                    ToolbarFieldAnchor(controller: controller, isPresented: controller.isPresented)
+                        .allowsHitTesting(false)
+                }
         } else {
             resultOverlay
         }
@@ -1160,19 +1163,31 @@ struct OrbitCommandPaletteOverlay: View {
 // NSTextField alone excludes the icon and the variable-width Ask accessory.
 private struct ToolbarFieldAnchor: NSViewRepresentable {
     let controller: OrbitCommandPaletteController
+    let isPresented: Bool
 
     func makeNSView(context: Context) -> AnchorView {
         let view = AnchorView()
         view.controller = controller
+        view.isActive = isPresented
         return view
     }
 
-    func updateNSView(_ view: AnchorView, context: Context) {}
+    func updateNSView(_ view: AnchorView, context: Context) {
+        view.controller = controller
+        view.isActive = isPresented
+    }
 
-    static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.stop() }
+    static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.stopObserving() }
 
     final class AnchorView: OrbitEventMonitorView {
         weak var controller: OrbitCommandPaletteController?
+        var isActive = false {
+            didSet {
+                guard isActive != oldValue else { return }
+                updateObservation()
+            }
+        }
+        private var observedWindow: NSWindow?
 
         override var events: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown, .otherMouseDown] }
 
@@ -1192,9 +1207,23 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
         }
 
         override func viewDidMoveToWindow() {
+            updateObservation()
+        }
+
+        func stopObserving() {
+            stop()
+            if let observedWindow {
+                NotificationCenter.default.removeObserver(
+                    self, name: NSWindow.didUpdateNotification, object: observedWindow)
+                self.observedWindow = nil
+            }
+        }
+
+        private func updateObservation() {
+            stopObserving()
+            guard isActive, let window else { return }
             super.viewDidMoveToWindow()
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didUpdateNotification, object: nil)
-            guard let window else { return }
+            observedWindow = window
             NotificationCenter.default.addObserver(
                 self, selector: #selector(measure), name: NSWindow.didUpdateNotification, object: window)
             DispatchQueue.main.async { [weak self] in self?.measure() }
