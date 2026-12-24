@@ -474,8 +474,10 @@ public actor OhmWorkspaceService {
         for root in searchRoots {
             guard let canonicalRoot = Self.canonicalPath(root.path), Self.isDirectory(canonicalRoot) else { continue }
             var queue: [(path: String, depth: Int)] = [(canonicalRoot, 0)]
-            while !queue.isEmpty, budget > 0 {
-                let (path, depth) = queue.removeFirst()
+            var head = 0
+            while head < queue.count, budget > 0 {
+                let (path, depth) = queue[head]
+                head += 1
                 guard visited.insert(path).inserted else { continue }
                 budget -= 1
                 let info = gitInfo(at: path)
@@ -592,10 +594,17 @@ public actor OhmWorkspaceService {
             guard let existing = String(data: current.bytes, encoding: .utf8) else {
                 throw WorkspaceError.invalidArguments("\(path) isn't UTF-8 text; replace it with `content` instead.")
             }
-            let matches = existing.components(separatedBy: oldText).count - 1
-            guard !oldText.isEmpty, matches > 0 else { throw WorkspaceError.oldTextNotFound }
-            guard matches == 1 else { throw WorkspaceError.oldTextAmbiguous(matches) }
-            data = Data(existing.replacingOccurrences(of: oldText, with: newText ?? "").utf8)
+            guard !oldText.isEmpty, let first = existing.range(of: oldText) else {
+                throw WorkspaceError.oldTextNotFound
+            }
+            var count = 1
+            var searchStart = first.upperBound
+            while let next = existing.range(of: oldText, range: searchStart..<existing.endIndex) {
+                count += 1
+                searchStart = next.upperBound
+            }
+            guard count == 1 else { throw WorkspaceError.oldTextAmbiguous(count) }
+            data = Data(existing.replacingCharacters(in: first, with: newText ?? "").utf8)
         } else {
             data = Data((content ?? "").utf8)
         }
@@ -722,17 +731,7 @@ public actor OhmWorkspaceService {
     /// The one policy for which folders may be a project: never the filesystem root, the home folder or a folder
     /// that contains it, a shared top-level folder, a system folder, anything in `~/Library`, or a path with a
     /// hidden component such as `~/.ssh`. Temporary folders (`/tmp/…`, `/var/folders/…`) qualify.
-    /// Canonicalizes and validates an existing project folder path against Ohm's workspace safety
-    /// policy (no system roots, hidden directories, home directory, or `~/Library`).
-    public static func validatedWorkspaceDirectory(
-        _ raw: String,
-        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
-    ) -> String? {
-        guard !raw.contains("\0") else { return nil }
-        let expanded = (raw as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return nil }
-        let canonical = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
-        let home = URL(fileURLWithPath: homeDirectory.path).resolvingSymlinksInPath().standardizedFileURL.path
+    private static func isAllowedWorkspacePath(_ canonical: String, home: String) -> Bool {
         let segments = canonical.split(separator: "/").map(String.init)
         let isHidden = segments.contains { $0.hasPrefix(".") }
         let isSystem = systemRoots.contains { isInside(canonical, root: $0) }
@@ -744,15 +743,23 @@ public actor OhmWorkspaceService {
                 return lower.hasPrefix("ohm-claude-mcp-") || lower.hasPrefix("ohm-codex-")
                     || lower.hasPrefix("ohm-run-") || (lower.hasPrefix("o-") && lower.count >= 35)
             }
-        guard canonical.hasPrefix("/"),
-            canonical != "/",
-            !isHidden,
-            !isSystem,
-            !isOhmRuntimeTemp,
-            !sharedRoots.contains(canonical),
-            !isInside(home, root: canonical),
-            !isInside(canonical, root: home + "/Library")
-        else { return nil }
+        return canonical.hasPrefix("/") && canonical != "/" && !isHidden && !isSystem && !isOhmRuntimeTemp
+            && !sharedRoots.contains(canonical) && !isInside(home, root: canonical)
+            && !isInside(canonical, root: home + "/Library")
+    }
+
+    /// Canonicalizes and validates an existing project folder path against Ohm's workspace safety
+    /// policy (no system roots, hidden directories, home directory, or `~/Library`).
+    public static func validatedWorkspaceDirectory(
+        _ raw: String,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        guard !raw.contains("\0") else { return nil }
+        let expanded = (raw as NSString).expandingTildeInPath
+        guard expanded.hasPrefix("/") else { return nil }
+        let canonical = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        let home = URL(fileURLWithPath: homeDirectory.path).resolvingSymlinksInPath().standardizedFileURL.path
+        guard isAllowedWorkspacePath(canonical, home: home) else { return nil }
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDir), isDir.boolValue else {
             return nil
@@ -761,21 +768,7 @@ public actor OhmWorkspaceService {
     }
 
     func validateAllowedPath(canonicalPath path: String, raw: String) throws {
-        let home = homePath
-        let segments = path.split(separator: "/").map(String.init)
-        let isHidden = segments.contains { $0.hasPrefix(".") }
-        let isSystem = Self.systemRoots.contains { Self.isInside(path, root: $0) }
-        let isOhmRuntimeTemp =
-            (Self.isInside(path, root: "/tmp") || Self.isInside(path, root: "/private/tmp")
-                || Self.isInside(path, root: "/var/folders") || Self.isInside(path, root: "/private/var/folders"))
-            && segments.contains { seg in
-                let lower = seg.lowercased()
-                return lower.hasPrefix("ohm-claude-mcp-") || lower.hasPrefix("ohm-codex-")
-                    || lower.hasPrefix("ohm-run-") || (lower.hasPrefix("o-") && lower.count >= 35)
-            }
-        guard path.hasPrefix("/"), !isHidden, !isSystem, !isOhmRuntimeTemp, !Self.sharedRoots.contains(path),
-            !Self.isInside(home, root: path), !Self.isInside(path, root: home + "/Library")
-        else {
+        guard Self.isAllowedWorkspacePath(path, home: homePath) else {
             throw WorkspaceError.sensitiveLocation(raw)
         }
     }
@@ -1303,11 +1296,9 @@ public actor OhmWorkspaceService {
         }
         let reaped = ReapFlag()
         let result = await withTaskCancellationHandler {
-            await Task.detached(priority: .userInitiated) {
-                waitForExit(
-                    child, stderrFD: stderrFD, timeout: timeout, outputCap: outputCap, reaped: reaped,
-                    directory: directory)
-            }.value
+            await waitForExit(
+                child, stderrFD: stderrFD, timeout: timeout, outputCap: outputCap, reaped: reaped,
+                directory: directory)
         } onCancel: {
             reaped.state.withLock { isReaped in
                 if !isReaped { _ = kill(-child.pid, SIGKILL) }
@@ -1322,39 +1313,70 @@ public actor OhmWorkspaceService {
         let state = Mutex(false)
     }
 
+    private static let waitQueue = DispatchQueue(
+        label: "app.ohm.workspace.wait", qos: .userInitiated, attributes: .concurrent)
+
     private static func waitForExit(
         _ child: SubprocessLifecycle.SpawnedChild, stderrFD: Int32, timeout: Double, outputCap: Int,
         reaped: ReapFlag, directory: String
-    ) -> WorkspaceRunResult {
-        let readers = DispatchGroup()
-        let stdout = CappedOutput(fd: child.stdout, cap: outputCap, group: readers)
-        let stderr = CappedOutput(fd: stderrFD, cap: outputCap, group: readers)
-        let deadline = Date().addingTimeInterval(timeout)
-        var status: Int32 = 0
-        var exited = false
-        while Date() < deadline {
-            let result = reaped.state.withLock { isReaped in
-                let result = waitpid(child.pid, &status, WNOHANG)
-                if result == child.pid { isReaped = true }
-                return result
+    ) async -> WorkspaceRunResult {
+        await withCheckedContinuation { continuation in
+            let readers = DispatchGroup()
+            let stdout = CappedOutput(fd: child.stdout, cap: outputCap, group: readers)
+            let stderr = CappedOutput(fd: stderrFD, cap: outputCap, group: readers)
+            let settled = Mutex(false)
+            let queue = waitQueue
+            let source = DispatchSource.makeProcessSource(identifier: child.pid, eventMask: .exit, queue: queue)
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+
+            func finish(timedOut: Bool) {
+                guard
+                    settled.withLock({
+                        if $0 { return false }
+                        $0 = true
+                        return true
+                    })
+                else { return }
+                source.cancel()
+                timer.cancel()
+                var status: Int32 = 0
+                var exited = false
+                if !timedOut {
+                    var waited: pid_t
+                    repeat {
+                        waited = reaped.state.withLock { isReaped in
+                            let r = waitpid(child.pid, &status, 0)
+                            if r == child.pid { isReaped = true }
+                            return r
+                        }
+                    } while waited < 0 && errno == EINTR
+                    exited = waited == child.pid
+                }
+                reaped.state.withLock { $0 = true }
+                SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
+                SubprocessLifecycle.unregisterTrackedPID(child.pid)
+                stdout.stopReading()
+                stderr.stopReading()
+                _ = readers.wait(timeout: .now() + 2)
+                let signal = status & 0x7f
+                let exitCode: Int32 = !exited ? -1 : signal == 0 ? (status >> 8) & 0xff : 128 + signal
+                continuation.resume(
+                    returning: WorkspaceRunResult(
+                        exitCode: exitCode, stdout: stdout.text, stderr: stderr.text, timedOut: timedOut && !exited,
+                        outputTruncated: stdout.truncated || stderr.truncated, workingDirectory: directory))
             }
-            if result == child.pid || (result < 0 && errno != EINTR) {
-                exited = result == child.pid
-                break
+
+            source.setEventHandler { finish(timedOut: false) }
+            timer.schedule(deadline: .now() + timeout)
+            timer.setEventHandler { finish(timedOut: true) }
+            source.resume()
+            timer.resume()
+            // Handle a child that already exited before the process source was armed.
+            var probeStatus: Int32 = 0
+            if waitpid(child.pid, &probeStatus, WNOHANG | WNOWAIT) == child.pid {
+                finish(timedOut: false)
             }
-            usleep(10_000)
         }
-        reaped.state.withLock { $0 = true }
-        SubprocessLifecycle.terminateProcessGroup(pid: child.pid)
-        SubprocessLifecycle.unregisterTrackedPID(child.pid)
-        stdout.stopReading()
-        stderr.stopReading()
-        _ = readers.wait(timeout: .now() + 2)
-        let signal = status & 0x7f
-        let exitCode: Int32 = !exited ? -1 : signal == 0 ? (status >> 8) & 0xff : 128 + signal
-        return WorkspaceRunResult(
-            exitCode: exitCode, stdout: stdout.text, stderr: stderr.text, timedOut: !exited && Date() >= deadline,
-            outputTruncated: stdout.truncated || stderr.truncated, workingDirectory: directory)
     }
 
     /// The whole environment a sandboxed command sees: nothing from Ohm's own, so no tokens or keys leak in.

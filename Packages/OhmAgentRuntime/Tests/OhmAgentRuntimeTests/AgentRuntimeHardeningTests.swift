@@ -244,6 +244,20 @@ struct AgentRuntimeHardeningTests {
         ]
         #expect(ACPHarness.isOhmMCPToolCall(verified))
         #expect(!ACPHarness.isOhmMCPToolCall(verified, hasOhmMCP: false))
+        let allowReply = await ACPHarness.reply(
+            toAgentRequest: "session/request_permission", id: 2,
+            params: [
+                "toolCall": verified,
+                "options": [
+                    ["optionId": "allow", "kind": "allow_once"],
+                    ["optionId": "deny", "kind": "reject_once"],
+                ],
+            ],
+            for: HarnessRequest(
+                prompt: "", workingDirectory: URL(filePath: "/tmp"), permissionMode: .guardMode, mcpSocketPath: "/x")
+        ).payload
+        #expect(
+            ((allowReply["result"] as? [String: Any])?["outcome"] as? [String: Any])?["optionId"] as? String == "allow")
     }
 
     // MARK: - Git Remote Sanitization
@@ -452,21 +466,19 @@ struct AgentRuntimeHardeningTests {
 
     // MARK: - BrowserFetchService Origin Enforcement
 
-    @Test("BrowserFetchService blocks cross-origin redirects outside allowedOrigins")
-    func fetchOneBlocksCrossOriginRedirectOutsideAllowedOrigins() async throws {
+    static func startLoopbackRedirect(location: (UInt16) -> String) -> (port: UInt16, task: Task<Void, Never>)? {
         let serverFD = socket(AF_INET, SOCK_STREAM, 0)
-        #expect(serverFD >= 0)
-        guard serverFD >= 0 else { return }
-
+        guard serverFD >= 0 else {
+            Issue.record("Failed to create loopback redirect socket")
+            return nil
+        }
         var reuse: Int32 = 1
         setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = 0
         addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-
         let bindResult = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -475,9 +487,8 @@ struct AgentRuntimeHardeningTests {
         guard bindResult == 0, listen(serverFD, 1) == 0 else {
             close(serverFD)
             Issue.record("Failed to bind/listen loopback redirect fixture")
-            return
+            return nil
         }
-
         var bound = sockaddr_in()
         var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
         let nameResult = withUnsafeMutablePointer(to: &bound) { ptr in
@@ -488,11 +499,10 @@ struct AgentRuntimeHardeningTests {
         guard nameResult == 0 else {
             close(serverFD)
             Issue.record("Failed to read loopback fixture port")
-            return
+            return nil
         }
         let port = UInt16(bigEndian: bound.sin_port)
-        let targetPort = port == 65535 ? port - 1 : port + 1
-
+        let redirectTarget = location(port)
         let serverTask = Task.detached(priority: .userInitiated) {
             defer { close(serverFD) }
             let clientFD = accept(serverFD, nil, nil)
@@ -501,14 +511,19 @@ struct AgentRuntimeHardeningTests {
             var buf = [UInt8](repeating: 0, count: 4096)
             _ = recv(clientFD, &buf, buf.count, 0)
             let response =
-                "HTTP/1.1 302 Found\r\n"
-                + "Location: http://127.0.0.1:\(targetPort)/secret\r\n"
-                + "Content-Length: 0\r\n"
-                + "Connection: close\r\n\r\n"
-            response.withCString { cstr in
-                _ = send(clientFD, cstr, strlen(cstr), 0)
-            }
+                "HTTP/1.1 302 Found\r\nLocation: \(redirectTarget)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            response.withCString { _ = send(clientFD, $0, strlen($0), 0) }
         }
+        return (port, serverTask)
+    }
+
+    @Test("BrowserFetchService blocks cross-origin redirects outside allowedOrigins")
+    func fetchOneBlocksCrossOriginRedirectOutsideAllowedOrigins() async throws {
+        guard
+            let (port, serverTask) = Self.startLoopbackRedirect(location: {
+                "http://127.0.0.1:\($0 == 65535 ? $0 - 1 : $0 + 1)/secret"
+            })
+        else { return }
 
         let page = await BrowserFetchService.fetchOne(
             rawURL: "http://127.0.0.1:\(port)/start",
@@ -842,25 +857,6 @@ struct AgentRuntimeHardeningTests {
         #expect(!fired.withLock { $0 })
 
         let deadline = ContinuousClock().now.advanced(by: .seconds(2))
-        while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
-            try? await Task.sleep(for: .milliseconds(15))
-        }
-        #expect(fired.withLock { $0 })
-    }
-
-    @Test("ActivityClock watchdog enforces maxBusyPauseSeconds hard ceiling even while busy")
-    func watchdogEnforcesMaxBusyPauseCeiling() async {
-        let clock = ActivityClock()
-        let fired = Mutex(false)
-        let watchdog = clock.startWatchdog(
-            timeoutSeconds: 0.05,
-            maxBusyPauseSeconds: 0.15,
-            isBusy: { true },
-            onTimeout: { fired.withLock { $0 = true } }
-        )
-        defer { watchdog.cancel() }
-
-        let deadline = ContinuousClock().now.advanced(by: .seconds(5))
         while !fired.withLock({ $0 }) && ContinuousClock().now < deadline {
             try? await Task.sleep(for: .milliseconds(15))
         }

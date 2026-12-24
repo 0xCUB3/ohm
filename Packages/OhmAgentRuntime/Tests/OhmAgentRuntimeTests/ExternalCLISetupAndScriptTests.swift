@@ -133,6 +133,9 @@ struct ExternalCLISetupAndScriptTests {
         try fm.removeItem(atPath: link)
 
         try fm.createSymbolicLink(atPath: link, withDestinationPath: "/Volumes/Old/Ohm.app/Contents/Helpers/ohm")
+        #expect(
+            setup.cliSymlinkStatus(expectedTarget: bundled)
+                == .linkedElsewhere("/Volumes/Old/Ohm.app/Contents/Helpers/ohm"))
         #expect(try setup.installCLISymlink(from: bundled) == .linked)
         #expect(try fm.contentsOfDirectory(atPath: home.appendingPathComponent(".local/bin").path) == ["ohm"])
         #expect(try setup.removeCLISymlink(from: bundled))

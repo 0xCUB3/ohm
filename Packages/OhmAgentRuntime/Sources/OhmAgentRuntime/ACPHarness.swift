@@ -544,14 +544,8 @@ public actor ACPHarness: WarmSessionHarness {
         strippedEnvironmentKeys: Set<String> = [],
         base: [String: String]? = nil
     ) -> [String: String] {
-        var environment = SubprocessLifecycle.loginEnvironment(base: base, nonce: nonce)
-        for key in strippedEnvironmentKeys {
-            environment.removeValue(forKey: key)
-        }
-        for (key, value) in extraEnvironment {
-            environment[key] = value
-        }
-        return environment
+        SubprocessLifecycle.loginEnvironment(
+            base: base, nonce: nonce, extra: extraEnvironment, stripping: strippedEnvironmentKeys)
     }
 
     static func parseAuthMethodIDs(from initializeResult: [String: Any]) -> [String] {
@@ -1233,9 +1227,7 @@ public actor ACPHarness: WarmSessionHarness {
     }
 
     private static func sanitizedNonEmpty(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let clean = ApprovalTextSanitizer.sanitize(raw).trimmingCharacters(in: .whitespacesAndNewlines)
-        return clean.isEmpty ? nil : clean
+        CodexHarness.sanitizedNonEmpty(raw)
     }
 
     private static func sanitizeJSONValue(_ value: Any) -> Any {

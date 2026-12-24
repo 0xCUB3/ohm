@@ -56,11 +56,13 @@ public enum MCPJSONRPCFraming {
 
     public static func extractNextFrameChecked(from buffer: inout Data) throws -> Frame? {
         while true {
-            while let first = buffer.first,
-                first == 0x0A || first == 0x0D || first == 0x20 || first == 0x09
-            {
-                buffer.removeFirst()
+            var skip = buffer.startIndex
+            while skip < buffer.endIndex {
+                let byte = buffer[skip]
+                guard byte == 0x0A || byte == 0x0D || byte == 0x20 || byte == 0x09 else { break }
+                skip = buffer.index(after: skip)
             }
+            if skip > buffer.startIndex { buffer.removeSubrange(buffer.startIndex..<skip) }
             guard !buffer.isEmpty else { return nil }
 
             let headStr = String(decoding: buffer.prefix(32), as: UTF8.self).lowercased()
@@ -715,8 +717,7 @@ public actor OhmUnixMCPServer {
 
                 // Requests run concurrently so a harness's parallel tool calls (e.g. browser_read on 3 tabs in one
                 // assistant turn) take 1x, not Nx; JSON-RPC replies are matched by id, so order is free.
-                let paramsData: Data =
-                    params.flatMap { try? JSONSerialization.data(withJSONObject: $0) } ?? Data("{}".utf8)
+                let boxedParams = SendableParams(params)
                 inFlight.enter()
                 let launchedToken = session.launch(
                     id: rpcID, method: method, useContentLength: useContentLength
@@ -728,7 +729,7 @@ public actor OhmUnixMCPServer {
                     let response = await handleMCPMethod(
                         method: method,
                         id: rpcID.foundationValue,
-                        paramsData: paramsData,
+                        params: boxedParams.value,
                         session: session,
                         context: context
                     )
@@ -754,14 +755,18 @@ public actor OhmUnixMCPServer {
         return Darwin.poll(&pfd, 1, 0) != 0 && pfd.revents & Int16(POLLHUP | POLLERR | POLLNVAL) != 0
     }
 
+    private struct SendableParams: @unchecked Sendable {
+        let value: [String: Any]?
+        init(_ value: [String: Any]?) { self.value = value }
+    }
+
     private static func handleMCPMethod(
         method: String,
         id: Any,
-        paramsData: Data,
+        params: [String: Any]?,
         session: ClientSession,
         context: ServeContext
     ) async -> [String: Any] {
-        let params = (try? JSONSerialization.jsonObject(with: paramsData)) as? [String: Any]
         switch method {
         case "initialize":
             return OhmMCPProtocol.result(id: id, OhmMCPProtocol.initializeResult(params: params, pack: context.pack))

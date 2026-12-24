@@ -29,6 +29,26 @@ public enum OhmJSON {
         return object
     }
 
+    /// Pretty-printed, key-sorted JSON for CLI/config output; `fallback` when it can't encode.
+    public static func prettyString(_ object: Any, fallback: String = "{}") -> String {
+        guard JSONSerialization.isValidJSONObject(object),
+            let data = try? JSONSerialization.data(
+                withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        else { return fallback }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func extractScreenshotImage(
+        from object: inout [String: Any]
+    ) -> (base64: String, mimeType: String, fileExtension: String)? {
+        guard let key = ["base64JPEG", "base64PNG"].first(where: { object[$0] is String }),
+            let base64 = object.removeValue(forKey: key) as? String
+        else { return nil }
+        let isJPEG = key == "base64JPEG"
+        let mimeType = (object["mimeType"] as? String) ?? (isJPEG ? "image/jpeg" : "image/png")
+        return (base64, mimeType, isJPEG ? "jpg" : "png")
+    }
+
     public static func parseObject(_ text: String) -> [String: Any]? {
         (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
     }
@@ -242,14 +262,12 @@ public enum OhmMCPProtocol {
     public static func toolCallResult(_ result: AgentToolResult) -> [String: Any] {
         if !result.isError, result.toolName == "browser_screenshot",
             var meta = OhmJSON.parseObject(result.contentJSON),
-            let key = ["base64JPEG", "base64PNG"].first(where: { meta[$0] is String }),
-            let base64 = meta.removeValue(forKey: key) as? String
+            let image = OhmJSON.extractScreenshotImage(from: &meta)
         {
-            let mimeType = (meta["mimeType"] as? String) ?? (key == "base64JPEG" ? "image/jpeg" : "image/png")
-            meta["mimeType"] = mimeType
+            meta["mimeType"] = image.mimeType
             return [
                 "content": [
-                    ["type": "image", "data": base64, "mimeType": mimeType],
+                    ["type": "image", "data": image.base64, "mimeType": image.mimeType],
                     ["type": "text", "text": OhmJSON.string(meta)],
                 ],
                 "isError": false,

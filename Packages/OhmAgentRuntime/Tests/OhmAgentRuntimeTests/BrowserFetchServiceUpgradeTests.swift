@@ -146,60 +146,11 @@ struct BrowserFetchServiceUpgradeTests {
     }
 
     @Test func fetchOneBlocksRedirectToMetadataHost() async throws {
-        let serverFD = socket(AF_INET, SOCK_STREAM, 0)
-        #expect(serverFD >= 0)
-        guard serverFD >= 0 else { return }
-
-        var reuse: Int32 = 1
-        setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
-
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0
-        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
-
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(serverFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        guard bindResult == 0, listen(serverFD, 1) == 0 else {
-            close(serverFD)
-            Issue.record("Failed to bind/listen loopback redirect fixture")
-            return
-        }
-
-        var bound = sockaddr_in()
-        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let nameResult = withUnsafeMutablePointer(to: &bound) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                getsockname(serverFD, $0, &boundLen)
-            }
-        }
-        guard nameResult == 0 else {
-            close(serverFD)
-            Issue.record("Failed to read loopback fixture port")
-            return
-        }
-        let port = UInt16(bigEndian: bound.sin_port)
-
-        let serverTask = Task.detached(priority: .userInitiated) {
-            defer { close(serverFD) }
-            let clientFD = accept(serverFD, nil, nil)
-            guard clientFD >= 0 else { return }
-            defer { close(clientFD) }
-            var buf = [UInt8](repeating: 0, count: 4096)
-            _ = recv(clientFD, &buf, buf.count, 0)
-            let response =
-                "HTTP/1.1 302 Found\r\n"
-                + "Location: http://169.254.169.254/latest/meta-data/\r\n"
-                + "Content-Length: 0\r\n"
-                + "Connection: close\r\n\r\n"
-            response.withCString { cstr in
-                _ = send(clientFD, cstr, strlen(cstr), 0)
-            }
-        }
+        guard
+            let (port, serverTask) = AgentRuntimeHardeningTests.startLoopbackRedirect(location: { _ in
+                "http://169.254.169.254/latest/meta-data/"
+            })
+        else { return }
 
         let page = await BrowserFetchService.fetchOne(rawURL: "http://127.0.0.1:\(port)/start")
         await serverTask.value

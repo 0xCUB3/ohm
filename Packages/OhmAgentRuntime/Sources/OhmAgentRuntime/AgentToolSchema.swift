@@ -192,24 +192,12 @@ public struct AgentApprovalRequest: Sendable, Equatable, Codable {
         let kind: ProposedBrowserAction.Kind =
             self.kind ?? (reversibility == .irreversible ? .delete : pageWrite ? .submit : .draft)
         let canonicalTarget =
-            targetOrigin.flatMap(Self.canonicalOriginString(from:))
-            ?? Self.canonicalOriginString(from: domain)
+            targetOrigin.flatMap(AgentToolDispatcher.strictCanonicalOrigin(forURLString:))
+            ?? AgentToolDispatcher.strictCanonicalOrigin(forURLString: domain)
             ?? domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return ProposedBrowserAction(
             kind: kind, origin: canonicalTarget, targetSummary: actionSummary, opensNewSite: opensNewSite,
             signedInTextSource: signedInTextSource, needsOwnYes: needsOwnYes)
-    }
-
-    private static func canonicalOriginString(from raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-            let url = URL(string: trimmed),
-            let origin = ProbeScript.originString(for: url),
-            origin != "null"
-        else {
-            return nil
-        }
-        return origin.lowercased()
     }
 }
 
@@ -342,6 +330,9 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
 // MARK: - Lean Tool Catalog
 
 public enum AgentToolCatalog {
+    private static let actPropertiesJSON =
+        #""ref":{"type":"string"},"action":{"type":"string","enum":["click","doubleclick","rightclick","drag","fill","type","press","select","hover","focus","scroll","upload","accept","dismiss"]},"text":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"paths":{"type":"array","items":{"type":"string"}},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"contentBase64":{"type":"string"}"#
+
     private static let definitions: [AgentToolDefinition] = [
         AgentToolDefinition(
             name: "browser_tabs",
@@ -407,12 +398,14 @@ public enum AgentToolCatalog {
         AgentToolDefinition(
             name: "browser_act",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"ref":{"type":"string"},"action":{"type":"string","enum":["click","doubleclick","rightclick","drag","fill","type","press","select","hover","focus","scroll","upload","accept","dismiss"]},"text":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"paths":{"type":"array","items":{"type":"string"}},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"contentBase64":{"type":"string"},"returnSnapshot":{"type":"boolean","default":true}},"required":["action"]}"#
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"# + actPropertiesJSON
+                + #","returnSnapshot":{"type":"boolean","default":true}},"required":["action"]}"#
         ),
         AgentToolDefinition(
             name: "browser_batch",
             inputSchemaJSON:
-                #"{"type":"object","properties":{"tabID":{"type":"string"},"actions":{"type":"array","items":{"type":"object","properties":{"ref":{"type":"string"},"action":{"type":"string","enum":["click","doubleclick","rightclick","drag","fill","type","press","select","hover","focus","scroll","upload","accept","dismiss"]},"text":{"type":"string"},"x":{"type":"number"},"y":{"type":"number"},"toRef":{"type":"string"},"toX":{"type":"number"},"toY":{"type":"number"},"paths":{"type":"array","items":{"type":"string"}},"clearFirst":{"type":"boolean"},"fileName":{"type":"string"},"contentBase64":{"type":"string"}},"required":["action"]}}},"required":["actions"]}"#
+                #"{"type":"object","properties":{"tabID":{"type":"string"},"actions":{"type":"array","items":{"type":"object","properties":{"#
+                + actPropertiesJSON + #"},"required":["action"]}}},"required":["actions"]}"#
         ),
         AgentToolDefinition(
             name: "browser_menu",
@@ -983,35 +976,25 @@ public actor AgentToolDispatcher {
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
             let options = Self.readOptions(args)
             if let rawIDs = args["tabIDs"] as? [String], !rawIDs.isEmpty {
-                let capped = rawIDs
                 var outputs: [[String: Any]] = []
-                for rawID in capped {
+                for rawID in rawIDs {
                     guard let parsed = UUID(uuidString: rawID) else {
                         outputs.append(["tabID": rawID, "error": "Invalid tabID"])
                         continue
                     }
                     do {
-                        let authorized = try await resolveAndAuthorizeTabID(
-                            from: ["tabID": parsed.uuidString], bridge: bridge)
-                        let page = try await bridge.readPage(tabID: authorized, options: options)
-                        await recordPageRead(page, in: authorized)
-                        var output = OhmJSON.object(page) as? [String: Any] ?? [:]
-                        output["tabID"] = authorized.uuidString
-                        output["cite"] = citation(of: page.url, tabID: authorized, as: Self.passageCitation)
-                        output["signIn"] = await bridge.signInHint(tabID: authorized)
-                        outputs.append(output)
+                        outputs.append(
+                            try await readOnePage(
+                                from: ["tabID": parsed.uuidString], options: options, bridge: bridge, includeTabID: true
+                            ))
                     } catch {
                         outputs.append(["tabID": rawID, "error": "\(error)"])
                     }
                 }
                 return encodeJSON(["pages": outputs])
             }
-            let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
-            let page = try await bridge.readPage(tabID: tabID, options: options)
-            await recordPageRead(page, in: tabID)
-            var output = OhmJSON.object(page) as? [String: Any] ?? [:]
-            output["cite"] = citation(of: page.url, tabID: tabID, as: Self.passageCitation)
-            return await sayingSignIn(output, tabID: tabID, bridge: bridge)
+            return encodeJSON(
+                try await readOnePage(from: args, options: options, bridge: bridge, includeTabID: false))
 
         case "browser_transcript":
             return try await executeTranscript(args: args)
@@ -1158,11 +1141,7 @@ public actor AgentToolDispatcher {
                     timestampMs: entry.timestampMs
                 )
             }
-            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
-            return encodeJSON([
-                "tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(Array(entries)),
-            ])
+            return try await encodeTelemetry(Array(entries), tabID: tabID, bridge: bridge)
 
         case "browser_network":
             let (bridge, tabID) = try await tabToUse(from: args)
@@ -1192,11 +1171,7 @@ public actor AgentToolDispatcher {
                 return statusOK && (urlContains.map { entry.url.localizedCaseInsensitiveContains($0) } ?? true)
             }
             .suffix(limit)
-            let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
-            recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
-            return encodeJSON([
-                "tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(Array(entries)),
-            ])
+            return try await encodeTelemetry(Array(entries), tabID: tabID, bridge: bridge)
 
         case "browser_repl":
             guard let replEvaluator else { throw AgentDispatchError.replUnavailable }
@@ -1576,6 +1551,37 @@ public actor AgentToolDispatcher {
         return encodeJSON(["ok": outcome == .shown, "outcome": outcome.rawValue, "tabID": tabID.uuidString])
     }
 
+    private func readOnePage(
+        from args: [String: Any], options: AgentPageReadOptions, bridge: any OhmBrowserBridge, includeTabID: Bool
+    ) async throws -> [String: Any] {
+        let tabID = try await resolveAndAuthorizeTabID(from: args, bridge: bridge)
+        let page = try await bridge.readPage(tabID: tabID, options: options)
+        await recordPageRead(page, in: tabID)
+        var output = OhmJSON.object(page) as? [String: Any] ?? [:]
+        if includeTabID { output["tabID"] = tabID.uuidString }
+        output["cite"] = citation(of: page.url, tabID: tabID, as: Self.passageCitation)
+        output["signIn"] = await bridge.signInHint(tabID: tabID)
+        return output
+    }
+
+    private func encodeTelemetry<T: Encodable>(
+        _ entries: [T], tabID: UUID, bridge: any OhmBrowserBridge
+    ) async throws -> String {
+        let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
+        recordReadOrigin(Self.strictCanonicalOrigin(forURLString: tabURL))
+        return encodeJSON(["tabID": tabID.uuidString, "count": entries.count, "entries": OhmJSON.object(entries)])
+    }
+
+    private static func mayNavigate(action rawAction: String) -> Bool {
+        let lower = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower.hasSuffix("click") || lower == "accept" || lower == "press" || lower == "submit"
+    }
+
+    private static func compactedTree(_ snap: AgentSnapshotResult, previousURL: String) -> String {
+        let navigated = !previousURL.isEmpty && snap.url != previousURL
+        return compactSnapshotTree(snap.tree, maxChars: (navigated || snap.diff.isEmpty) ? 4000 : 2000)
+    }
+
     private func executeAct(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let (bridge, tabID) = try await tabToUse(from: args, uses: context)
         guard let rawAction = args["action"] as? String, !rawAction.isEmpty else {
@@ -1588,10 +1594,7 @@ public actor AgentToolDispatcher {
             rawAction, args, toolName: "browser_act", tabID: tabID, bridge: bridge, context: context)
         if returnSnapshot, result.ok, !context.isPrivateSpace {
             let lowerAction = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            await settleAfterAction(
-                mayNavigate: lowerAction.hasSuffix("click") || lowerAction == "accept" || lowerAction == "press"
-                    || lowerAction == "submit",
-                tabID: tabID, bridge: bridge)
+            await settleAfterAction(mayNavigate: Self.mayNavigate(action: rawAction), tabID: tabID, bridge: bridge)
             // A page it opened is where the work goes on.
             let opened = await bridge.listTabs(includePrivate: false).filter { !tabsBefore.contains($0.id) }
             var after = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
@@ -1601,14 +1604,12 @@ public actor AgentToolDispatcher {
                 after = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
             }
             if let snap = after {
-                let navigated = !previousURL.isEmpty && snap.url != previousURL
                 return encodeJSON([
                     "openedTabs": opened.map { ["id": $0.id.uuidString, "title": $0.title, "url": $0.urlString] },
                     "ok": result.ok, "ref": result.ref, "action": result.action, "detail": result.detail,
                     "url": snap.url, "title": snap.title, "generation": snap.generation,
                     "diff": Self.compactSnapshotTree(snap.diff, maxChars: Self.outlineChars),
-                    "tree": Self.compactSnapshotTree(
-                        snap.tree, maxChars: (navigated || snap.diff.isEmpty) ? 4000 : 2000),
+                    "tree": Self.compactedTree(snap, previousURL: previousURL),
                     "refsCount": snap.refsCount,
                 ])
             }
@@ -1776,12 +1777,7 @@ public actor AgentToolDispatcher {
                 }
                 let stepResult = try await perform(
                     rawAction, step, toolName: "browser_batch", tabID: tabID, bridge: bridge, context: context)
-                let lowerStep = rawAction.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if lowerStep.hasSuffix("click") || lowerStep == "accept" || lowerStep == "press"
-                    || lowerStep == "submit"
-                {
-                    ranInteractiveTrigger = true
-                }
+                if Self.mayNavigate(action: rawAction) { ranInteractiveTrigger = true }
                 results.append([
                     "index": index, "ok": stepResult.ok, "ref": stepResult.ref, "action": stepResult.action,
                     "detail": stepResult.detail,
@@ -1806,16 +1802,13 @@ public actor AgentToolDispatcher {
             }
             finalSnap = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
         }
-        let navigated = finalSnap.map { !previousURL.isEmpty && $0.url != previousURL } ?? false
         var payload: [String: Any] = [
             "ok": stopErrorMessage == nil,
             "completedCount": completedCount,
             "totalCount": rawActions.count,
             "results": results,
             "diff": finalSnap?.diff ?? "",
-            "tree": finalSnap.map {
-                Self.compactSnapshotTree($0.tree, maxChars: (navigated || ($0.diff.isEmpty)) ? 4000 : 2000)
-            } ?? "",
+            "tree": finalSnap.map { Self.compactedTree($0, previousURL: previousURL) } ?? "",
             "url": finalSnap?.url ?? previousURL,
             "title": finalSnap?.title ?? "",
             "refsCount": finalSnap?.refsCount ?? 0,
@@ -1881,9 +1874,7 @@ public actor AgentToolDispatcher {
                 throw AgentDispatchError.invalidArguments(
                     "No approved memory note \(notePath.relativePath) in this Space")
             }
-            return encodeJSON([
-                "id": file.metadata.id, "path": file.path.relativePath, "title": file.title, "content": file.body,
-            ])
+            return encodeNote(file)
         }
         let path = try MemoryVault.canonicalizeRelativePath(rawPath)
         let content = try await memoryVault.readFile(relativePath: path, isPrivateSpace: false)
@@ -2288,21 +2279,20 @@ public actor AgentToolDispatcher {
 
     private func saveComputerScreenshot(_ payload: String) throws -> String {
         guard var result = OhmJSON.parseObject(payload),
-            let key = ["base64PNG", "base64JPEG"].first(where: { result[$0] is String }),
-            let data = (result.removeValue(forKey: key) as? String).flatMap({ Data(base64Encoded: $0) })
+            let image = OhmJSON.extractScreenshotImage(from: &result),
+            let data = Data(base64Encoded: image.base64)
         else {
             return payload
         }
-        let isPNG = key == "base64PNG"
         let jail = ArtifactJail(rootDirectory: artifactsDirectory)
         let url = try jail.resolveURL(
-            for: "computer/\(UUID().uuidString).\(isPNG ? "png" : "jpg")", createRootIfNeeded: true)
+            for: "computer/\(UUID().uuidString).\(image.fileExtension)", createRootIfNeeded: true)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         result["path"] = url.path
         result["byteCount"] = data.count
-        result["mimeType"] = isPNG ? "image/png" : "image/jpeg"
+        result["mimeType"] = image.mimeType
         return encodeJSON(result)
     }
 
@@ -2987,12 +2977,7 @@ public actor AgentToolDispatcher {
         context: AgentPolicyContext
     ) async throws -> String {
         guard returnSnapshot || returnRead, !context.isPrivateSpace else { return try encodeCodable(tab) }
-        let encodedTab = try JSONEncoder().encode(tab)
-        var dict =
-            (try? JSONSerialization.jsonObject(with: encodedTab) as? [String: Any]) ?? [
-                "id": tab.id.uuidString, "title": tab.title, "urlString": tab.urlString,
-                "isPrivate": tab.isPrivate, "isActive": tab.isActive, "isBackground": tab.isBackground,
-            ]
+        var dict = OhmJSON.object(tab) as? [String: Any] ?? [:]
         if returnSnapshot,
             let snap = try? await captureAndRecordSnapshot(tabID: tab.id, bridge: bridge, context: context)
         {
@@ -3089,20 +3074,17 @@ public actor AgentToolDispatcher {
         let clearFirst = clearFirstOverride ?? (trimmed == "fill")
         let tabURL = await resolveTabURLString(tabID: tabID, bridge: bridge)
         let domain = URL(string: tabURL)?.host ?? ""
-        let cachedRefs = latestRefsByTabID[tabID]
-        var matchedRef =
-            cachedRefs?.first(where: { $0.raw == ref })
-            ?? cachedRefs?.first(where: { Self.refMatches($0, target: ref) })
+        func findRef(in refs: [PageRef]?) -> PageRef? {
+            refs?.first(where: { $0.raw == ref }) ?? refs?.first(where: { Self.refMatches($0, target: ref) })
+        }
+        var matchedRef = findRef(in: latestRefsByTabID[tabID])
         // What was found at its place has a ref of its own, which another outline would end.
         if matchedRef == nil, place.found == nil,
             let fresh = try? await bridge.snapshot(
                 tabID: tabID, interactiveOnly: false, showHidden: false, selector: nil, rootRef: nil)
         {
             await recordSnapshot(fresh, tabID: tabID, rootRef: nil, context: context)
-            let updatedRefs = latestRefsByTabID[tabID]
-            matchedRef =
-                updatedRefs?.first(where: { $0.raw == ref })
-                ?? updatedRefs?.first(where: { Self.refMatches($0, target: ref) })
+            matchedRef = findRef(in: latestRefsByTabID[tabID])
         }
         // A ref just made for what is there owes nothing to an earlier outline.
         let expectedGeneration = place.found != nil ? nil : latestGenerationByTabID[tabID]
@@ -3329,6 +3311,12 @@ public actor AgentToolDispatcher {
         return tabs.first(where: { $0.id == tabID })?.urlString ?? ""
     }
 
+    private func encodeNote(_ file: MemoryNoteFile) -> String {
+        encodeJSON([
+            "id": file.metadata.id, "path": file.path.relativePath, "title": file.title, "content": file.body,
+        ])
+    }
+
     private func readApprovedNote(id: String, path: String?, vault: MemoryVault, access: MemoryAccessContext)
         async throws -> String
     {
@@ -3337,9 +3325,7 @@ public actor AgentToolDispatcher {
         else {
             throw AgentDispatchError.invalidArguments("No approved memory note \(path ?? id) in this Space")
         }
-        return encodeJSON([
-            "id": file.metadata.id, "path": file.path.relativePath, "title": file.title, "content": file.body,
-        ])
+        return encodeNote(file)
     }
 
     private func settleAfterAction(mayNavigate: Bool, tabID: UUID, bridge: any OhmBrowserBridge) async {
@@ -3672,8 +3658,8 @@ public actor AgentToolDispatcher {
         return origin.lowercased()
     }
 
-    private static func strictCanonicalOrigin(forURLString raw: String) -> String? {
-        guard let url = URL(string: raw) else { return nil }
+    fileprivate static func strictCanonicalOrigin(forURLString raw: String) -> String? {
+        guard let url = URL(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
         return strictCanonicalOrigin(for: url)
     }
 

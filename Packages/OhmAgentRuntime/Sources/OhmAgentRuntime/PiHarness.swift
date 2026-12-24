@@ -341,8 +341,9 @@ public actor PiHarness: WarmSessionHarness {
 
     /// Where Pi keeps what is the person's.
     private static func agentFolder(in environment: [String: String]) -> URL {
-        let path = environment["PI_CODING_AGENT_DIR"].flatMap { $0.isEmpty ? nil : $0 } ?? "~/.pi/agent"
-        return URL(filePath: (path as NSString).expandingTildeInPath, directoryHint: .isDirectory)
+        let path =
+            HarnessDiscovery.expandTildePath(environment["PI_CODING_AGENT_DIR"]) ?? (NSHomeDirectory() + "/.pi/agent")
+        return URL(filePath: path, directoryHint: .isDirectory)
     }
 
     static func environment(
@@ -501,8 +502,9 @@ public actor PiHarness: WarmSessionHarness {
             }
             let data: Contents?
         }
+        let decoder = JSONDecoder()
         let answers = output.split(whereSeparator: \.isNewline).compactMap {
-            try? JSONDecoder().decode(Answer.self, from: Data($0.utf8)).data
+            try? decoder.decode(Answer.self, from: Data($0.utf8)).data
         }
         guard let models = answers.lazy.compactMap(\.models).first else { return nil }
         let state = answers.first { $0.model != nil }

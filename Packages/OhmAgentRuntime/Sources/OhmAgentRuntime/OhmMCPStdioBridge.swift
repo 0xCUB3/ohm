@@ -153,21 +153,17 @@ public struct OhmSocketClient: Sendable {
             throw OhmSocketClientError.notRunning
         }
         defer { close(fd) }
-        SubprocessLifecycle.disableSigpipe(fd: fd)
         var timeout = timeval(tv_sec: timeoutSeconds, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
         if let nonce = resolvedNonce() {
-            var params: [String: Any] = [
+            var authParams: [String: Any] = [
                 "nonce": nonce, "clientName": MCPClientIdentity.commandName, "clientPID": Int(getpid()),
             ]
-            if let chatID { params["chatID"] = chatID.uuidString }
-            if let spaceID { params["spaceID"] = spaceID.uuidString }
-            let auth = try send(fd: fd, ["jsonrpc": "2.0", "id": 0, "method": "ohm_auth", "params": params])
-            if let error = auth["error"] as? [String: Any] {
-                if error["code"] as? Int == -32001 { throw OhmSocketClientError.rejectedSessionKey }
-                throw OhmSocketClientError.toolFailed((error["message"] as? String) ?? "Ohm refused the connection.")
-            }
+            if let chatID { authParams["chatID"] = chatID.uuidString }
+            if let spaceID { authParams["spaceID"] = spaceID.uuidString }
+            try OhmMCPStdioBridge.authenticate(
+                fd: fd, id: 0, params: authParams, rejectedError: .rejectedSessionKey)
         }
         if method == "tools/call" {
             // It may wait on the person, who answers when they get to it. If Ohm quits, the socket closes.
@@ -251,28 +247,6 @@ public enum OhmMCPStdioBridge {
         }
     }
 
-    @discardableResult
-    public static func run(arguments: [String]) -> Int32 {
-        run(options: Options(client: OhmSocketClient(target: OhmCLIArgParser.extractLiveTarget(arguments).target)))
-    }
-
-    @discardableResult
-    public static func run(
-        socketPath: String = OhmUnixMCPServer.defaultSocketURL.path,
-        nonce: String? = ProcessInfo.processInfo.environment["OHM_MCP_NONCE"],
-        inputFD: Int32 = STDIN_FILENO,
-        outputFD: Int32 = STDOUT_FILENO
-    ) -> Int32 {
-        let isDefault = socketPath == OhmUnixMCPServer.defaultSocketURL.path
-        let options = Options(
-            socketPath: socketPath,
-            nonce: nonce,
-            keyFileURL: isDefault && (nonce ?? "").isEmpty ? OhmUnixMCPServer.defaultKeyURL : nil,
-            launchApp: isDefault ? backgroundLauncher : nil
-        )
-        return run(options: options, inputFD: inputFD, outputFD: outputFD)
-    }
-
     /// Serves stdin until the MCP client closes it; returns 0 then. Ohm going away never ends the bridge.
     @discardableResult
     public static func run(options: Options, inputFD: Int32 = STDIN_FILENO, outputFD: Int32 = STDOUT_FILENO) -> Int32 {
@@ -335,14 +309,66 @@ public enum OhmMCPStdioBridge {
 
     public static func writeAll(fd: Int32, data: Data) -> Bool { PrivateFile.writeAll(data, to: fd) }
 
-    public static func readLineFromFD(_ fd: Int32) -> String? {
+    public static func readLineFromFD(_ fd: Int32, maxBytes: Int = 4 * 1024 * 1024) -> String? {
         var data = Data()
-        var byte: UInt8 = 0
-        while Darwin.read(fd, &byte, 1) == 1 {
-            if byte == 0x0A { break }
-            data.append(byte)
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while data.count < maxBytes {
+            let peeked = chunk.withUnsafeMutableBytes { buf in
+                Darwin.recv(fd, buf.baseAddress, buf.count, MSG_PEEK)
+            }
+            if peeked < 0 {
+                if errno == EINTR { continue }
+                if errno == ENOTSOCK {
+                    var byte: UInt8 = 0
+                    while data.count < maxBytes, Darwin.read(fd, &byte, 1) == 1 {
+                        if byte == 0x0A { return String(data: data, encoding: .utf8) }
+                        data.append(byte)
+                    }
+                    return data.count >= maxBytes ? nil : String(data: data, encoding: .utf8)
+                }
+                return nil
+            }
+            if peeked == 0 { break }
+            let newlineIndex = chunk[..<peeked].firstIndex(of: 0x0A)
+            let take = newlineIndex.map { $0 + 1 } ?? peeked
+            if data.count + (newlineIndex ?? peeked) > maxBytes { return nil }
+            var drained = 0
+            while drained < take {
+                let n = chunk.withUnsafeMutableBytes { buf in
+                    Darwin.recv(fd, buf.baseAddress!.advanced(by: drained), take - drained, 0)
+                }
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { return nil }
+                drained += n
+            }
+            if let newlineIndex {
+                data.append(contentsOf: chunk[..<newlineIndex])
+                return String(data: data, encoding: .utf8)
+            }
+            data.append(contentsOf: chunk[..<take])
         }
-        return String(data: data, encoding: .utf8)
+        return data.count >= maxBytes ? nil : String(data: data, encoding: .utf8)
+    }
+
+    fileprivate static func authenticate(
+        fd: Int32,
+        id: Any,
+        params: [String: Any],
+        rejectedError: OhmSocketClientError
+    ) throws {
+        guard
+            let body = try? JSONSerialization.data(withJSONObject: [
+                "jsonrpc": "2.0", "id": id, "method": "ohm_auth", "params": params,
+            ]),
+            writeAll(fd: fd, data: MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)),
+            let line = readLineFromFD(fd), !line.isEmpty,
+            let response = OhmJSON.parseObject(line)
+        else { throw OhmSocketClientError.noResponse }
+        guard let error = response["error"] as? [String: Any] else { return }
+        if error["code"] as? Int == -32001 {
+            throw rejectedError
+        }
+        throw OhmSocketClientError.toolFailed((error["message"] as? String) ?? "Ohm refused the connection.")
     }
 
     /// The reply a request gets when Ohm can't answer it: a tool error the agent can read, not a hung call.
@@ -568,7 +594,6 @@ private final class StdioSession {
                 options.socketIsExplicit ? OhmSocketClientError.notRunning.description : OhmMCPProtocol.accessOffMessage
             return .failure(ConnectFailure(message: message))
         }
-        SubprocessLifecycle.disableSigpipe(fd: fd)
 
         if let failure = authenticate(fd: fd) {
             Darwin.close(fd)
@@ -592,11 +617,6 @@ private final class StdioSession {
         if let clientVersion { params["clientVersion"] = clientVersion }
         if let chatID = options.chatID { params["chatID"] = chatID.uuidString }
         if let spaceID = options.spaceID { params["spaceID"] = spaceID.uuidString }
-        guard
-            let body = try? JSONSerialization.data(withJSONObject: [
-                "jsonrpc": "2.0", "id": "__ohm_auth__", "method": "ohm_auth", "params": params,
-            ])
-        else { return ConnectFailure(message: OhmSocketClientError.noResponse.description) }
 
         var timeout = timeval(tv_sec: options.authTimeoutSeconds, tv_usec: 0)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -604,22 +624,18 @@ private final class StdioSession {
             var none = timeval(tv_sec: 0, tv_usec: 0)
             _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &none, socklen_t(MemoryLayout<timeval>.size))
         }
-        guard
-            OhmMCPStdioBridge.writeAll(
-                fd: fd, data: MCPJSONRPCFraming.encodeFrame(payload: body, useContentLength: false)),
-            let line = OhmMCPStdioBridge.readLineFromFD(fd), !line.isEmpty,
-            let response = OhmJSON.parseObject(line)
-        else {
-            return ConnectFailure(message: OhmSocketClientError.noResponse.description)
+        let rejected: OhmSocketClientError =
+            options.nonce == nil
+            ? .toolFailed(
+                "Ohm rejected this Mac's agent key. In Ohm Settings → Advanced → Command Line, toggle 'Use Ohm from the Command Line' off and on, then try again."
+            )
+            : .rejectedSessionKey
+        do {
+            try OhmMCPStdioBridge.authenticate(fd: fd, id: "__ohm_auth__", params: params, rejectedError: rejected)
+            return nil
+        } catch {
+            return ConnectFailure(message: "\(error)")
         }
-        guard let error = response["error"] as? [String: Any] else { return nil }
-        if error["code"] as? Int == -32001 {
-            return ConnectFailure(
-                message: options.nonce == nil
-                    ? "Ohm rejected this Mac's agent key. In Ohm Settings → Advanced → Command Line, toggle 'Use Ohm from the Command Line' off and on, then try again."
-                    : OhmSocketClientError.rejectedSessionKey.description)
-        }
-        return ConnectFailure(message: (error["message"] as? String) ?? "Ohm refused the connection.")
     }
 
     /// Relays Ohm's replies to stdout; when Ohm hangs up, every request still waiting gets an error reply.

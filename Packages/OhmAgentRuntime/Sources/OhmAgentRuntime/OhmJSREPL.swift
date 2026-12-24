@@ -661,7 +661,7 @@ public final class OhmJSREPL: @unchecked Sendable {
             if toolName == "browser_snapshot", dict["includeRefs"] == nil {
                 dict["includeRefs"] = true
             }
-            let argsJSON = Self.encodeArgs(dict)
+            let argsJSON = OhmJSON.string(dict)
             let token = self.activeEvaluationToken
             return self.makePromise(token: token) {
                 guard let token, !token.isRevoked else {
@@ -690,7 +690,7 @@ public final class OhmJSREPL: @unchecked Sendable {
         let openOwnedTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] urlVal in
             guard let self else { return JSValue(undefinedIn: ctx) }
             let url = urlVal.toString() ?? ""
-            let argsJSON = Self.encodeArgs(["url": url, "background": true, "returnSnapshot": false])
+            let argsJSON = OhmJSON.string(["url": url, "background": true, "returnSnapshot": false])
             let token = self.activeEvaluationToken
             return self.makePromise(token: token) {
                 guard let token, !token.isRevoked else {
@@ -737,14 +737,13 @@ public final class OhmJSREPL: @unchecked Sendable {
         ctx.setObject(
             unsafeBitCast(closeTabsOnExitBlock, to: AnyObject.self), forKeyedSubscript: "closeTabsOnExit" as NSString)
 
-        let attachTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] idVal in
-            guard let self else { return JSValue(undefinedIn: ctx) }
-            let idString = idVal.toString() ?? ""
+        func attachTab(
+            _ resolve: @escaping @Sendable (OhmJSREPL) async throws -> UUID
+        ) -> JSValue {
             let token = self.activeEvaluationToken
-            return self.makePromise(token: token) {
-                guard let uuid = UUID(uuidString: idString) else {
-                    throw OhmJSREPLError.bridgeFailed("Invalid tab UUID: \(idString)")
-                }
+            return self.makePromise(token: token) { [weak self] in
+                guard let self else { throw OhmJSREPLError.bridgeFailed("Evaluation expired") }
+                let uuid = try await resolve(self)
                 if let bridge = self.dispatcher.bridge {
                     _ = try await self.dispatcher.readableTab(uuid, bridge: bridge)
                 }
@@ -757,26 +756,27 @@ public final class OhmJSREPL: @unchecked Sendable {
                 return OhmJSON.string(["attached": uuid.uuidString, "id": uuid.uuidString])
             }
         }
+
+        let attachTabBlock: @convention(block) (JSValue) -> JSValue = { [weak self] idVal in
+            guard let self else { return JSValue(undefinedIn: ctx) }
+            let idString = idVal.toString() ?? ""
+            return attachTab { _ in
+                guard let uuid = UUID(uuidString: idString) else {
+                    throw OhmJSREPLError.bridgeFailed("Invalid tab UUID: \(idString)")
+                }
+                return uuid
+            }
+        }
         ctx.setObject(
             unsafeBitCast(attachTabBlock, to: AnyObject.self), forKeyedSubscript: "__ohmAttachTab" as NSString)
 
         let attachActiveBlock: @convention(block) () -> JSValue = { [weak self] in
             guard let self else { return JSValue(undefinedIn: ctx) }
-            let token = self.activeEvaluationToken
-            return self.makePromise(token: token) {
-                guard let bridge = self.dispatcher.bridge,
-                    let active = await bridge.activeTabID()
-                else {
+            return attachTab { repl in
+                guard let bridge = repl.dispatcher.bridge, let active = await bridge.activeTabID() else {
                     throw OhmJSREPLError.bridgeFailed("No active browser tab")
                 }
-                _ = try await self.dispatcher.readableTab(active, bridge: bridge)
-                guard let token,
-                    await self.dispatcher.setAttachedTabID(
-                        active, ifAuthorized: { !token.isRevoked && !Task.isCancelled })
-                else {
-                    throw OhmJSREPLError.bridgeFailed("Evaluation expired")
-                }
-                return OhmJSON.string(["attached": active.uuidString, "id": active.uuidString])
+                return active
             }
         }
         ctx.setObject(
@@ -1571,10 +1571,6 @@ public final class OhmJSREPL: @unchecked Sendable {
         let safeLogs = token.logs.map { SecretRedactor.redact($0) }
         return JSREPLResult(
             valueJSON: safeJSON, logs: safeLogs, tabs: token.tabs.map { SecretRedactor.redact($0) })
-    }
-
-    private static func encodeArgs(_ dict: [String: Any]) -> String {
-        OhmJSON.string(dict)
     }
 }
 

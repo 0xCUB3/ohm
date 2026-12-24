@@ -112,28 +112,20 @@ public enum BrowserFetchService {
             waiter?.resume(returning: false)
         }
 
-        private func markMetricsValidated() {
-            let waiters = metricsState.withLock { state -> [CheckedContinuation<Bool, Never>] in
-                state.validated = true
-                state.completed = true
-                let pending = state.waiters.map(\.continuation)
-                state.waiters.removeAll()
-                return pending
-            }
-            for waiter in waiters {
-                waiter.resume(returning: true)
-            }
-        }
+        private func markMetricsValidated() { finishMetrics(validated: true) }
 
-        private func markTaskCompleted() {
-            let (validated, waiters) = metricsState.withLock { state -> (Bool, [CheckedContinuation<Bool, Never>]) in
+        private func markTaskCompleted() { finishMetrics(validated: false) }
+
+        private func finishMetrics(validated: Bool) {
+            let (isValidated, waiters) = metricsState.withLock { state -> (Bool, [CheckedContinuation<Bool, Never>]) in
+                if validated { state.validated = true }
                 state.completed = true
                 let pending = state.waiters.map(\.continuation)
                 state.waiters.removeAll()
                 return (state.validated, pending)
             }
             for waiter in waiters {
-                waiter.resume(returning: validated)
+                waiter.resume(returning: isValidated)
             }
         }
 
@@ -291,40 +283,29 @@ public enum BrowserFetchService {
         offset: Int = 0,
         allowedOrigins: Set<String>? = nil
     ) async -> [FetchedPage] {
-        let capped = urls
-        guard !capped.isEmpty else { return [] }
         let normalizedOrigins = normalizeAllowedOrigins(allowedOrigins)
-        let limit = min(maxBatchConcurrency, capped.count)
-        return await withTaskGroup(of: (Int, FetchedPage).self) { group in
-            var nextIndex = 0
-            while nextIndex < limit {
-                let index = nextIndex
-                let raw = capped[index]
-                group.addTask {
-                    let page = await fetchOne(
-                        rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
-                        allowedOrigins: normalizedOrigins)
-                    return (index, page)
-                }
-                nextIndex += 1
-            }
-            var results = [FetchedPage?](repeating: nil, count: capped.count)
-            for await (index, page) in group {
-                results[index] = page
-                if nextIndex < capped.count {
-                    let spawnIndex = nextIndex
-                    let raw = capped[spawnIndex]
-                    group.addTask {
-                        let nextPage = await fetchOne(
-                            rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
-                            allowedOrigins: normalizedOrigins)
-                        return (spawnIndex, nextPage)
-                    }
-                    nextIndex += 1
-                }
-            }
-            return results.compactMap { $0 }
+        return await urls.concurrentMap(maxConcurrency: maxBatchConcurrency) { raw in
+            await fetchOne(
+                rawURL: raw, maxChars: maxChars, maxLinks: maxLinks, grep: grep, offset: offset,
+                allowedOrigins: normalizedOrigins)
         }
+    }
+
+    private static func failure(
+        _ rawURL: String,
+        finalURL: String? = nil,
+        status: Int = 0,
+        contentType: String = "",
+        title: String = "",
+        text: String = "",
+        truncated: Bool = false,
+        error: String,
+        needsBrowserFallback: Bool? = nil
+    ) -> FetchedPage {
+        FetchedPage(
+            url: rawURL, finalURL: finalURL ?? rawURL, status: status, contentType: contentType,
+            title: title, text: text, links: [], truncated: truncated, error: error,
+            needsBrowserFallback: needsBrowserFallback)
     }
 
     private static func normalizeAllowedOrigins(_ allowedOrigins: Set<String>?) -> Set<String>? {
@@ -375,19 +356,13 @@ public enum BrowserFetchService {
             let scheme = url.scheme?.lowercased(),
             scheme == "http" || scheme == "https"
         else {
-            return FetchedPage(
-                url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
-                truncated: false, error: "Invalid http/https URL")
+            return failure(rawURL, error: "Invalid http/https URL")
         }
         guard isOriginAllowed(url, allowedOrigins: normalizedOrigins) else {
-            return FetchedPage(
-                url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
-                truncated: false, error: "Blocked private or disallowed host")
+            return failure(rawURL, error: "Blocked private or disallowed host")
         }
         if !(await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: url)) {
-            return FetchedPage(
-                url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
-                truncated: false, error: "Blocked private or disallowed host")
+            return failure(rawURL, error: "Blocked private or disallowed host")
         }
 
         var req = URLRequest(url: url)
@@ -403,19 +378,17 @@ public enum BrowserFetchService {
             if redirectGuard.wasBlocked {
                 let errorMessage =
                     finalURL == url ? "Blocked private or disallowed host" : "Blocked redirect to disallowed host"
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL.absoluteString, status: 0, contentType: "", title: "", text: "",
-                    links: [], truncated: false, error: errorMessage)
+                return failure(rawURL, finalURL: finalURL.absoluteString, error: errorMessage)
             }
             guard isOriginAllowed(finalURL, allowedOrigins: normalizedOrigins) else {
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
-                    text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")
+                return failure(
+                    rawURL, finalURL: finalURL.absoluteString, status: status,
+                    error: "Blocked redirect to disallowed host")
             }
             if !(await FetchTargetPolicy.isResolvedTargetAllowedAsync(initialURL: url, candidateURL: finalURL)) {
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: "", title: "",
-                    text: "", links: [], truncated: false, error: "Blocked redirect to disallowed host")
+                return failure(
+                    rawURL, finalURL: finalURL.absoluteString, status: status,
+                    error: "Blocked redirect to disallowed host")
             }
             let contentType = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
             let grepTerms = parseGrepTerms(grep)
@@ -442,22 +415,17 @@ public enum BrowserFetchService {
             if redirectGuard.wasBlocked || !metricsValidated {
                 let errorMessage =
                     finalURL == url ? "Blocked private or disallowed host" : "Blocked redirect to disallowed host"
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL.absoluteString, status: 0, contentType: "", title: "", text: "",
-                    links: [], truncated: false, error: errorMessage)
+                return failure(rawURL, finalURL: finalURL.absoluteString, error: errorMessage)
             }
 
             if status >= 400 {
                 let rawErr = String(decoding: data.prefix(800), as: UTF8.self)
                 let challenged = isBotChallenge(
                     status: status, mitigatedHeader: http?.value(forHTTPHeaderField: "cf-mitigated"), body: data)
-                return FetchedPage(
-                    url: rawURL, finalURL: finalURL.absoluteString, status: status,
-                    contentType: contentType, title: "",
-                    text: rawErr,
-                    links: [], truncated: data.count > 800 || bodyTruncated,
-                    error: "HTTP \(status)", needsBrowserFallback: challenged ? true : nil
-                )
+                return failure(
+                    rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
+                    text: rawErr, truncated: data.count > 800 || bodyTruncated, error: "HTTP \(status)",
+                    needsBrowserFallback: challenged ? true : nil)
             }
 
             // Native zero-tab PDF text extraction (arXiv papers, SEC filings, FAA/EASA ADs, BLS reports, lecture
@@ -466,9 +434,8 @@ public enum BrowserFetchService {
                 || url.path.lowercased().hasSuffix(".pdf") || data.starts(with: Data("%PDF-".utf8))
             {
                 if bodyTruncated {
-                    return FetchedPage(
-                        url: rawURL, finalURL: finalURL.absoluteString, status: status,
-                        contentType: contentType, title: "", text: "", links: [],
+                    return failure(
+                        rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
                         truncated: true, error: "PDF exceeded \(maxResponseBodyBytes / (1024 * 1024)) MB size limit")
                 }
                 return extractPDF(
@@ -481,16 +448,15 @@ public enum BrowserFetchService {
             if isZipPayload(contentType: contentType, paths: [url.path, finalURL.path], data: data) {
                 let title = finalURL.lastPathComponent.isEmpty ? "ZIP archive" : finalURL.lastPathComponent
                 if bodyTruncated {
-                    return FetchedPage(
-                        url: rawURL, finalURL: finalURL.absoluteString, status: status,
-                        contentType: contentType, title: title, text: "", links: [],
-                        truncated: true,
+                    return failure(
+                        rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
+                        title: title, truncated: true,
                         error: "ZIP archive exceeded \(maxResponseBodyBytes / (1024 * 1024)) MB size limit")
                 }
                 guard let inspection = inspectZipArchive(data: data, budget: budget, grepTerms: grepTerms) else {
-                    return FetchedPage(
-                        url: rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
-                        title: title, text: "", links: [], truncated: false, error: "Could not parse ZIP archive")
+                    return failure(
+                        rawURL, finalURL: finalURL.absoluteString, status: status, contentType: contentType,
+                        title: title, error: "Could not parse ZIP archive")
                 }
                 return FetchedPage(
                     url: rawURL, finalURL: finalURL.absoluteString, status: status,
@@ -532,16 +498,11 @@ public enum BrowserFetchService {
             )
         } catch {
             if redirectGuard.wasBlocked {
-                return FetchedPage(
-                    url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "", text: "", links: [],
-                    truncated: false, error: "Blocked redirect to disallowed host")
+                return failure(rawURL, error: "Blocked redirect to disallowed host")
             }
-            return FetchedPage(
-                url: rawURL, finalURL: rawURL, status: 0, contentType: "", title: "",
-                text: "", links: [], truncated: false,
-                error: error.localizedDescription,
-                needsBrowserFallback: (error as? URLError).map { tlsFailures.contains($0.code) } == true ? true : nil
-            )
+            return failure(
+                rawURL, error: error.localizedDescription,
+                needsBrowserFallback: (error as? URLError).map { tlsFailures.contains($0.code) } == true ? true : nil)
         }
     }
 
@@ -1290,13 +1251,12 @@ public enum BrowserFetchService {
                 true
             )
         }
-        let bytes = [UInt8](data)
-        guard let (entries, declaredCount) = readZipCentralDirectory(bytes) else { return nil }
+        guard let (entries, declaredCount) = data.withUnsafeBytes({ readZipCentralDirectory($0) }) else { return nil }
 
         let totalUncompressed = entries.reduce(0) { $0 + $1.uncompressedSize }
         let unsafeCount = entries.filter { $0.unsafePathReason != nil }.count
         var out =
-            "ZIP archive (\(declaredCount) entr\(declaredCount == 1 ? "y" : "ies"), \(formatBytes(bytes.count)) compressed, \(formatBytes(totalUncompressed)) uncompressed)\n"
+            "ZIP archive (\(declaredCount) entr\(declaredCount == 1 ? "y" : "ies"), \(formatBytes(data.count)) compressed, \(formatBytes(totalUncompressed)) uncompressed)\n"
         if unsafeCount > 0 {
             out +=
                 "⚠ \(unsafeCount) entr\(unsafeCount == 1 ? "y" : "ies") rejected for unsafe paths and not previewed.\n"
@@ -1345,7 +1305,7 @@ public enum BrowserFetchService {
                 break
             }
             var preview: String
-            if let (content, capped) = inflateZipEntry(entry, in: bytes, limit: cap) {
+            if let (content, capped) = inflateZipEntry(entry, in: data, limit: cap) {
                 inflatedTotal += content.count
                 let extracted = zipPreviewText(
                     content, entry: entry, capped: capped, budget: perFileBudget, grepTerms: grepTerms)
@@ -1395,7 +1355,9 @@ public enum BrowserFetchService {
     }
 
     /// Entries from the central directory, walked within the bytes the end-of-central-directory record claims.
-    private static func readZipCentralDirectory(_ bytes: [UInt8]) -> (entries: [ZipEntry], declaredCount: Int)? {
+    private static func readZipCentralDirectory(_ bytes: UnsafeRawBufferPointer) -> (
+        entries: [ZipEntry], declaredCount: Int
+    )? {
         guard bytes.count >= 22 else { return nil }
         // The end record sits in the last 22 bytes plus an optional comment of up to 65,535 bytes.
         var eocd = -1
@@ -1422,7 +1384,7 @@ public enum BrowserFetchService {
             let commentLength = Int(readUInt16(bytes, p + 32))
             guard p + 46 + nameLength <= end else { break }
             let flags = readUInt16(bytes, p + 8)
-            let nameBytes = bytes[(p + 46)..<(p + 46 + nameLength)]
+            let nameBytes = UnsafeRawBufferPointer(rebasing: bytes[(p + 46)..<(p + 46 + nameLength)])
             // Bit 11 marks UTF-8 names; older archives use CP437, which only differs above ASCII.
             let name =
                 flags & 0x800 != 0
@@ -1445,18 +1407,23 @@ public enum BrowserFetchService {
     }
 
     /// Up to `limit` inflated bytes of `entry`, and whether the entry held more. Nil for corrupt data.
-    private static func inflateZipEntry(_ entry: ZipEntry, in bytes: [UInt8], limit: Int) -> (Data, Bool)? {
-        let header = entry.localHeaderOffset
-        guard header + 30 <= bytes.count, readUInt32(bytes, header) == 0x0403_4B50 else { return nil }
-        let start = header + 30 + Int(readUInt16(bytes, header + 26)) + Int(readUInt16(bytes, header + 28))
-        guard start <= bytes.count, entry.compressedSize <= bytes.count - start else { return nil }
-        let compressed = Data(bytes[start..<(start + entry.compressedSize)])
+    private static func inflateZipEntry(_ entry: ZipEntry, in data: Data, limit: Int) -> (Data, Bool)? {
+        let slice: Data? = data.withUnsafeBytes { bytes in
+            let header = entry.localHeaderOffset
+            guard header + 30 <= bytes.count, readUInt32(bytes, header) == 0x0403_4B50 else { return nil }
+            let start = header + 30 + Int(readUInt16(bytes, header + 26)) + Int(readUInt16(bytes, header + 28))
+            guard start <= bytes.count, entry.compressedSize <= bytes.count - start else { return nil }
+            let base = data.startIndex
+            return data[(base + start)..<(base + start + entry.compressedSize)]
+        }
+        guard let compressed = slice else { return nil }
         if entry.method == 0 {
             return (compressed.prefix(limit), compressed.count > limit)
         }
         #if canImport(Compression)
             // `.zlib` is raw DEFLATE (RFC 1951), the ZIP method 8 stream. Reading at most limit + 1 bytes means a
             // zip bomb never inflates past the cap, whatever size the directory claims.
+            let sliceStart = compressed.startIndex
             var offset = 0
             guard
                 let filter = try? InputFilter(
@@ -1464,7 +1431,7 @@ public enum BrowserFetchService {
                     readingFrom: { (length: Int) -> Data? in
                         let end = min(offset + length, compressed.count)
                         defer { offset = end }
-                        return end > offset ? compressed.subdata(in: offset..<end) : nil
+                        return end > offset ? compressed.subdata(in: (sliceStart + offset)..<(sliceStart + end)) : nil
                     })
             else { return nil }
             var output = Data()
@@ -1483,12 +1450,12 @@ public enum BrowserFetchService {
         #endif
     }
 
-    private static func readUInt16(_ bytes: [UInt8], _ at: Int) -> UInt16 {
+    private static func readUInt16(_ bytes: UnsafeRawBufferPointer, _ at: Int) -> UInt16 {
         guard at >= 0, at + 2 <= bytes.count else { return 0 }
         return UInt16(bytes[at]) | UInt16(bytes[at + 1]) << 8
     }
 
-    private static func readUInt32(_ bytes: [UInt8], _ at: Int) -> UInt32 {
+    private static func readUInt32(_ bytes: UnsafeRawBufferPointer, _ at: Int) -> UInt32 {
         guard at >= 0, at + 4 <= bytes.count else { return 0 }
         return UInt32(bytes[at]) | UInt32(bytes[at + 1]) << 8 | UInt32(bytes[at + 2]) << 16 | UInt32(bytes[at + 3])
             << 24
@@ -1560,18 +1527,19 @@ public enum BrowserFetchService {
                 bytes.task.cancel()
                 return SearchResponse(query: trimmed, hits: [], fetched: nil, error: "Search HTTP \(status)")
             }
+            let searchLimit = 250_000
             var data = Data()
             if response.expectedContentLength > 0 {
-                data.reserveCapacity(min(Int(response.expectedContentLength), maxResponseBodyBytes))
+                data.reserveCapacity(min(Int(response.expectedContentLength), searchLimit))
             }
             for try await byte in bytes {
-                if data.count >= maxResponseBodyBytes {
+                if data.count >= searchLimit {
                     bytes.task.cancel()
                     break
                 }
                 data.append(byte)
             }
-            let html = String(decoding: data.prefix(250_000), as: UTF8.self)
+            let html = String(decoding: data, as: UTF8.self)
             let hits = parseDDGLite(html: html, limit: max(1, limit))
             let fetchCount = max(0, min(fetchTop, min(4, hits.count)))
             let fetched: [FetchedPage]?
