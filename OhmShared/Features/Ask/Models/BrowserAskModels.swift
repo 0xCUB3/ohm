@@ -189,6 +189,14 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
     var work: AgentStepWork? = nil
     /// Summary of a delegated child agent task rendered as a compact row linking to the child thread.
     var delegated: DelegatedSummary? = nil
+    /// The chat the step started, wrote to or gave a task, as the Mac that ran it names it.
+    var chatID: UUID? = nil
+
+    /// What a call that started a chat or wrote to one says of it.
+    private struct ChatResult: Decodable {
+        var threadId: UUID?
+        var childThreadId: UUID?
+    }
 
     /// Lightweight metadata for a delegated subagent row in the parent turn timeline.
     struct DelegatedSummary: Hashable, Sendable, Codable {
@@ -199,12 +207,33 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         var summary: String
         var status: String
         var macName: String?
+
+        /// How a delegated task stands, as its row says it.
+        struct State: Hashable, Sendable {
+            static let running = Self(id: "running", title: String(localized: "Running"), hasEnded: false)
+            static let needsInput = Self(
+                id: "waiting_for_approval", title: String(localized: "Needs input"),
+                tone: BrowserAskLifecycleState.needsInput.tone, hasEnded: false, showsSummary: true)
+            static let done = Self(id: "done", title: String(localized: "Finished"), showsSummary: true)
+            static let failed = Self(id: "failed", title: String(localized: "Failed"), showsSummary: true)
+            static let cancelled = Self(id: "cancelled", title: String(localized: "Cancelled"))
+            static let all = [running, needsInput, done, failed, cancelled]
+
+            let id: String
+            let title: String
+            var tone = BrowserAskLifecycleState.Tone.neutral
+            var hasEnded = true
+            /// Whether what it came to, or asks for, is worth a few words beside its title.
+            var showsSummary = false
+        }
+
+        var state: State { State.all.first { $0.id == status } ?? .running }
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, toolName, detail, kind, isFinished, isError, wasInterrupted, intent, failure, reasoningOffset,
             narrationStart, startedAt, finishedAt, addedLines, removedLines, exitCode, page,
-            workID, delegated
+            workID, delegated, chatID
     }
 
     /// Whether the agent is still at it.
@@ -226,6 +255,11 @@ struct BrowserAskStep: Identifiable, Hashable, Sendable, Codable {
         work = merged
         page = merged.page
         exitCode = merged.exitCode
+        if ["delegate_task", "thread_launch", "thread_send"].contains(OrbitAskWorkSummary.normalizedToolName(toolName)),
+            let result = merged.output.flatMap({ try? JSONDecoder().decode(ChatResult.self, from: Data($0.utf8)) })
+        {
+            chatID = result.childThreadId ?? result.threadId
+        }
         // A command that only read or searched is told by what it read, and still opens as itself.
         if kind == nil || kind == .command, let line = merged.headline { detail = String(line.prefix(200)) }
         if !merged.changes.isEmpty {
@@ -257,6 +291,7 @@ extension BrowserAskStep {
         page = try values.decodeIfPresent(AgentStepWork.Page.self, forKey: .page)
         workID = try values.decodeIfPresent(UUID.self, forKey: .workID)
         delegated = try values.decodeIfPresent(DelegatedSummary.self, forKey: .delegated)
+        chatID = try values.decodeIfPresent(UUID.self, forKey: .chatID)
     }
 }
 
@@ -786,6 +821,8 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
     var delegatedDepth: Int = 0
     /// Isolated git worktree checkout path when launched with `isolation: "worktree"`.
     var delegatedWorktreePath: String? = nil
+    /// The branch checked out there.
+    var delegatedBranch: String? = nil
     /// Strict trust ceiling inherited from parent thread so a child never escalates privileges.
     var delegatedTrustCeiling: TrustDialMode? = nil
 
@@ -909,7 +946,7 @@ struct BrowserAskThread: Identifiable, Hashable, Sendable, Codable {
 
     /// The first non-empty line of `text`, stripped of leading Markdown markers
     /// and cut to fit a row; nil when empty.
-    private static func line(_ text: String?) -> String? {
+    static func line(_ text: String?) -> String? {
         guard let text else { return nil }
         for raw in text.split(whereSeparator: \.isNewline) {
             let cleaned = stripMarkdown(String(raw))
@@ -971,6 +1008,7 @@ extension BrowserAskThread {
         delegatedRole = try values.decodeIfPresent(String.self, forKey: .delegatedRole)
         delegatedDepth = try values.decodeIfPresent(Int.self, forKey: .delegatedDepth) ?? 0
         delegatedWorktreePath = try values.decodeIfPresent(String.self, forKey: .delegatedWorktreePath)
+        delegatedBranch = try values.decodeIfPresent(String.self, forKey: .delegatedBranch)
         delegatedTrustCeiling = try values.decodeIfPresent(TrustDialMode.self, forKey: .delegatedTrustCeiling)
     }
 }

@@ -1,0 +1,21 @@
+{
+  "entries": [
+    {
+      "id": "ask-subagent-rows",
+      "category": "improved",
+      "message": "Tasks an Ask agent hands to other agents each have a row with their latest status that opens their chat, and a bar there leads back.",
+      "platforms": [
+        "mac"
+      ]
+    },
+    {
+      "id": "ask-picture-edges",
+      "category": "improved",
+      "message": "Pictures in Ask replies stand out from the page around them, and tall screenshots beside others show whole.",
+      "platforms": [
+        "mac",
+        "ios"
+      ]
+    }
+  ]
+}

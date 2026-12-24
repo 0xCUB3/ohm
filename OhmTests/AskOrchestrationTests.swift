@@ -122,6 +122,37 @@ final class AskOrchestrationTests: XCTestCase {
         XCTAssertTrue(wokenTurn.prompt.contains("Delegated task \"Codex Audit\" [done]: Found 0 issues."))
     }
 
+    func testRowsFollowTheChatsTheyLeadTo() async throws {
+        let backend = makeBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        let parent = store.startThread(in: UUID())
+        store.send("Start", in: parent.id)
+        await backend.waitForRun(threadID: parent.id)
+        let result = try await store.delegateTask(
+            AgentDelegateTaskRequest(task: "Look", mode: .async, callerTrustDial: .look),
+            from: parent.id, turn: XCTUnwrap(store.thread(parent.id)?.turns.first?.id))
+        let childID = try XCTUnwrap(UUID(uuidString: result.childThreadId))
+        await backend.waitForRun(threadID: childID)
+        func state() throws -> BrowserAskStep.DelegatedSummary.State {
+            let step = try XCTUnwrap(store.thread(parent.id)?.turns.first?.steps.first { $0.delegated != nil })
+            return try store.latest(XCTUnwrap(step.delegated)).state
+        }
+
+        // An answered approval no longer asks for the person, though nothing tells the parent's step so.
+        let approval = BrowserAskApproval(id: UUID(), summary: "Run it", site: "", toolName: "Bash")
+        backend.emit(.approval(approval), threadID: childID)
+        while try state() != .needsInput { await Task.yield() }
+        backend.emit(.approvalResolved(approval.id), threadID: childID)
+        while try state() != .running { await Task.yield() }
+
+        // The call that started a chat leads to it, also once the chats are read again.
+        var step = BrowserAskStep(id: "launch", toolName: "mcp__ohm__thread_launch")
+        step.add(AgentStepWork(output: #"{"threadId":"\#(childID.uuidString)","title":"Look","status":"running"}"#))
+        let saved = try JSONDecoder().decode(BrowserAskStep.self, from: JSONEncoder().encode(step))
+        XCTAssertEqual(saved.chatID.flatMap(store.namedChat)?.id, childID)
+    }
+
     func testDepthCapAndRecursiveCancel() async throws {
         let backend = makeBackend()
         let store = makeStore(local: backend)

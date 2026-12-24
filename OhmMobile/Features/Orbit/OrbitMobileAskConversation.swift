@@ -101,7 +101,8 @@ struct OrbitMobileAskConversation: View {
                         bodyFontSize: bodySize,
                         onEditAndResend: { model.send(.typedPrompt($0)) },
                         onOpenSettings: { model.openSettings(section: .devices) },
-                        onOpenLink: { model.openLink($0, from: $1) }
+                        onOpenLink: { model.openLink($0, from: $1) },
+                        onOpenChat: { if let chat = ask.thread($0) { model.openChat(chat) } }
                     )
                     if UIDevice.current.userInterfaceIdiom == .pad,
                         index == chat.turns.count - 1,

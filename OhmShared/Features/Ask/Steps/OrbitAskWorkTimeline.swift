@@ -23,12 +23,19 @@ struct OrbitAskWorkTimelineView: View {
     private enum Section: Identifiable {
         case message(id: String, text: String)
         case work([Entry])
+        /// Chats the agent handed work to, which are never folded away.
+        case chats([BrowserAskStep])
 
         var id: String {
             switch self {
             case .message(let id, _): id
             case .work(let entries): "work-\(entries.first?.id ?? "")"
+            case .chats(let steps): "chats-\(steps.first?.id ?? "")"
             }
+        }
+        var isChats: Bool { if case .chats = self { true } else { false } }
+        var isActive: Bool {
+            if case .work(let entries) = self { entries.contains { $0.step?.isActive == true } } else { false }
         }
     }
 
@@ -59,7 +66,7 @@ struct OrbitAskWorkTimelineView: View {
 
     private var showsThinkingIndicator: Bool {
         turn.state.isRunning && !turn.isReconnecting && turn.pendingApprovals.isEmpty
-            && !turn.steps.contains(where: \.isActive) && !hasReply
+            && !turn.steps.contains { $0.isActive && $0.delegated == nil } && !hasReply
     }
 
     // MARK: - Body
@@ -145,6 +152,8 @@ struct OrbitAskWorkTimelineView: View {
         // Turns saved before a step kept its place had all their thoughts first.
         let hasPlaces = turn.steps.contains { $0.reasoningOffset != nil }
         if !hasPlaces { think(reasoning[...], at: 0) }
+        // The call that gave a task away goes without saying beside the task.
+        let hasTasks = turn.steps.contains { $0.delegated != nil }
         for step in turn.steps {
             if hasPlaces, let end = step.reasoningOffset, end > offset {
                 let start = offset
@@ -152,7 +161,18 @@ struct OrbitAskWorkTimelineView: View {
                 let message = advance(to: end)
                 if !message.isEmpty { sections.append(.message(id: "message-\(end)", text: String(message))) }
             }
-            add(.step(step))
+            let isTaskCall =
+                step.delegated == nil && OrbitAskWorkSummary.normalizedToolName(step.toolName) == "delegate_task"
+            if isTaskCall, hasTasks, !step.isError { continue }
+            if step.delegated != nil || step.chatID != nil {
+                if case .chats(let steps)? = sections.last {
+                    sections[sections.count - 1] = .chats(steps + [step])
+                } else {
+                    sections.append(.chats([step]))
+                }
+            } else {
+                add(.step(step))
+            }
         }
         if hasPlaces { think(reasoning[cursor...], at: offset) }
         return sections
@@ -197,6 +217,7 @@ struct OrbitAskWorkTimelineView: View {
     private var content: some View {
         let isRunning = turn.state.isRunning
         let sections = isRunning || isExpanded ? Self.sections(of: turn) : []
+        let tasks = turn.steps.filter { $0.delegated != nil }
         return VStack(alignment: .leading, spacing: 0) {
             header
             if isRunning || isExpanded {
@@ -204,8 +225,8 @@ struct OrbitAskWorkTimelineView: View {
                     ForEach(sections) { section in
                         // A turn that only thought and acted has nothing else to open.
                         view(
-                            of: section, isLatest: isRunning && section.id == sections.last?.id,
-                            isAlone: !isRunning && sections.count == 1
+                            of: section, isLatest: isRunning && (section.id == sections.last?.id || section.isActive),
+                            isAlone: !isRunning && sections.count { !$0.isChats } == 1
                         )
                         .transition(.opacity)
                     }
@@ -219,10 +240,16 @@ struct OrbitAskWorkTimelineView: View {
                 }
                 .padding(.bottom, isRunning ? 0 : 10)
                 .transition(.opacity)
+            } else if !tasks.isEmpty {
+                // They can go on after the turn, and nothing else leads to their chats.
+                rows(of: tasks).padding(.bottom, 10).transition(.opacity)
             }
             if !isRunning { Divider().transition(.opacity) }
         }
+        // The highlight of a chat's row reaches a little past the words.
+        .padding(.horizontal, OrbitAskChatRow.margin)
         .clipped()
+        .padding(.horizontal, -OrbitAskChatRow.margin)
     }
 
     @ViewBuilder
@@ -236,6 +263,7 @@ struct OrbitAskWorkTimelineView: View {
             } else {
                 group(section.id, entries, isLatest: isLatest)
             }
+        case .chats(let steps): rows(of: steps)
         }
     }
 
@@ -265,6 +293,12 @@ struct OrbitAskWorkTimelineView: View {
                 if case .thought(_, let text)? = entries.last { rows(of: [.thought(id: "latest", text: text)]) }
                 ForEach(active) { OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle) }
             }
+        }
+    }
+
+    private func rows(of chats: [BrowserAskStep]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(chats) { OrbitAskStepView(step: $0, turn: turn, actions: actions, toggle: toggle) }
         }
     }
 
