@@ -6,6 +6,7 @@ from __future__ import annotations
 import pathlib
 import importlib.util
 import plistlib
+import subprocess
 import tempfile
 import unittest
 
@@ -83,6 +84,18 @@ class DirectDistributionContractTests(unittest.TestCase):
                 (helpers / name / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleIdentifier": identifier}))
             with self.assertRaisesRegex(SystemExit, "org.example.helper"):
                 PACKAGING.identify_engine_helpers(frameworks, "org.chromium.Chromium", "com.pauldavis.ohm")
+
+    def test_the_launcher_loads_the_core_at_launch_where_its_header_has_room(self) -> None:
+        core = b"@executable_path/../Frameworks/OhmKernel.Native.dylib"
+        with tempfile.TemporaryDirectory() as directory:
+            launcher = pathlib.Path(directory) / "launcher"
+            source = pathlib.Path(directory) / "launcher.c"
+            source.write_text("int main(void) { return 0; }\n")
+            subprocess.run(["clang", str(source), "-Wl,-headerpad,0x100", "-o", str(launcher)], check=True)
+            built = launcher.read_bytes()
+            launcher.write_bytes(PACKAGING.loading_library(built, core))
+            self.assertIn(core.decode(), subprocess.check_output(["otool", "-L", str(launcher)], text=True))
+            self.assertEqual(PACKAGING.loading_library(built, core * 200), built)
 
     def test_release_workflow_preserves_production_entitlements(self) -> None:
         workflow = RELEASE_WORKFLOW.read_text()
