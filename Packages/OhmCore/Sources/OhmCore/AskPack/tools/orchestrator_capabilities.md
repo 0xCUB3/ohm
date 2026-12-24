@@ -1,1 +1,1 @@
-List available providers, models, efforts, and reachable linked Macs for delegation, plus the current chat's provider, model, trust dial, and delegation depth.
+List providers, models, efforts, linked Macs, and current chat delegation state.

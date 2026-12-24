@@ -1,1 +1,1 @@
-List open non-private browser tabs (id, title, url, isActive, space).
+List open non-private tabs (id, title, url, isActive, space).

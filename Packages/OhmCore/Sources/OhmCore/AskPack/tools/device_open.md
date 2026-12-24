@@ -1,1 +1,1 @@
-Boot a simulator or emulator headlessly if needed (never opens `Simulator.app`), acquire an exclusive PID-checked lease, and return device details. Pass `returnSnapshot: true` to include an initial compact accessibility snapshot.
+Headlessly boot simulator/emulator (never opens `Simulator.app`), acquire exclusive lease, optional `returnSnapshot: true`.

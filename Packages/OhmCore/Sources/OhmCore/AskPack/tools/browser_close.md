@@ -1,1 +1,1 @@
-Close a non-private tab by `tabID` (defaults to attached/active tab).
+Close a non-private tab (`tabID`, default attached/active).

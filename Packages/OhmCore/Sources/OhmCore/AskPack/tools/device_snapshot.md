@@ -1,1 +1,1 @@
-Capture a compact ref-indexed accessibility tree for a device. Returns an incremental diff (`+`, `~`, `-`) by default when less than half the tree changed; pass `diff: false` for the full tree, or `interactiveOnly: true` to keep only actionable controls.
+Compact ref-indexed device accessibility tree; diffs (`+`/`~`/`-`) by default (`diff: false` for full, `interactiveOnly: true` for controls).

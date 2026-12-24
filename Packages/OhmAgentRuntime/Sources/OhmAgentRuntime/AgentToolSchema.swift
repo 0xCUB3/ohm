@@ -486,8 +486,7 @@ public enum AgentDispatchError: Error, Sendable, Equatable, CustomStringConverti
 public enum AgentToolCatalog {
     public static let requestSecretToolName = "request_secret"
 
-    private static let intentDescription =
-        "What this step is for, in a few words, like 'Finding the order'. The user sees it. No private data."
+    private static let intentDescription = "Short user-visible step label; no secrets."
 
     private static func prop(
         _ type: String, _ desc: String? = nil, default dflt: Any? = nil, min: Int? = nil, max: Int? = nil,
@@ -547,22 +546,20 @@ public enum AgentToolCatalog {
         ]
     }
 
-    /// Standalone definition for `request_secret`; Wave 2 adds its AskPack markdown and promotes it into `allTools`.
+    /// Definition for `request_secret`.
     public static let requestSecretTool: AgentToolDefinition = schema(
         requestSecretToolName,
         [
-            "title": str("Short heading shown on the private secret card."),
-            "reason": str("Why the secret is needed."),
+            "title": str("Card heading"),
+            "reason": str("Why needed"),
             "fields": arr(
                 obj(
                     [
-                        "name": str("ASCII identifier (letters, digits, '_', '-')."),
-                        "label": str("Human label for this field."), "placeholder": str(), "hint": str(),
+                        "name": str("ASCII id"),
+                        "label": str(), "placeholder": str(), "hint": str(),
                         "isOptional": bool(false), "isMultiline": bool(false),
-                    ], required: ["name", "label"]), "1 to 8 secret fields to collect privately."),
-            "delivery": en(
-                ["file", "secretRef"], "file",
-                "file writes 0600 temp files; secretRef returns a one-use in-memory reference."),
+                    ], required: ["name", "label"]), "1-8 fields"),
+            "delivery": en(["file", "secretRef"], "file", "file=0600 temp; secretRef=one-use mem ref"),
             "ttlSeconds": int(
                 EphemeralSecretVault.defaultTTLSeconds, min: EphemeralSecretVault.minTTLSeconds,
                 max: EphemeralSecretVault.maxTTLSeconds),
@@ -574,15 +571,11 @@ public enum AgentToolCatalog {
             "browser_open",
             [
                 "url": str(), "urls": arr(str()), "returnSnapshot": bool(true), "returnRead": bool(false),
-                "background": bool(
-                    true, "false shows the page: whenever the user wants it open, to see it or to use it"),
+                "background": bool(true, "false shows tab when user asks"),
             ]),
         schema("browser_close", ["tabID": str()], additional: false, destructive: true),
         schema("browser_focus", ["tabID": str()], required: ["tabID"], additional: false, idempotent: true),
-        schema(
-            "browser_sign_in",
-            ["tabID": str(), "account": str("The user name or email the person asked for, when they named one.")],
-            additional: false),
+        schema("browser_sign_in", ["tabID": str(), "account": str("Named user/email")], additional: false),
         schema(
             "browser_navigate",
             [
@@ -619,16 +612,16 @@ public enum AgentToolCatalog {
         schema(
             "browser_menu",
             [
-                "do": str("A command's name"), "times": int(1), "query": str(), "offset": int(), "limit": int(50),
+                "do": str("Command name"), "times": int(1), "query": str(), "offset": int(), "limit": int(50),
                 "tabID": str(), "list": en(["commands", "downloads", "history", "saved"]),
             ]),
         schema(
             "browser_screenshot",
             [
                 "tabID": str(), "annotated": bool(false), "fullPage": bool(false),
-                "ref": str("Only this element"), "selector": str(), "part": int(1),
+                "ref": str("Target element"), "selector": str(), "part": int(1),
                 "format": en(["jpeg", "png", "pdf"], "jpeg"),
-                "show": bool(false, "Saves it sharp for the user and answers `markdown`; put it in the reply as is"),
+                "show": bool(false, "Save sharp image; include returned markdown"),
             ], readOnly: true, idempotent: true),
         schema(
             "browser_evaluate",
@@ -654,18 +647,18 @@ public enum AgentToolCatalog {
         schema(
             "browser_spaces",
             [
-                "space": str("ID or name; a new name makes one. Leave out to list."),
-                "name": str("Rename it"), "symbol": str("SF Symbol"),
+                "space": str("ID/name; new creates. Omit to list."),
+                "name": str("Rename"), "symbol": str("SF Symbol"),
                 "color": en(["indigo", "orange", "teal", "rose"]),
                 "pages": arr(
                     obj(
                         [
-                            "url": str("Address or full file path"), "as": en(["pinned", "saved", "open"], "pinned"),
-                            "folder": str("Saves it in this folder"), "title": str(),
+                            "url": str("URL or path"), "as": en(["pinned", "saved", "open"], "pinned"),
+                            "folder": str("Target folder"), "title": str(),
                         ], required: ["url"])),
-                "chat": obj(["folder": str("Project folder it works in"), "message": str("Sent right away")]),
-                "note": str("For memory, in the chat's project or else the Space"),
-                "sharesSignIns": bool(true, "A new Space shares the current one's sign-ins and history"),
+                "chat": obj(["folder": str("Project dir"), "message": str("Initial prompt")]),
+                "note": str("Memory note"),
+                "sharesSignIns": bool(true, "Share sign-ins/history"),
             ], additional: false, idempotent: true),
         schema(
             "computer",
@@ -673,24 +666,19 @@ public enum AgentToolCatalog {
                 "action": en([
                     "apps", "windows", "open", "tree", "click", "type", "key", "scroll",
                     "drag", "set", "select", "menu", "read", "wait", "screenshot", "steps",
-                ]), "app": str("App name, e.g. Notes"), "bundleId": str(), "windowId": int(),
-                "ref": str("From the outline, or the control's exact name"),
-                "x": num(), "y": num(), "button": en(["left", "right"]), "count": int(nil, "2 double-clicks"),
+                ]), "app": str(), "bundleId": str(), "windowId": int(),
+                "ref": str("Ref or exact name"),
+                "x": num(), "y": num(), "button": en(["left", "right"]), "count": int(nil, "2=double"),
                 "toRef": str(), "toX": num(), "toY": num(), "text": str(), "replace": bool(),
-                "key": str("e.g. Enter, Tab, ArrowDown, s"),
+                "key": str("e.g. Enter, Tab, s"),
                 "modifiers": arr(en(["command", "shift", "option", "control", "fn"])),
                 "direction": en(["up", "down", "left", "right", "top", "bottom"]), "pages": int(),
-                "path": arr(str(), "Menu names, e.g. File, Save"), "gone": bool(), "seconds": num(),
-                "full": bool(), "picture": bool(), "inPicture": bool(nil, "x and y are pixels of the last screenshot"),
-                "region": arr(num(), "x, y, width, height in the last screenshot, to see it closer"),
+                "path": arr(str(), "Menu path"), "gone": bool(), "seconds": num(),
+                "full": bool(), "picture": bool(), "inPicture": bool(nil, "Use last screenshot px"),
+                "region": arr(num(), "x,y,w,h crop"),
                 "steps": arr(obj(["action": str()], required: ["action"])),
             ], required: ["action"], destructive: true),
-        schema(
-            "vault_new_password",
-            [
-                "tabID": str("Target tab UUID (defaults to active tab)."),
-                "account": str("The user name the password is for, if the form doesn't show it."),
-            ]),
+        schema("vault_new_password", ["tabID": str(), "account": str()]),
         schema(
             "memory_recall", ["query": str(), "sources": arr(str()), "limit": int(10)],
             required: ["query"], readOnly: true, idempotent: true),
@@ -760,7 +748,7 @@ public enum AgentToolCatalog {
             additional: false, readOnly: true, idempotent: true),
         schema(
             "device_open",
-            ["deviceId": str("UDID, AVD id, serial, or name"), "owner": str("default"), "returnSnapshot": bool(false)],
+            ["deviceId": str("UDID, AVD, serial, or name"), "owner": str("default"), "returnSnapshot": bool(false)],
             required: ["deviceId"]),
         schema(
             "device_snapshot",
@@ -802,13 +790,19 @@ public enum AgentToolCatalog {
             "schedule_task",
             [
                 "action": en(["list", "create", "update", "pause", "resume", "delete", "run_now"]),
-                "id": str("Task UUID for update/pause/resume/delete/run_now"),
+                "id": str("Task UUID"),
                 "title": str(), "prompt": str(), "scheduleType": en(["interval", "fixed_time", "once"]),
                 "everySeconds": int(min: 1), "hour": int(min: 0, max: 23), "minute": int(min: 0, max: 59),
-                "weekdays": arr(int(min: 1, max: 7)), "runAt": str("ISO-8601 timestamp for once"),
-                "enabled": bool(), "freshSession": bool(true), "workspacePath": str(), "gateScript": str(),
+                "weekdays": arr(int(min: 1, max: 7)), "runAt": str("ISO-8601"),
+                "enabled": bool(), "freshSession": bool(true),
+                "sendMode": en(["queue", "auto"], "queue", "queue or auto-steer bound thread"),
+                "workspacePath": str(), "gateScript": str(),
             ], required: ["action"]),
         requestSecretTool,
+        schema(
+            "tool_search",
+            ["query": str("Keywords or tool name (* lists all)"), "limit": int(8, min: 1, max: 30)],
+            required: ["query"], additional: false, readOnly: true, idempotent: true),
     ]
 
     public static let mcpToolNames: Set<String> = [
@@ -819,7 +813,7 @@ public enum AgentToolCatalog {
         "vault_new_password", "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
         "activity_recent", "activity_search",
         "device_list", "device_open", "device_snapshot", "device_act", "device_logs", "device_screenshot",
-        "device_close", "schedule_task", requestSecretToolName,
+        "device_close", "schedule_task", requestSecretToolName, "tool_search",
     ]
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
     public static let workspaceToolNames: Set<String> = [
@@ -833,6 +827,18 @@ public enum AgentToolCatalog {
     public static let askMCPToolNames: Set<String> = mcpToolNames.union(workspaceToolNames)
         .union(orchestrationToolNames)
     public static let askMCPTools: [AgentToolDefinition] = allTools.filter { askMCPToolNames.contains($0.name) }
+    /// Hot everyday tools sent eagerly in compact mode; all other tools remain callable and discoverable via `tool_search`.
+    public static let coreToolNames: Set<String> = [
+        "browser_tabs", "browser_open", "browser_close", "browser_snapshot", "browser_act", "browser_batch",
+        "browser_read", "browser_screenshot", "browser_navigate", "browser_sign_in", "browser_fetch",
+        "browser_search", "browser_repl", "delegate_task", "task_status", "thread_read", "tool_search",
+    ]
+    public static let coreTools: [AgentToolDefinition] = allTools.filter { coreToolNames.contains($0.name) }
+    public static let compactTools: [AgentToolDefinition] = coreTools
+
+    public static func compactTools(from tools: [AgentToolDefinition]) -> [AgentToolDefinition] {
+        tools.filter { coreToolNames.contains($0.name) }
+    }
 }
 
 // MARK: - Policy-Enforcing Tool Dispatcher
@@ -1608,6 +1614,9 @@ public actor AgentToolDispatcher {
         case "schedule_task":
             return try await executeScheduleTask(args: args, context: context)
 
+        case "tool_search":
+            return executeToolSearch(args: args, context: context)
+
         case "vault_new_password":
             guard !context.isPrivateSpace else { throw OhmVaultError.privateSpaceBlocked }
             let (bridge, tabID) = try await tabToUse(from: args, uses: context)
@@ -1863,6 +1872,143 @@ public actor AgentToolDispatcher {
         }
     }
 
+    private func executeToolSearch(args: [String: Any], context: AgentPolicyContext) -> String {
+        let rawQuery = (args["query"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let limit = min(max(Self.intArg(args["limit"]) ?? 8, 1), 30)
+        let privateBlocked = AgentToolCatalog.workspaceToolNames
+            .union(AgentToolCatalog.orchestrationToolNames)
+            .union([
+                AgentToolCatalog.requestSecretToolName, "computer", "schedule_task", "vault_new_password",
+                "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
+                "activity_recent", "activity_search",
+                "device_list", "device_open", "device_snapshot", "device_act", "device_logs", "device_screenshot",
+                "device_close",
+            ])
+        let candidates = AgentToolCatalog.allTools.filter { def in
+            guard def.name != "tool_search" else { return false }
+            if let allowedToolNames, !allowedToolNames.contains(def.name) { return false }
+            if context.isPrivateSpace && privateBlocked.contains(def.name) { return false }
+            return true
+        }
+        let lowerQuery = rawQuery.lowercased()
+        if lowerQuery.isEmpty || lowerQuery == "*" || lowerQuery == "all" {
+            let items: [[String: Any]] = candidates.map { def in
+                ["name": def.name, "summary": Self.oneLineSummary(pack.description(ofTool: def.name))]
+            }
+            return OhmJSON.string(["tools": items, "total": items.count])
+        }
+        let terms =
+            lowerQuery
+            .split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        let expandedTerms = Self.expandToolSearchTerms(terms)
+        var scored: [(score: Int, def: AgentToolDefinition, summary: String)] = []
+        for def in candidates {
+            let summary = Self.oneLineSummary(pack.description(ofTool: def.name))
+            let nameLower = def.name.lowercased()
+            let summaryLower = summary.lowercased()
+            let schemaLower = def.inputSchemaJSON.lowercased()
+            var score = 0
+            if nameLower == lowerQuery {
+                score += 100
+            } else if nameLower.contains(lowerQuery) {
+                score += 40
+            }
+            for term in terms {
+                if nameLower == term {
+                    score += 60
+                } else if nameLower.contains(term) {
+                    score += 20
+                }
+                if summaryLower.contains(term) { score += 8 }
+                if schemaLower.contains("\"\(term)\"") {
+                    score += 6
+                } else if schemaLower.contains(term) {
+                    score += 2
+                }
+            }
+            for alias in expandedTerms where nameLower.contains(alias) {
+                score += 12
+            }
+            if score > 0 { scored.append((score, def, summary)) }
+        }
+        scored.sort { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score > rhs.score }
+            return lhs.def.name < rhs.def.name
+        }
+        let top = scored.prefix(limit).map { entry -> [String: Any] in
+            var item: [String: Any] = [
+                "name": entry.def.name,
+                "summary": entry.summary,
+                "inputSchema": OhmJSON.parseObject(entry.def.inputSchemaJSON) ?? ["type": "object"],
+            ]
+            if entry.def.isReadOnly { item["readOnly"] = true }
+            if entry.def.isDestructive { item["destructive"] = true }
+            return item
+        }
+        var payload: [String: Any] = ["matches": top, "total": scored.count]
+        if top.isEmpty {
+            payload["available"] = candidates.map(\.name).sorted()
+        }
+        return OhmJSON.string(payload)
+    }
+
+    private static func oneLineSummary(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let dot = trimmed.firstIndex(of: ".") else {
+            return trimmed.count <= 160 ? trimmed : String(trimmed.prefix(157)) + "..."
+        }
+        let firstSentence = String(trimmed[...dot])
+        return firstSentence.count <= 160 ? firstSentence : String(firstSentence.prefix(157)) + "..."
+    }
+
+    private static func expandToolSearchTerms(_ terms: [String]) -> Set<String> {
+        let groups: [(keywords: Set<String>, targets: [String])] = [
+            (
+                [
+                    "sim", "simulator", "ios", "iphone", "ipad", "watchos", "tvos", "visionos", "android", "avd",
+                    "emulator", "mobile", "phone",
+                ], ["device_"]
+            ),
+            (
+                ["cron", "timer", "remind", "reminder", "recurring", "schedule", "watcher", "poll", "later"],
+                ["schedule_task"]
+            ),
+            (
+                ["secret", "token", "apikey", "api", "pin", "credential", "key", "password", "auth", "login"],
+                ["request_secret", "vault_new_password", "browser_sign_in"]
+            ),
+            (["mac", "desktop", "app", "finder", "notes", "native", "gui"], ["computer"]),
+            (["file", "repo", "code", "shell", "bash", "cmd", "command", "folder", "project", "dir"], ["workspace_"]),
+            (
+                ["subagent", "child", "delegate", "spawn", "worker", "model", "provider"],
+                ["delegate_task", "task_", "orchestrator_capabilities", "thread_"]
+            ),
+            (
+                ["debug", "log", "logs", "console", "network", "http", "xhr", "fetch", "error"],
+                ["browser_console", "browser_network", "device_logs"]
+            ),
+            (["remember", "recall", "forget", "note", "notes"], ["memory_"]),
+            (
+                ["history", "download", "downloads", "reader", "translate", "zoom", "settings", "menu"],
+                ["browser_menu"]
+            ),
+            (
+                ["caption", "captions", "video", "audio", "subtitle", "subtitles", "youtube"],
+                ["browser_transcript"]
+            ),
+            (["space", "spaces", "pin", "pinned"], ["browser_spaces"]),
+        ]
+        var expanded: Set<String> = []
+        for term in terms {
+            for group in groups where group.keywords.contains(term) {
+                expanded.formUnion(group.targets)
+            }
+        }
+        return expanded
+    }
+
     private func executeScheduleTask(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         try requireNonPrivate(context)
         let store = resolvedScheduledTaskStore()
@@ -1871,21 +2017,24 @@ public actor AgentToolDispatcher {
         case "list": return try encodeCodable(store.list())
         case "create":
             let schedule = try Self.parseTaskSchedule(args)
+            let sendMode = try Self.parseTaskSendMode(args["sendMode"]) ?? .queue
             let task = try store.create(
                 title: try Self.string("title", in: args), prompt: try Self.string("prompt", in: args),
                 schedule: schedule, enabled: args["enabled"] as? Bool ?? true,
-                freshSession: args["freshSession"] as? Bool ?? true,
+                freshSession: args["freshSession"] as? Bool ?? true, sendMode: sendMode,
                 workspacePath: args["workspacePath"] as? String, gateScript: args["gateScript"] as? String)
             return try encodeCodable(task)
         case "update":
             let id = try Self.uuidArg("id", in: args)
             let schedule = args["scheduleType"] != nil ? try Self.parseTaskSchedule(args) : nil
+            let sendMode = try Self.parseTaskSendMode(args["sendMode"])
             let task = try store.update(id: id) { t in
                 if let v = args["title"] as? String { t.title = v }
                 if let v = args["prompt"] as? String { t.prompt = v }
                 if let schedule { t.schedule = schedule }
                 if let v = args["enabled"] as? Bool { t.enabled = v }
                 if let v = args["freshSession"] as? Bool { t.freshSession = v }
+                if let sendMode { t.sendMode = sendMode }
                 if let v = args["workspacePath"] as? String { t.workspacePath = v }
                 if let v = args["gateScript"] as? String { t.gateScript = v.isEmpty ? nil : v }
             }
@@ -1901,6 +2050,14 @@ public actor AgentToolDispatcher {
             return OhmJSON.string(["ok": true, "status": status.rawValue])
         default: throw AgentDispatchError.invalidArguments("Unknown schedule_task action '\(action)'")
         }
+    }
+
+    private static func parseTaskSendMode(_ raw: Any?) throws -> OhmScheduledTaskSendMode? {
+        guard let raw else { return nil }
+        guard let value = raw as? String, let mode = OhmScheduledTaskSendMode(rawValue: value) else {
+            throw AgentDispatchError.invalidArguments("sendMode must be 'queue' or 'auto'")
+        }
+        return mode
     }
 
     private static func parseTaskSchedule(_ args: [String: Any]) throws -> OhmTaskSchedule {
@@ -3157,7 +3314,7 @@ public actor AgentToolDispatcher {
             "browser_network", "memory_recall", "memory_search", "memory_read",
             "workspace_locate", "workspace_list", "workspace_read",
             "orchestrator_capabilities", "delegate_task", "task_status", "thread_list", "thread_read",
-            "device_list", "device_snapshot", "device_logs", "device_screenshot",
+            "device_list", "device_snapshot", "device_logs", "device_screenshot", "tool_search",
         ]
         if !readOnlyTools.contains(toolName) {
             throw AgentDispatchError.deniedByTrustDial(mode: mode, tool: toolName)

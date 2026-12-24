@@ -1,1 +1,1 @@
-Ask the person to enter one to eight secret fields privately so values never enter chat text or tool transcripts. `delivery: "file"` (default) writes 0600 temp files cleaned up at session end; `delivery: "secretRef"` returns a short-lived one-use in-memory reference.
+Collect 1-8 secrets privately out of chat/transcripts. `delivery: "file"` (default, 0600 temp files) or `"secretRef"` (one-use in-memory ref).

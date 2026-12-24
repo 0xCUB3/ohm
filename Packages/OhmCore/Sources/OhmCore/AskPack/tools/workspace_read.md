@@ -1,1 +1,1 @@
-Read a file inside the bound workspace folder.
+Read a file in bound workspace.

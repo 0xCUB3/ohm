@@ -1,1 +1,1 @@
-Read a bounded tail of live logs from a booted simulator (`log show`) or Android device (`logcat`). Filter with `filter`, or bound output with `lastSeconds`, `maxLines`, and `maxChars`.
+Read bounded live logs (`log show`/`logcat`) with `filter`, `lastSeconds`, `maxLines`, `maxChars`.

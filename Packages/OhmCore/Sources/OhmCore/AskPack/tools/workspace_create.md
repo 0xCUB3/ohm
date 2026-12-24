@@ -1,1 +1,1 @@
-Create a new project folder for a coding task.
+Create a project folder.

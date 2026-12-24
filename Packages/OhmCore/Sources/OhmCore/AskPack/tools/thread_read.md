@@ -1,1 +1,1 @@
-Read metadata and recent turns of a visible unlocked non-private Ask thread.
+Read metadata and recent turns of a visible Ask thread.

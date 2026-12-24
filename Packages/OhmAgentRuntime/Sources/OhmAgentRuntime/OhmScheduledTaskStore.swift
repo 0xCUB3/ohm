@@ -19,6 +19,12 @@ public enum OhmScheduledTaskStatus: String, Sendable, Codable, Equatable {
     case failed
 }
 
+/// How a firing scheduled task delivers its prompt to a bound thread.
+public enum OhmScheduledTaskSendMode: String, Sendable, Codable, Equatable {
+    case queue
+    case auto
+}
+
 /// When a scheduled task fires next.
 public enum OhmTaskSchedule: Sendable, Codable, Equatable {
     case interval(everySeconds: Int)
@@ -101,6 +107,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
     public var enabled: Bool
     public var boundThreadID: UUID?
     public var freshSession: Bool
+    public var sendMode: OhmScheduledTaskSendMode
     public var workspacePath: String?
     public var gateScript: String?
     public var lastRunAt: Date?
@@ -115,6 +122,7 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         enabled: Bool = true,
         boundThreadID: UUID? = nil,
         freshSession: Bool = true,
+        sendMode: OhmScheduledTaskSendMode = .queue,
         workspacePath: String? = nil,
         gateScript: String? = nil,
         lastRunAt: Date? = nil,
@@ -128,11 +136,29 @@ public struct OhmScheduledTask: Sendable, Codable, Identifiable, Equatable {
         self.enabled = enabled
         self.boundThreadID = boundThreadID
         self.freshSession = freshSession
+        self.sendMode = sendMode
         self.workspacePath = workspacePath
         self.gateScript = gateScript
         self.lastRunAt = lastRunAt
         self.nextRunAt = nextRunAt
         self.lastStatus = lastStatus
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        title = try container.decode(String.self, forKey: .title)
+        prompt = try container.decode(String.self, forKey: .prompt)
+        schedule = try container.decode(OhmTaskSchedule.self, forKey: .schedule)
+        enabled = try container.decode(Bool.self, forKey: .enabled)
+        boundThreadID = try container.decodeIfPresent(UUID.self, forKey: .boundThreadID)
+        freshSession = try container.decode(Bool.self, forKey: .freshSession)
+        sendMode = try container.decodeIfPresent(OhmScheduledTaskSendMode.self, forKey: .sendMode) ?? .queue
+        workspacePath = try container.decodeIfPresent(String.self, forKey: .workspacePath)
+        gateScript = try container.decodeIfPresent(String.self, forKey: .gateScript)
+        lastRunAt = try container.decodeIfPresent(Date.self, forKey: .lastRunAt)
+        nextRunAt = try container.decodeIfPresent(Date.self, forKey: .nextRunAt)
+        lastStatus = try container.decodeIfPresent(OhmScheduledTaskStatus.self, forKey: .lastStatus)
     }
 }
 
@@ -300,6 +326,7 @@ public final class OhmScheduledTaskStore: Sendable {
         enabled: Bool = true,
         boundThreadID: UUID? = nil,
         freshSession: Bool = true,
+        sendMode: OhmScheduledTaskSendMode = .queue,
         workspacePath: String? = nil,
         gateScript: String? = nil
     ) throws -> OhmScheduledTask {
@@ -323,6 +350,7 @@ public final class OhmScheduledTaskStore: Sendable {
             enabled: effectiveEnabled,
             boundThreadID: boundThreadID,
             freshSession: freshSession,
+            sendMode: sendMode,
             workspacePath: cleanedWorkspace,
             gateScript: cleanedGate,
             lastRunAt: nil,
@@ -359,6 +387,7 @@ public final class OhmScheduledTaskStore: Sendable {
                 enabled: candidate.enabled,
                 boundThreadID: candidate.boundThreadID,
                 freshSession: candidate.freshSession,
+                sendMode: candidate.sendMode,
                 workspacePath: Self.cleanOptional(candidate.workspacePath),
                 gateScript: Self.cleanOptional(candidate.gateScript),
                 lastRunAt: candidate.lastRunAt,

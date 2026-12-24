@@ -1,0 +1,1 @@
+Find secondary Ohm tools by keyword or name and return compact schemas. Call directly if known. Categories: device (iOS/Android simulators, logs, input), schedule_task, request_secret, vault, computer (Mac apps), browser extras (copy, show, focus, menu, spaces, evaluate, console, network, transcript), memory, activity, workspace, threads/tasks.

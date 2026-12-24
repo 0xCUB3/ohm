@@ -1,1 +1,1 @@
-Search Sovereign Memory notes by query.
+Search Sovereign Memory notes.

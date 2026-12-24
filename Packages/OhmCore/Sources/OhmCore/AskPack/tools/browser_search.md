@@ -1,1 +1,1 @@
-Fast web search returning hits and auto-fetched excerpts from top results (optional `grep`).
+Web search returning hits and auto-fetched top excerpts (optional `grep`).

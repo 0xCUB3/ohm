@@ -1,1 +1,1 @@
-Read what is said in a page's video or audio, with times, from the captions the page offers. Reads only: playback, captions and panels stay as they are. `language` is a code such as en; read on with `offset` from `nextOffset`. `cite` shows how to link a time so the person can jump to it.
+Read-only video/audio captions with timestamps (`language`, `offset`/`nextOffset`, `cite` for jump links).

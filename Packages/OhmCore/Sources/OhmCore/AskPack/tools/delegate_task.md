@@ -1,1 +1,1 @@
-Launch a child agent with fresh context on any available provider, model, and reachable Mac. Async by default; completion wakes this thread. Never exceeds the parent's trust dial.
+Spawn a fresh child agent on any provider, model, or linked Mac (async default; wakes thread on completion). Never exceeds parent trust dial.

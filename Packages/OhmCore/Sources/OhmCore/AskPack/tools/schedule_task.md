@@ -1,1 +1,1 @@
-Manage local scheduled tasks (`list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`). Schedules support `interval` (`everySeconds`), `fixed_time` (`hour`, `minute`, optional `weekdays` 1=Sun..7=Sat), and `once` (`runAt` ISO-8601). Optional `gateScript` runs a shell check first and skips LLM dispatch when it exits non-zero.
+Manage scheduled tasks (`list`, `create`, `update`, `pause`, `resume`, `delete`, `run_now`) with `interval`, `fixed_time`, or `once`, optional `gateScript` (skip LLM on non-zero exit), and `sendMode` (`queue` or `auto`).

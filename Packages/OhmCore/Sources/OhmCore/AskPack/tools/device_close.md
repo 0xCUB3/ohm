@@ -1,1 +1,1 @@
-Release a device lease held by `owner`. Shuts down the device only if Ohm booted it and no other owners remain, or when `shutdown: true` is passed.
+Release `owner` lease; shuts down only if Ohm booted it with no remaining owners, or `shutdown: true`.

@@ -1,1 +1,1 @@
-Run a shell command inside the bound workspace folder.
+Run a shell command in bound workspace.

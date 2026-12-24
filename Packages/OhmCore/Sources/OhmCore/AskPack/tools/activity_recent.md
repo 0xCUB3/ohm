@@ -1,1 +1,1 @@
-List recent computer activity recorded by the opt-in Activity Watcher (empty when off or in a Private Space).
+List recent opt-in Activity Watcher entries (empty if off or Private Space).

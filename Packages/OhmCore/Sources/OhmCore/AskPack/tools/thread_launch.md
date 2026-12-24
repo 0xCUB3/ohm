@@ -1,1 +1,1 @@
-Create and start a new top-level Ask thread on this Mac or a reachable linked Mac, optionally in a git worktree.
+Start a new top-level Ask thread locally or on a linked Mac (optional worktree).
