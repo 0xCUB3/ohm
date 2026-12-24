@@ -5,7 +5,7 @@ import Testing
 @testable import OhmAgentRuntime
 
 /// A site, or none, signed out or in, and a search, for a chat that works in a project folder.
-private actor ProjectBridge: OhmBrowserBridge {
+private actor ProjectBridge: StubOhmBrowserBridge {
     let tabID = UUID()
     var url = "about:blank"
     var pages: [String: (text: String, links: [AgentPageLink])] = [:]
@@ -40,8 +40,6 @@ private actor ProjectBridge: OhmBrowserBridge {
     func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
         AgentActResult(ok: true, ref: ref, action: action)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
 }
 
 @Suite("What reading a project's own files and signed-out pages asks of the person")

@@ -6,7 +6,7 @@ import Testing
 @testable import OhmAgentRuntime
 
 /// A Mac that isn't there: what it answers about an app, whether it gives a permission, and what reached the app.
-private actor FakeMac: OhmBrowserBridge {
+private actor FakeMac: StubOhmBrowserBridge {
     // MARK: - Variables
 
     var target: ComputerTarget
@@ -69,23 +69,6 @@ private actor FakeMac: OhmBrowserBridge {
             .replacingOccurrences(of: #"\(text)"#, with: text)
     }
 
-    func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
-    func activeTabID() async -> UUID? { nil }
-    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-        throw BrowserBridgeError.unsupportedAction("open")
-    }
-    func closeTab(id: UUID) async -> Bool { false }
-    func focusTab(id: UUID) async -> Bool { false }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    { throw BrowserBridgeError.tabNotFound(tabID) }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult { throw BrowserBridgeError.tabNotFound(tabID) }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        throw BrowserBridgeError.tabNotFound(tabID)
-    }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
 }
 
 @Suite("Computer permission")

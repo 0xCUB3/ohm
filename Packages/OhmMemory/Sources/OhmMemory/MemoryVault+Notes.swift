@@ -326,9 +326,16 @@ extension MemoryVault {
                 }
             }
         }
-        let ordered = existingEntries.sorted {
-            $0.path.hasSuffix("pack.yaml") && !$1.path.hasSuffix("pack.yaml")
+        var packEntries: [(path: String, stamp: MemoryFileStamp)] = []
+        var noteEntries: [(path: String, stamp: MemoryFileStamp)] = []
+        for entry in existingEntries {
+            if entry.path.hasSuffix("pack.yaml") {
+                packEntries.append(entry)
+            } else {
+                noteEntries.append(entry)
+            }
         }
+        let ordered = packEntries + noteEntries
         for (path, stamp) in ordered {
             try Task.checkCancellation()
             report.scanned += 1
@@ -582,9 +589,7 @@ extension MemoryVault {
         routes += file.aliasHosts.map { MemoryRouteKey(kind: "alias", key: $0) }
         if metadata.pin { routes.append(.init(kind: "pin", key: "*")) }
         let excerpt = file.excerpt()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
+        let encoder = MemoryJSONLFile.makeEncoder(withoutEscapingSlashes: false)
         return IndexedNote(
             id: metadata.id,
             owner: file.path.owner,

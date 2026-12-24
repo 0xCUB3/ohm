@@ -11,66 +11,61 @@ private struct FakePi {
 
     /// `history` is how many messages the session it opens already has.
     init(history: Int = 0) throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "ohm-pi-test-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        executable = directory.appendingPathComponent("pi")
-        try """
-        #!/usr/bin/env python3
-        import json, os, sys
-        here = os.path.dirname(os.path.abspath(__file__))
-        def note(value):
-            with open(here + "/log", "a") as log: log.write(json.dumps(value) + "\\n")
-        def say(**record): print(json.dumps(record), flush=True)
-        if "--version" in sys.argv:
-            print("1.11.0"); sys.exit()
-        args = sys.argv[1:]
-        note({"args": args, "access": os.environ.get("OHM_PI_ACCESS"), "mcp": os.environ.get("OHM_PI_MCP"),
-              "nonce": os.environ.get("OHM_MCP_NONCE"), "cwd": os.path.realpath(os.getcwd()),
-              "extension": open(args[args.index("--extension") + 1]).read() if "--extension" in args else None})
-        first = {"id": "small", "provider": "lab", "name": "Small", "reasoning": True, "thinkingLevelMap": {"minimal": None, "max": "max"}}
-        second = {"id": "org/big", "provider": "lab", "name": "Big", "reasoning": False}
-        session = args[args.index("--session-id") + 1] if "--session-id" in args else "none"
-        def answer(text, reason="stop"):
-            say(type="message_start", message={"role": "assistant", "content": []})
-            say(type="message_update", assistantMessageEvent={"type": "text_delta", "delta": text})
-            say(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": text}],
-                "stopReason": reason, "usage": {"input": 5, "output": 2, "cost": {"total": 0.001}}})
-        for raw in sys.stdin:
-            command = json.loads(raw)
-            note(command)
-            kind, data = command["type"], None
-            if kind == "extension_ui_response": continue
-            if kind == "get_state":
-                data = {"model": first, "thinkingLevel": "high", "sessionId": session, "messageCount": \(history)}
-            if kind == "get_available_models": data = {"models": [second, first]}
-            if kind == "set_model":
-                data = next((m for m in [first, second] if [m["provider"], m["id"]] == [command["provider"], command["modelId"]]), None)
-                if data is None:
-                    say(type="response", id=command["id"], command=kind, success=False, error="Model not found: x")
-                    continue
-            if kind == "prompt": data = {"disposition": "started"}
-            say(type="response", id=command.get("id"), command=kind, success=True, data=data)
-            if kind == "prompt":
-                say(type="agent_start")
-                if "wait" in command["message"]: continue
-                say(type="extension_ui_request", id="ask", method="confirm", title="Sure?")
-                say(type="message_update", assistantMessageEvent={"type": "thinking_delta", "delta": "Hm"})
-                answer("Looking", "toolUse")
-                say(type="tool_execution_start", toolCallId="c1", toolName="mcp__ohm_ask__browser_open", args={"url": "https://a.example/?q=1"})
-                say(type="tool_execution_end", toolCallId="c1", toolName="mcp__ohm_ask__browser_open", result={"content": [{"type": "text", "text": "No"}]}, isError=True)
-                answer("Done")
-                say(type="agent_settled", aborted=False)
-            if kind == "abort":
-                say(type="message_end", message={"role": "assistant", "content": [], "stopReason": "aborted"})
-                say(type="agent_settled", aborted=True)
-        """.write(to: executable, atomically: true, encoding: .utf8)
-        chmod(executable.path, 0o755)
+        directory = try MockAgentScript.tempDirectory(prefix: "ohm-pi-test")
+        executable = try MockAgentScript.writePython(
+            "pi", in: directory, imports: "json, os, sys",
+            body: """
+                here = os.path.dirname(os.path.abspath(__file__))
+                def note(value):
+                    with open(here + "/log", "a") as log: log.write(json.dumps(value) + "\\n")
+                def say(**record): print(json.dumps(record), flush=True)
+                if "--version" in sys.argv:
+                    print("1.11.0"); sys.exit()
+                args = sys.argv[1:]
+                note({"args": args, "access": os.environ.get("OHM_PI_ACCESS"), "mcp": os.environ.get("OHM_PI_MCP"),
+                      "nonce": os.environ.get("OHM_MCP_NONCE"), "cwd": os.path.realpath(os.getcwd()),
+                      "extension": open(args[args.index("--extension") + 1]).read() if "--extension" in args else None})
+                first = {"id": "small", "provider": "lab", "name": "Small", "reasoning": True, "thinkingLevelMap": {"minimal": None, "max": "max"}}
+                second = {"id": "org/big", "provider": "lab", "name": "Big", "reasoning": False}
+                session = args[args.index("--session-id") + 1] if "--session-id" in args else "none"
+                def answer(text, reason="stop"):
+                    say(type="message_start", message={"role": "assistant", "content": []})
+                    say(type="message_update", assistantMessageEvent={"type": "text_delta", "delta": text})
+                    say(type="message_end", message={"role": "assistant", "content": [{"type": "text", "text": text}],
+                        "stopReason": reason, "usage": {"input": 5, "output": 2, "cost": {"total": 0.001}}})
+                for raw in sys.stdin:
+                    command = json.loads(raw)
+                    note(command)
+                    kind, data = command["type"], None
+                    if kind == "extension_ui_response": continue
+                    if kind == "get_state":
+                        data = {"model": first, "thinkingLevel": "high", "sessionId": session, "messageCount": \(history)}
+                    if kind == "get_available_models": data = {"models": [second, first]}
+                    if kind == "set_model":
+                        data = next((m for m in [first, second] if [m["provider"], m["id"]] == [command["provider"], command["modelId"]]), None)
+                        if data is None:
+                            say(type="response", id=command["id"], command=kind, success=False, error="Model not found: x")
+                            continue
+                    if kind == "prompt": data = {"disposition": "started"}
+                    say(type="response", id=command.get("id"), command=kind, success=True, data=data)
+                    if kind == "prompt":
+                        say(type="agent_start")
+                        if "wait" in command["message"]: continue
+                        say(type="extension_ui_request", id="ask", method="confirm", title="Sure?")
+                        say(type="message_update", assistantMessageEvent={"type": "thinking_delta", "delta": "Hm"})
+                        answer("Looking", "toolUse")
+                        say(type="tool_execution_start", toolCallId="c1", toolName="mcp__ohm_ask__browser_open", args={"url": "https://a.example/?q=1"})
+                        say(type="tool_execution_end", toolCallId="c1", toolName="mcp__ohm_ask__browser_open", result={"content": [{"type": "text", "text": "No"}]}, isError=True)
+                        answer("Done")
+                        say(type="agent_settled", aborted=False)
+                    if kind == "abort":
+                        say(type="message_end", message={"role": "assistant", "content": [], "stopReason": "aborted"})
+                        say(type="agent_settled", aborted=True)
+                """)
     }
 
     var log: [[String: Any]] {
-        ((try? String(contentsOf: directory.appendingPathComponent("log"), encoding: .utf8)) ?? "")
-            .split(separator: "\n").compactMap { OhmJSON.parseObject(String($0)) }
+        MockAgentScript.readJSONLines(at: directory.appendingPathComponent("log"))
     }
     var arguments: [String] { log.first?["args"] as? [String] ?? [] }
     var prompts: [String] { log.compactMap { $0["type"] as? String == "prompt" ? $0["message"] as? String : nil } }

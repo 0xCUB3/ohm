@@ -15,30 +15,28 @@ struct MockACPAgent {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "ohm-acp-warm-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        script = directory.appendingPathComponent("mock-acp.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            req = json.loads(raw)
-            rid = req.get("id")
-            method = req.get("method")
-            if method == "initialize":
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}}), flush=True)
-            elif method == "session/new":
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "warm-sess-1", "configOptions": [{"category": "model", "currentValue": "pi/first"}]}}), flush=True)
-            elif method == "session/set_model":
-                result = {"error": {"code": -32602, "message": "unknown model"}} if req["params"]["modelId"] == "missing" else {"result": {}}
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, **result}), flush=True)
-            elif method == "session/prompt":
-                text = req["params"]["prompt"][0]["text"]
-                print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"Echo({rid}): {text}"}}}}), flush=True)
-                print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}), flush=True)
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        script = try MockAgentScript.writePython(
+            "mock-acp.py", in: directory,
+            body: """
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    req = json.loads(raw)
+                    rid = req.get("id")
+                    method = req.get("method")
+                    if method == "initialize":
+                        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}}), flush=True)
+                    elif method == "session/new":
+                        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "warm-sess-1", "configOptions": [{"category": "model", "currentValue": "pi/first"}]}}), flush=True)
+                    elif method == "session/set_model":
+                        result = {"error": {"code": -32602, "message": "unknown model"}} if req["params"]["modelId"] == "missing" else {"result": {}}
+                        print(json.dumps({"jsonrpc": "2.0", "id": rid, **result}), flush=True)
+                    elif method == "session/prompt":
+                        text = req["params"]["prompt"][0]["text"]
+                        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"Echo({rid}): {text}"}}}}), flush=True)
+                        print(json.dumps({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}}), flush=True)
+                """)
     }
 
     func makeHarness() -> ACPHarness {
@@ -152,47 +150,43 @@ struct ACPAuthAndEnvironmentTests {
             "ohm-acp-auth-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let log = dir.appendingPathComponent("calls.jsonl")
-        let script = dir.appendingPathComponent("auth-acp.py")
-        try """
-        #!/usr/bin/env python3
-        import json, os, sys
-        mode, log_path = sys.argv[1], sys.argv[2]
-        authed = False
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            req = json.loads(raw)
-            with open(log_path, "a") as f:
-                f.write(json.dumps({"req": req, "env_extra": os.environ.get("OHM_TEST_EXTRA"), "env_strip": os.environ.get("OHM_TEST_STRIP")}) + "\\n")
-            rid, method = req.get("id"), req.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "authMethods": [{"id": "oauth-personal"}]}})
-            elif method == "authenticate":
-                if mode == "no-browser":
-                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "No browser is available here."}})
-                else:
-                    authed = True
-                    send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "session/new":
-                if mode == "retry" and not authed:
-                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Authentication required"}})
-                else:
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "auth-sess-1"}})
-            elif method == "session/prompt":
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"ok:{authed}"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "auth-acp.py", in: dir, imports: "json, os, sys",
+            body: """
+                mode, log_path = sys.argv[1], sys.argv[2]
+                authed = False
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    req = json.loads(raw)
+                    with open(log_path, "a") as f:
+                        f.write(json.dumps({"req": req, "env_extra": os.environ.get("OHM_TEST_EXTRA"), "env_strip": os.environ.get("OHM_TEST_STRIP")}) + "\\n")
+                    rid, method = req.get("id"), req.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "authMethods": [{"id": "oauth-personal"}]}})
+                    elif method == "authenticate":
+                        if mode == "no-browser":
+                            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "No browser is available here."}})
+                        else:
+                            authed = True
+                            send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "session/new":
+                        if mode == "retry" and not authed:
+                            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32000, "message": "Authentication required"}})
+                        else:
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "auth-sess-1"}})
+                    elif method == "session/prompt":
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": f"ok:{authed}"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                """)
         return (dir, script, log)
     }
 
     private func loggedCalls(at log: URL) -> [[String: Any]] {
-        ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").compactMap {
-            try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
-        }
+        MockAgentScript.readJSONLines(at: log)
     }
 
     @Test("Eager authenticate runs before session/new with fallback methodId and filtered env")
@@ -903,26 +897,24 @@ struct OhmCLIErgonomicsTests {
 
         // 1. Duplicate submitInput calls while !acceptsInput are ignored and never restart the flow.
         let logURL = dir.appendingPathComponent("api-keys.log")
-        let mockCodex = dir.appendingPathComponent("mock-codex.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, time
-        for raw in sys.stdin:
-            req = json.loads(raw)
-            method, rid = req.get("method"), req.get("id")
-            if method == "initialize":
-                print(json.dumps({"id": rid, "result": {}}), flush=True)
-            elif method == "account/login/start":
-                key = req.get("params", {}).get("apiKey", "")
-                with open(\(String(reflecting: logURL.path)), "a") as f:
-                    f.write(key + "\\n")
-                time.sleep(0.05)
-                print(json.dumps({"id": rid, "result": {}}), flush=True)
-            elif method == "account/read":
-                print(json.dumps({"id": rid, "result": {"account": {}}}), flush=True)
-                break
-        """.write(to: mockCodex, atomically: true, encoding: .utf8)
-        chmod(mockCodex.path, 0o755)
+        let mockCodex = try MockAgentScript.writePython(
+            "mock-codex.py", in: dir, imports: "json, sys, time",
+            body: """
+                for raw in sys.stdin:
+                    req = json.loads(raw)
+                    method, rid = req.get("method"), req.get("id")
+                    if method == "initialize":
+                        print(json.dumps({"id": rid, "result": {}}), flush=True)
+                    elif method == "account/login/start":
+                        key = req.get("params", {}).get("apiKey", "")
+                        with open(\(String(reflecting: logURL.path)), "a") as f:
+                            f.write(key + "\\n")
+                        time.sleep(0.05)
+                        print(json.dumps({"id": rid, "result": {}}), flush=True)
+                    elif method == "account/read":
+                        print(json.dumps({"id": rid, "result": {"account": {}}}), flush=True)
+                        break
+                """)
 
         let controller = ProviderAuthController()
         let okRequest = ProviderAuthController.SignInRequest(
@@ -948,17 +940,15 @@ struct OhmCLIErgonomicsTests {
         #expect(try String(contentsOf: logURL, encoding: .utf8) == "sk-first-key\n")
 
         // 2. Closed stdin during Codex handshake fails immediately instead of hanging for the 20s timeout.
-        let closedCodex = dir.appendingPathComponent("closed-codex.py")
-        try """
-        #!/usr/bin/env python3
-        import json, os, sys, time
-        raw = sys.stdin.readline()
-        req = json.loads(raw)
-        os.close(0)
-        print(json.dumps({"id": req.get("id"), "result": {}}), flush=True)
-        time.sleep(30)
-        """.write(to: closedCodex, atomically: true, encoding: .utf8)
-        chmod(closedCodex.path, 0o755)
+        let closedCodex = try MockAgentScript.writePython(
+            "closed-codex.py", in: dir, imports: "json, os, sys, time",
+            body: """
+                raw = sys.stdin.readline()
+                req = json.loads(raw)
+                os.close(0)
+                print(json.dumps({"id": req.get("id"), "result": {}}), flush=True)
+                time.sleep(30)
+                """)
 
         let closedRequest = ProviderAuthController.SignInRequest(
             providerID: "codex-closed-test",
@@ -993,40 +983,38 @@ struct HarnessApprovalRoutingTests {
 
         let logURL = dir.appendingPathComponent("decisions.jsonl")
         let caseURL = dir.appendingPathComponent("case.json")
-        let script = dir.appendingPathComponent("mock-codex-app-server.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        log_path = \(String(reflecting: logURL.path))
-        case_path = \(String(reflecting: caseURL.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/start":
-                approval_policy = msg.get("params", {}).get("approvalPolicy")
-                with open(log_path, "a") as f:
-                    f.write(json.dumps({"event": "thread/start", "approvalPolicy": approval_policy}) + "\\n")
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-1"}}})
-            elif method == "turn/start":
-                with open(case_path, "r") as f:
-                    spec = json.load(f)
-                send({"jsonrpc": "2.0", "id": 99, "method": spec["method"], "params": spec["params"]})
-                reply = json.loads(sys.stdin.readline())
-                with open(log_path, "a") as f:
-                    f.write(json.dumps({"event": "decision", "decision": reply.get("result", {}).get("decision")}) + "\\n")
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"status": "completed"}}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "mock-codex-app-server.py", in: dir,
+            body: """
+                if "features" in sys.argv:
+                    sys.exit(1)
+                log_path = \(String(reflecting: logURL.path))
+                case_path = \(String(reflecting: caseURL.path))
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "thread/start":
+                        approval_policy = msg.get("params", {}).get("approvalPolicy")
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps({"event": "thread/start", "approvalPolicy": approval_policy}) + "\\n")
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-1"}}})
+                    elif method == "turn/start":
+                        with open(case_path, "r") as f:
+                            spec = json.load(f)
+                        send({"jsonrpc": "2.0", "id": 99, "method": spec["method"], "params": spec["params"]})
+                        reply = json.loads(sys.stdin.readline())
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps({"event": "decision", "decision": reply.get("result", {}).get("decision")}) + "\\n")
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+                """)
 
         let longBody = String(repeating: "a", count: 260)
         let dirtyCommand = "echo \u{202E}hi\u{0007}\t" + longBody
@@ -1176,43 +1164,41 @@ struct HarnessApprovalRoutingTests {
 
         let logURL = dir.appendingPathComponent("outcomes.jsonl")
         let caseURL = dir.appendingPathComponent("case.json")
-        let script = dir.appendingPathComponent("mock-acp-approval.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        log_path = \(String(reflecting: logURL.path))
-        case_path = \(String(reflecting: caseURL.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-perm-1"}})
-            elif method == "session/prompt":
-                with open(case_path, "r") as f:
-                    spec = json.load(f)
-                send({
-                    "jsonrpc": "2.0",
-                    "id": 99,
-                    "method": "session/request_permission",
-                    "params": {
-                        "toolCall": spec["toolCall"],
-                        "options": spec["options"]
-                    }
-                })
-                reply = json.loads(sys.stdin.readline())
-                with open(log_path, "a") as f:
-                    f.write(json.dumps(reply.get("result", {}).get("outcome", {})) + "\\n")
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "mock-acp-approval.py", in: dir,
+            body: """
+                log_path = \(String(reflecting: logURL.path))
+                case_path = \(String(reflecting: caseURL.path))
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-perm-1"}})
+                    elif method == "session/prompt":
+                        with open(case_path, "r") as f:
+                            spec = json.load(f)
+                        send({
+                            "jsonrpc": "2.0",
+                            "id": 99,
+                            "method": "session/request_permission",
+                            "params": {
+                                "toolCall": spec["toolCall"],
+                                "options": spec["options"]
+                            }
+                        })
+                        reply = json.loads(sys.stdin.readline())
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps(reply.get("result", {}).get("outcome", {})) + "\\n")
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "done"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                """)
 
         let defaultOptions: [[String: String]] = [
             ["optionId": "allow-1", "kind": "allow_once"],
@@ -1372,10 +1358,7 @@ struct HarnessApprovalRoutingTests {
 @Suite("Harness prewarm, graceful interrupt, resume recovery, and ACP session/load")
 struct HarnessPrewarmAndSteerTests {
     private func makeTempDir(_ prefix: String) throws -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "\(prefix)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        try MockAgentScript.tempDirectory(prefix: prefix)
     }
 
     @Test("Pre-warm followed by Turn 1 reuses the spawned process across Claude, Codex, and ACP")
@@ -1384,21 +1367,19 @@ struct HarnessPrewarmAndSteerTests {
         defer { try? FileManager.default.removeItem(at: dir) }
 
         // Mock Claude stream-json CLI
-        let claudeScript = dir.appendingPathComponent("mock-claude.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            if msg.get("type") == "user":
-                print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-sonnet-4-6"}), flush=True)
-                print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "hello from claude"}]}}), flush=True)
-                print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "hello from claude"}), flush=True)
-        """.write(to: claudeScript, atomically: true, encoding: .utf8)
-        chmod(claudeScript.path, 0o755)
+        let claudeScript = try MockAgentScript.writePython(
+            "mock-claude.py", in: dir,
+            body: """
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    if msg.get("type") == "user":
+                        print(json.dumps({"type": "system", "subtype": "init", "session_id": "s-1", "model": "claude-sonnet-4-6"}), flush=True)
+                        print(json.dumps({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "hello from claude"}]}}), flush=True)
+                        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "hello from claude"}), flush=True)
+                """)
 
         let sessionID = UUID()
         let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
@@ -1415,30 +1396,28 @@ struct HarnessPrewarmAndSteerTests {
         await claude.stop()
 
         // Mock Codex app-server CLI
-        let codexScript = dir.appendingPathComponent("mock-codex.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-prewarm"}}})
-            elif method == "turn/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
-                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "hello from codex"}}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
-        """.write(to: codexScript, atomically: true, encoding: .utf8)
-        chmod(codexScript.path, 0o755)
+        let codexScript = try MockAgentScript.writePython(
+            "mock-codex.py", in: dir,
+            body: """
+                if "features" in sys.argv:
+                    sys.exit(1)
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "thread/start":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-prewarm"}}})
+                    elif method == "turn/start":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                        send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "hello from codex"}}})
+                        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+                """)
 
         let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
         let codexReq = HarnessRequest(sessionID: sessionID, prompt: "first", persistSession: true)
@@ -1486,34 +1465,32 @@ struct HarnessPrewarmAndSteerTests {
 
         // 1. Claude control_request interrupt
         let claudeReady = dir.appendingPathComponent("claude-turn1.ready")
-        let claudeScript = dir.appendingPathComponent("mock-claude-int.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, threading
-        lock = threading.Lock()
-        ready_path = \(String(reflecting: claudeReady.path))
-        turn = 0
-        def send(obj):
-            with lock:
-                sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            if msg.get("type") == "user":
-                turn += 1
-                if turn == 1:
-                    send({"type": "system", "subtype": "init", "session_id": "ci-1"})
-                    send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "thinking..."}}})
-                    open(ready_path, "w").close()
-                else:
-                    send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "steered"}]}})
-                    send({"type": "result", "subtype": "success", "is_error": False, "result": "steered"})
-            elif msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "interrupt":
-                send({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["interrupted"]})
-        """.write(to: claudeScript, atomically: true, encoding: .utf8)
-        chmod(claudeScript.path, 0o755)
+        let claudeScript = try MockAgentScript.writePython(
+            "mock-claude-int.py", in: dir, imports: "json, sys, threading",
+            body: """
+                lock = threading.Lock()
+                ready_path = \(String(reflecting: claudeReady.path))
+                turn = 0
+                def send(obj):
+                    with lock:
+                        sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    if msg.get("type") == "user":
+                        turn += 1
+                        if turn == 1:
+                            send({"type": "system", "subtype": "init", "session_id": "ci-1"})
+                            send({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "thinking..."}}})
+                            open(ready_path, "w").close()
+                        else:
+                            send({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "steered"}]}})
+                            send({"type": "result", "subtype": "success", "is_error": False, "result": "steered"})
+                    elif msg.get("type") == "control_request" and (msg.get("request") or {}).get("subtype") == "interrupt":
+                        send({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["interrupted"]})
+                """)
 
         let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
         let sessionID = UUID()
@@ -1542,44 +1519,42 @@ struct HarnessPrewarmAndSteerTests {
         // 2. Codex turn/interrupt
         let codexReady = dir.appendingPathComponent("codex-turn1.ready")
         let codexLog = dir.appendingPathComponent("codex-interrupt.jsonl")
-        let codexScript = dir.appendingPathComponent("mock-codex-int.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        if "features" in sys.argv:
-            sys.exit(1)
-        ready_path = \(String(reflecting: codexReady.path))
-        log_path = \(String(reflecting: codexLog.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        turn = 0
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-int"}}})
-            elif method == "turn/start":
-                turn += 1
-                if turn == 1:
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
-                    send({"jsonrpc": "2.0", "method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
-                    open(ready_path, "w").close()
-                else:
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-2"}}})
-                    send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m2", "type": "agentMessage", "text": "steered codex"}}})
-                    send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-2", "status": "completed"}}})
-            elif method == "turn/interrupt":
-                with open(log_path, "a") as f:
-                    f.write(json.dumps(msg.get("params")) + "\\n")
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "interrupted"}}})
-        """.write(to: codexScript, atomically: true, encoding: .utf8)
-        chmod(codexScript.path, 0o755)
+        let codexScript = try MockAgentScript.writePython(
+            "mock-codex-int.py", in: dir,
+            body: """
+                if "features" in sys.argv:
+                    sys.exit(1)
+                ready_path = \(String(reflecting: codexReady.path))
+                log_path = \(String(reflecting: codexLog.path))
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                turn = 0
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "thread/start":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-int"}}})
+                    elif method == "turn/start":
+                        turn += 1
+                        if turn == 1:
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                            send({"jsonrpc": "2.0", "method": "turn/started", "params": {"turn": {"id": "turn-1"}}})
+                            open(ready_path, "w").close()
+                        else:
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-2"}}})
+                            send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m2", "type": "agentMessage", "text": "steered codex"}}})
+                            send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-2", "status": "completed"}}})
+                    elif method == "turn/interrupt":
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps(msg.get("params")) + "\\n")
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "interrupted"}}})
+                """)
 
         let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
         _ = await codex.start(request: HarnessRequest(sessionID: sessionID, prompt: "slow", persistSession: true))
@@ -1602,38 +1577,36 @@ struct HarnessPrewarmAndSteerTests {
 
         // 3. ACP session/cancel
         let acpReady = dir.appendingPathComponent("acp-turn1.ready")
-        let acpScript = dir.appendingPathComponent("mock-acp-int.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        ready_path = \(String(reflecting: acpReady.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        pending_prompt_id = None
-        turn = 0
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-int-1"}})
-            elif method == "session/prompt":
-                turn += 1
-                if turn == 1:
-                    pending_prompt_id = rid
-                    open(ready_path, "w").close()
-                else:
-                    send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "steered acp"}}}})
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-            elif method == "session/cancel" and pending_prompt_id is not None:
-                send({"jsonrpc": "2.0", "id": pending_prompt_id, "result": {"stopReason": "cancelled"}})
+        let acpScript = try MockAgentScript.writePython(
+            "mock-acp-int.py", in: dir,
+            body: """
+                ready_path = \(String(reflecting: acpReady.path))
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
                 pending_prompt_id = None
-        """.write(to: acpScript, atomically: true, encoding: .utf8)
-        chmod(acpScript.path, 0o755)
+                turn = 0
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-int-1"}})
+                    elif method == "session/prompt":
+                        turn += 1
+                        if turn == 1:
+                            pending_prompt_id = rid
+                            open(ready_path, "w").close()
+                        else:
+                            send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "steered acp"}}}})
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                    elif method == "session/cancel" and pending_prompt_id is not None:
+                        send({"jsonrpc": "2.0", "id": pending_prompt_id, "result": {"stopReason": "cancelled"}})
+                        pending_prompt_id = None
+                """)
 
         let acp = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
@@ -1661,36 +1634,34 @@ struct HarnessPrewarmAndSteerTests {
 
         let logURL = dir.appendingPathComponent("methods.jsonl")
         let failLoadFlag = dir.appendingPathComponent("fail-load")
-        let script = dir.appendingPathComponent("mock-acp-load.py")
-        try """
-        #!/usr/bin/env python3
-        import json, os, sys
-        log_path = \(String(reflecting: logURL.path))
-        fail_flag = \(String(reflecting: failLoadFlag.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            with open(log_path, "a") as f:
-                f.write(json.dumps({"method": method, "params": msg.get("params")}) + "\\n")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "sess-new-1"}})
-            elif method == "session/load":
-                if os.path.exists(fail_flag):
-                    send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
-                else:
-                    send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": msg["params"]["sessionId"]}})
-            elif method == "session/prompt":
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "ok"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "mock-acp-load.py", in: dir, imports: "json, os, sys",
+            body: """
+                log_path = \(String(reflecting: logURL.path))
+                fail_flag = \(String(reflecting: failLoadFlag.path))
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    with open(log_path, "a") as f:
+                        f.write(json.dumps({"method": method, "params": msg.get("params")}) + "\\n")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "sess-new-1"}})
+                    elif method == "session/load":
+                        if os.path.exists(fail_flag):
+                            send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
+                        else:
+                            send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": msg["params"]["sessionId"]}})
+                    elif method == "session/prompt":
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "ok"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                """)
 
         let sessionID = UUID()
         let acp = ACPHarness(
@@ -1741,34 +1712,32 @@ struct HarnessPrewarmAndSteerTests {
 
         let readyFlag = dir.appendingPathComponent("ready")
         let promptsLog = dir.appendingPathComponent("prompts.log")
-        let script = dir.appendingPathComponent("slow-prewarm-acp.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, time
-        ready_path = \(String(reflecting: readyFlag.path))
-        prompts_path = \(String(reflecting: promptsLog.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                with open(ready_path, "w") as f:
-                    f.write("1")
-                time.sleep(5)
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "pw-sess-1"}})
-            elif method == "session/prompt":
-                with open(prompts_path, "a") as f:
-                    f.write(msg["params"]["prompt"][0]["text"] + "\\n")
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "should-not-run"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "slow-prewarm-acp.py", in: dir, imports: "json, sys, time",
+            body: """
+                ready_path = \(String(reflecting: readyFlag.path))
+                prompts_path = \(String(reflecting: promptsLog.path))
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        with open(ready_path, "w") as f:
+                            f.write("1")
+                        time.sleep(5)
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "pw-sess-1"}})
+                    elif method == "session/prompt":
+                        with open(prompts_path, "a") as f:
+                            f.write(msg["params"]["prompt"][0]["text"] + "\\n")
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "should-not-run"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                """)
 
         let harness = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [script.path], displayName: "MockACP",
@@ -1803,28 +1772,26 @@ struct HarnessPrewarmAndSteerTests {
         let dir = try makeTempDir("ohm-spare-timer")
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let script = dir.appendingPathComponent("slow-turn-acp.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, time
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "spare-sess-1"}})
-            elif method == "session/prompt":
-                time.sleep(1.3)
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "survived"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "slow-turn-acp.py", in: dir, imports: "json, sys, time",
+            body: """
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "spare-sess-1"}})
+                    elif method == "session/prompt":
+                        time.sleep(1.3)
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "survived"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                """)
 
         let harness = ACPHarness(
             executablePath: "/usr/bin/python3",
@@ -1854,32 +1821,30 @@ struct HarnessPrewarmAndSteerTests {
 
         // 1. ACP session/load fails -> falls back to session/new with resumeFallbackPrompt.
         let acpLog = dir.appendingPathComponent("acp-prompts.jsonl")
-        let acpScript = dir.appendingPathComponent("acp-fail-load.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        log_path = \(String(reflecting: acpLog.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
-            elif method == "session/load":
-                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
-            elif method == "session/new":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-fresh"}})
-            elif method == "session/prompt":
-                with open(log_path, "a") as f:
-                    f.write(json.dumps(msg["params"]["prompt"][0]["text"]) + "\\n")
-                send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "acp-ok"}}}})
-                send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
-        """.write(to: acpScript, atomically: true, encoding: .utf8)
-        chmod(acpScript.path, 0o755)
+        let acpScript = try MockAgentScript.writePython(
+            "acp-fail-load.py", in: dir,
+            body: """
+                log_path = \(String(reflecting: acpLog.path))
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+                    elif method == "session/load":
+                        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32004, "message": "Session not found"}})
+                    elif method == "session/new":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"sessionId": "acp-fresh"}})
+                    elif method == "session/prompt":
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps(msg["params"]["prompt"][0]["text"]) + "\\n")
+                        send({"jsonrpc": "2.0", "method": "session/update", "params": {"update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "acp-ok"}}}})
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"stopReason": "end_turn"}})
+                """)
 
         let acp = ACPHarness(
             executablePath: "/usr/bin/python3", arguments: [acpScript.path], displayName: "MockACP",
@@ -1899,24 +1864,22 @@ struct HarnessPrewarmAndSteerTests {
 
         // 2. Claude stale --resume -> retries fresh with resumeFallbackPrompt.
         let claudeLog = dir.appendingPathComponent("claude-prompts.jsonl")
-        let claudeScript = dir.appendingPathComponent("claude-stale.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        log_path = \(String(reflecting: claudeLog.path))
-        sys.stdin.readline()  # initialize
-        line = sys.stdin.readline()
-        payload = json.loads(line)
-        with open(log_path, "a") as f:
-            f.write(json.dumps({"resume": "--resume" in sys.argv, "content": payload["message"]["content"]}) + "\\n")
-        if "--resume" in sys.argv:
-            print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "No conversation found with session ID"}), flush=True)
-        else:
-            print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "claude-ok"}]}}), flush=True)
-            print(json.dumps({"type": "result", "subtype": "success", "result": "claude-ok"}), flush=True)
-            _ = sys.stdin.readline()
-        """.write(to: claudeScript, atomically: true, encoding: .utf8)
-        chmod(claudeScript.path, 0o755)
+        let claudeScript = try MockAgentScript.writePython(
+            "claude-stale.py", in: dir,
+            body: """
+                log_path = \(String(reflecting: claudeLog.path))
+                sys.stdin.readline()  # initialize
+                line = sys.stdin.readline()
+                payload = json.loads(line)
+                with open(log_path, "a") as f:
+                    f.write(json.dumps({"resume": "--resume" in sys.argv, "content": payload["message"]["content"]}) + "\\n")
+                if "--resume" in sys.argv:
+                    print(json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "No conversation found with session ID"}), flush=True)
+                else:
+                    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "claude-ok"}]}}), flush=True)
+                    print(json.dumps({"type": "result", "subtype": "success", "result": "claude-ok"}), flush=True)
+                    _ = sys.stdin.readline()
+                """)
 
         let claude = ClaudeCodeHarness(executablePath: claudeScript.path, idleTimeoutSeconds: 10.0)
         var claudeFinal = ""
@@ -1941,34 +1904,32 @@ struct HarnessPrewarmAndSteerTests {
 
         // 3. Codex thread/resume failure -> starts fresh with resumeFallbackPrompt.
         let codexLog = dir.appendingPathComponent("codex-prompts.jsonl")
-        let codexScript = dir.appendingPathComponent("codex-stale.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        log_path = \(String(reflecting: codexLog.path))
-        def send(obj):
-            sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
-        for raw in sys.stdin:
-            raw = raw.strip()
-            if not raw:
-                continue
-            msg = json.loads(raw)
-            rid, method = msg.get("id"), msg.get("method")
-            if method == "initialize":
-                send({"jsonrpc": "2.0", "id": rid, "result": {}})
-            elif method == "thread/resume":
-                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Thread not found"}})
-                break
-            elif method == "thread/start":
-                send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-fresh"}}})
-            elif method == "turn/start":
-                with open(log_path, "a") as f:
-                    f.write(json.dumps(msg["params"]["input"][0]["text"]) + "\\n")
-                send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
-                send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "codex-ok"}}})
-                send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
-        """.write(to: codexScript, atomically: true, encoding: .utf8)
-        chmod(codexScript.path, 0o755)
+        let codexScript = try MockAgentScript.writePython(
+            "codex-stale.py", in: dir,
+            body: """
+                log_path = \(String(reflecting: codexLog.path))
+                def send(obj):
+                    sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+                for raw in sys.stdin:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    msg = json.loads(raw)
+                    rid, method = msg.get("id"), msg.get("method")
+                    if method == "initialize":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {}})
+                    elif method == "thread/resume":
+                        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32001, "message": "Thread not found"}})
+                        break
+                    elif method == "thread/start":
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"thread": {"id": "thr-fresh"}}})
+                    elif method == "turn/start":
+                        with open(log_path, "a") as f:
+                            f.write(json.dumps(msg["params"]["input"][0]["text"]) + "\\n")
+                        send({"jsonrpc": "2.0", "id": rid, "result": {"turn": {"id": "turn-1"}}})
+                        send({"jsonrpc": "2.0", "method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "codex-ok"}}})
+                        send({"jsonrpc": "2.0", "method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})
+                """)
 
         let codex = CodexHarness(executablePath: codexScript.path, mode: .appServer, idleTimeoutSeconds: 10.0)
         var codexFinal = ""

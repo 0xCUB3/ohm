@@ -10,7 +10,7 @@ import Testing
 // MARK: - Test Doubles
 
 /// A bridge with a localhost dev tab, a remote tab, and a Private Space tab, recording every new-tool call.
-private actor DevToolsBridge: OhmBrowserBridge {
+private actor DevToolsBridge: StubOhmBrowserBridge {
     nonisolated let workSpace = AgentSpaceSummary(id: UUID(), name: "Work", isActive: true, tabCount: 2)
     nonisolated let localTab: AgentTabSummary
     nonisolated let remoteTab: AgentTabSummary

@@ -230,9 +230,19 @@ public actor MemoryVault {
         return parts.string ?? source
     }
 
+    private static let hexDigits = Array("0123456789abcdef".utf8)
+
     public static func sha256Hex(_ data: Data) -> String {
         let digest = SHA256.hash(data: data)
-        return digest.map { String(format: "%02x", $0) }.joined()
+        return String(unsafeUninitializedCapacity: 64) { buffer in
+            var index = 0
+            for byte in digest {
+                buffer[index] = hexDigits[Int(byte >> 4)]
+                buffer[index + 1] = hexDigits[Int(byte & 0x0F)]
+                index += 2
+            }
+            return index
+        }
     }
 
     public static func assertNoSymlinks(under rootDirectory: URL, to targetURL: URL) throws {

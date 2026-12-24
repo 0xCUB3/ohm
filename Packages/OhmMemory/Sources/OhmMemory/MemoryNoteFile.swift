@@ -68,9 +68,7 @@ public struct MemoryNotePath: Sendable, Hashable {
             area = .project(slug: dirs[1])
         } else if dirs.count == 3, head == "routines", dirs[2] == "notes" {
             area = .routine(id: dirs[1])
-        } else if dirs.count == 2, head == "episodic",
-            dirs[1].range(of: #"^[0-9]{4}-[0-9]{2}$"#, options: .regularExpression) != nil
-        {
+        } else if dirs.count == 2, head == "episodic", Self.isMonthSegment(dirs[1]) {
             area = .episodic(month: dirs[1])
         } else if dirs == ["rules"] {
             area = .rules
@@ -116,13 +114,32 @@ public struct MemoryNotePath: Sendable, Hashable {
         }
     }
 
+    private static func isMonthSegment(_ segment: String) -> Bool {
+        let bytes = Array(segment.utf8)
+        guard bytes.count == 7, bytes[4] == 0x2D else { return false }
+        for (index, byte) in bytes.enumerated() where index != 4 {
+            if byte < 0x30 || byte > 0x39 { return false }
+        }
+        return true
+    }
+
     /// Lowercased path-safe slug, or `nil` when nothing usable remains.
     static func slug(_ raw: String) -> String? {
-        let mapped = raw.lowercased().unicodeScalars.map {
-            $0.isASCII && CharacterSet.alphanumerics.contains($0) || $0 == "." || $0 == "_" ? Character($0) : "-"
+        var result = ""
+        result.reserveCapacity(min(raw.utf8.count, 96))
+        var lastWasDash = false
+        for scalar in raw.lowercased().unicodeScalars {
+            let safe =
+                scalar.isASCII && CharacterSet.alphanumerics.contains(scalar) || scalar == "." || scalar == "_"
+            if safe {
+                result.unicodeScalars.append(scalar)
+                lastWasDash = false
+            } else if !lastWasDash {
+                result.append("-")
+                lastWasDash = true
+            }
         }
-        let collapsed = String(mapped).replacingOccurrences(of: "-{2,}", with: "-", options: .regularExpression)
-        let trimmed = String(collapsed.trimmingCharacters(in: CharacterSet(charactersIn: ".-_")).prefix(96))
+        let trimmed = String(result.trimmingCharacters(in: CharacterSet(charactersIn: ".-_")).prefix(96))
         return isSafeSegment(trimmed) ? trimmed : nil
     }
 
@@ -183,16 +200,15 @@ public struct MemoryNoteFile: Sendable, Equatable {
     public init(path: MemoryNotePath, data: Data, fallbackDate: Date = Date(timeIntervalSince1970: 0)) {
         self.path = path
         self.data = data
-        let bytes = [UInt8](data)
-        let frontmatter = Self.parseFrontmatter(bytes)
+        let frontmatter = Self.parseFrontmatter(data)
         let fields = Dictionary(
             frontmatter.fields.map { ($0.key, $0.rawValue) }, uniquingKeysWith: { first, _ in first })
         extraFields = frontmatter.fields
             .filter { !Self.knownKeys.contains($0.key) }
             .map { MemoryNoteField(key: $0.key, rawValue: $0.rawValue.trimmingCharacters(in: .whitespaces)) }
 
-        let bodyBytes = bytes[frontmatter.bodyStart...]
-        body = String(decoding: bodyBytes, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+        body = String(decoding: data.dropFirst(frontmatter.bodyStart), as: UTF8.self)
+            .replacingOccurrences(of: "\r\n", with: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         var invalid: String?
@@ -278,18 +294,23 @@ public struct MemoryNoteFile: Sendable, Equatable {
     }
 
     static func scopeJSON(_ scope: MemoryBlockMetadata.Scope) -> String {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(scope)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        (try? MemoryJSONLFile.makeEncoder().encode(scope)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 
     /// First heading, else the first line, without Markdown markers.
     public var title: String {
-        let lines = body.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        let line =
-            lines.first { $0.hasPrefix("# ") } ?? lines.first { !$0.isEmpty && !$0.hasPrefix("#") } ?? metadata.id
-        let stripped = line.drop { "#-*+> ".contains($0) }
-        return String(stripped.prefix(80))
+        var fallback: Substring?
+        for rawLine in body.split(separator: "\n") {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("# ") {
+                return String(trimmed.drop { "#-*+> ".contains($0) }.prefix(80))
+            }
+            if fallback == nil, !trimmed.isEmpty, !trimmed.hasPrefix("#") {
+                fallback = trimmed[...]
+            }
+        }
+        let line = fallback ?? metadata.id[...]
+        return String(line.drop { "#-*+> ".contains($0) }.prefix(80))
     }
 
     /// Text delivered to the model: the `## Current` section when present, else the whole body, cut on a line
@@ -310,7 +331,8 @@ public struct MemoryNoteFile: Sendable, Equatable {
     }
 
     static func neutralizeClosingTags(_ text: String) -> String {
-        text.replacingOccurrences(
+        guard text.contains("</") else { return text }
+        return text.replacingOccurrences(
             of: #"</(?=(?:ohm-)?memory)"#,
             with: #"<\\/"#,
             options: [.regularExpression, .caseInsensitive]
@@ -440,9 +462,27 @@ public struct MemoryNoteFile: Sendable, Equatable {
         return scalar(trimmed).map { [$0] } ?? []
     }
 
+    private static func isPlainYAMLScalar(_ value: String) -> Bool {
+        let bytes = value.utf8
+        guard let first = bytes.first, isASCIIAlnum(first) else { return false }
+        for byte in bytes.dropFirst() {
+            if !isASCIIAlnum(byte) && byte != 0x2E && byte != 0x5F && byte != 0x2F && byte != 0x40
+                && byte != 0x2B && byte != 0x2D
+            {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func isASCIIAlnum(_ byte: UInt8) -> Bool {
+        (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
+    }
+
     static func yamlScalar(_ value: String) -> String {
-        let plain = value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._/@+-]*$"#, options: .regularExpression) != nil
-        if plain, !["true", "false", "yes", "no", "on", "off", "null", "~"].contains(value.lowercased()) {
+        if isPlainYAMLScalar(value),
+            !["true", "false", "yes", "no", "on", "off", "null", "~"].contains(value.lowercased())
+        {
             return value
         }
         let escaped =
@@ -506,28 +546,55 @@ public struct MemoryNoteFile: Sendable, Equatable {
         value == value.rounded() ? String(Int(value)) : String(value)
     }
 
+    private static func frontmatterKeyEnd(in slice: Slice<UnsafeRawBufferPointer>) -> Int? {
+        guard let first = slice.first,
+            (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A) || first == 0x5F
+        else { return nil }
+        let start = slice.startIndex
+        for index in (start + 1)..<slice.endIndex {
+            let byte = slice[index]
+            if byte == 0x3A { return index }
+            if !isASCIIAlnum(byte) && byte != 0x5F && byte != 0x2D { return nil }
+        }
+        return nil
+    }
+
     /// Reads top-level `key: value` lines between a leading `---` and the next `---`/`...` line. Indented and list
     /// lines continue the previous key; comments and blank lines are kept in place but belong to no key.
-    private static func parseFrontmatter(_ bytes: [UInt8]) -> Frontmatter {
+    private static func parseFrontmatter(_ data: Data) -> Frontmatter {
         var frontmatter = Frontmatter()
-        for (index, line) in bytes.split(separator: 0x0A, omittingEmptySubsequences: false).enumerated() {
-            let content = String(decoding: line.last == 0x0D ? line.dropLast() : line, as: UTF8.self)
-            if index == 0 {
-                guard content == "---" else { break }
-                continue
+        data.withUnsafeBytes { bytes in
+            guard !bytes.isEmpty else { return }
+            var lineStart = 0
+            var lineIndex = 0
+            while lineStart <= bytes.count {
+                var lineEnd = lineStart
+                while lineEnd < bytes.count && bytes[lineEnd] != 0x0A {
+                    lineEnd += 1
+                }
+                let contentEnd = (lineEnd > lineStart && bytes[lineEnd - 1] == 0x0D) ? lineEnd - 1 : lineEnd
+                let slice = bytes[lineStart..<contentEnd]
+                let content = String(decoding: slice, as: UTF8.self)
+                if lineIndex == 0 {
+                    guard content == "---" else { return }
+                } else if content == "---" || content == "..." {
+                    frontmatter.bodyStart = min(lineEnd + 1, bytes.count)
+                    return
+                } else if content.first == " " || content.first == "\t" || content.hasPrefix("- ") {
+                    if let last = frontmatter.fields.popLast() {
+                        frontmatter.fields.append(.init(key: last.key, rawValue: last.rawValue + "\n" + content))
+                    }
+                } else if let colon = frontmatterKeyEnd(in: slice) {
+                    let key = String(decoding: slice[..<colon], as: UTF8.self)
+                    let value = String(decoding: slice[(colon + 1)...], as: UTF8.self)
+                    frontmatter.fields.append(.init(key: key, rawValue: value))
+                }
+                if lineEnd == bytes.count { break }
+                lineStart = lineEnd + 1
+                lineIndex += 1
             }
-            if content == "---" || content == "..." {
-                frontmatter.bodyStart = min(line.endIndex + 1, bytes.count)
-                return frontmatter
-            }
-            if content.first == " " || content.first == "\t" || content.hasPrefix("- ") {
-                guard let last = frontmatter.fields.popLast() else { continue }
-                frontmatter.fields.append(.init(key: last.key, rawValue: last.rawValue + "\n" + content))
-            } else if let match = content.range(of: #"^[A-Za-z_][A-Za-z0-9_-]*:"#, options: .regularExpression) {
-                frontmatter.fields.append(
-                    .init(key: String(content[match].dropLast()), rawValue: String(content[match.upperBound...])))
-            }
+            frontmatter = Frontmatter()
         }
-        return Frontmatter()
+        return frontmatter
     }
 }

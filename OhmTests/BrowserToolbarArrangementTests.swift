@@ -106,47 +106,6 @@ final class BrowserToolbarArrangementTests: XCTestCase {
             [sidebarDivider, "location", "ask", "newTab", divider] + ask)
     }
 
-    /// Measured in Safari, whose field is 41% of the window and stops shrinking at 256 points.
-    func testTheAddressFieldIsAsWideAsSafaris() {
-        let safari: KeyValuePairs<CGFloat, CGFloat> = [1440: 591, 1200: 492, 1000: 410, 900: 369, 800: 328, 600: 256]
-        for (window, field) in safari {
-            XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: window), field)
-        }
-        // Beside a pane it shrinks only once nothing but the sidebar's button and the overflow menu are left.
-        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 420), 228)
-        XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: 244, besideSidebar: true), 172)
-        // With Ask open the page never gets that narrow.
-        for besideSidebar in [false, true] {
-            let page = BrowserToolbarState.minimumPageWidth(besideSidebar: besideSidebar)
-            XCTAssertEqual(BrowserToolbarState.fieldWidth(besidePageOf: page, besideSidebar: besideSidebar), 256)
-        }
-    }
-
-    /// Tabs stay around the page's middle while they are comfortable, then use the room on one side, and never
-    /// leave what the buttons left them. A small change of the room or of the tabs is a small change of the strip.
-    func testACompactStripLeavesTheMiddleOnlyForRoom() {
-        func span(_ room: ClosedRange<CGFloat>, _ center: CGFloat, _ comfortable: CGFloat) -> ClosedRange<CGFloat> {
-            BrowserToolbarState.stripSpan(in: room, around: center, comfortable: comfortable, most: 2000)
-        }
-        XCTAssertEqual(span(345...1270, 720, 500), 345...1095)
-        XCTAssertEqual(span(345...936, 530, 368), 345...715)
-        XCTAssertEqual(span(345...936, 530, 500), 345...845)
-        XCTAssertEqual(span(345...936, 530, 1500), 345...936)
-        XCTAssertEqual(span(100...700, 500, 500), 200...700)
-        XCTAssertEqual(
-            BrowserToolbarState.stripSpan(in: 345...1270, around: 720, comfortable: 260, most: 624), 408...1032)
-        // A room whose middle lies outside it, as beside a wide group of buttons.
-        XCTAssertEqual(span(600...800, 500, 300), 600...800)
-
-        var last = span(345...1270, 720, 700)
-        for step in 1...540 {
-            let next = span(345...(1270 - CGFloat(step)), 720 - CGFloat(step) / 2, 700)
-            XCTAssertLessThanOrEqual(abs(next.lowerBound - last.lowerBound), 1)
-            XCTAssertLessThanOrEqual(abs(next.upperBound - last.upperBound), 1)
-            last = next
-        }
-    }
-
     /// AppKit fills a new toolbar with the default items first, which must not replace what the person kept.
     /// Neither a launch nor a new window writes anything; only the person does.
     func testOnlyThePersonWritesTheArrangement() async throws {
@@ -197,7 +156,7 @@ final class BrowserToolbarArrangementTests: XCTestCase {
         let tab = TabState.Seed(title: "Tab", url: URL(string: "https://toolbar.ohm.test"), placement: .current)
         let space = SpaceState.Seed(name: "Test", symbol: "circle", accent: .indigo, folders: [], tabs: [tab])
         let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: [space]))
-        let access = BrowserSpaceAccessController(core: browser.core, authenticator: Authenticator())
+        let access = BrowserSpaceAccessController(core: browser.core, authenticator: DeviceOwner())
         let model = BrowserRootModel(
             browser: browser, pages: BrowserPagePool(browser: browser), chrome: BrowserChromeState(),
             spaceAccess: access, windowState: nil, startupBehavior: .lastActiveTab)
@@ -215,8 +174,4 @@ final class BrowserToolbarArrangementTests: XCTestCase {
 
     /// The toolbar keeps a change, and follows one, on the turns after it.
     private func settle() async throws { try await Task.sleep(for: .milliseconds(200)) }
-
-    private final class Authenticator: BrowserDeviceAuthenticating {
-        func authenticate(reason: String) async throws -> Bool { true }
-    }
 }

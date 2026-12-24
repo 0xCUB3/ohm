@@ -46,20 +46,20 @@ struct MemoryChangeJournal: Sendable {
     /// Largest single transaction accepted, so several always fit inside the cap.
     var maxTransactionBytes: Int { maxBytes / 4 }
 
+    private struct TransactionIDOnly: Decodable {
+        let id: MemoryTransactionID
+    }
+
     func fits(_ transaction: MemoryJournalTransaction) throws -> Bool {
         try Self.encode(transaction).count < maxTransactionBytes
     }
 
     private static func encode(_ transaction: MemoryJournalTransaction) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(transaction)
+        try MemoryJSONLFile.makeEncoder().encode(transaction)
     }
 
     func transactions() throws -> [MemoryJournalTransaction] {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = MemoryJSONLFile.makeDecoder()
         return try file.readLines().compactMap { try? decoder.decode(MemoryJournalTransaction.self, from: $0) }
     }
 
@@ -75,17 +75,17 @@ struct MemoryChangeJournal: Sendable {
         var bytes = 0
         for line in lines.reversed() {
             guard kept.count < maxTransactions, bytes + line.count + 1 <= maxBytes else { break }
-            kept.insert(line, at: 0)
+            kept.append(line)
             bytes += line.count + 1
         }
+        kept.reverse()
         try file.rewrite(kept)
     }
 
     func remove(_ id: MemoryTransactionID) throws {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
         let lines = try file.readLines()
-        let kept = lines.filter { (try? decoder.decode(MemoryJournalTransaction.self, from: $0))?.id != id }
+        let kept = lines.filter { (try? decoder.decode(TransactionIDOnly.self, from: $0))?.id != id }
         if kept.count != lines.count { try file.rewrite(kept) }
     }
 }

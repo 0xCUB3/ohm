@@ -115,10 +115,7 @@ struct FolderAccessTests {
 
     private func agent(_ body: String) throws -> String {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let script = folder.appendingPathComponent("agent")
-        try "#!/usr/bin/env python3\nimport json, sys\n\(body)".write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
-        return script.path
+        return try MockAgentScript.writePython("agent", in: folder, body: body).path
     }
 
     private func run(_ harness: any HarnessTransport, _ request: HarnessRequest) async -> HarnessEvent? {

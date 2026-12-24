@@ -8,7 +8,7 @@ import Testing
 
 @Suite("OhmAgentRuntime vault tools, CLI parser, Private Space blocking, and REPL redaction")
 struct OhmVaultRuntimeTests {
-    private actor MockVaultBridge: OhmBrowserBridge {
+    private actor MockVaultBridge: StubOhmBrowserBridge {
         let tabID = UUID()
 
         func listTabs(includePrivate: Bool) async -> [AgentTabSummary] {
@@ -24,10 +24,8 @@ struct OhmVaultRuntimeTests {
         }
 
         func activeTabID() async -> UUID? { tabID }
-        func openTab(url: URL, background: Bool) async throws -> AgentTabSummary { fatalError() }
         func closeTab(id: UUID) async -> Bool { true }
         func focusTab(id: UUID) async -> Bool { true }
-        func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
         func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
             -> AgentSnapshotResult
         {
@@ -40,8 +38,6 @@ struct OhmVaultRuntimeTests {
         func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
             AgentActResult(ok: true, ref: ref, action: action)
         }
-        func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-        func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
 
         /// What the page answers each turn of a sign-in with, in order.
         private var outcomes: [SignInOutcome] = []

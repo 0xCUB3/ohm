@@ -5,9 +5,7 @@ import Testing
 
 @testable import OhmAgentRuntime
 
-private struct UnusedBridgeError: Error {}
-
-private actor SlowListTabsBridge: OhmBrowserBridge {
+private actor SlowListTabsBridge: StubOhmBrowserBridge {
     private let delay: Duration
     private let startedCounter = Mutex(0)
     private let activeCounter = Mutex(0)
@@ -58,34 +56,6 @@ private actor SlowListTabsBridge: OhmBrowserBridge {
         ]
     }
 
-    func activeTabID() async -> UUID? { nil }
-    func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-        throw UnusedBridgeError()
-    }
-    func closeTab(id: UUID) async -> Bool { false }
-    func focusTab(id: UUID) async -> Bool { false }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
-    func navigate(tabID: UUID, action: String, url: URL?) async throws -> AgentTabSummary {
-        throw UnusedBridgeError()
-    }
-    func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-        -> AgentSnapshotResult
-    {
-        throw UnusedBridgeError()
-    }
-    func readPage(tabID: UUID) async throws -> AgentPageReadResult {
-        throw UnusedBridgeError()
-    }
-    func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-        throw UnusedBridgeError()
-    }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data {
-        throw UnusedBridgeError()
-    }
-    func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
-        throw UnusedBridgeError()
-    }
-    func listSpaces() async -> [AgentSpaceSummary] { [] }
 }
 
 @Suite("Agent runtime hardening regressions")
@@ -865,24 +835,20 @@ struct AgentRuntimeHardeningTests {
 
     @Test("Claude marks persisted session started only on recognized JSON events")
     func claudeMarksSessionStartedOnFirstStdoutLine() async throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("ohm-claude-steer-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try MockAgentScript.tempDirectory(prefix: "ohm-claude-resume")
         defer { try? FileManager.default.removeItem(at: dir) }
 
         // 1. Malformed non-JSON startup error must NOT mark session started.
         let badLogURL = dir.appendingPathComponent("bad-argv.log")
-        let badScriptURL = dir.appendingPathComponent("bad-claude.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        with open(\(String(reflecting: badLogURL.path)), "a") as f:
-            f.write(json.dumps(sys.argv[1:]) + "\\n")
-        _ = sys.stdin.readline()
-        print("Error: invalid API key", flush=True)
-        sys.exit(1)
-        """.write(to: badScriptURL, atomically: true, encoding: .utf8)
-        chmod(badScriptURL.path, 0o755)
+        let badScriptURL = try MockAgentScript.writePython(
+            "bad-claude.py", in: dir,
+            body: """
+                with open(\(String(reflecting: badLogURL.path)), "a") as f:
+                    f.write(json.dumps(sys.argv[1:]) + "\\n")
+                _ = sys.stdin.readline()
+                print("Error: invalid API key", flush=True)
+                sys.exit(1)
+                """)
 
         let badHarness = ClaudeCodeHarness(executablePath: badScriptURL.path, idleTimeoutSeconds: 10.0)
         let badSessionID = UUID()
@@ -892,9 +858,7 @@ struct AgentRuntimeHardeningTests {
         for await _ in await badHarness.start(
             request: HarnessRequest(sessionID: badSessionID, prompt: "fail 2", persistSession: true))
         {}
-        let badLines = try String(contentsOf: badLogURL, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String] }
+        let badLines: [[String]] = MockAgentScript.readJSONLines(at: badLogURL)
         #expect(badLines.count == 2)
         #expect(badLines[0].contains("--session-id") && !badLines[0].contains("--resume"))
         #expect(badLines[1].contains("--session-id") && !badLines[1].contains("--resume"))
@@ -911,22 +875,20 @@ struct AgentRuntimeHardeningTests {
 
         // 2. Recognized JSON event marks started so an interrupted turn resumes.
         let logURL = dir.appendingPathComponent("argv.log")
-        let scriptURL = dir.appendingPathComponent("fake-claude.py")
-        try """
-        #!/usr/bin/env python3
-        import json, sys, time
-        with open(\(String(reflecting: logURL.path)), "a") as f:
-            f.write(json.dumps(sys.argv[1:]) + "\\n")
-        sys.stdin.readline()  # initialize
-        _ = sys.stdin.readline()
-        print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
-        if "--resume" in sys.argv:
-            print(json.dumps({"type": "result", "subtype": "success", "result": "resumed"}), flush=True)
-            _ = sys.stdin.readline()
-        else:
-            time.sleep(5)
-        """.write(to: scriptURL, atomically: true, encoding: .utf8)
-        chmod(scriptURL.path, 0o755)
+        let scriptURL = try MockAgentScript.writePython(
+            "fake-claude.py", in: dir, imports: "json, sys, time",
+            body: """
+                with open(\(String(reflecting: logURL.path)), "a") as f:
+                    f.write(json.dumps(sys.argv[1:]) + "\\n")
+                sys.stdin.readline()  # initialize
+                _ = sys.stdin.readline()
+                print(json.dumps({"type": "system", "subtype": "init", "model": "claude-test"}), flush=True)
+                if "--resume" in sys.argv:
+                    print(json.dumps({"type": "result", "subtype": "success", "result": "resumed"}), flush=True)
+                    _ = sys.stdin.readline()
+                else:
+                    time.sleep(5)
+                """)
 
         let harness = ClaudeCodeHarness(executablePath: scriptURL.path, idleTimeoutSeconds: 10.0)
         #expect(!(await harness.hasWarmSession))
@@ -954,9 +916,7 @@ struct AgentRuntimeHardeningTests {
         await harness.stop()
         #expect(!(await harness.hasWarmSession))
 
-        let lines = try String(contentsOf: logURL, encoding: .utf8)
-            .split(separator: "\n")
-            .compactMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String] }
+        let lines: [[String]] = MockAgentScript.readJSONLines(at: logURL)
         #expect(lines.count == 2)
         #expect(lines[0].contains("--session-id") && !lines[0].contains("--resume"))
         #expect(lines[1].contains("--resume") && lines[1].contains(sessionID.uuidString))

@@ -251,31 +251,29 @@ final class FolderInstructionsTests {
 
     /// `agent` played by a script that goes on in any session and writes down each message it gets to `file`.
     private func harness(for agent: Agent, writingTo file: URL) throws -> any HarnessTransport {
-        let script = root.appending(path: "agent")
-        try """
-        #!/usr/bin/env python3
-        import json, sys
-        def say(value): print(json.dumps(value), flush=True)
-        def note(text): open("\(file.path)", "a").write(text + "\\n")
-        if sys.argv[1:2] == ["exec"]:
-            note(sys.argv[-1])
-            say({"type": "thread.started", "thread_id": "t"})
-            say({"type": "item.completed", "item": {"type": "agent_message", "id": "m", "text": "ok"}})
-            say({"type": "turn.completed"})
-            sys.exit()
-        for raw in sys.stdin:
-            message = json.loads(raw)
-            if message.get("type") == "user":
-                note(json.dumps(message["message"]["content"]))
-                say({"type": "result", "result": "ok"})
-            method = message.get("method")
-            if method == "initialize": say({"id": message["id"], "result": {"agentCapabilities": {"loadSession": True}}})
-            if method == "session/load": say({"id": message["id"], "result": {}})
-            if method == "session/prompt":
-                note(json.dumps(message["params"]["prompt"]))
-                say({"id": message["id"], "result": {"stopReason": "end_turn", "text": "ok"}})
-        """.write(to: script, atomically: true, encoding: .utf8)
-        chmod(script.path, 0o755)
+        let script = try MockAgentScript.writePython(
+            "agent", in: root,
+            body: """
+                def say(value): print(json.dumps(value), flush=True)
+                def note(text): open("\(file.path)", "a").write(text + "\\n")
+                if sys.argv[1:2] == ["exec"]:
+                    note(sys.argv[-1])
+                    say({"type": "thread.started", "thread_id": "t"})
+                    say({"type": "item.completed", "item": {"type": "agent_message", "id": "m", "text": "ok"}})
+                    say({"type": "turn.completed"})
+                    sys.exit()
+                for raw in sys.stdin:
+                    message = json.loads(raw)
+                    if message.get("type") == "user":
+                        note(json.dumps(message["message"]["content"]))
+                        say({"type": "result", "result": "ok"})
+                    method = message.get("method")
+                    if method == "initialize": say({"id": message["id"], "result": {"agentCapabilities": {"loadSession": True}}})
+                    if method == "session/load": say({"id": message["id"], "result": {}})
+                    if method == "session/prompt":
+                        note(json.dumps(message["params"]["prompt"]))
+                        say({"id": message["id"], "result": {"stopReason": "end_turn", "text": "ok"}})
+                """)
         return switch agent {
         case .acp: ACPHarness(executablePath: script.path, arguments: [], displayName: "Agent", guardSetup: ACPGuard())
         case .codexExec: CodexHarness(executablePath: script.path, mode: .execJSON)

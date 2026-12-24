@@ -319,10 +319,24 @@ extension MemorySearchIndex {
         guard !isPrivateSpace else { return [:] }
         let handle = try openIfNeeded()
         spy?.recordIndexOperation("fileStamps")
-        let rows = try queryRows(
-            handle, "SELECT path, dev, ino, size, mtime_ns, ctime_ns, digest FROM files", bind: { _ in },
-            row: { (textColumn($0, 0), stampColumns($0, from: 1), textColumn($0, 6)) })
-        return Dictionary(rows.map { ($0.0, (stamp: $0.1, digest: $0.2)) }, uniquingKeysWith: { first, _ in first })
+        let stmt = try preparedStatement(
+            handle, "SELECT path, dev, ino, size, mtime_ns, ctime_ns, digest FROM files")
+        defer { sqlite3_reset(stmt) }
+        var stamps: [String: (stamp: MemoryFileStamp, digest: String)] = [:]
+        while true {
+            let stepCode = sqlite3_step(stmt)
+            if stepCode == SQLITE_ROW {
+                let path = textColumn(stmt, 0)
+                if stamps[path] == nil {
+                    stamps[path] = (stamp: stampColumns(stmt, from: 1), digest: textColumn(stmt, 6))
+                }
+            } else if stepCode == SQLITE_DONE {
+                break
+            } else {
+                throw MemorySearchIndexError.sqlite(code: stepCode, message: String(cString: sqlite3_errmsg(handle)))
+            }
+        }
+        return stamps
     }
 
     /// The file holding `id`, if the block belongs to one of `owners` (`nil` means any owner).

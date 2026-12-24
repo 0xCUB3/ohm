@@ -191,7 +191,11 @@ public actor MemoryRouter {
     }
 
     static func escapeAttribute(_ value: String) -> String {
-        value
+        guard value.contains(where: { "&<>\"\r\n".contains($0) }) else {
+            return value
+        }
+        return
+            value
             .replacingOccurrences(of: "&", with: "&amp;")
             .replacingOccurrences(of: "<", with: "&lt;")
             .replacingOccurrences(of: ">", with: "&gt;")

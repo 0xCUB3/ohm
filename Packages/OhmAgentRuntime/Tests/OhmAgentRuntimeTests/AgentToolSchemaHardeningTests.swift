@@ -6,7 +6,7 @@ import Testing
 
 @testable import OhmAgentRuntime
 
-private actor HardeningTestBridge: OhmBrowserBridge {
+private actor HardeningTestBridge: StubOhmBrowserBridge {
     let tabID = UUID()
     var tabs: [AgentTabSummary]
     var pageResult: AgentPageReadResult
@@ -32,82 +32,13 @@ private actor HardeningTestBridge: OhmBrowserBridge {
             )
         ]
         pageResult = AgentPageReadResult(title: title, url: url, paragraphs: paragraphs, links: [])
-        let sendRef = PageRef(
-            raw: "g1-f0-e1",
-            generation: 1,
-            frameID: 0,
-            elementIndex: 1,
-            role: "button",
-            name: "Send",
-            tag: "div",
-            rect: CGRect(x: 10, y: 10, width: 80, height: 32),
-            fingerprint: "button|Send",
-            origin: "https://app.example",
-            isSensitive: false,
-            isEditable: false,
-            isSubmitLike: false
-        )
-        let postRef = PageRef(
-            raw: "g1-f0-e2",
-            generation: 1,
-            frameID: 0,
-            elementIndex: 2,
-            role: "button",
-            name: "Publish",
-            tag: "div",
-            rect: CGRect(x: 10, y: 50, width: 80, height: 32),
-            fingerprint: "button|Publish",
-            origin: "https://app.example",
-            isSensitive: false,
-            isEditable: false,
-            isSubmitLike: false
-        )
-        let deleteRef = PageRef(
-            raw: "g1-f0-e3",
-            generation: 1,
-            frameID: 0,
-            elementIndex: 3,
-            role: "button",
-            name: "Delete",
-            tag: "div",
-            rect: CGRect(x: 10, y: 90, width: 80, height: 32),
-            fingerprint: "button|Delete",
-            origin: "https://app.example",
-            isSensitive: false,
-            isEditable: false,
-            isSubmitLike: false
-        )
-        let nextRef = PageRef(
-            raw: "g1-f0-e4",
-            generation: 1,
-            frameID: 0,
-            elementIndex: 4,
-            role: "button",
-            name: "Next",
-            tag: "div",
-            rect: CGRect(x: 10, y: 130, width: 80, height: 32),
-            fingerprint: "button|Next",
-            origin: "https://app.example",
-            isSensitive: false,
-            isEditable: false,
-            isSubmitLike: false
-        )
-        let confirmInputRef = PageRef(
-            raw: "g1-f0-e5",
-            generation: 1,
-            frameID: 0,
-            elementIndex: 5,
-            role: "textbox",
-            name: "Confirm Email",
-            tag: "input",
-            rect: CGRect(x: 10, y: 170, width: 160, height: 32),
-            fingerprint: "textbox|Confirm Email",
-            origin: "https://app.example",
-            isSensitive: false,
-            isEditable: true,
-            isSubmitLike: false
-        )
-        let refs = [sendRef, postRef, deleteRef, nextRef, confirmInputRef]
+        let refs: [PageRef] = [
+            .test(index: 1, role: "button", name: "Send"),
+            .test(index: 2, role: "button", name: "Publish"),
+            .test(index: 3, role: "button", name: "Delete"),
+            .test(index: 4, role: "button", name: "Next"),
+            .test(index: 5, role: "textbox", name: "Confirm Email"),
+        ]
         snapshotResult = AgentSnapshotResult(
             tree: refs.map { "[e\($0.elementIndex)] \($0.role) \"\($0.name)\"" }.joined(separator: "\n"),
             diff: "",
@@ -225,7 +156,6 @@ private actor HardeningTestBridge: OhmBrowserBridge {
         recordedActions.append((ref: ref, action: action))
         return AgentActResult(ok: true, ref: ref, action: action)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
         guard expression == AgentToolDispatcher.paymentPageQuery else { return "" }
         return OhmJSON.string([
@@ -423,29 +353,9 @@ struct AgentToolSchemaHardeningTests {
 
     @Test("Default BrowserBridgeProtocol.evaluateScript refuses non-nil expectedOrigin")
     func defaultEvaluateScriptRefusesUnverifiedOrigin() async throws {
-        struct UnverifiedBridge: OhmBrowserBridge {
+        struct UnverifiedBridge: StubOhmBrowserBridge {
             let tabID = UUID()
-            func listTabs(includePrivate: Bool) async -> [AgentTabSummary] { [] }
             func activeTabID() async -> UUID? { tabID }
-            func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
-                throw BrowserBridgeError.unsupportedAction("openTab")
-            }
-            func closeTab(id: UUID) async -> Bool { false }
-            func focusTab(id: UUID) async -> Bool { false }
-            func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
-            func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
-                -> AgentSnapshotResult
-            {
-                throw BrowserBridgeError.unsupportedAction("snapshot")
-            }
-            func readPage(tabID: UUID) async throws -> AgentPageReadResult {
-                throw BrowserBridgeError.unsupportedAction("readPage")
-            }
-            func act(tabID: UUID, ref: String, action: String, text: String?) async throws -> AgentActResult {
-                throw BrowserBridgeError.unsupportedAction("act")
-            }
-            func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
-            func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String { "" }
             func evaluateScript(tabID: UUID, expression: String) async throws -> String { "\"unchecked\"" }
         }
 

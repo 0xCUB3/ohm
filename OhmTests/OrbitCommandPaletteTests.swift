@@ -595,7 +595,7 @@ private func visited(_ address: String, from origin: PaletteOrigin) -> OrbitPale
 @MainActor
 private func makeModel(_ spaces: [SpaceState.Seed]) -> BrowserRootModel {
     let browser = BrowserStore.hostingPages(SessionState.Seed(spaces: spaces))
-    let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: PaletteTestAuthenticator())
+    let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: DeviceOwner())
     return BrowserRootModel(
         browser: browser,
         pages: BrowserPagePool(browser: browser),
@@ -604,9 +604,4 @@ private func makeModel(_ spaces: [SpaceState.Seed]) -> BrowserRootModel {
         windowState: nil,
         startupBehavior: .lastActiveTab
     )
-}
-
-@MainActor
-private final class PaletteTestAuthenticator: BrowserDeviceAuthenticating {
-    func authenticate(reason: String) async throws -> Bool { true }
 }

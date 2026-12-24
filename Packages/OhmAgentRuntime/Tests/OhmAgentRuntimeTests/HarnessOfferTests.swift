@@ -11,27 +11,23 @@ private struct RecordedAgent {
 
     /// `body` handles each message `m`, and answers with `say`.
     init(_ body: String) throws {
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("ohm-offer-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        executable = directory.appendingPathComponent("agent")
+        directory = try MockAgentScript.tempDirectory(prefix: "ohm-offer")
         let handler = body.split(separator: "\n", omittingEmptySubsequences: false).map { "    " + $0 }
-        try """
-        #!/usr/bin/env python3
-        import json, os, sys, time
-        if "features" in sys.argv or "--version" in sys.argv: sys.exit()
-        log = open(os.path.dirname(os.path.abspath(__file__)) + "/log", "a")
-        def say(m): print(json.dumps(m), flush=True)
-        for line in sys.stdin:
-            m = json.loads(line)
-            log.write(line); log.flush()
-        \(handler.joined(separator: "\n"))
-        """.write(to: executable, atomically: true, encoding: .utf8)
-        chmod(executable.path, 0o755)
+        executable = try MockAgentScript.writePython(
+            "agent", in: directory, imports: "json, os, sys, time",
+            body: """
+                if "features" in sys.argv or "--version" in sys.argv: sys.exit()
+                log = open(os.path.dirname(os.path.abspath(__file__)) + "/log", "a")
+                def say(m): print(json.dumps(m), flush=True)
+                for line in sys.stdin:
+                    m = json.loads(line)
+                    log.write(line); log.flush()
+                \(handler.joined(separator: "\n"))
+                """)
     }
 
     var log: [[String: Any]] {
-        ((try? String(contentsOf: directory.appendingPathComponent("log"), encoding: .utf8)) ?? "")
-            .split(separator: "\n").compactMap { OhmJSON.parseObject(String($0)) }
+        MockAgentScript.readJSONLines(at: directory.appendingPathComponent("log"))
     }
 
     func request(

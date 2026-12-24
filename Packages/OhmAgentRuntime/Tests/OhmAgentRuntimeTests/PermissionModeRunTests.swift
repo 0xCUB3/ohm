@@ -8,7 +8,7 @@ import Testing
 
 /// A small site map: a signed-in support page, an order history on another origin with a refund form, and a shop's
 /// checkout. Navigations and presses move the one tab, as a browser would.
-private actor RefundRunBridge: OhmBrowserBridge {
+private actor RefundRunBridge: StubOhmBrowserBridge {
     struct Page {
         var title: String
         var text: String
@@ -89,11 +89,9 @@ private actor RefundRunBridge: OhmBrowserBridge {
         -> AgentSnapshotResult
     {
         let refs = page.controls.enumerated().map { index, control in
-            PageRef(
-                raw: "g1-f0-e\(index + 1)", generation: 1, frameID: 0, elementIndex: index + 1, role: control.role,
-                name: control.name, tag: control.role, rect: .zero, fingerprint: control.name, origin: url,
-                isSensitive: false, isEditable: control.role == "textbox", isSubmitLike: control.submits,
-                href: control.href)
+            PageRef.test(
+                index: index + 1, role: control.role, name: control.name, tag: control.role, rect: .zero, origin: url,
+                isSubmitLike: control.submits, href: control.href)
         }
         return AgentSnapshotResult(
             tree: page.text, diff: "", generation: 1, url: url, title: page.title, refsCount: refs.count, refs: refs)
@@ -108,13 +106,9 @@ private actor RefundRunBridge: OhmBrowserBridge {
         await onAct?()
         return AgentActResult(ok: true, ref: ref, action: action)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
     func pageQuestion(tabID: UUID) async -> String? { question }
     func ref(at point: CGPoint?, tabID: UUID) async throws -> PageRef {
-        PageRef(
-            raw: "g1-f0-e1", generation: 1, frameID: 0, elementIndex: 1, role: "iframe", name: "", tag: "iframe",
-            rect: .zero, fingerprint: "", origin: "https://play.google.com", isSensitive: false, isEditable: false,
-            isSubmitLike: false)
+        .test(index: 1, role: "iframe", name: "", tag: "iframe", rect: .zero, origin: "https://play.google.com")
     }
     func act(
         tabID: UUID, ref: String, action: String, text: String?, clearFirst: Bool, expectedGeneration: Int?,

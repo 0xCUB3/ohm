@@ -246,12 +246,15 @@ public actor MemorySearchIndex {
     /// alphanumeric words, so pasted paragraphs stay fast and punctuation never reaches FTS5.
     static func queryTerms(from raw: String) -> [[String]] {
         var seen = Set<[String]>()
-        return raw.lowercased()
-            .split(whereSeparator: \.isWhitespace)
-            .map { $0.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty } }
-            .filter { !$0.isEmpty && seen.insert($0).inserted }
-            .prefix(32)
-            .map { $0 }
+        var result: [[String]] = []
+        for token in raw.lowercased().split(whereSeparator: \.isWhitespace) {
+            let words = token.split { $0.unicodeScalars.contains { !CharacterSet.alphanumerics.contains($0) } }
+                .map(String.init)
+            guard !words.isEmpty, seen.insert(words).inserted else { continue }
+            result.append(words)
+            if result.count == 32 { break }
+        }
+        return result
     }
 
     /// Ordered FTS5 match expressions (exact phrases, prefix phrases, any word), skipping repeats.

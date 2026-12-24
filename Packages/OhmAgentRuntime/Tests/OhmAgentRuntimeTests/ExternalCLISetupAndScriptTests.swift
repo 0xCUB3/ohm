@@ -8,7 +8,7 @@ import Testing
 @testable import OhmAgentRuntime
 
 /// A browser whose background tabs stay open until closed, and which records what reaches other apps.
-private actor ScriptBridge: OhmBrowserBridge {
+private actor ScriptBridge: StubOhmBrowserBridge {
     nonisolated let visible = AgentTabSummary(
         id: UUID(), title: "Mail", urlString: "https://mail.example.com/", isActive: true)
     private(set) var opened: [AgentTabSummary] = []
@@ -53,7 +53,6 @@ private actor ScriptBridge: OhmBrowserBridge {
     }
     func waitForNavigationSettle(tabID: UUID, timeoutMs: Int) async { settled.append(tabID) }
     func focusTab(id: UUID) async -> Bool { true }
-    func switchEngine(tabID: UUID, compatibility: Bool) async -> Bool { false }
     func snapshot(tabID: UUID, interactiveOnly: Bool, showHidden: Bool, selector: String?) async throws
         -> AgentSnapshotResult
     {
@@ -69,7 +68,6 @@ private actor ScriptBridge: OhmBrowserBridge {
         acts.append((tabID, ref, clearFirst))
         return AgentActResult(ok: true, ref: ref, action: action)
     }
-    func screenshot(tabID: UUID, annotated: Bool) async throws -> Data { Data() }
     func evaluateReadOnly(tabID: UUID, expression: String) async throws -> String {
         ([visible] + opened).first { $0.id == tabID }?.title ?? ""
     }

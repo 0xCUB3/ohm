@@ -2632,7 +2632,7 @@ final class BrowserAskArchiveTests: XCTestCase {
             accessPolicy: .deviceOwnerAuthentication)
         let lockedBrowser = BrowserStore.hostingPages(SessionState.Seed(spaces: [lockedSpace]))
         let lockedAccess = BrowserSpaceAccessController(
-            core: lockedBrowser.core, authenticator: DeviceLinkTestAuthenticator())
+            core: lockedBrowser.core, authenticator: DeviceOwner())
         XCTAssertFalse(
             OhmMacDeviceLinkHost.receiveSharedTab(
                 "https://example.org", in: lockedBrowser, spaceAccess: lockedAccess))
@@ -2803,7 +2803,7 @@ final class BrowserAskArchiveTests: XCTestCase {
         let privateBrowser = BrowserStore.hostingPages(
             SessionState.Seed(spaces: [privateSpace]), showing: privateSpace.id,
             workspaceKind: .private, core: core)
-        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: DeviceLinkTestAuthenticator())
+        let spaceAccess = BrowserSpaceAccessController(core: browser.core, authenticator: DeviceOwner())
 
         return DeviceLinkHostFixture(
             core: core,
@@ -2831,10 +2831,6 @@ private struct DeviceLinkHostFixture {
     let openWebTabID: UUID
     let lockedTabID: UUID
     let privateTabID: UUID
-}
-
-private final class DeviceLinkTestAuthenticator: BrowserDeviceAuthenticating {
-    func authenticate(reason _: String) async throws -> Bool { true }
 }
 
 @MainActor
