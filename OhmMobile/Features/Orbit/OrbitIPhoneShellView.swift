@@ -7,7 +7,11 @@ struct OrbitIPhoneShellView: View {
     let model: MobileBrowserRootModel
     let transientBrowsing: BrowserTransientBrowsingCoordinator
     let hasActiveDownloads: Bool
-    let onTogglePrivateBrowsing: () -> Void
+    /// The room the presentation leaves the bar.
+    let presentedBars: BrowserPresentation.Bars
+    let isKeyboardShown: Bool
+    let canAsk: Bool
+    let privateBrowsing: MobilePrivateBrowsingSwitch
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -23,14 +27,12 @@ struct OrbitIPhoneShellView: View {
     private var browser: BrowserStore { model.browser }
     private var pages: MobileBrowserPageStore { model.pages }
     private var spaceAccess: BrowserSpaceAccessController { model.spaceAccess }
-    private var presentation: BrowserPresentation { model.presentation }
-    private var activePage: MobileBrowserPage? { model.selectedSpaceIsLocked ? nil : model.selectedPage }
+    private var activePage: MobileBrowserPage? { model.selectedPage }
     private var isShowingEmptyState: Bool { browser.shownTab.map(OrbitMobileTokens.isStartSurface) ?? true }
     private var overview: OrbitMobileOverviewTransition { model.overview }
     /// The bar over the page. It collapses only over a page that scrolls.
     private var bars: BrowserPresentation.Bars {
-        let bars = presentation.bars
-        return bars == .collapsed && (activePage == nil || isShowingEmptyState) ? .full : bars
+        presentedBars == .collapsed && (activePage == nil || isShowingEmptyState) ? .full : presentedBars
     }
 
     /// A phone on its side has its bar along the top, as Safari's does.
@@ -69,12 +71,8 @@ struct OrbitIPhoneShellView: View {
     // MARK: - Body
 
     var body: some View {
-        let tabs =
-            browser.shownSpace.flatMap {
-                spaceAccess.isLocked($0) ? nil : OrbitUnboxedTabListView.orderedTabs(in: $0)
-            } ?? []
-        // Past the last tab a swipe makes a new one, unless that one is empty.
-        let canAddTab = !isShowingEmptyState && !model.selectedSpaceIsLocked && tabs.last?.id == browser.shownTab?.id
+        let tabs = model.neighboringTabs
+        let canAddTab = model.canAddTab(after: tabs)
 
         ZStack(alignment: barIsOnTop ? .top : .bottom) {
             Color(uiColor: .systemGroupedBackground).ignoresSafeArea()
@@ -90,7 +88,7 @@ struct OrbitIPhoneShellView: View {
                 canAddTab: canAddTab,
                 topBarInset: topBarInset,
                 safeArea: safeArea,
-                coversBottomSafeArea: !(bars == .hidden && presentation.isKeyboardShown),
+                coversBottomSafeArea: !(bars == .hidden && isKeyboardShown),
                 bottomInset: pageBottomInset
             )
             .background { OrbitMobileOverviewAnchor { overview.pageView = $0 } }
@@ -105,10 +103,11 @@ struct OrbitIPhoneShellView: View {
                     model: model,
                     tabs: tabs,
                     canAddTab: canAddTab,
+                    canAsk: canAsk,
                     scroll: scrollObserver,
                     bars: bars,
                     isOnTop: barIsOnTop,
-                    onTogglePrivateBrowsing: onTogglePrivateBrowsing
+                    privateBrowsing: privateBrowsing
                 )
                 .frame(maxWidth: barIsOnTop ? .infinity : OrbitMobileTokens.iphoneBarWidth)
                 .padding(.horizontal, barIsOnTop ? 8 : 16)
@@ -167,5 +166,16 @@ struct OrbitIPhoneShellView: View {
             scrollObserver.isCollapsed = { [model] in model.presentation.bars == .collapsed }
             scrollObserver.settle = { [model] in model.send(.scrolled(isCollapsed: $0)) }
         }
+    }
+}
+
+/// Compared by what it is given. Left to itself SwiftUI also compares the
+/// bytes between its values, which hold nothing and differ from one to the next.
+extension OrbitIPhoneShellView: Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.model === rhs.model && lhs.transientBrowsing === rhs.transientBrowsing
+            && lhs.privateBrowsing === rhs.privateBrowsing && lhs.hasActiveDownloads == rhs.hasActiveDownloads
+            && lhs.presentedBars == rhs.presentedBars && lhs.isKeyboardShown == rhs.isKeyboardShown
+            && lhs.canAsk == rhs.canAsk
     }
 }

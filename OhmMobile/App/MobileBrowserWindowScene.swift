@@ -159,9 +159,9 @@ struct MobileBrowserWindowScene: View {
                 windowState: model.windowState,
                 startupBehavior: model.startupBehavior,
                 window: windowContext,
-                togglePrivateBrowsing: togglePrivateBrowsing
+                togglePrivateBrowsing: togglePrivateBrowsing,
+                openInPrivateBrowsing: openInPrivateBrowsing
             )
-            .environment(\.mobileOpenInPrivateBrowsing) { url in openInPrivateBrowsing(url) }
         }
     }
 

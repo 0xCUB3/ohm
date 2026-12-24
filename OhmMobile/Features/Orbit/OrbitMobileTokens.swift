@@ -91,16 +91,17 @@ enum OrbitMobileTokens {
         tab.surface == .startPage || tab.nativeView == .gettingStarted
     }
 
+    /// What `tab` is called. Only an Ask tab reads `chat`, which changes with every word of a reply.
     @MainActor
     static func title(
         for tab: TabStateModel,
-        chat: BrowserAskThread?
+        chat: @autoclosure () -> BrowserAskThread?
     ) -> String {
         if isStartSurface(tab) {
             return String(localized: "Start Page")
         }
         if tab.nativeView == .ask {
-            return chat?.title ?? String(localized: "Ask")
+            return chat()?.title ?? String(localized: "Ask")
         }
         if tab.nativeView == .settings {
             return String(localized: "Settings")
@@ -357,11 +358,15 @@ struct OrbitMobilePeekOverlay: View {
                         HStack(alignment: .top, spacing: 10) {
                             peekCard(request: request, space: space)
                                 .frame(width: cardWidth, height: cardHeight)
-                                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .shadow(
-                                    color: .black.opacity(colorScheme == .dark ? 0.48 : 0.16),
-                                    radius: 24, x: 0, y: 12
-                                )
+                                .clipShape(.rect(cornerRadius: 12, style: .continuous))
+                                // A shape's shadow needs no look at the page that moves with it.
+                                .background {
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(Color(uiColor: .systemBackground))
+                                        .shadow(
+                                            color: .black.opacity(colorScheme == .dark ? 0.48 : 0.16),
+                                            radius: 24, x: 0, y: 12)
+                                }
                                 .offset(y: peekDragOffset * 0.85)
                                 .animation(
                                     reduceMotion || peekDragOffset != 0 ? nil : OrbitMobileTokens.tabMotion,

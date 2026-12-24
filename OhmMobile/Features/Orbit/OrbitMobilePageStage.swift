@@ -132,6 +132,225 @@ struct OrbitMobilePageStage: View {
     }
 }
 
+/// The two panes of an iPad's Split View and the gap between them, which a
+/// drag moves. Only the panes' widths follow the finger: neither the window
+/// around them nor the pages in them are made again for it.
+struct OrbitIPadSplitStage: View {
+    // MARK: - Types
+
+    private struct DragState: Equatable {
+        var isLockedHorizontal: Bool
+        var baseRatio: CGFloat
+        var displayedFraction: CGFloat
+        var isSnappedToCenter: Bool = false
+        var armedEdge: Edge? = nil
+    }
+
+    private final class DragSession {
+        var latest: DragState?
+    }
+
+    // MARK: - Variables
+
+    let model: MobileBrowserRootModel
+    let space: SpaceModel
+    /// The two tabs on screen.
+    let members: [TabStateModel]
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("orbit.ipad.splitRatio") private var splitRatio: Double = 0.5
+    @GestureState private var drag: DragState?
+    @State private var session = DragSession()
+    @State private var equalizeCount = 0
+
+    // MARK: - Body
+
+    var body: some View {
+        GeometryReader { proxy in
+            let gap = OrbitMobileTokens.ipadSplitGap
+            let totalWidth = max(1, proxy.size.width - gap)
+            let minPaneWidth: CGFloat = 200
+            let minEffectiveRatio: CGFloat =
+                totalWidth > minPaneWidth * 2 ? max(0.28, minPaneWidth / totalWidth) : 0.5
+            let maxEffectiveRatio: CGFloat =
+                totalWidth > minPaneWidth * 2 ? min(0.72, (totalWidth - minPaneWidth) / totalWidth) : 0.5
+            let storedRatio = min(maxEffectiveRatio, max(minEffectiveRatio, CGFloat(splitRatio)))
+            let isDraggingHorizontally = drag?.isLockedHorizontal == true
+            let canUnsplitByEdgeDrag = groupCount(containing: members[0].id) == 2 && !model.selectedSpaceIsLocked
+            let activeRatio: CGFloat =
+                if let drag, drag.isLockedHorizontal {
+                    drag.isSnappedToCenter
+                        ? 0.5
+                        : min(maxEffectiveRatio, max(minEffectiveRatio, drag.displayedFraction))
+                } else {
+                    storedRatio
+                }
+            let leadingWidth = max(minPaneWidth, min(totalWidth - minPaneWidth, totalWidth * activeRatio))
+            let trailingWidth = max(minPaneWidth, totalWidth - leadingWidth)
+            let effectiveRatio = leadingWidth / (leadingWidth + trailingWidth)
+            let armedEdge = isDraggingHorizontally ? drag?.armedEdge : nil
+
+            HStack(spacing: 0) {
+                OrbitIPadSplitCard(model: model, tab: members[0], space: space)
+                    .frame(width: leadingWidth)
+                    .opacity(armedEdge == .leading ? 0.55 : 1.0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: armedEdge)
+
+                // Exact 5 pt frosted gap with a narrow hit band so touches inside either pane stay unobstructed.
+                Color.clear
+                    .frame(width: gap)
+                    .overlay {
+                        if isDraggingHorizontally {
+                            Capsule()
+                                .fill(OrbitMobileTokens.grabberFill)
+                                .frame(width: 4, height: 36)
+                                .allowsHitTesting(false)
+                                .transition(.opacity.combined(with: .scale(scale: OrbitMobileTokens.entranceScale)))
+                        }
+                    }
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isDraggingHorizontally)
+                    .contentShape(Rectangle().inset(by: -8))
+                    .hoverEffect(.highlight)
+                    .zIndex(5)
+                    .accessibilityElement()
+                    .accessibilityLabel(Text("Resize Split Panes"))
+                    .accessibilityValue(Text("\(Int((effectiveRatio * 100).rounded()))%"))
+                    .accessibilityAdjustableAction { direction in
+                        let delta: Double
+                        switch direction {
+                        case .increment: delta = 0.05
+                        case .decrement: delta = -0.05
+                        @unknown default: return
+                        }
+                        let current = Double(effectiveRatio)
+                        let next = min(Double(maxEffectiveRatio), max(Double(minEffectiveRatio), current + delta))
+                        guard abs(next - current) > 0.001 else { return }
+                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                            splitRatio = next
+                        }
+                    }
+                    .onTapGesture(count: 2) {
+                        withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                            splitRatio = 0.5
+                        }
+                        equalizeCount += 1
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 10)
+                            .updating($drag) { value, state, _ in
+                                if state == nil {
+                                    let isHorizontal =
+                                        abs(value.translation.width) > abs(value.translation.height) * 1.35
+                                    let initial = DragState(
+                                        isLockedHorizontal: isHorizontal,
+                                        baseRatio: storedRatio,
+                                        displayedFraction: storedRatio
+                                    )
+                                    state = initial
+                                    session.latest = isHorizontal ? initial : nil
+                                }
+                                guard var current = state, current.isLockedHorizontal else { return }
+                                let rawFraction = current.baseRatio + value.translation.width / totalWidth
+                                let isSnapped = abs((rawFraction - 0.5) * totalWidth) <= 10
+                                current.displayedFraction =
+                                    isSnapped
+                                    ? 0.5
+                                    : min(maxEffectiveRatio, max(minEffectiveRatio, rawFraction))
+                                current.isSnappedToCenter = isSnapped
+                                current.armedEdge =
+                                    if canUnsplitByEdgeDrag {
+                                        rawFraction < 0.18
+                                            ? .leading
+                                            : (rawFraction > 0.82 ? .trailing : nil)
+                                    } else {
+                                        nil
+                                    }
+                                state = current
+                                session.latest = current
+                            }
+                            .onEnded { _ in
+                                let outcome = session.latest
+                                session.latest = nil
+                                guard let outcome, outcome.isLockedHorizontal else { return }
+                                if let armedEdge = outcome.armedEdge {
+                                    guard canUnsplitByEdgeDrag else { return }
+                                    switch armedEdge {
+                                    case .leading:
+                                        separateSplit(keeping: members[1].id)
+                                    case .trailing:
+                                        separateSplit(keeping: members[0].id)
+                                    default:
+                                        break
+                                    }
+                                } else if outcome.isSnappedToCenter {
+                                    withAnimation(reduceMotion ? nil : OrbitMobileTokens.tabMotion) {
+                                        splitRatio = 0.5
+                                    }
+                                } else {
+                                    splitRatio = Double(outcome.displayedFraction)
+                                }
+                            }
+                    )
+                    .onChange(of: drag == nil) { _, isNil in
+                        if isNil {
+                            session.latest = nil
+                        }
+                    }
+                    .sensoryFeedback(.alignment, trigger: equalizeCount)
+                    .sensoryFeedback(
+                        .selection,
+                        trigger: isDraggingHorizontally && drag?.isSnappedToCenter == true
+                    ) { wasSnapped, isSnapped in
+                        isSnapped && !wasSnapped
+                    }
+                    .sensoryFeedback(.selection, trigger: armedEdge) { oldEdge, newEdge in
+                        newEdge != nil && newEdge != oldEdge
+                    }
+
+                OrbitIPadSplitCard(model: model, tab: members[1], space: space)
+                    .frame(width: trailingWidth)
+                    .opacity(armedEdge == .trailing ? 0.55 : 1.0)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: armedEdge)
+            }
+        }
+    }
+
+    // MARK: - Actions
+
+    /// How many tabs the split of `tabID` has, on screen or not.
+    private func groupCount(containing tabID: UUID) -> Int {
+        let shown = model.presentedSplitMembers.count
+        guard let groupID = space.shownTab(tabID)?.splitGroupID else { return shown }
+        return max(shown, space.tabs.models.count { $0.splitGroupID == groupID })
+    }
+
+    private func separateSplit(keeping survivorID: UUID) {
+        guard !model.selectedSpaceIsLocked, groupCount(containing: survivorID) == 2 else { return }
+        model.focusSplitCard(survivorID)
+        if model.separateSplit(containing: survivorID) {
+            splitRatio = 0.5
+        }
+    }
+}
+
+/// One pane of a split, which a tap focuses.
+private struct OrbitIPadSplitCard: View {
+    let model: MobileBrowserRootModel
+    let tab: TabStateModel
+    let space: SpaceModel
+
+    var body: some View {
+        OrbitMobilePageCardView(
+            model: model,
+            tab: tab,
+            page: model.pages.residentPage(
+                matching: BrowserTabRuntimeAssignment(tabID: tab.id, spaceID: space.id, profileID: space.profileID)),
+            cornerRadius: OrbitMobileTokens.ipadWebViewCornerRadius,
+            onFocusTap: tab.id == model.browser.shownTab?.id ? nil : { model.focusSplitCard(tab.id) }
+        )
+    }
+}
+
 /// Moves one page with the drag. It alone reads where the finger is, so the
 /// page inside isn't made again for every point of it.
 struct OrbitMobileDraggedPage: ViewModifier {
