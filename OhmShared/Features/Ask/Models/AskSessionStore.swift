@@ -182,8 +182,13 @@ final class AskSessionStore {
     /// Whether this device runs Ask itself, which only a Mac does.
     var runsLocally: Bool { local != nil }
 
-    /// Local device display name used in host menus and host-side CLI commands.
-    var localHostDisplayName: String {
+    /// This device's name in the commands a person runs on another Mac.
+    var localHostDisplayName: String { Self.hostName() }
+
+    /// The same in the lists views draw again and again. Asking the system waits for another process.
+    private static let listedHostName = hostName()
+
+    private static func hostName() -> String {
         #if os(macOS)
             let rawName = Host.current().localizedName?.trimmingCharacters(in: .whitespacesAndNewlines)
             return (rawName?.isEmpty == false ? rawName : nil) ?? String(localized: "This Mac")
@@ -203,7 +208,7 @@ final class AskSessionStore {
         let localName: String
         let localSymbol: String
         #if os(macOS)
-            localName = localHostDisplayName
+            localName = Self.listedHostName
             localSymbol = localName.localizedCaseInsensitiveContains("book") ? "laptopcomputer" : "desktopcomputer"
         #else
             localName = String(localized: "This Mac")
