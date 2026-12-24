@@ -88,6 +88,8 @@ final class OrbitAskVisualDocument: NSObject {
 
     let webView: OrbitAskVisualWebView
     private let pack = AskPack.current
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
     /// Hears the visual's height each time it changes, with the width it has it at.
     var onState: ((OrbitAskVisualState) -> Void)?
     var onSize: (@MainActor (CGSize) -> Void)?
@@ -145,7 +147,7 @@ final class OrbitAskVisualDocument: NSObject {
             "kind": drawing.block.kind == .html ? "html" : drawing.block.kind.name,
             "theme": Self.theme(drawing.theme), "moments": drawing.hasMoments, "full": drawing.isFullSize,
         ]
-        if let state = drawing.state, let data = try? JSONEncoder().encode(state),
+        if let state = drawing.state, let data = try? encoder.encode(state),
             let object = try? JSONSerialization.jsonObject(with: data)
         {
             request["state"] = object
@@ -234,13 +236,13 @@ final class OrbitAskVisualDocument: NSObject {
         guard let answer = try await run(body, arguments), JSONSerialization.isValidJSONObject(answer) else {
             return nil
         }
-        return try JSONDecoder().decode(Value.self, from: JSONSerialization.data(withJSONObject: answer))
+        return try decoder.decode(Value.self, from: JSONSerialization.data(withJSONObject: answer))
     }
 
     fileprivate func receive(_ body: Any) {
         guard JSONSerialization.isValidJSONObject(body),
             let data = try? JSONSerialization.data(withJSONObject: body),
-            let post = try? JSONDecoder().decode(Post.self, from: data), post.generation == generation
+            let post = try? decoder.decode(Post.self, from: data), post.generation == generation
         else { return }
         if let state = post.state, data.count <= 256 * 1024 { onState?(state) }
         if let height = post.height, let width = post.width, height > 0 {

@@ -40,6 +40,10 @@ final class OrbitFaviconCache {
     // MARK: - Static Variables
 
     static let shared = OrbitFaviconCache()
+    private static let rgbColorSpace = CGColorSpaceCreateDeviceRGB()
+    private static let decodedCostLimit = 8 << 20
+    private static let rawCostLimit = 4 << 20
+    private static var isLoaded = false
 
     // MARK: - Variables
 
@@ -52,7 +56,23 @@ final class OrbitFaviconCache {
 
     private init() {
         cache.countLimit = 256
+        cache.totalCostLimit = Self.decodedCostLimit
         rawCache.countLimit = 256
+        rawCache.totalCostLimit = Self.rawCostLimit
+        Self.isLoaded = true
+    }
+
+    /// Drops decoded favicons and lightness cache under critical memory pressure.
+    func relieveMemoryPressure() {
+        cache.removeAllObjects()
+        rawCache.removeAllObjects()
+        darkMarks.removeAll()
+    }
+
+    /// Relieves memory pressure without instantiating the cache if unused.
+    static func relieveMemoryPressureIfLoaded() {
+        guard isLoaded else { return }
+        shared.relieveMemoryPressure()
     }
 
     // MARK: - Actions
@@ -66,7 +86,7 @@ final class OrbitFaviconCache {
         guard let decoded = decodeImage(data: icon.data, targetPixelSize: pixelSize) else {
             return nil
         }
-        cache.setObject(decoded, forKey: key)
+        cache.setObject(decoded, forKey: key, cost: Self.imageCost(decoded))
         return decoded
     }
 
@@ -86,7 +106,7 @@ final class OrbitFaviconCache {
             let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
             let context = CGContext(
                 data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
-                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                space: rgbColorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return false }
         context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
         guard let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return false }
@@ -107,8 +127,22 @@ final class OrbitFaviconCache {
             return cached
         }
         guard let decoded = OrbitPlatformImage(data: data) else { return nil }
-        rawCache.setObject(decoded, forKey: key)
+        rawCache.setObject(decoded, forKey: key, cost: data.count + Self.imageCost(decoded))
         return decoded
+    }
+
+    private static func imageCost(_ image: OrbitPlatformImage) -> Int {
+        #if os(macOS)
+            guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                return Int(image.size.width * image.size.height * 4)
+            }
+            return cgImage.bytesPerRow * cgImage.height
+        #else
+            guard let cgImage = image.cgImage else {
+                return Int(image.size.width * image.scale * image.size.height * image.scale * 4)
+            }
+            return cgImage.bytesPerRow * cgImage.height
+        #endif
     }
 
     private func decodeImage(data: Data, targetPixelSize: Int) -> OrbitPlatformImage? {

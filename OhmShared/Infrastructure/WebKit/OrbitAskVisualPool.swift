@@ -13,6 +13,7 @@ final class OrbitAskVisualPool {
     static let limit = 4
     /// How long a page no visual needs is kept for the next one.
     private static let idleTime = Duration.seconds(20)
+    private static var isLoaded = false
 
     // MARK: - Variables
 
@@ -23,7 +24,27 @@ final class OrbitAskVisualPool {
 
     var liveCount: Int { live.count }
 
+    // MARK: - Initializers
+
+    private init() {
+        Self.isLoaded = true
+    }
+
     // MARK: - Actions
+
+    /// Releases the idle visual page immediately under memory pressure.
+    func relieveMemoryPressure(_ level: MemoryPressureLevel) {
+        expiry?.cancel()
+        expiry = nil
+        idle = nil
+        if level == .critical { OrbitAskVisualModel.relieveMemoryPressure() }
+    }
+
+    /// Relieves memory pressure without creating the pool if Ask visuals were unused.
+    static func relieveMemoryPressureIfLoaded(_ level: MemoryPressureLevel) {
+        guard isLoaded else { return }
+        shared.relieveMemoryPressure(level)
+    }
 
     /// A page for `model`, taken from the visual shown longest ago when all are in use.
     func page(for model: OrbitAskVisualModel) -> OrbitAskVisualDocument {

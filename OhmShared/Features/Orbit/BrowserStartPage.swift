@@ -84,12 +84,17 @@ struct BrowserStartPage<Favorites: View>: View {
                                         .buttonStyle(.borderless)
                                 }
                             }
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns)) {
+                            LazyVGrid(columns: BrowserStartPageCard.gridColumns[columns - 1]) {
                                 ForEach(tabs.prefix(expanded ? tabs.count : columns * 3), id: \.tab.id) { entry in
                                     row {
                                         Text(verbatim: entry.tab.displayTitle).lineLimit(1)
                                     } action: {
-                                        guard closed.contains(where: { $0.tab.id == entry.tab.id }) else { return }
+                                        guard
+                                            space.archive.entries.contains(where: {
+                                                $0.tab.id == entry.tab.id && !$0.reason.isExplicitDeletion
+                                                    && $0.tab.surface.showsPage
+                                            })
+                                        else { return }
                                         reopen(entry.tab.id)
                                     }
                                 }
@@ -99,12 +104,12 @@ struct BrowserStartPage<Favorites: View>: View {
                     if !threads.isEmpty {
                         VStack(alignment: .leading, spacing: 12) {
                             Text("Recent Chats").font(Self.headingFont)
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns)) {
+                            LazyVGrid(columns: BrowserStartPageCard.gridColumns[columns - 1]) {
                                 ForEach(threads.prefix(columns * 3)) { thread in
                                     row {
                                         chatRow(thread)
                                     } action: {
-                                        guard chats.contains(where: { $0.id == thread.id }) else { return }
+                                        guard threads.contains(where: { $0.id == thread.id }) else { return }
                                         if let openChat {
                                             openChat(thread)
                                         } else {
@@ -175,7 +180,7 @@ struct BrowserStartPage<Favorites: View>: View {
                     .buttonStyle(.borderless)
                 }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns)) {
+            LazyVGrid(columns: BrowserStartPageCard.gridColumns[columns - 1]) {
                 ForEach(device.tabs.prefix(isExpanded ? device.tabs.count : few), id: \.id) { tab in
                     BrowserDeviceTabRow(
                         tab: tab, deviceName: device.device.name, sync: sync, card: BrowserStartPageCard(), open: open)
@@ -203,6 +208,7 @@ struct BrowserStartPage<Favorites: View>: View {
 
 /// What everything to click on a start page lies on.
 struct BrowserStartPageCard: ViewModifier {
+    static let gridColumns = (1...3).map { Array(repeating: GridItem(.flexible()), count: $0) }
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {

@@ -55,8 +55,9 @@ struct AutofillVault: Sendable {
     func loginChoices(_ kind: Choice.Kind) async throws -> [Choice] {
         let withCodes = kind == .code ? try await accountsWithCodes() : nil
         let uses = await uses.all()
+        let decoder = JSONDecoder()
         return try await logins.shown(under: locks.locks).compactMap { entry -> Choice? in
-            guard let login = try? JSONDecoder().decode(SavedLoginHeader.self, from: entry.current.item.metadata),
+            guard let login = try? decoder.decode(SavedLoginHeader.self, from: entry.current.item.metadata),
                 login.scope == .webForm, withCodes?.contains(entry.current.item.account) ?? true
             else { return nil }
             return Choice(
@@ -67,10 +68,13 @@ struct AutofillVault: Sendable {
     }
 
     func passkeyChoices(for parameters: ASPasskeyCredentialRequestParameters) async throws -> [Choice] {
-        try await passkeys.shown(under: locks.locks).compactMap { entry -> Choice? in
+        let decoder = JSONDecoder()
+        let rpID = parameters.relyingPartyIdentifier.lowercased()
+        return try await passkeys.shown(under: locks.locks).compactMap { entry -> Choice? in
             guard
-                let passkey = VaultPasskeyMetadata(account: entry.current.item.account, stored: entry.current.item.metadata),
-                passkey.rpId == parameters.relyingPartyIdentifier.lowercased(),
+                let passkey = VaultPasskeyMetadata(
+                    account: entry.current.item.account, stored: entry.current.item.metadata, using: decoder),
+                passkey.rpId == rpID,
                 parameters.allowedCredentials.isEmpty || parameters.allowedCredentials.contains(passkey.credentialID)
             else { return nil }
             return Choice(
@@ -81,9 +85,10 @@ struct AutofillVault: Sendable {
 
     private func accountsWithCodes() async throws -> Set<String> {
         guard let service = logins.companionService else { return [] }
+        let decoder = JSONDecoder()
         return Set(
             try await logins.store.items(in: service).filter {
-                (try? JSONDecoder().decode(SavedLoginExtrasSecret.self, from: $0.secret))?.codeLink != nil
+                (try? decoder.decode(SavedLoginExtrasSecret.self, from: $0.secret))?.codeLink != nil
             }.map(\.account))
     }
 
@@ -132,9 +137,11 @@ struct AutofillVault: Sendable {
 
     func holds(anyOf credentialIDs: [Data], for rpId: String) async -> Bool {
         let kept = (try? await passkeys.store.descriptorItems(in: passkeys.service)) ?? []
+        let decoder = JSONDecoder()
+        let lowercasedRPID = rpId.lowercased()
         return kept.contains { item in
-            VaultPasskeyMetadata(account: item.account, stored: item.metadata).map {
-                $0.rpId == rpId.lowercased() && credentialIDs.contains($0.credentialID)
+            VaultPasskeyMetadata(account: item.account, stored: item.metadata, using: decoder).map {
+                $0.rpId == lowercasedRPID && credentialIDs.contains($0.credentialID)
             } ?? false
         }
     }

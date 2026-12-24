@@ -23,7 +23,7 @@ extension DownloadState {
     var statusSummary: String {
         if phase.isComplete {
             if let total = telemetry.totalBytes, total > 0 {
-                return ByteCountFormatter.string(fromByteCount: Int64(clamping: total), countStyle: .file)
+                return Int64(clamping: total).formatted(.byteCount(style: .file))
             }
             return String(localized: "Downloaded")
         }

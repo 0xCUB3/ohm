@@ -23,6 +23,11 @@ enum BrowserVisitedLinkStyler {
                 stores[spaceID] = BrowserNativeVisitedLinkStore(configuration: configuration)?.store
             }
         }
+
+        /// Releases the visited-link store retained for a deleted Space.
+        static func remove(spaceID: UUID) {
+            stores.removeValue(forKey: spaceID)
+        }
     #endif
 
     /// Adds what `history` has that the page's store lacks, and empties the

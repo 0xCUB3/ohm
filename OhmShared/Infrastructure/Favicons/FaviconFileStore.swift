@@ -29,6 +29,13 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
     private let maximumFaviconByteCount: Int
     private let writeQueue: DispatchQueue
     private let fileManager = FileManager.default
+    /// Reused strictly on `writeQueue`.
+    private let propertyListDecoder = PropertyListDecoder()
+    private let propertyListEncoder: PropertyListEncoder = {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        return encoder
+    }()
 
     /// The production store, or nil when this process has no usable Application
     /// Support directory. A nil store means favicons live only in memory for the
@@ -117,7 +124,7 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
         let url = savedFaviconFileURL(tabID: tabID)
         return writeQueue.sync {
             guard let data = try? Data(contentsOf: url),
-                let favicon = try? PropertyListDecoder().decode(BrowserSavedFavicon.self, from: data),
+                let favicon = try? propertyListDecoder.decode(BrowserSavedFavicon.self, from: data),
                 !favicon.data.isEmpty
             else { return nil }
             return favicon
@@ -133,9 +140,7 @@ final class BrowserFaviconFileStore: BrowserFaviconStoring, @unchecked Sendable 
                 try? fileManager.removeItem(at: url)
                 return
             }
-            let encoder = PropertyListEncoder()
-            encoder.outputFormat = .binary
-            guard let encoded = try? encoder.encode(favicon) else { return }
+            guard let encoded = try? propertyListEncoder.encode(favicon) else { return }
             try? fileManager.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
             try? encoded.write(to: url, options: .atomic)
         }

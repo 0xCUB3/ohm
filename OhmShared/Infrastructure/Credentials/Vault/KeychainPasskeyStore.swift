@@ -45,8 +45,9 @@ actor KeychainPasskeyStore: VaultPasskeyStoring {
 
     func passkeys() async throws -> [VaultPasskeyMetadata] {
         await move.finish()
+        let decoder = JSONDecoder()
         let kept = try await library.shown(under: locks).compactMap {
-            VaultPasskeyMetadata(account: $0.current.item.account, stored: $0.current.item.metadata)
+            VaultPasskeyMetadata(account: $0.current.item.account, stored: $0.current.item.metadata, using: decoder)
         }
         return await withUses(kept).sorted { $0.createdAt < $1.createdAt }
     }
