@@ -101,7 +101,7 @@ final class BrowserChromeState {
         guard let space = browser.shownSpace, !spaceAccess.isLocked(space),
             browser.openNewTab() != nil
         else { return }
-        pages.select()
+        pages.leavePagePresentation()
         openLocation()
     }
 

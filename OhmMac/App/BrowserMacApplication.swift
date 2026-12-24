@@ -198,7 +198,8 @@ final class BrowserMacApplication {
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)
         }
-        Task(priority: .utility) { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
+        Task(priority: .utility) {
+            [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
             // Defer legacy policy migration past first window paint so launch avoids Keychain contention.
             try? await Task.sleep(for: .milliseconds(500))
             await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
@@ -395,6 +396,25 @@ final class BrowserMacApplication {
         }
         memoryPressure?.ohmIntelligence = { [unowned self] in intelligence }
         memoryPressure?.start()
+        if !usesIsolatedLaunch {
+            let watcher = OhmMenuBarWatcher.shared
+            watcher.browserPrivacyProvider = { [weak self] in
+                guard let self else { return (true, true) }
+                let isPrivate = self.privatePages.presentationWindow?.isKeyWindow == true
+                let isLocked = self.browser.shownSpace.map(self.spaceAccess.isLocked) ?? false
+                return (isPrivate, isLocked)
+            }
+            watcher.onOpenSettings = { [weak self] in
+                guard let self else { return }
+                let window = self.stackedWindowIDs.first ?? self.pages.windowID
+                if let space = self.browser.shownSpace {
+                    self.openSettings(.memory, for: BrowserSpaceRuntimeAssignment(space: space), in: window)
+                } else {
+                    self.openSettings(in: window)
+                }
+            }
+            watcher.start()
+        }
     }
 
     func browserWindowContent(_ model: BrowserMacWindowModel) -> some View {

@@ -94,9 +94,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private var marked: Set<UUID> = []
     /// The turn is over, and nothing it left running reaches a page.
     private var isReleased = false
+    private static let maxWarmAgentTabs = 6
+    private static let idleAgentTabTTL: Duration = .seconds(600)
+    private static let freshAgentTabGrace: Duration = .seconds(30)
+    private static var lastTouchedByTab: [UUID: ContinuousClock.Instant] = [:]
+
     /// Whether what it opens is the person's, as with an `ohm` command they ran, which is over before the next one
     /// works in the tab. A script's own tabs stay its own while it runs.
     private let opensForPerson: Bool
+    /// When true, background tabs opened by this bridge stay in `TabPlacement.Agent` after disconnect (for CLI reuse).
+    let keepsBackgroundAgentTabs: Bool
     var isRunningScript = false
     /// The tabs still opening, which the agent hasn't been told of.
     private var opening: Set<UUID> = []
@@ -111,10 +118,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     init(
         application: BrowserMacApplication, agentName: String = String(localized: "Ask"), agentClient: String? = nil,
-        agentID: UUID = UUID(), opensForPerson: Bool = false
+        agentID: UUID = UUID(), opensForPerson: Bool = false, keepsBackgroundAgentTabs: Bool = false
     ) {
         self.application = application
         self.opensForPerson = opensForPerson
+        self.keepsBackgroundAgentTabs = keepsBackgroundAgentTabs
         self.agentName = agentName
         self.agentClient = agentClient
         self.agentID = agentID
@@ -216,14 +224,67 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
+    /// Reaps forgotten unseen `TabPlacement.Agent` tabs owned by this agent (or all agents under memory pressure).
+    func reapIdleAgentTabs(in space: SpaceModel? = nil, keeping keepID: UUID? = nil, aggressively: Bool = false) {
+        let now = ContinuousClock.now
+        let targetSpaces = space.map { [$0] } ?? spaces()
+        for targetSpace in targetSpaces {
+            let candidates = targetSpace.tabs.models.filter { tab in
+                guard tab.placement == .agent, tab.id != keepID, !isShown(tab.id), !opening.contains(tab.id) else {
+                    return false
+                }
+                guard aggressively || tab.agentID == agentID else { return false }
+                guard desks[tab.id]?.question == nil else { return false }
+                return true
+            }
+            let sorted = candidates.sorted {
+                (Self.lastTouchedByTab[$0.id] ?? .now) < (Self.lastTouchedByTab[$1.id] ?? .now)
+            }
+            let overflow = max(0, sorted.count - (aggressively ? 0 : Self.maxWarmAgentTabs))
+            let store = normalWindowModels(over: targetSpace).first?.browser ?? activeBrowser
+            var closedAny = false
+            for (idx, tab) in sorted.enumerated() {
+                let touched = Self.lastTouchedByTab[tab.id]
+                let isFresh = touched.map { now - $0 < Self.freshAgentTabGrace } ?? false
+                let isExpired = touched.map { now - $0 > Self.idleAgentTabTTL } ?? false
+                guard aggressively || isExpired || (idx < overflow && !isFresh) else { continue }
+                if store?.closeSessionTab(tab.id, in: targetSpace.id) == true {
+                    Self.lastTouchedByTab.removeValue(forKey: tab.id)
+                    forget(tab.id)
+                    application.vault.clearTrackedSecrets(forTab: tab.id)
+                    closedAny = true
+                }
+            }
+            if closedAny { application.pages.reconcile() }
+        }
+    }
+
+    private func touchAgentTab(_ id: UUID) {
+        Self.lastTouchedByTab[id] = .now
+    }
+
     /// Opens `url` among the agent's own tabs, which takes nothing from the person: the core shows it in no window. A
     /// command's becomes theirs once it loads.
     /// Only a request to see it, which the dispatcher checks, shows it.
     func openTab(url: URL, background: Bool) async throws -> AgentTabSummary {
         guard !hasEnded, let space = workingSpace, !application.spaceAccess.isLocked(space),
-            let store = normalWindowModels(over: space).first?.browser ?? activeBrowser,
-            let id = store.openAgentTab(url, for: agentID, in: space.id)
+            let store = normalWindowModels(over: space).first?.browser ?? activeBrowser
         else { throw BrowserBridgeError.navigationFailed(url.absoluteString) }
+        // Reuse an existing idle background agent tab at the same URL instead of opening a duplicate.
+        if background,
+            let reusable = space.tabs.models.first(where: {
+                $0.placement == .agent && $0.agentID == agentID && $0.url == url.absoluteString
+                    && !isShown($0.id) && desks[$0.id]?.question == nil
+            })
+        {
+            touchAgentTab(reusable.id)
+            reapIdleAgentTabs(in: space, keeping: reusable.id)
+            return summary(of: reusable, in: space, activeID: await activeTabID())
+        }
+        guard let id = store.openAgentTab(url, for: agentID, in: space.id) else {
+            throw BrowserBridgeError.navigationFailed(url.absoluteString)
+        }
+        touchAgentTab(id)
         opening.insert(id)
         defer { opening.remove(id) }
         if !background { _ = await focusTab(id: id) }
@@ -237,6 +298,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             }
         }
         if opensForPerson, !isRunningScript, !background { keep(id, in: space) }
+        if background { reapIdleAgentTabs(in: space, keeping: id) }
         guard let (space, tab) = locate(id) else { throw BrowserBridgeError.tabNotFound(id) }
         return summary(of: tab, in: space, activeID: await activeTabID())
     }
@@ -1714,6 +1776,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             let page = hiddenCopies.page(tabID)
                 ?? locate(tabID).flatMap({ application.pages.agentPage(for: $0.1, in: $0.0) })
         else { throw BrowserBridgeError.tabNotFound(tabID) }
+        touchAgentTab(tabID)
         guard page.live.url.map({ URL(string: $0).map(Self.isReadable) ?? true }) ?? true else {
             throw BrowserBridgeError.scriptError("This is one of Ohm's own pages, which agents can't use.")
         }

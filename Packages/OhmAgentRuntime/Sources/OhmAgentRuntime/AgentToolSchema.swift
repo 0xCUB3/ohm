@@ -504,6 +504,18 @@ public enum AgentToolCatalog {
             inputSchemaJSON: #"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#,
             isDestructive: true
         ),
+        AgentToolDefinition(
+            name: "activity_recent",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"sinceHours":{"type":"number"},"app":{"type":"string"}}}"#,
+            isReadOnly: true, isIdempotent: true
+        ),
+        AgentToolDefinition(
+            name: "activity_search",
+            inputSchemaJSON:
+                #"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100},"sinceHours":{"type":"number"},"app":{"type":"string"}},"required":["query"]}"#,
+            isReadOnly: true, isIdempotent: true
+        ),
         // Ask-only host-confined project folder tools
         AgentToolDefinition(
             name: "workspace_create",
@@ -597,6 +609,7 @@ public enum AgentToolCatalog {
         "browser_network", "browser_spaces", "computer",
         "vault_new_password",
         "memory_recall", "memory_search", "memory_read", "memory_remember", "memory_forget",
+        "activity_recent", "activity_search",
     ]
 
     public static let mcpTools: [AgentToolDefinition] = allTools.filter { mcpToolNames.contains($0.name) }
@@ -1264,6 +1277,12 @@ public actor AgentToolDispatcher {
 
         case "memory_forget":
             return try await executeMemoryForget(args: args, context: context)
+
+        case "activity_recent":
+            return try await executeActivityRecent(args: args, context: context)
+
+        case "activity_search":
+            return try await executeActivitySearch(args: args, context: context)
 
         case "workspace_create":
             let folderName = try Self.string("name", in: args)
@@ -2018,6 +2037,29 @@ public actor AgentToolDispatcher {
     }
 
     // MARK: - Memory Tool Implementations
+
+    private func executeActivityRecent(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        let access = context.effectiveMemoryAccess
+        guard !access.isPrivateSpace else { return "[]" }
+        let limit = max(1, min(Self.intArg(args["limit"]) ?? 20, 100))
+        let since = Self.doubleArg(args["sinceHours"]).map { Date().addingTimeInterval(-max(0, $0) * 3_600) }
+        let app = (args["app"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rows = try await ActivityMemoryStore.shared.recent(
+            limit: limit, since: since, app: app?.isEmpty == true ? nil : app, context: access)
+        return try encodeCodable(rows)
+    }
+
+    private func executeActivitySearch(args: [String: Any], context: AgentPolicyContext) async throws -> String {
+        let access = context.effectiveMemoryAccess
+        guard !access.isPrivateSpace else { return "[]" }
+        let query = try Self.string("query", in: args)
+        let limit = max(1, min(Self.intArg(args["limit"]) ?? 20, 100))
+        let since = Self.doubleArg(args["sinceHours"]).map { Date().addingTimeInterval(-max(0, $0) * 3_600) }
+        let app = (args["app"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rows = try await ActivityMemoryStore.shared.search(
+            query: query, limit: limit, since: since, app: app?.isEmpty == true ? nil : app, context: access)
+        return try encodeCodable(rows)
+    }
 
     private func executeMemoryRecall(args: [String: Any], context: AgentPolicyContext) async throws -> String {
         let access = context.effectiveMemoryAccess

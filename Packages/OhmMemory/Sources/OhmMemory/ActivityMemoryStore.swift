@@ -355,13 +355,14 @@ public actor ActivityMemoryStore {
                 FROM activity
                 WHERE last_seen_at >= ?1 AND (LOWER(app_name) = ?2 OR LOWER(bundle_id) = ?2)
                 ORDER BY last_seen_at DESC, id DESC
-                LIMIT \(clampedLimit)
+                LIMIT ?3
                 """
             return try queryRows(
                 handle, sql,
                 bind: { stmt in
                     sqlite3_bind_double(stmt, 1, sinceSeconds)
                     bindText(stmt, 2, appFilter)
+                    sqlite3_bind_int(stmt, 3, clampedLimit)
                 },
                 row: readRecord
             )
@@ -372,12 +373,13 @@ public actor ActivityMemoryStore {
             FROM activity
             WHERE last_seen_at >= ?1
             ORDER BY last_seen_at DESC, id DESC
-            LIMIT \(clampedLimit)
+            LIMIT ?2
             """
         return try queryRows(
             handle, sql,
             bind: { stmt in
                 sqlite3_bind_double(stmt, 1, sinceSeconds)
+                sqlite3_bind_int(stmt, 2, clampedLimit)
             },
             row: readRecord
         )
@@ -425,7 +427,7 @@ public actor ActivityMemoryStore {
                     WHERE activity_fts MATCH ?1 AND a.last_seen_at >= ?2
                       AND (LOWER(a.app_name) = ?3 OR LOWER(a.bundle_id) = ?3)
                     ORDER BY bm25(activity_fts, 2.5, 3.0, 1.5, 1.0) ASC
-                    LIMIT \(candidateLimit)
+                    LIMIT ?4
                     """
                 rows = try queryRows(
                     handle, sql,
@@ -433,6 +435,7 @@ public actor ActivityMemoryStore {
                         bindText(stmt, 1, expression)
                         sqlite3_bind_double(stmt, 2, sinceSeconds)
                         bindText(stmt, 3, appFilter)
+                        sqlite3_bind_int(stmt, 4, candidateLimit)
                     },
                     row: { (self.readRecord($0), sqlite3_column_double($0, 10)) }
                 )
@@ -444,13 +447,14 @@ public actor ActivityMemoryStore {
                     JOIN activity a ON a.id = activity_fts.rowid
                     WHERE activity_fts MATCH ?1 AND a.last_seen_at >= ?2
                     ORDER BY bm25(activity_fts, 2.5, 3.0, 1.5, 1.0) ASC
-                    LIMIT \(candidateLimit)
+                    LIMIT ?3
                     """
                 rows = try queryRows(
                     handle, sql,
                     bind: { stmt in
                         bindText(stmt, 1, expression)
                         sqlite3_bind_double(stmt, 2, sinceSeconds)
+                        sqlite3_bind_int(stmt, 3, candidateLimit)
                     },
                     row: { (self.readRecord($0), sqlite3_column_double($0, 10)) }
                 )

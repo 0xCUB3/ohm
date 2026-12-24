@@ -32,6 +32,7 @@ struct OhmCLI {
             case "guide": handleGuide(rest)
             case "skills": handleSkills(rest)
             case "memory": await handleMemory(rest)
+            case "activity": await handleActivity(rest)
             case "doctor": handleDoctor(target: target)
             case "session": await handleSession(rest)
             case "repl": await handleREPL(rest, target: target)
@@ -102,6 +103,7 @@ struct OhmCLI {
                       [--scope user|project] [--binary <path>] [--json]
           ohm session list|resume|steer|queue|stop|archive|delete [args]
           ohm memory search|list|show|path [--space <id>] [--json] [--incognito] [args]
+          ohm activity recent|search <query>|status|on|off|clear [--app <name>] [--limit <n>] [--since-hours <h>] [--json] [--incognito]
           ohm doctor
           ohm guide [repl]
 
@@ -953,6 +955,10 @@ struct OhmCLI {
         }
 
         let root = MemoryVault.defaultRootDirectory
+        if action == "activity" {
+            await handleActivity(Array(args.dropFirst()))
+            return
+        }
         if action == "path" {
             print(root.path)
             return
@@ -1015,6 +1021,140 @@ struct OhmCLI {
             }
         } catch {
             fail("ohm memory: \(error)")
+        }
+    }
+
+    private static func handleActivity(_ args: [String]) async {
+        let usage =
+            "Usage: ohm activity recent|search <query>|status|on|off|clear [--app <name>] [--limit N] [--since-hours H] [--json] [--incognito]"
+        let action = args.first ?? "recent"
+        let rest = args.isEmpty ? [] : Array(args.dropFirst())
+        var asJSON = false
+        var isPrivate = false
+        var appFilter: String?
+        var limit = 20
+        var sinceHours: Double?
+        var olderThanHours: Double?
+        var confirmed = false
+        var positional: [String] = []
+        var i = 0
+        while i < rest.count {
+            switch rest[i] {
+            case "--json":
+                asJSON = true
+                i += 1
+            case "--incognito":
+                isPrivate = true
+                i += 1
+            case "--yes":
+                confirmed = true
+                i += 1
+            case "--app":
+                guard i + 1 < rest.count else { fail("ohm activity: --app requires a value", code: 2) }
+                appFilter = rest[i + 1]
+                i += 2
+            case "--limit":
+                guard i + 1 < rest.count, let n = Int(rest[i + 1]), n > 0 else {
+                    fail("ohm activity: --limit requires a positive integer", code: 2)
+                }
+                limit = n
+                i += 2
+            case "--since-hours":
+                guard i + 1 < rest.count, let h = Double(rest[i + 1]), h > 0 else {
+                    fail("ohm activity: --since-hours requires a positive number", code: 2)
+                }
+                sinceHours = h
+                i += 2
+            case "--older-than-hours":
+                guard i + 1 < rest.count, let h = Double(rest[i + 1]), h > 0 else {
+                    fail("ohm activity: --older-than-hours requires a positive number", code: 2)
+                }
+                olderThanHours = h
+                i += 2
+            default:
+                positional.append(rest[i])
+                i += 1
+            }
+        }
+
+        let store = ActivityMemoryStore.shared
+        let context = MemoryAccessContext(spaceID: nil, isPrivateSpace: isPrivate)
+        let since = sinceHours.map { Date().addingTimeInterval(-$0 * 3_600) }
+
+        do {
+            switch action {
+            case "recent":
+                let rows = try await store.recent(limit: limit, since: since, app: appFilter, context: context)
+                if asJSON {
+                    printJSON(rows)
+                } else if rows.isEmpty {
+                    print("No recorded activity.")
+                } else {
+                    let fmt = ISO8601DateFormatter()
+                    for row in rows {
+                        let ts = fmt.string(from: row.lastSeenAt)
+                        let urlPart = row.url.map { " (\($0))" } ?? ""
+                        print("\(ts)\t\(row.appName)\t\(row.windowTitle)\(urlPart)")
+                        if !row.summaryText.isEmpty {
+                            let snippet = row.summaryText.replacingOccurrences(of: "\n", with: " ").prefix(160)
+                            print("  \(snippet)")
+                        }
+                    }
+                }
+            case "search":
+                let query = positional.joined(separator: " ")
+                guard !query.isEmpty else { fail("Usage: ohm activity search <query>", code: 2) }
+                let rows = try await store.search(
+                    query: query, limit: limit, since: since, app: appFilter, context: context)
+                if asJSON {
+                    printJSON(rows)
+                } else if rows.isEmpty {
+                    print("No matching activity.")
+                } else {
+                    let fmt = ISO8601DateFormatter()
+                    for row in rows {
+                        let ts = fmt.string(from: row.lastSeenAt)
+                        let urlPart = row.url.map { " (\($0))" } ?? ""
+                        print("\(ts)\t\(row.appName)\t\(row.windowTitle)\(urlPart)")
+                    }
+                }
+            case "status":
+                let prefs = ActivityWatcherPreferences.load()
+                let stats = try await store.stats()
+                if asJSON {
+                    struct StatusPayload: Encodable {
+                        let enabled: Bool
+                        let menuBarItem: Bool
+                        let screenTextCapture: Bool
+                        let retentionDays: Int
+                        let stats: ActivityStoreStats
+                    }
+                    printJSON(
+                        StatusPayload(
+                            enabled: prefs.isEnabled, menuBarItem: prefs.showsMenuBarItem,
+                            screenTextCapture: prefs.screenTextCaptureEnabled,
+                            retentionDays: prefs.retentionPeriod.days, stats: stats))
+                } else {
+                    print(
+                        "Activity Watcher: \(prefs.isEnabled ? "on" : "off") (menu bar: \(prefs.showsMenuBarItem ? "on" : "off"), retention: \(prefs.retentionPeriod.days)d, rows: \(stats.rowCount), size: \(stats.databaseBytes) B)"
+                    )
+                }
+            case "on", "off":
+                var prefs = ActivityWatcherPreferences.load()
+                prefs.isEnabled = (action == "on")
+                if action == "on" { prefs.showsMenuBarItem = true }
+                prefs.save()
+                print("Activity Watcher \(prefs.isEnabled ? "enabled" : "disabled").")
+            case "clear":
+                guard confirmed else { fail("Usage: ohm activity clear [--older-than-hours H] --yes", code: 2) }
+                let cutoff = olderThanHours.map { Date().addingTimeInterval(-$0 * 3_600) }
+                let deleted = try await store.clear(olderThan: cutoff)
+                print("Cleared \(deleted) activity rows.")
+            default:
+                fail(usage, code: 2)
+            }
+        } catch {
+            fail("ohm activity: \(error)")
         }
     }
 

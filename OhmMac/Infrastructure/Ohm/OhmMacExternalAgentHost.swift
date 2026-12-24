@@ -51,6 +51,10 @@ final class OhmMacExternalAgentHost {
         /// they would be; one a script still running only borrowed closes.
         func end() {
             bridge.release()
+            if bridge.keepsBackgroundAgentTabs {
+                bridge.reapIdleAgentTabs()
+                return
+            }
             bridge.keepOwnTabs(except: repl?.borrowedTabs ?? [])
             bridge.closeOwnTabs()
         }
@@ -60,6 +64,10 @@ final class OhmMacExternalAgentHost {
     private final class Question: Sendable {}
 
     // MARK: - Static Variables
+
+    /// Shared stable agent ID for one-shot CLI background tabs so they stay hidden in `TabPlacement.Agent`
+    /// across separate `ohm` commands and are automatically garbage-collected when idle.
+    private static let sharedCLIAgentID = UUID(uuidString: "00000000-0000-4000-8000-00000000c111")!
 
     /// Where Settings keeps whether the command line may reach Ohm.
     static let enabledKey = "ohm.cli.isEnabled"
@@ -349,7 +357,9 @@ final class OhmMacExternalAgentHost {
         let connectionID = identity.connectionID
         let bridge = OhmOhmBrowserBridge(
             application: application, agentName: String(localized: "Command Line"), agentClient: "ohm-cli",
-            opensForPerson: identity.isOneCommand)
+            agentID: identity.isOneCommand ? Self.sharedCLIAgentID : UUID(),
+            opensForPerson: identity.isOneCommand,
+            keepsBackgroundAgentTabs: identity.isOneCommand)
         bridge.homeSpaceID = identity.spaceID
         if let chatID = identity.chatID {
             // A chat Ohm hasn't heard about, such as after it opened again, reads no tab until it has.

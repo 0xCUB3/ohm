@@ -176,6 +176,11 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
     public static let didChangeNotification = Notification.Name("app.ohm.activityWatcher.preferencesDidChange")
     public static let historyDidChangeNotification = Notification.Name("app.ohm.activityWatcher.historyDidChange")
 
+    /// Shared defaults domain (`app.ohm.browser`) so both `Ohm.app` and the standalone `ohm` CLI read/write the same settings.
+    public static var sharedDefaults: UserDefaults {
+        UserDefaults(suiteName: "app.ohm.browser") ?? .standard
+    }
+
     // MARK: - Variables
 
     public var isEnabled: Bool
@@ -205,7 +210,9 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
 
     // MARK: - Actions - Persistence
 
-    public static func load(from defaults: UserDefaults = .standard) -> ActivityWatcherPreferences {
+    public static func load(from defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults)
+        -> ActivityWatcherPreferences
+    {
         let rawDays = defaults.integer(forKey: retentionDaysKey)
         let period = ActivityRetentionPeriod(rawValue: rawDays) ?? .sevenDays
         return ActivityWatcherPreferences(
@@ -218,7 +225,7 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
         )
     }
 
-    public func save(to defaults: UserDefaults = .standard, notify: Bool = true) {
+    public func save(to defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults, notify: Bool = true) {
         defaults.set(isEnabled, forKey: Self.enabledKey)
         defaults.set(showsMenuBarItem, forKey: Self.showsMenuBarItemKey)
         defaults.set(screenTextCaptureEnabled, forKey: Self.screenTextCaptureKey)
@@ -227,6 +234,9 @@ public struct ActivityWatcherPreferences: Sendable, Equatable {
         defaults.set(excludedDomains, forKey: Self.excludedDomainsKey)
         if notify {
             NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+            #if os(macOS)
+                DistributedNotificationCenter.default().post(name: Self.didChangeNotification, object: nil)
+            #endif
         }
     }
 }

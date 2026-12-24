@@ -36,6 +36,7 @@ final class OhmMenuBarWatcher: NSObject {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var distributedObservers: [NSObjectProtocol] = []
     private var preferencesObserver: NSObjectProtocol?
+    private var distributedPreferencesObserver: NSObjectProtocol?
     private var cachedObservationCount = 0
     private var isStarted = false
 
@@ -43,7 +44,10 @@ final class OhmMenuBarWatcher: NSObject {
 
     // MARK: - Initializers
 
-    init(store: ActivityMemoryStore = .shared, defaults: UserDefaults = .standard) {
+    init(
+        store: ActivityMemoryStore = .shared,
+        defaults: UserDefaults = ActivityWatcherPreferences.sharedDefaults
+    ) {
         self.store = store
         self.defaults = defaults
         preferences = ActivityWatcherPreferences.load(from: defaults)
@@ -69,6 +73,15 @@ final class OhmMenuBarWatcher: NSObject {
                 self?.reloadPreferences()
             }
         }
+        distributedPreferencesObserver = DistributedNotificationCenter.default().addObserver(
+            forName: ActivityWatcherPreferences.didChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.reloadPreferences()
+            }
+        }
 
         syncPresentationAndObservers()
     }
@@ -81,6 +94,10 @@ final class OhmMenuBarWatcher: NSObject {
         if let preferencesObserver {
             NotificationCenter.default.removeObserver(preferencesObserver)
             self.preferencesObserver = nil
+        }
+        if let distributedPreferencesObserver {
+            DistributedNotificationCenter.default().removeObserver(distributedPreferencesObserver)
+            self.distributedPreferencesObserver = nil
         }
         removeStatusItem()
         gate.closeStore()
