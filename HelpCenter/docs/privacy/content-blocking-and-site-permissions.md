@@ -21,7 +21,7 @@ Each of these is a set of filter lists, and you can choose the lists yourself:
 - **Add List** takes one address or several, pasted text, or files. A list from an address stays up to date like the built-in ones. You can name it and choose its category.
 - **My Filters** is a plain editor for rules of your own, in the syntax uBlock Origin uses. It says which lines Ohm can't use and why, and can import and export them.
 
-**Update Lists** says how often Ohm looks for new versions, and **Update Now** looks at once. **Export** and **Import** carry all of it to another device in one file. Ad blocking settings stay on the device and don't sync.
+**Update Lists** says how often Ohm looks for new versions, and **Update Now** looks at once. **Export** and **Import** carry all of it to another device in one file. With [Sync](../spaces/sync-across-devices.md) on, your other devices follow by themselves. A list for phones follows only your phones and tablets, or only your Macs.
 
 To hide something the lists miss, choose **Hide Elements** from the shield in the Mac's toolbar, from the **Page** menu or by right-clicking the page, or from the page menu in the address bar on iPhone and iPad. Click or tap what you want to hide, and it goes at once. Press and drag away from it to take in something bigger. Undo brings the last one back, and **Done** keeps the rest hidden. To bring something back later, open the shield on Mac, or **Ad Blocker** in the page menu on iPhone and iPad, and choose **Show** beside it, or choose **Show Hidden Elements** from the Page menu for all of it.
 

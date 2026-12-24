@@ -13,7 +13,7 @@ public sealed record MergePeerSyncRecords(IReadOnlyList<SyncRecord> Records) : C
     internal override IncomingSyncRecords? Apply(NativeSessionAuthority workspace, CloudSyncTurn turn) {
         turn.Sync.Flush();
         var journal = turn.Sync.Snapshot;
-        var records = new IncomingSyncRecords([.. Records.Where(journal.TakesFromPeer)]);
+        var records = new IncomingSyncRecords([.. turn.Session(Records, SettingsSource.Peer).Where(journal.TakesFromPeer)]);
         if (!records.IsEmpty) workspace.Converging(turn.Sync, records, replacing: false, turn.Now, turn.Ids, turn.CommitGate, markPending: true);
         return records;
     }

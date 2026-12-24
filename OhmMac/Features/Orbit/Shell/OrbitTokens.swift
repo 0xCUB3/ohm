@@ -40,6 +40,9 @@ enum OrbitTokens {
     static let hoverFade = Animation.easeInOut(duration: 0.15)
     /// Tabs opening, closing and trading places, in every layout.
     static let tabMotion = Animation.smooth(duration: 0.28)
+    /// What changes with a sidebar that opens or closes, for as long as AppKit takes to move one. Anything longer has
+    /// the page's pane laid out again and again once the sidebar is still.
+    static let paneMotion = Animation.easeInOut(duration: 0.23)
     static let microSpring = Animation.spring(duration: 0.13, bounce: 0)
     static let sidebarOpenSpring = morphSpring
     static let selectorSpring = microSpring

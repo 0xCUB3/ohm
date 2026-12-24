@@ -43,7 +43,6 @@ enum BrowserMediaSessionContentBridge {
           let didObservePlayback = false;
           const qualifiedElements = new Map();
           const interacted = new WeakSet();
-          const observedElements = new WeakSet();
           const observedRoots = new WeakSet();
           let pageActive = true;
           let scheduled = false;
@@ -406,14 +405,15 @@ enum BrowserMediaSessionContentBridge {
             syncObservation();
             post({});
           };
-          // Attribute changes matter only to a player the page already has, so
-          // the document's class and style churn is observed only while it has
-          // one. Its roots: the document and each open shadow root found in it.
-          const childListOptions = { childList:true, subtree:true };
-          const attributeOptions = { childList:true, subtree:true, attributes:true,
+          // Watching a page that keeps rebuilding its DOM costs it every
+          // insertion, so nothing is watched until the page has a player. One
+          // in the document announces itself through the media events captured
+          // below; the page is walked for those in open shadow roots when it
+          // loads and when the person presses something.
+          const observerOptions = { childList:true, subtree:true, attributes:true,
             attributeFilter:["controls", "src", "hidden", "inert", "aria-hidden", "role", "class", "style"] };
           const observedRootList = new Set([document]);
-          let observesAttributes = false;
+          let observes = false;
           const syncObservation = () => {
             for (const root of observedRootList) {
               if (root !== document && !root.host?.isConnected) {
@@ -422,10 +422,10 @@ enum BrowserMediaSessionContentBridge {
               }
             }
             const needed = knownElements.size > 0;
-            if (needed === observesAttributes) return;
-            observesAttributes = needed;
-            // Observing a root again replaces its options.
-            for (const root of observedRootList) observer.observe(root, needed ? attributeOptions : childListOptions);
+            if (needed === observes) return;
+            observes = needed;
+            if (!needed) observer.disconnect();
+            else for (const root of observedRootList) observer.observe(root, observerOptions);
           };
           const forgetDisconnected = () => {
             for (const element of knownElements) {
@@ -437,20 +437,17 @@ enum BrowserMediaSessionContentBridge {
           const discover = root => {
             if (!root.querySelectorAll) return;
             const inspect = element => {
-              if (element instanceof HTMLMediaElement && knownElements.size < 32) {
-                knownElements.add(element);
-                if (!observedElements.has(element)) {
-                  observedElements.add(element);
-                  for (const type of mediaEvents) element.addEventListener(type, observeMedia);
-                }
-              }
+              if (element instanceof HTMLMediaElement && knownElements.size < 32) knownElements.add(element);
               const shadow = element.shadowRoot;
-              if (shadow && !observedRoots.has(shadow)) {
+              if (!shadow) return;
+              if (!observedRoots.has(shadow)) {
                 observedRoots.add(shadow);
                 observedRootList.add(shadow);
-                observer.observe(shadow, observesAttributes ? attributeOptions : childListOptions);
-                discover(shadow);
+                for (const type of mediaEvents) shadow.addEventListener(type, observeMedia, { capture:true, passive:true });
+                if (observes) observer.observe(shadow, observerOptions);
               }
+              // A known root is walked again: nothing may have watched it since.
+              discover(shadow);
             };
             inspect(root);
             let visited = 0;
@@ -475,7 +472,7 @@ enum BrowserMediaSessionContentBridge {
             syncObservation();
           };
           const queueDiscovery = node => {
-            if (node.nodeType !== Node.ELEMENT_NODE || pendingRoots.has(document)) return;
+            if ((node.nodeType !== Node.ELEMENT_NODE && node !== document) || pendingRoots.has(document)) return;
             if (pendingRoots.size >= 256) { pendingRoots.clear(); pendingRoots.add(document); }
             else pendingRoots.add(node);
             if (discoveryTimer !== null) return;
@@ -486,14 +483,21 @@ enum BrowserMediaSessionContentBridge {
           };
           const observer = new MutationObserver(records => {
             for (const record of records) for (const node of record.addedNodes) queueDiscovery(node);
-            if (knownElements.size || qualifiedElements.size) schedule();
+            schedule();
           });
-          observer.observe(document, childListOptions);
           discover(document);
           syncObservation();
+          for (const type of ['DOMContentLoaded', 'load']) {
+            addEventListener(type, () => queueDiscovery(document), { once:true });
+          }
           for (const type of mediaEvents) document.addEventListener(type, observeMedia, { capture:true, passive:true });
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === 'keydown' && ![' ', 'Enter', 'k', 'K'].includes(event.key))) return;
+            // A press may be the first sign of a player in a shadow root.
+            if (!knownElements.size) {
+              if (event.type === 'keydown') queueDiscovery(document);
+              else { discover(document); syncObservation(); }
+            }
             for (const media of knownElements) {
               let container = media;
               for (let depth = 0; container && depth < 4; depth++, container = parentOf(container)) {

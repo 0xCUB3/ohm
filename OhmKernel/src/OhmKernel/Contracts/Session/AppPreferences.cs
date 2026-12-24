@@ -13,8 +13,8 @@ namespace OhmKernel.Contracts;
 /// keyboard or the Quit menu item asks first, how the command palette ranks
 /// and arranges what it offers, whether the sidebar offers Tidy or shows
 /// Now Playing, and whether a window closes with its last open tab. Translation rules are in
-/// ordinal order of their source language. They stay on this device and never
-/// become sync records.
+/// ordinal order of their source language. The session keeps them out of its
+/// own sync, and `BehaviorSettings` syncs them.
 public sealed record AppPreferences(StartupBehavior Startup, bool OffersTranslation, bool AutomaticallyTranslates,
     IReadOnlyList<TranslationRule> TranslationRules, bool ChecksSpelling, bool AutomaticallyEntersPictureInPicture,
     SavedTabClosePolicy PinnedTabClose, SavedTabClosePolicy SavedTabClose, bool SavedTabFaviconReturnsToSavedUrl,

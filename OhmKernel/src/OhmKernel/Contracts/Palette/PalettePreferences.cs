@@ -13,7 +13,7 @@ public sealed record PaletteSourceChoice(PaletteSource Source, bool IsEnabled, i
 #endregion
 
 /// How the command palette ranks and arranges what it offers, which this
-/// device keeps among its app-wide preferences and never syncs: whether rows
+/// device keeps among its app-wide preferences: whether rows
 /// stay under a header for their kind or blend into one ranked list, which
 /// kinds it offers, in what order and how many rows each shows, whether one
 /// best row leads, whether an open tab outranks history for the same site,

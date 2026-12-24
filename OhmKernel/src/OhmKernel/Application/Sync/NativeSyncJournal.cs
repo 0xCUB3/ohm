@@ -415,8 +415,12 @@ public sealed class NativeSyncJournal {
 
     /// What this device offers a linked one: every record that may leave it,
     /// by version, without what it holds.
-    internal SyncManifest Manifest() => new([.. records.Values.Select(json => new SyncJournalRecord(json)).Where(Leaves)
-        .Select(record => new SyncManifestEntry(record.Reference, record.SpaceId, record.Version, record.IsTombstone))]);
+    internal IReadOnlyList<SyncManifestEntry> Manifest() => [.. records.Values.Select(json => new SyncJournalRecord(json)).Where(Leaves)
+        .Select(record => new SyncManifestEntry(record.Reference, record.SpaceId, record.Version, record.IsTombstone))];
+
+    /// Every record of the kinds `takes` that may leave this device.
+    internal IEnumerable<SyncRecord> UploadingKinds(Func<SyncRecordKind, bool> takes) => records.Values.Select(json => new SyncJournalRecord(json).Reference)
+        .Where(record => takes(record.Kind)).Select(Uploading).OfType<SyncRecord>();
 
     /// Whether the journal holds the record `reference` names.
     internal bool Holds(SyncRecordReference reference) => records.ContainsKey(reference.Kind.RecordName(reference.Id));
@@ -465,11 +469,12 @@ public sealed class NativeSyncJournal {
     /// uploaded converts with the same arithmetic, and one it downloaded
     /// converts back exactly. Comparing in the journal's form would see the
     /// last bit of a converted date differ where nothing did.
-    internal CloudContentComparison Comparing(IReadOnlyList<SyncRecord> cloud, bool holdsNothing) {
+    internal CloudContentComparison Comparing(IReadOnlyList<SyncRecord> cloud, bool holdsNothing, IReadOnlySet<SyncPart> off) {
         IReadOnlyDictionary<string, JsonObject> device = holdsNothing ? new Dictionary<string, JsonObject>()
-            : records.Where(record => Leaves(new(record.Value))).ToDictionary(StringComparer.Ordinal);
+            : records.Where(record => new SyncJournalRecord(record.Value) is var held && Leaves(held) && !off.Contains(SyncPart.Of(held.Reference.Kind)))
+                .ToDictionary(StringComparer.Ordinal);
         var arrived = new Dictionary<string, (Guid Space, bool IsTombstone, JsonNode Body)>(StringComparer.Ordinal);
-        foreach (var record in cloud) {
+        foreach (var record in cloud.Where(record => !off.Contains(SyncPart.Of(record.Kind)))) {
             if (record.Schema is < 1 or > SyncRecordBody.NewestSchema) continue;
             try {
                 var body = SyncRecordBody.Read(record.Body, record.IsTombstone, SyncPayloadForm.Cloud);

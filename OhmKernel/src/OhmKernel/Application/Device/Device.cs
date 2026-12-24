@@ -130,6 +130,8 @@ internal sealed partial class Device {
         appearance = records.Appearance;
         downloads.AddRange(records.Downloads);
         syncsWithICloud = records.SyncsWithICloud;
+        settingsLedger = records.SettingsLedger;
+        syncPartsOff = [.. records.SyncPartsOff];
         chosenSiteControlTopActions = RestoredSiteControlTopActions(records.SiteControlTopActions, platform);
     }
 
@@ -419,7 +421,9 @@ internal sealed partial class Device {
         SiteZoom = [.. keptSiteZoom.Choices],
         PrivacyReport = privacyReport.Days,
         Extensions = extensions,
-        Appearance = appearance
+        Appearance = appearance,
+        SettingsLedger = settingsLedger,
+        SyncPartsOff = syncPartsOff
     };
 
     #endregion

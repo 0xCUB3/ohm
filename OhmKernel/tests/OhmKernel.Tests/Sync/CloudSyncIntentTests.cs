@@ -378,7 +378,7 @@ public sealed partial class BrowserContractsTests {
         Assert.Equal([reference], stored.App.Query(new RecordsToUpload([reference])).Gone);
         Assert.Equal(new CloudContentComparison(true, 0, 0, 0, 0), stored.App.Query(new CloudComparison([])));
         stored.App.Drain();
-        stored.App.Send(new AcknowledgeUploads([]));
+        stored.App.Send(new AcknowledgeUploads([], []));
         Assert.Equal(0, stored.App.Drain().OfType<SyncJournalChanged>().Single().PendingRecords);
     }
 
@@ -395,7 +395,7 @@ public sealed partial class BrowserContractsTests {
         Assert.NotEmpty(batch);
 
         stored.App.Send(new AcknowledgeUploads([.. batch.Select(record =>
-            new UploadedRecord(new SyncRecordReference(record.Kind, record.Id), record.Version))]));
+            new UploadedRecord(new SyncRecordReference(record.Kind, record.Id), record.Version))], []));
         Assert.Empty(stored.App.Query(new PendingUploads()).Records);
 
         var snapshot = stored.App.Query(new SyncJournalManifest()).Entries;
@@ -439,10 +439,10 @@ public sealed partial class BrowserContractsTests {
     }
 
     private static StoredSync StoredSyncing(StorageDirectory directory, JsonObject document, bool keepsSeed = false,
-        JsonObject? journal = null, IClock? clock = null, IIdSource? ids = null) {
+        JsonObject? journal = null, IClock? clock = null, IIdSource? ids = null, DevicePlatform? platform = null) {
         var session = document["session"]!.AsObject();
         if (!keepsSeed) session.Remove("disposableSeedMarker");
-        var configuration = new AppConfiguration(directory.Path, DevicePlatform.Desktop);
+        var configuration = new AppConfiguration(directory.Path, platform ?? DevicePlatform.Desktop);
         var app = clock is null && ids is null ? new OhmApp(configuration)
             : new OhmApp(configuration, clock ?? new SystemClock(), ids ?? new TestIds());
         var answered = app.Send(Adoption(session, journal));

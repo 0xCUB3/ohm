@@ -7,11 +7,12 @@ namespace OhmKernel.Contracts;
 /// again since, or no longer holds, is left as it is. The journal is saved
 /// before this returns and publishes `SyncJournalChanged`; the session does not
 /// change.
-public sealed record AcknowledgeUploads(IReadOnlyList<UploadedRecord> Records) : CloudSyncIntent {
+public sealed record AcknowledgeUploads(IReadOnlyList<UploadedRecord> Records, IReadOnlyList<SyncRecordReference> Removed) : CloudSyncIntent {
     #region Actions - Sync
 
     internal override IncomingSyncRecords? Apply(NativeSessionAuthority workspace, CloudSyncTurn turn) {
-        NativeSessionAuthority.Acknowledging(turn.Sync, Records);
+        NativeSessionAuthority.Acknowledging(turn.Sync, [.. Records.Where(record => !record.Record.Kind.IsSetting)]);
+        turn.Settings.Acknowledge(Records, Removed);
         return null;
     }
 

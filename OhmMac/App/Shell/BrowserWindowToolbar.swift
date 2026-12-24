@@ -273,6 +273,8 @@ final class BrowserWindowToolbar: NSObject {
 
     private func itemFlipped() {
         flips += 1
+        // What comes back from the overflow menu as a pane moves is there at once.
+        if settling != nil { Task { withoutAnimation {} } }
         // The toolbar is in the middle of its own layout here.
         if flips == Self.restlessFlips { Task { fitLocation() } }
     }
@@ -280,16 +282,13 @@ final class BrowserWindowToolbar: NSObject {
     @objc private func paneMoved() {
         if state.style == .items { fitLocation() }
         // The split is in the middle of its own layout here.
-        Task {
-            guard state.style == .items else { return }
-            // What comes back from the overflow menu as a pane moves is there at once, too.
-            withoutAnimation { arrange(arrangement.items(showing: shownExtensions)) }
-        }
+        Task { if state.style == .items { arrange(arrangement.items(showing: shownExtensions)) } }
         // A pane has its whole width for a moment before it starts to slide in.
         settling?.cancel()
         settling = Task {
             try? await Task.sleep(for: .milliseconds(60))
             guard !Task.isCancelled else { return }
+            settling = nil
             state.set(\.hasSidebar, hasSidebar)
         }
     }

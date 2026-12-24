@@ -14,8 +14,8 @@ internal readonly record struct LinkRoutingDecision(bool OpensQuickWindow, Guid 
 /// How links behave on this device: where a link from another app opens, what
 /// a clicked link does, how long a Quick Window lives, whether a copied link
 /// leaves out what only tracks who followed it, and the routes that send
-/// matching links to a Space. The device store keeps them and never syncs
-/// them. Each edit answers the revised preferences, or throws the rule that
+/// matching links to a Space. The device store keeps them, and `LinkSettings`
+/// syncs those that name no Space. Each edit answers the revised preferences, or throws the rule that
 /// refuses it.
 public sealed record LinkPreferences(ExternalLinkDestination Destination, Guid? DestinationSpaceId, bool FocusesNewTabs,
     bool FollowsMovedTabs, bool OpensPeekAutomatically, LinkPeekModifier PeekModifier, bool DragsLinksToPeek, bool DimsPageBehindPeek,

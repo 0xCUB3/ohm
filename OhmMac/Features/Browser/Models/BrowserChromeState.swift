@@ -37,6 +37,8 @@ final class BrowserChromeState {
         set { publish(newValue, into: \.commandPaletteModeStorage, as: \.commandPaletteMode) }
     }
     @ObservationIgnored private var commandPaletteModeStorage: BrowserCommandPaletteMode?
+    /// Counts how often the sidebar was asked to open or close, which the window's shell does.
+    private(set) var sidebarToggles = 0
     private(set) var paletteRevision = 0
     private(set) var askModeSwitchRequest: BrowserCommandPaletteAskSwitchRequest?
     var isDownloadsPresented = false
@@ -57,13 +59,7 @@ final class BrowserChromeState {
         columnVisibilityStorage = sidebarIsPresented ? .all : .detailOnly
     }
 
-    func hideSidebar() {
-        columnVisibility = .detailOnly
-    }
-
-    func showSidebar() {
-        columnVisibility = .all
-    }
+    func toggleSidebar() { sidebarToggles &+= 1 }
 
     func openLocation(_ address: String = "") {
         open(.editLocation(address))

@@ -91,29 +91,55 @@ public struct PeerSyncRecord: Codable, Sendable, Equatable, Hashable {
 }
 
 /// Asks for a page of what a device holds. `known` names the manifest the
-/// asking device was told last, so only what changed since need travel.
+/// asking device was told last, so only what changed since need travel, and
+/// `takes` the kinds of record it takes. An earlier Ohm names none; see
+/// `PeerSyncManifest.kindsOfAnEarlierOhm`.
 public struct PeerSyncManifestRequest: Codable, Sendable, Equatable {
     public let cursor: Int
     public let limit: Int
     public let known: UUID?
+    public let takes: Set<String>?
 
-    public init(cursor: Int = 0, limit: Int = 2_000, known: UUID? = nil) {
+    public init(cursor: Int = 0, limit: Int = 2_000, known: UUID? = nil, takes: Set<String>? = nil) {
         self.cursor = max(0, cursor)
         self.limit = max(1, min(limit, 5_000))
         self.known = known
+        self.takes = takes
+    }
+}
+
+/// Every record a device offers, and the kinds it takes. One is never sent a
+/// kind it doesn't take, whether it is too old to know it or its owner keeps
+/// that part of sync off it.
+public struct PeerSyncManifest: Sendable, Equatable {
+    /// What an Ohm that names no kinds takes, which is all there were.
+    public static let kindsOfAnEarlierOhm: Set<String> = ["space", "folder", "tab", "archive", "history"]
+
+    public let entries: [PeerSyncManifestEntry]
+    public let takes: Set<String>
+
+    public init(entries: [PeerSyncManifestEntry], takes: Set<String> = kindsOfAnEarlierOhm) {
+        self.entries = entries
+        self.takes = takes
     }
 }
 
 /// A page of what a device holds, all of it or, with `since`, what changed
-/// since the manifest `since` names. `mark` names this one. An earlier Ohm
-/// names none and always tells all.
+/// since the manifest `since` names. `mark` names this one, and `takes` the
+/// kinds of record the device takes. An earlier Ohm names neither and always
+/// tells all.
 public struct PeerSyncManifestResponse: Codable, Sendable, Equatable {
     public let entries: [PeerSyncManifestEntry]
     public let nextCursor: Int?
     public let mark: UUID?
     public let since: UUID?
+    public let takes: Set<String>?
 
-    public init(entries: [PeerSyncManifestEntry], nextCursor: Int? = nil, mark: UUID? = nil, since: UUID? = nil) {
+    public init(
+        entries: [PeerSyncManifestEntry], nextCursor: Int? = nil, mark: UUID? = nil, since: UUID? = nil,
+        takes: Set<String>? = nil
+    ) {
+        self.takes = takes
         self.entries = entries
         self.nextCursor = nextCursor
         self.mark = mark

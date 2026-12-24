@@ -93,6 +93,15 @@ final class BrowserDeviceAppearanceStore {
         self.iconBackground = .named(icon)
     }
 
+    /// Reads again what another device set.
+    func reload() {
+        let stored = Self(defaults: defaults)
+        if stored.mode != mode { mode = stored.mode }
+        if stored.defaultCommandBarMode != defaultCommandBarMode {
+            defaultCommandBarMode = stored.defaultCommandBarMode
+        }
+    }
+
     func adopt(into core: OhmKernel, environment: BrowserLaunchEnvironment) {
         // Appearance preference stays lightweight and device-local in Orbit.
     }

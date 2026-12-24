@@ -157,7 +157,7 @@ public sealed partial class BrowserContractsTests {
         var pending = relaunched.Query(new PendingUploads()).Records;
         var batch = relaunched.Query(new RecordsToUpload(pending));
         relaunched.Send(new AcknowledgeUploads([.. batch.Records.Select(upload => new UploadedRecord(new(upload.Kind, upload.Id),
-            upload.Version))]));
+            upload.Version))], []));
         Assert.False(Transport(relaunched, new SettleCloudOverwrite()).OverwritesCloud);
     }
 

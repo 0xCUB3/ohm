@@ -8,6 +8,9 @@ struct OrbitMacShellView: View {
 
     private static let minimumAskWidth: CGFloat = 270
     private static let minimumSidebarWidth: CGFloat = 210
+    private static let sidebarWidth: CGFloat = 256
+    /// What the line between the page and Ask takes from the page.
+    private static var dividerWidth: CGFloat { if #available(macOS 26, *) { 0 } else { 1 } }
 
     // MARK: - Variables
 
@@ -20,20 +23,23 @@ struct OrbitMacShellView: View {
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.layoutDirection) private var layoutDirection
     @Environment(OhmIntelligenceHost.self) private var ohm: OhmIntelligenceHost?
 
     @AppStorage(BrowserTabLayout.storageKey) private var layout = BrowserTabLayout.standard
     @Namespace private var shellSpace
-    @State private var detailFrame = CGRect(x: 0, y: 0, width: 800, height: 600)
+    @State private var detail = OrbitShellDetail()
     @State private var showsAskDrawer = false
-    /// What the drawer is on its way to while the page gets ready for it.
-    @State private var askDrawerTarget: Bool?
     @AppStorage("ohm.ask.drawerWidth") private var askDrawerWidth = 380.0
     /// The Space and tab the drawer last took up with, so the person can close it beside an agent's tab.
     @State private var drawerPlace: [UUID?] = []
     /// The width a page that comes with its chat keeps until the chat's sidebar has made room for itself.
     @State private var arrivalWidth: CGFloat?
     @State private var askDrawerAnchor = OrbitShellDrawerAnchor()
+    @State private var sidebarAnchor = OrbitShellDrawerAnchor()
+    /// Whether the sidebar opens again once it has closed. AppKit turns one around that is opening, but has one that is
+    /// closing jump open.
+    @State private var reopensSidebar = false
     @State private var paletteController = OrbitCommandPaletteController()
     @State private var editingTabID: UUID?
     /// Counts the passages handed to Ask Side, each of which focuses its field.
@@ -76,7 +82,7 @@ struct OrbitMacShellView: View {
     /// nothing on it moves.
     private var pageWidthOnArrival: CGFloat? {
         guard arrivingThreadID != nil, !showsAskDrawer else { return arrivalWidth }
-        return max(minimumPageWidth, detailFrame.width - askDrawerWidth - 1)
+        return max(minimumPageWidth, detail.frame.width - askDrawerWidth - Self.dividerWidth)
     }
 
     /// The chat the Space shows, beside its pages or in its Ask tab.
@@ -85,7 +91,7 @@ struct OrbitMacShellView: View {
     private var shownPlace: [UUID?] { [model.browser.shownSpace?.id, model.browser.shownTab?.id] }
 
     private var paneAnimation: Animation? {
-        reduceMotion ? nil : .default
+        reduceMotion ? nil : OrbitTokens.paneMotion
     }
 
     private var columns: Binding<NavigationSplitViewVisibility> {
@@ -333,7 +339,7 @@ struct OrbitMacShellView: View {
         return
             rootShellStack
             .environment(model)
-            .frame(minWidth: stylesWindow ? minimumWidth : nil, maxWidth: .infinity, maxHeight: .infinity)
+            .modifier(minimumWidth)
             .background {
                 TitlebarAppearance(scheme: accent?.toolbarScheme)
                 if stylesWindow {
@@ -406,6 +412,7 @@ struct OrbitMacShellView: View {
                     closeAskDrawer(restorePageFocus: false)
                 }
             }
+            .onChange(of: model.chrome.sidebarToggles) { toggleSidebarLayout() }
             .onChange(of: model.chrome.columnVisibility) { _, _ in
                 if isReaderFocusMode { setReaderFocusMode(false) }
             }
@@ -467,11 +474,13 @@ struct OrbitMacShellView: View {
     }
 
     /// How narrow the window may get: with Ask open, no narrower than leaves the address readable above the page.
-    private var minimumWidth: CGFloat {
-        let minimum = BrowserMacWindowKind.browserMinimumContentSize.width
-        guard usesToolbar, isAskDrawerVisible else { return minimum }
-        let sidebar = showsSidebar ? max(Self.minimumSidebarWidth, detailFrame.minX) : 0
-        return max(minimum, sidebar + minimumPageWidth + 1 + Self.minimumAskWidth)
+    private var minimumWidth: OrbitShellMinimumWidth {
+        guard stylesWindow else { return OrbitShellMinimumWidth() }
+        let base = BrowserMacWindowKind.browserMinimumContentSize.width
+        guard usesToolbar, isAskDrawerVisible else { return OrbitShellMinimumWidth(base: base) }
+        return OrbitShellMinimumWidth(
+            base: base, besideSidebar: minimumPageWidth + 1 + Self.minimumAskWidth,
+            sidebar: showsSidebar ? Self.minimumSidebarWidth : nil, detail: detail)
     }
 
     private func updateToolbar(_ state: BrowserToolbarState, _ actions: BrowserToolbarState.Actions) {
@@ -511,7 +520,7 @@ struct OrbitMacShellView: View {
             onOpenSettings: openSettingsDestination,
             fieldOnly: fieldOnly,
             usesToolbar: usesToolbar,
-            verticalPage: layout.showsSidebar && !isContentFullscreen ? detailFrame : nil
+            verticalPage: layout.showsSidebar && !isContentFullscreen ? detail : nil
         )
     }
 
@@ -524,9 +533,15 @@ struct OrbitMacShellView: View {
                     if layout.showsSidebar { sidebarActions }
                 }
                 .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
-                .frame(minWidth: layout.showsSidebar ? 256 : Self.minimumSidebarWidth)
+                .frame(minWidth: layout.showsSidebar ? Self.sidebarWidth : Self.minimumSidebarWidth)
+                .background {
+                    OrbitShellDrawerAnchorView(onHide: sidebarClosed) { sidebarAnchor.view = $0 }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
                 .navigationSplitViewColumnWidth(
-                    min: layout.showsSidebar ? 256 : Self.minimumSidebarWidth, ideal: 256, max: 420)
+                    min: layout.showsSidebar ? Self.sidebarWidth : Self.minimumSidebarWidth, ideal: Self.sidebarWidth,
+                    max: 420)
             } detail: {
                 browserDetail
             }
@@ -661,7 +676,7 @@ struct OrbitMacShellView: View {
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .named(shellSpace))
         } action: {
-            detailFrame = $0
+            detail.frame = $0
             arrivalWidth = nil
         }
         // The hosted window's titlebar is transparent and takes no toolbar background of its own. The page's color stays
@@ -722,8 +737,43 @@ struct OrbitMacShellView: View {
 
     private func toggleSidebarLayout() {
         if isReaderFocusMode { setReaderFocusMode(false) }
+        let opens = !showsSidebar
+        if opens, sidebarAnchor.view?.isHiddenOrHasHiddenAncestor == false {
+            reopensSidebar.toggle()
+            return
+        }
+        let sign: CGFloat = opens ? 1 : -1
+        let width = sidebarAnchor.view.map(\.bounds.width) ?? 0
+        let margin = sign * (layout.showsSidebar ? SidebarPageCard.margin : 0)
+        settlePages(
+            insetBy: .init(
+                top: margin, leading: sign * (width > 0 ? width : Self.sidebarWidth), bottom: margin, trailing: margin))
         withAnimation(paneAnimation) {
-            model.chrome.columnVisibility = showsSidebar ? .detailOnly : .all
+            model.chrome.columnVisibility = opens ? .all : .detailOnly
+        }
+    }
+
+    private func sidebarClosed() {
+        guard reopensSidebar else { return }
+        reopensSidebar = false
+        // The split is in the middle of closing it here.
+        Task { if !showsSidebar { toggleSidebarLayout() } }
+    }
+
+    /// Has the pages on screen laid out once for a sidebar about to move beside them. Each card takes its share of
+    /// the width.
+    private func settlePages(insetBy change: EdgeInsets) {
+        let cards = model.browser.shownCards
+        let pages = cards.compactMap { $0.nativeView == nil ? model.pages.residentPage(ofTab: $0.id) : nil }
+            .map { (page: $0, place: $0.nativeView.convert($0.nativeView.bounds, to: nil)) }
+            .sorted { $0.place.minX < $1.place.minX }
+        let width = pages.map(\.place.width).reduce(0, +)
+        guard !reduceMotion, !pages.isEmpty, pages.count == cards.count, width > 0 else { return }
+        var left = layoutDirection == .rightToLeft ? change.trailing : change.leading
+        for (page, place) in pages {
+            let right = (change.leading + change.trailing) * place.width / width - left
+            page.settle(insetBy: NSEdgeInsets(top: change.top, left: left, bottom: change.bottom, right: right))
+            left = -right
         }
     }
 
@@ -743,37 +793,26 @@ struct OrbitMacShellView: View {
         model.chrome.isDownloadsPresented = false
     }
 
-    /// Opens or closes the drawer beside a page that is laid out once for it.
     private func moveAskDrawer(toShown shown: Bool) {
-        guard askDrawerTarget ?? showsAskDrawer != shown else { return }
-        guard !reduceMotion, let page = model.pages.activePage, model.browser.shownCards.count == 1,
-            model.browser.shownTab?.nativeView == nil
-        else {
-            showsAskDrawer = shown
-            return
-        }
-        let width = detailFrame.width
-        let change: CGFloat
+        guard showsAskDrawer != shown else { return }
+        let width = detail.frame.width
         if shown {
-            change = max(minimumPageWidth, width - askDrawerWidth - 1) - width
+            settlePages(
+                insetBy: .init(
+                    top: 0, leading: 0, bottom: 0,
+                    trailing: min(width - minimumPageWidth, askDrawerWidth + Self.dividerWidth)))
         } else {
             let ask = askDrawerAnchor.view.map { Double($0.bounds.width) } ?? askDrawerWidth
             // A window with no room for Ask's own width says nothing about the width the person wants.
             if ask >= Self.minimumAskWidth, width > minimumPageWidth + 1 { askDrawerWidth = ask }
-            change = ask + 1
+            settlePages(insetBy: .init(top: 0, leading: 0, bottom: 0, trailing: -ask - Self.dividerWidth))
         }
-        askDrawerTarget = shown
-        Task {
-            await page.settle(widthChange: change) {
-                showsAskDrawer = shown
-                askDrawerTarget = nil
-            }
-        }
+        showsAskDrawer = shown
     }
 
     private func toggleAskDrawer() {
         guard canShowAskDrawer else { return }
-        if askDrawerTarget ?? isAskDrawerVisible {
+        if isAskDrawerVisible {
             closeAskDrawer()
         } else {
             ohm?.activate().ask.showChat(besideTab: model.browser.shownTab?.id, in: model.browser.shownSpace?.id)
@@ -904,6 +943,30 @@ struct OrbitMacShellView: View {
     }
 }
 
+// MARK: - Detail Frame
+
+/// Where the page's pane is in the shell. It changes with every frame a sidebar moves in, and only what reads it is
+/// made again.
+@Observable
+@MainActor
+final class OrbitShellDetail {
+    var frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+}
+
+private struct OrbitShellMinimumWidth: ViewModifier {
+    var base: CGFloat?
+    var besideSidebar: CGFloat = 0
+    /// The least the sidebar takes, or nil without one.
+    var sidebar: CGFloat?
+    var detail: OrbitShellDetail?
+
+    func body(content: Content) -> some View {
+        let taken = sidebar.map { max($0, detail?.frame.minX ?? 0) } ?? 0
+        content.frame(
+            minWidth: base.map { max($0, taken + besideSidebar) }, maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 // MARK: - Ask Side Anchor
 
 @MainActor
@@ -912,6 +975,7 @@ private final class OrbitShellDrawerAnchor {
 }
 
 private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
+    var onHide: @MainActor () -> Void = {}
     let onAttach: @MainActor (NSView) -> Void
 
     func makeNSView(context: Context) -> AnchorView {
@@ -921,11 +985,19 @@ private struct OrbitShellDrawerAnchorView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: AnchorView, context: Context) {
+        nsView.onHide = onHide
         onAttach(nsView)
     }
 
     @MainActor
     final class AnchorView: NSView {
+        var onHide: @MainActor () -> Void = {}
+
+        override func viewDidHide() {
+            super.viewDidHide()
+            onHide()
+        }
+
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
@@ -956,6 +1028,8 @@ private struct TitlebarAppearance: NSViewRepresentable {
 
 /// Beside a vertical sidebar the page is a card on the sidebar's own ground.
 private struct SidebarPageCard: ViewModifier {
+    static let margin: CGFloat = 8
+
     let enabled: Bool
     @Environment(\.colorScheme) private var colorScheme
 
@@ -964,7 +1038,7 @@ private struct SidebarPageCard: ViewModifier {
         content
             .clipShape(shape)
             .shadow(color: enabled ? OrbitTokens.webCardShadow(for: colorScheme) : .clear, radius: 4, y: 1)
-            .padding(enabled ? [.vertical, .trailing] : [], 8)
+            .padding(enabled ? [.vertical, .trailing] : [], Self.margin)
             .background {
                 if enabled { OrbitVisualEffectRepresentable(material: .sidebar, blendingMode: .behindWindow) }
             }

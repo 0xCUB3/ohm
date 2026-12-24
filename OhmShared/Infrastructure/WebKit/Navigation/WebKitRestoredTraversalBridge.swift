@@ -15,13 +15,13 @@ import WebKit
 /// that keeps some, as popstate routers do, is left as it is: those sites
 /// render on `popstate` already.
 ///
-/// It runs in a world of its own, which the page's scripts cannot reach, and
+/// It runs in Ohm's world, which the page's scripts cannot reach, and
 /// only in web views that restore saved history, where WebKit drops the event.
 @MainActor
 enum WebKitRestoredTraversalBridge {
     // MARK: - Static Variables
 
-    static let contentWorld = WKContentWorld.world(name: "OhmRestoredTraversal")
+    static let contentWorld = WKContentWorld.ohm
 
     static let source = #"""
         (() => {

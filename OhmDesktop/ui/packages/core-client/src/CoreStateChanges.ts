@@ -532,6 +532,8 @@ export class CoreStateChanges implements ChangePerformer<ChangeApplication> {
     public quitWithDownloadsAsked(): void {}
     /** The Mac opens What's New on ohm.invalid; Windows has no release page yet. */
     public releaseNotesDue(): void {}
+    /** The desktop interface keeps none of these settings itself. */
+    public platformSettingsArrived(): void {}
     public saved(): void {}
     public sessionAdopted(): void {}
     /** The desktop interface keeps no provider sign-ins yet, and reports nothing that would lead to one. */

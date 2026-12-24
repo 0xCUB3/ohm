@@ -4,40 +4,58 @@ import WebKit
 @MainActor
 enum BrowserVisitedLinkStyler {
     nonisolated private static let maximumVisitedURLCount = 5_000
-    private static let contentWorld = WKContentWorld.world(
-        name: "com.pauldavis.ohm.visited-links"
-    )
+    private static let contentWorld = WKContentWorld.ohm
 
     nonisolated static func supports(_ pageURL: URL) -> Bool {
         pageURL.webScheme != nil && pageURL.host() != nil
     }
 
-    nonisolated static func normalizedVisitedURLStrings(
-        _ history: [HistoryEntryState]
-    ) -> [String] {
-        // The core names the address history keeps for each entry, and none
-        // for one it does not keep, such as a local file, in one call.
-        let addresses = history.prefix(maximumVisitedURLCount).map(\.url)
-        let kept = (try? OhmKernel.answer(HistoryAddresses(addresses: addresses)))?.normalized ?? []
-        return kept.compactMap { $0 }
-    }
+    #if os(macOS)
+        /// Each Space's visited links, which all its pages color by, so a new tab doesn't fill a store of its own.
+        private static var stores: [UUID: NSObject] = [:]
 
+        /// Has a page opened in `spaceID` color links by what that Space's other pages know.
+        static func share(in spaceID: UUID, _ configuration: WKWebViewConfiguration) {
+            guard configuration.responds(to: BrowserNativeVisitedLinkStore.setStoreSelector) else { return }
+            if let store = stores[spaceID] {
+                configuration.perform(BrowserNativeVisitedLinkStore.setStoreSelector, with: store)
+            } else {
+                stores[spaceID] = BrowserNativeVisitedLinkStore(configuration: configuration)?.store
+            }
+        }
+    #endif
+
+    /// Adds what `history` has that the page's store lacks, and empties the
+    /// store first when something left the history. This runs at every visit.
     static func apply(
         history: [HistoryEntryState],
         to webView: WKWebView
     ) async {
         guard let pageURL = webView.url, supports(pageURL) else { return }
         #if os(macOS)
-            guard let store = BrowserNativeVisitedLinkStore(webView: webView) else {
-                return
+            guard let store = BrowserNativeVisitedLinkStore(configuration: webView.configuration) else { return }
+            let known = store.known
+            let addresses = history.prefix(maximumVisitedURLCount).map(\.url)
+            let gone = known.addresses.subtracting(addresses)
+            if !gone.isEmpty, !gone.isSubset(of: history.dropFirst(maximumVisitedURLCount).map(\.url)) {
+                store.removeAll()
+                known.addresses = []
+                known.normalized = []
             }
-            let visitedURLStrings = normalizedVisitedURLStrings(history)
-            store.replace(with: visitedURLStrings.compactMap(URL.init(string:)))
-            let pageURLVariants = await matchingPageURLVariants(
-                visitedURLStrings: visitedURLStrings,
-                in: webView
-            )
-            store.add(pageURLVariants)
+            let new = addresses.filter { known.addresses.insert($0).inserted }
+            if !new.isEmpty {
+                // The core names the address history keeps for each, and none
+                // for one it does not keep, such as a local file, in one call.
+                let kept = ((try? OhmKernel.answer(HistoryAddresses(addresses: new)))?.normalized ?? []).compactMap(
+                    \.self)
+                known.normalized.formUnion(kept)
+                store.add(kept.compactMap(URL.init(string:)))
+            }
+            let variants =
+                (try? await webView.callAsyncJavaScript(
+                    pageURLVariantScript, arguments: [:], in: nil, contentWorld: contentWorld)) as? [[String]]
+            store.add(
+                (variants ?? []).filter { known.normalized.contains($0[1]) }.compactMap { URL(string: $0[0]) })
         #endif
     }
 
@@ -45,25 +63,12 @@ enum BrowserVisitedLinkStyler {
         // A test hook: Debug builds, and CI's Release test build, which alone passes OHM_TEST_FIXTURES.
         #if DEBUG || OHM_TEST_FIXTURES
             static func containsVisitedURL(_ url: URL, in webView: WKWebView) -> Bool {
-                BrowserNativeVisitedLinkStore(webView: webView)?.contains(url) == true
+                BrowserNativeVisitedLinkStore(configuration: webView.configuration)?.contains(url) == true
             }
         #endif
 
-        private static func matchingPageURLVariants(
-            visitedURLStrings: [String],
-            in webView: WKWebView
-        ) async -> [URL] {
-            guard
-                let result = try? await webView.callAsyncJavaScript(
-                    pageURLVariantScript,
-                    arguments: ["visitedURLs": visitedURLStrings],
-                    in: nil,
-                    contentWorld: contentWorld
-                ) as? [String]
-            else { return [] }
-            return result.compactMap(URL.init(string:))
-        }
-
+        /// The page's links that lead somewhere other than they say, each with where that is. WebKit colors a link
+        /// by exactly what it says, so one to a part of a page read before, or through Google, needs naming.
         private static let pageURLVariantScript = #"""
             const normalized = (rawValue) => {
               try {
@@ -90,18 +95,9 @@ enum BrowserVisitedLinkStyler {
               }
             };
 
-            const normalizedVisitedURLs = new Set(
-              visitedURLs.map(normalized).filter(Boolean)
-            );
-            return Array.from(document.querySelectorAll('a[href]'))
-              .map((link) => ({
-                destination: normalized(link.href),
-                source: link.href
-              }))
-              .filter(({ destination, source }) =>
-                destination !== source && normalizedVisitedURLs.has(destination)
-              )
-              .map(({ source }) => source);
+            return Array.from(document.querySelectorAll('a[href*="#"], a[href*="google."], a[href^="/url?"]'))
+              .map((link) => [link.href, normalized(link.href)])
+              .filter(([source, destination]) => destination && destination !== source);
             """#
     #endif
 }
@@ -121,15 +117,29 @@ enum BrowserVisitedLinkStyler {
                 NSURL
             ) -> Bool
 
+        /// What a store was given: history's addresses, and what history keeps for them.
+        final class Known {
+            var addresses: Set<String> = []
+            var normalized: Set<String> = []
+        }
+
+        private static let known = NSMapTable<NSObject, Known>.weakToStrongObjects()
+        static let setStoreSelector = NSSelectorFromString("_setVisitedLinkStore:")
         private static let storeSelector = NSSelectorFromString("_visitedLinkStore")
         private static let addSelector = NSSelectorFromString("addVisitedLinkWithURL:")
         private static let containsSelector = NSSelectorFromString("containsVisitedLinkWithURL:")
         private static let removeAllSelector = NSSelectorFromString("removeAll")
 
-        private let store: NSObject
+        let store: NSObject
 
-        init?(webView: WKWebView) {
-            let configuration = webView.configuration
+        var known: Known {
+            if let known = Self.known.object(forKey: store) { return known }
+            let known = Known()
+            Self.known.setObject(known, forKey: store)
+            return known
+        }
+
+        init?(configuration: WKWebViewConfiguration) {
             guard configuration.responds(to: Self.storeSelector),
                 let store = configuration.perform(Self.storeSelector)?.takeUnretainedValue()
                     as? NSObject,
@@ -140,9 +150,8 @@ enum BrowserVisitedLinkStyler {
             self.store = store
         }
 
-        func replace(with urls: [URL]) {
+        func removeAll() {
             store.perform(Self.removeAllSelector)
-            add(urls)
         }
 
         func add(_ urls: [URL]) {

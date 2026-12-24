@@ -4,7 +4,7 @@ import WebKit
 // MARK: - Actions - WebKit
 
 extension BrowserCosmeticFilterContentBridge {
-    static let contentWorld = WKContentWorld.world(name: "com.pauldavis.ohm.cosmetics")
+    static let contentWorld = WKContentWorld.ohm
 
     /// Installs the bridge in every document `userContentController` serves.
     static func install(

@@ -18,8 +18,8 @@ public enum PeerSyncError: Error, Sendable, Equatable, LocalizedError {
 
 /// What the app answers for its own records, asked anew at every step.
 public struct PeerSyncJournal: Sendable {
-    /// Every record that may leave this device, by version.
-    let manifest: @Sendable () async throws -> [PeerSyncManifestEntry]
+    /// Every record that may leave this device, by version, and the kinds it takes.
+    let manifest: @Sendable () async throws -> PeerSyncManifest
     /// The records `keys` names, in that order, without any that may not leave.
     let records: @Sendable (_ keys: [PeerSyncRecordKey]) async throws -> [PeerSyncRecord]
     /// Merges what another device sent and answers how many it could read.
@@ -30,7 +30,7 @@ public struct PeerSyncJournal: Sendable {
     let hears: @Sendable (_ id: UUID, _ isOn: Bool) async -> Void
 
     public init(
-        manifest: @escaping @Sendable () async throws -> [PeerSyncManifestEntry],
+        manifest: @escaping @Sendable () async throws -> PeerSyncManifest,
         records: @escaping @Sendable (_ keys: [PeerSyncRecordKey]) async throws -> [PeerSyncRecord],
         merge: @escaping @Sendable ([PeerSyncRecord]) async throws -> Int,
         allows: @escaping @Sendable (_ id: UUID) async -> Bool,
@@ -54,16 +54,24 @@ public struct PeerSyncJournal: Sendable {
 public actor PeerSyncEngine {
     // MARK: - Types
 
-    /// What one side last told the other it holds, and the name of that telling.
+    /// What one side last told the other it holds, the kinds the other takes,
+    /// and the name of that telling.
     private struct Told {
         let mark: UUID
         let entries: [PeerSyncRecordKey: PeerSyncManifestEntry]
+        let takes: Set<String>
     }
 
     // MARK: - Static Variables
 
     /// The most records one message carries.
     public static let maxBatchRecords = 200
+    /// The most those records hold together, within the four megabytes a
+    /// message takes once it is encoded and sealed.
+    static let maxBatchBytes = 1024 * 1024
+    /// The most one merge takes, within the 64 megabytes a message to the core
+    /// may hold.
+    static let maxMergeBytes = 32 * 1024 * 1024
     public static let defaultManifestPageSize = 2_000
     /// Spaces travel before what they hold, so a Space never shows up late.
     private static let kindOrder = ["space", "folder", "tab", "archive", "history"]
@@ -92,16 +100,22 @@ public actor PeerSyncEngine {
         try await authorize(peer)
         await journal.hears(peer.peerID, true)
         var known: UUID?
+        var taken: Set<String>?
         if request.cursor == 0 {
-            let entries = Self.byKey(try await journal.manifest())
+            let takes = request.takes ?? PeerSyncManifest.kindsOfAnEarlierOhm
+            let held = try await journal.manifest()
+            taken = held.takes
+            let entries = Self.byKey(held.entries.filter { takes.contains($0.kind) })
             let last = told[peer.peerID]
-            if let last, last.mark == request.known, last.entries.keys.allSatisfy({ entries[$0] != nil }) {
+            if let last, last.mark == request.known, last.takes == takes,
+                last.entries.keys.allSatisfy({ entries[$0] != nil })
+            {
                 known = last.mark
                 pages[peer.peerID] = entries.values.filter { last.entries[$0.recordKey] != $0 }
             } else {
                 pages[peer.peerID] = Array(entries.values)
             }
-            told[peer.peerID] = Told(mark: UUID(), entries: entries)
+            told[peer.peerID] = Told(mark: UUID(), entries: entries, takes: takes)
         }
         let listed = pages[peer.peerID] ?? []
         let start = min(request.cursor, listed.count)
@@ -109,14 +123,15 @@ public actor PeerSyncEngine {
         if end == listed.count { pages[peer.peerID] = nil }
         return PeerSyncManifestResponse(
             entries: Array(listed[start..<end]), nextCursor: end < listed.count ? end : nil,
-            mark: told[peer.peerID]?.mark, since: known)
+            mark: told[peer.peerID]?.mark, since: known, takes: taken)
     }
 
     public func servePull(_ request: PeerSyncPullRequest, for peer: PeerContext) async throws -> PeerSyncPullResponse {
         try await authorize(peer)
         let records = try await journal.records(Array(request.keys.prefix(Self.maxBatchRecords)))
         try await authorize(peer)
-        return PeerSyncPullResponse(records: records)
+        // The device asks again for what this leaves out.
+        return PeerSyncPullResponse(records: Self.messages(records).first ?? [])
     }
 
     public func servePush(_ request: PeerSyncPushRequest, for peer: PeerContext) async throws -> PeerSyncPushResponse {
@@ -144,41 +159,56 @@ public actor PeerSyncEngine {
         guard channel.authenticated && channel.pinned else {
             throw await client.isPeerRevoked ? DeviceLinkError.peerRevoked : DeviceLinkError.transportClosed
         }
-        let theirs = try await manifest(of: peerID, from: client)
-        let mine = Self.byKey(try await journal.manifest())
+        let held = try await journal.manifest()
+        let theirs = try await manifest(of: peerID, from: client, taking: held.takes)
+        let mine = Self.byKey(held.entries)
 
-        let wanted = theirs.values.filter { entry in mine[entry.recordKey].map(entry.isNewerThan) ?? true }
+        let wanted = theirs.entries.values.filter { entry in
+            held.takes.contains(entry.kind) && mine[entry.recordKey].map(entry.isNewerThan) ?? true
+        }
         var arrived: [PeerSyncRecord] = []
-        for keys in Self.batches(wanted) { arrived += try await client.pullSyncRecords(keys: keys).records }
+        for keys in Self.batches(wanted) {
+            var left = keys[...]
+            while !left.isEmpty {
+                let records = try await client.pullSyncRecords(keys: Array(left)).records
+                arrived += records
+                // They come in the order asked for, as many as a message takes.
+                guard let last = records.last.flatMap({ left.lastIndex(of: $0.key) }) else { break }
+                left = left[(last + 1)...]
+            }
+        }
         try await authorize(peerID)
         // One merge, so nobody watches a Space fill in batch by batch.
-        if !arrived.isEmpty { _ = try await journal.merge(arrived) }
+        for records in Self.messages(arrived, upTo: Self.maxMergeBytes) { _ = try await journal.merge(records) }
 
-        let given = mine.values.filter { entry in theirs[entry.recordKey].map(entry.isNewerThan) ?? true }
+        let given = mine.values.filter { entry in
+            theirs.takes.contains(entry.kind) && theirs.entries[entry.recordKey].map(entry.isNewerThan) ?? true
+        }
         for keys in Self.batches(given) {
-            let records = try await journal.records(keys)
-            try await authorize(peerID)
-            if !records.isEmpty { _ = try await client.pushSyncRecords(records) }
+            for records in Self.messages(try await journal.records(keys)) {
+                try await authorize(peerID)
+                _ = try await client.pushSyncRecords(records)
+            }
         }
     }
 
     /// Everything the linked device holds: what it told last, with what
     /// changed since, or all of it again from one that doesn't remember.
-    private func manifest(of peerID: UUID, from client: DeviceLinkClient) async throws
-        -> [PeerSyncRecordKey: PeerSyncManifestEntry]
+    private func manifest(of peerID: UUID, from client: DeviceLinkClient, taking takes: Set<String>) async throws
+        -> (entries: [PeerSyncRecordKey: PeerSyncManifestEntry], takes: Set<String>)
     {
         let last = heard[peerID]
-        let first = try await client.fetchSyncManifest(known: last?.mark)
+        let first = try await client.fetchSyncManifest(known: last?.mark, takes: takes)
         var entries = last.flatMap { first.since == $0.mark ? $0.entries : nil } ?? [:]
         entries.merge(Self.byKey(first.entries)) { _, told in told }
         var next = first.nextCursor
         while let cursor = next {
-            let page = try await client.fetchSyncManifest(cursor: cursor)
+            let page = try await client.fetchSyncManifest(cursor: cursor, takes: takes)
             entries.merge(Self.byKey(page.entries)) { _, told in told }
             next = page.nextCursor.flatMap { $0 > cursor ? $0 : nil }
         }
-        heard[peerID] = first.mark.map { Told(mark: $0, entries: entries) }
-        return entries
+        heard[peerID] = first.mark.map { Told(mark: $0, entries: entries, takes: takes) }
+        return (entries, first.takes ?? PeerSyncManifest.kindsOfAnEarlierOhm)
     }
 
     private func authorize(_ peerID: UUID) async throws {
@@ -189,6 +219,21 @@ public actor PeerSyncEngine {
 
     private static func byKey(_ entries: [PeerSyncManifestEntry]) -> [PeerSyncRecordKey: PeerSyncManifestEntry] {
         Dictionary(entries.map { ($0.recordKey, $0) }) { first, second in second.isNewerThan(first) ? second : first }
+    }
+
+    /// `records` in as many messages as they take, each at least one long.
+    private static func messages(_ records: [PeerSyncRecord], upTo most: Int = maxBatchBytes) -> [[PeerSyncRecord]] {
+        var messages: [[PeerSyncRecord]] = []
+        var bytes = 0
+        for record in records {
+            if messages.isEmpty || bytes + record.body.count > most {
+                messages.append([])
+                bytes = 0
+            }
+            messages[messages.count - 1].append(record)
+            bytes += record.body.count
+        }
+        return messages
     }
 
     private static func batches(_ entries: [PeerSyncManifestEntry]) -> [[PeerSyncRecordKey]] {

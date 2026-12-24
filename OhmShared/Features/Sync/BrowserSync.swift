@@ -22,6 +22,9 @@ final class BrowserSync {
     /// The person's other devices with tabs open, the one used last first.
     private(set) var devices: [DeviceTabs] = []
 
+    /// The parts of what syncs that this device keeps to itself.
+    private(set) var partsKeptHere: [SyncPart]
+
     /// How sync stands, for the switch, the status line and what it asks.
     var state: BrowserSyncState {
         guard isOnline else {
@@ -40,6 +43,7 @@ final class BrowserSync {
     @ObservationIgnored private let network = NWPathMonitor()
     @ObservationIgnored private var watching: Task<Void, Never>?
     @ObservationIgnored private var listing: Task<Void, Never>?
+    @ObservationIgnored private var syncedDefaults: BrowserSyncedDefaults?
 
     // MARK: - Initializers
 
@@ -51,6 +55,7 @@ final class BrowserSync {
         self.cloud = cloud
         self.ohm = ohm
         self.defaults = defaults
+        partsKeptHere = (try? core.query(SyncPartsKeptHere()).parts) ?? []
         if let saved = defaults.string(forKey: Self.choiceKey).flatMap(BrowserSyncChoice.init) {
             choice = saved
         } else {
@@ -74,6 +79,20 @@ final class BrowserSync {
     /// and left them out.
     func includeDevices() {
         if choice == .withoutDevices { choose(.on) }
+    }
+
+    /// Has this device sync `part`, or keep it to itself. Nothing is deleted
+    /// anywhere, and a part that is back on catches up.
+    func setSyncs(_ part: SyncPart, _ syncs: Bool) {
+        guard (try? core.send(SetSyncPart(part: part, syncs: syncs))) != nil else { return }
+        partsKeptHere.removeAll { $0 == part }
+        if !syncs { partsKeptHere.append(part) }
+        if syncs, choice.usesICloud {
+            // iCloud gives each change once, so what passed by meanwhile is asked for anew.
+            cloud.isEnabled = false
+            cloud.isEnabled = true
+        }
+        localChangesDidStage()
     }
 
     private func choose(_ choice: BrowserSyncChoice) {
@@ -101,6 +120,7 @@ final class BrowserSync {
                 if cameBack { self.refresh() }
             }
         }
+        if BrowserLaunchEnvironment.current.ownsAppDefaults { syncedDefaults = BrowserSyncedDefaults(core: core) }
         let core = core
         let device = await OhmDeviceLinkBridge.thisDevice()
         _ = try? await Task.detached(priority: .utility) {

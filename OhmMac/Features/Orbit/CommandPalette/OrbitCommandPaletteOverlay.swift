@@ -85,7 +85,7 @@ struct OrbitCommandPaletteOverlay: View {
     let onOpenSettings: (BrowserSettingsDestination?) -> Void
     var fieldOnly = false
     var usesToolbar = true
-    var verticalPage: CGRect?
+    var verticalPage: OrbitShellDetail?
     @State private var hoveredRowID: String?
 
     private var floating: Bool { verticalPage != nil }
@@ -168,7 +168,8 @@ struct OrbitCommandPaletteOverlay: View {
                         }
 
                         if let verticalPage {
-                            floatingEditor(in: verticalPage, window: proxy.size, sections: sections, rows: flatRows)
+                            floatingEditor(
+                                in: verticalPage.frame, window: proxy.size, sections: sections, rows: flatRows)
                         } else if let field {
                             if !usesToolbar {
                                 addressField(flatRows: flatRows)

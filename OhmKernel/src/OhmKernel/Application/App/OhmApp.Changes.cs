@@ -38,9 +38,11 @@ public sealed partial class OhmApp {
     /// off the host's thread caused, such as a cloud merge closing a borrowed
     /// workspace's pages, are delivered on the thread that drains, before this
     /// returns.
+    /// What another device set is taken on here, on the host's thread.
     public IReadOnlyList<Change> Drain() {
         IReadOnlyList<Change> drained;
-        lock (gate) drained = TakePending();
+        var arrived = settings.Apply();
+        lock (gate) drained = [.. arrived, .. TakePending()];
         Deliver();
         return drained;
     }
@@ -78,7 +80,7 @@ public sealed partial class OhmApp {
 
     /// Asks the host for a drain on its next turn, which ends the turn. An
     /// intent that asks waits to wake the host until it releases the lock.
-    private void RequestTurn() {
+    internal void RequestTurn() {
         if (gate.IsHeldByCurrentThread) Volatile.Write(ref turnRequested, true);
         else Wake();
     }

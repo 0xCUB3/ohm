@@ -12,7 +12,7 @@ final class SavedSignInWatch {
     // MARK: - Static Variables
 
     static weak var active: SavedSignInWatch?
-    private static let interval = Duration.seconds(15)
+    private static let interval = Duration.seconds(60)
 
     /// Has the watch in charge look, for a store that just changed something.
     nonisolated static let changed: @Sendable () -> Void = { Task { @MainActor in await active?.look() } }
@@ -46,23 +46,18 @@ final class SavedSignInWatch {
     // MARK: - Actions - Watching
 
     /// Takes charge: looks as Ohm comes to the front, which `came` posts, and
-    /// now and then until it leaves, which `left` posts.
+    /// now and then until it leaves, which `left` posts. Behind other apps, or
+    /// started there, Ohm leaves the Keychain and the battery alone.
     func start(came: Notification.Name, left: Notification.Name) {
         Self.active = self
-        Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: came).map({ _ in }) {
-                guard let self else { return }
-                watching?.cancel()
-                watching = Task { [weak self] in await self?.watch() }
+        for name in [came, left] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.watching?.cancel()
+                    self?.watching = name == came ? Task { await self?.watch() } : nil
+                }
             }
         }
-        Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: left).map({ _ in }) {
-                guard let self else { return }
-                watching?.cancel()
-            }
-        }
-        watching = Task { [weak self] in await self?.watch() }
     }
 
     private func watch() async {

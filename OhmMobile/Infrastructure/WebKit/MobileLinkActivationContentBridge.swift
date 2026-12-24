@@ -12,9 +12,7 @@ import WebKit
 @MainActor
 enum MobileLinkActivationContentBridge {
     static let messageHandlerName = "ohmLinkActivation"
-    static let contentWorld = WKContentWorld.world(
-        name: "com.pauldavis.ohm.link-activation"
-    )
+    static let contentWorld = WKContentWorld.ohm
 
     static func install(
         in userContentController: WKUserContentController, receive: @escaping @MainActor (WKScriptMessage) -> Void

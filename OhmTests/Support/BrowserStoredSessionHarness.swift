@@ -187,7 +187,7 @@ final class BrowserStoredSessionHarness {
             AcknowledgeUploads(
                 records: records.map {
                     UploadedRecord(record: SyncRecordReference(kind: $0.kind, id: $0.id), version: $0.version)
-                }))
+                }, removed: []))
         return records
     }
 
@@ -216,7 +216,7 @@ final class BrowserStoredSessionHarness {
             AcknowledgeUploads(
                 records: records.map {
                     UploadedRecord(record: SyncRecordReference(kind: $0.kind, id: $0.id), version: $0.version)
-                }))
+                }, removed: []))
     }
 
     /// Whether the journal the file holds is the one the core last told the

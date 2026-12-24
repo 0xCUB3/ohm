@@ -4,7 +4,7 @@ import WebKit
 /// WebKit evaluates the translation bridge in a content world of its own, in
 /// the web view's main frame.
 extension BrowserTranslationDocument {
-    static let webKitWorld = WKContentWorld.world(name: "Ohm.PageTranslation")
+    static let webKitWorld = WKContentWorld.ohm
 
     init(webView: WKWebView) {
         self.init { [weak webView] body, arguments in

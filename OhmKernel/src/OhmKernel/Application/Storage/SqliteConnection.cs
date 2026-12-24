@@ -160,8 +160,31 @@ internal sealed partial class SqliteConnection : IDisposable {
         SiteZoom = ReadSiteZoom(),
         PrivacyReport = ReadPrivacyReport(),
         Extensions = ReadExtensions(),
-        Appearance = ReadAppearance()
+        Appearance = ReadAppearance(),
+        SettingsLedger = ReadSettingsLedger(),
+        SyncPartsOff = ReadNotes(OffNote).Select(SyncPart.Named).OfType<SyncPart>().ToHashSet()
     };
+
+    /// How the notes about sync are told apart: a part kept off, a piece of
+    /// text iCloud holds, and an area that said what it has.
+    private const string OffNote = "off", SentNote = "sent", BegunNote = "begun";
+
+    private SettingsLedger ReadSettingsLedger() {
+        var settings = ImmutableDictionary.CreateBuilder<Guid, KeptSetting>();
+        Rows("SELECT id, document FROM device_synced_setting", statement => {
+            if (Guid.TryParse(Sqlite.ColumnText(statement, 0), out var id) && KeptSetting.Decoded(Sqlite.ColumnText(statement, 1)) is { } kept)
+                settings[id] = kept;
+        });
+        return new(settings.ToImmutable(), [.. ReadNotes(SentNote).Select(Guid.Parse)], [.. ReadNotes(BegunNote)]);
+    }
+
+    private List<string> ReadNotes(string kind) {
+        var notes = new List<string>();
+        Rows("SELECT kind, value FROM device_sync_note", statement => {
+            if (Sqlite.ColumnText(statement, 0) == kind) notes.Add(Sqlite.ColumnText(statement, 1));
+        });
+        return notes;
+    }
 
     /// How Ohm looks on this device, or as a device starts until the store
     /// keeps it.
@@ -614,6 +637,30 @@ internal sealed partial class SqliteConnection : IDisposable {
                 Bind(statement, 2, PaletteMemoryDocument.Write(memory));
             });
         }
+    }
+
+    /// Each synced setting that changed since `written`, and every note.
+    internal void WriteSettingsSync(DeviceRecords records, DeviceRecords? written) {
+        var (settings, before) = (records.SettingsLedger.Settings, written?.SettingsLedger.Settings);
+        if (before is null) Execute("DELETE FROM device_synced_setting");
+        foreach (var gone in before?.Keys.Where(id => !settings.ContainsKey(id)) ?? [])
+            Insert("DELETE FROM device_synced_setting WHERE id = ?", statement => Bind(statement, 1, Spelling(gone)));
+        foreach (var (id, kept) in settings) {
+            if (before is not null && before.TryGetValue(id, out var old) && ReferenceEquals(old, kept)) continue;
+            Insert("INSERT OR REPLACE INTO device_synced_setting(id, document) VALUES(?,?)", statement => {
+                Bind(statement, 1, Spelling(id));
+                Bind(statement, 2, kept.Encoded());
+            });
+        }
+        Execute("DELETE FROM device_sync_note");
+        var notes = records.SyncPartsOff.Select(part => (OffNote, part.Name))
+            .Concat(records.SettingsLedger.SentPieces.Select(piece => (SentNote, piece.ToString("D"))))
+            .Concat(records.SettingsLedger.Begun.Select(area => (BegunNote, area)));
+        foreach (var (kind, value) in notes)
+            Insert("INSERT INTO device_sync_note(kind, value) VALUES(?,?)", statement => {
+                Bind(statement, 1, kind);
+                Bind(statement, 2, value);
+            });
     }
 
     /// The tab groups in order, each engine and color by its `Name`.

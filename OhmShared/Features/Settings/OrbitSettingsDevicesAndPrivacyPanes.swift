@@ -97,13 +97,15 @@ struct OrbitDevicesSettingsPane: View {
                 OrbitSettingsForm {
                     if let sync {
                         OrbitSettingsRow("Sync") {
-                            Toggle("Sync Spaces, saved tabs and history", isOn: isOn(sync))
+                            Toggle("Sync with your other devices", isOn: isOn(sync))
                         }
                         if let status = sync.state.text {
                             OrbitSettingsCaption(
                                 Text(verbatim: status), underCheckbox: true, isError: sync.state.isStopped)
                         }
                         if sync.state == .needsYou(.chooseCopy) { HStack { copyButtons(sync.cloud) } }
+                        VStack(alignment: .leading, spacing: 6) { partToggles(sync) }
+                            .padding(.leading, OrbitSettingsMetrics.checkboxIndent)
                         OrbitSettingsCaption(
                             Text("Private windows, and what’s in a locked Space, stay on this Mac."),
                             underCheckbox: true)
@@ -200,10 +202,13 @@ struct OrbitDevicesSettingsPane: View {
                                     Text(verbatim: status)
                                 }
                             }
-                            Text(
-                                "Spaces, saved tabs and history stay the same on your devices. Private windows, and what’s in a locked Space, stay on this one."
-                            )
+                            if !sync.choice.syncs { Text("Keeps Ohm the same on your devices.") }
                         }
+                    }
+                    Section {
+                        partToggles(sync)
+                    } footer: {
+                        Text("Private windows, and what’s in a locked Space, stay on this device.")
                     }
                 }
                 if let deviceLink = ohm?.intelligence?.deviceLink {
@@ -274,6 +279,23 @@ struct OrbitDevicesSettingsPane: View {
     #endif
 
     // MARK: - Actions - Sections
+
+    /// What syncs on this device, one switch for each part. Passwords go by
+    /// iCloud Keychain, whether or not the rest syncs.
+    @ViewBuilder
+    private func partToggles(_ sync: BrowserSync) -> some View {
+        ForEach([SyncPart.spaces, .history], id: \.self) { partToggle($0, sync) }
+        Toggle("Passwords", isOn: Bindable(PasswordSync.shared).isOn)
+        ForEach([SyncPart.adBlocker, .settings], id: \.self) { partToggle($0, sync) }
+    }
+
+    private func partToggle(_ part: SyncPart, _ sync: BrowserSync) -> some View {
+        Toggle(
+            String(localized: part.title),
+            isOn: Binding(get: { !sync.partsKeptHere.contains(part) }, set: { sync.setSyncs(part, $0) })
+        )
+        .disabled(!sync.choice.syncs)
+    }
 
     /// The one question iCloud sync asks, after the signed-in account changed.
     @ViewBuilder
