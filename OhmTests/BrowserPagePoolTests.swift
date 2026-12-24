@@ -48,21 +48,35 @@ final class BrowserPagePoolTests: XCTestCase {
             XCTAssertNil(configuration.webExtensionController)
         }
         // The order the page installs its scripts in is not the contract.
-        XCTAssertEqual(
-            scriptSources.sorted(),
-            [
-                BrowserPictureInPictureScript.source,
-                WebKitMediaActivityBridge.source,
-                BrowserFirstPaintContentBridge.source,
-                BrowserLinkHoverContentBridge.source,
-                BrowserLinkDragContentBridge.source,
-                BrowserLinkContextContentBridge.source,
-                BrowserBlockedPopupContentBridge.source,
-                BrowserGeolocationContentBridge.source,
-                BrowserCosmeticFilterContentBridge.source,
-            ].sorted(),
+        // Page-world shims use a per-install handshake nonce, so match them
+        // alongside the isolated `.ohm` relays rather than by nonce value.
+        let pageWorldScripts = scriptSources.filter {
+            ($0.contains("ohm-popup-hs-") && !$0.contains("__ohmBlockedPopupRelayInstalled"))
+                || ($0.contains("ohm-geo-hs-") && !$0.contains("__ohmGeolocationRelayInstalled"))
+        }
+        XCTAssertTrue(
+            scriptSources.contains(BrowserPictureInPictureScript.source)
+                && scriptSources.contains(WebKitMediaActivityBridge.source)
+                && scriptSources.contains(BrowserFirstPaintContentBridge.source)
+                && scriptSources.contains(BrowserLinkHoverContentBridge.source)
+                && scriptSources.contains(BrowserLinkDragContentBridge.source)
+                && scriptSources.contains(BrowserLinkContextContentBridge.source)
+                && scriptSources.contains(BrowserCosmeticFilterContentBridge.source)
+                && scriptSources.contains {
+                    $0.contains("ohm-popup-hs-") && $0.contains("__ohmBlockedPopupRelayInstalled")
+                }
+                && scriptSources.contains {
+                    $0.contains("ohm-geo-hs-") && $0.contains("__ohmGeolocationRelayInstalled")
+                },
             "Private pages allow browsing bridges, including link pulls and ad blocking, without credential or "
                 + "extension scripts. Local note rendering attaches lazily on file navigations."
+        )
+        XCTAssertEqual(scriptSources.count, 11)
+        XCTAssertEqual(pageWorldScripts.count, 2)
+        XCTAssertTrue(
+            pageWorldScripts.allSatisfy {
+                !$0.contains("messageHandlers") && !$0.contains("globalThis.__ohm")
+            }
         )
 
         present(pool, tab: secondTab.id, in: secondSpace.id)

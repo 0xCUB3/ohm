@@ -45,6 +45,44 @@ final class BrowserGeolocationBridgeTests: XCTestCase {
         }
     }
 
+    func testPageWorldExposesNoOhmHandlersOrGlobalsAndPreservesPrototypes() async throws {
+        let fixture = try makeFixture()
+        defer { fixture.page.release(keepingState: false) }
+        try await loadRequests(in: fixture)
+
+        let raw =
+            try await fixture.page.webView.callAsyncJavaScript(
+                """
+                const status = await navigator.permissions.query({ name: 'geolocation' });
+                status.onchange = () => {};
+                return {
+                  messageHandlers: Object.keys(window.webkit?.messageHandlers ?? {}),
+                  ohmGlobals: Object.getOwnPropertyNames(globalThis).filter((k) => k.includes('__ohm')),
+                  geoInstanceOf: navigator.geolocation instanceof Geolocation,
+                  geoOwnDescriptor: Object.getOwnPropertyDescriptor(navigator, 'geolocation') !== undefined,
+                  geoGetName: navigator.geolocation.getCurrentPosition.name,
+                  statusCtorName: status.constructor?.name ?? '',
+                  statusOwnProps: Object.getOwnPropertyNames(status),
+                  openName: window.open.name,
+                  openLength: window.open.length
+                };
+                """,
+                arguments: [:],
+                in: nil,
+                contentWorld: .page
+            ) as? [String: Any]
+        let report = try XCTUnwrap(raw)
+        XCTAssertEqual(report["messageHandlers"] as? [String], [])
+        XCTAssertEqual(report["ohmGlobals"] as? [String], [])
+        XCTAssertEqual(report["geoInstanceOf"] as? Bool, true)
+        XCTAssertEqual(report["geoOwnDescriptor"] as? Bool, false)
+        XCTAssertEqual(report["geoGetName"] as? String, "getCurrentPosition")
+        XCTAssertEqual(report["statusCtorName"] as? String, "PermissionStatus")
+        XCTAssertEqual(report["statusOwnProps"] as? [String], [])
+        XCTAssertEqual(report["openName"] as? String, "open")
+        XCTAssertEqual(report["openLength"] as? Int, 0)
+    }
+
     private enum Revocation: CaseIterable { case block, ask, originReset, spaceReset }
     /// The page, and the window that opened it through the core, which lives as
     /// long as the page.

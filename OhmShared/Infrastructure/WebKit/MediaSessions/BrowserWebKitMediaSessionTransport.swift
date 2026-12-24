@@ -1,7 +1,7 @@
 import Foundation
 import WebKit
 
-/// WebKit runs Ohm's Media Session bridge in the page's own world and
+/// WebKit runs Ohm's Media Session relay in the isolated Ohm world and
 /// addresses it by the document identifier the coordinator issued.
 @MainActor
 final class BrowserWebKitMediaSessionTransport: BrowserMediaSessionTransport {
@@ -15,7 +15,7 @@ final class BrowserWebKitMediaSessionTransport: BrowserMediaSessionTransport {
 
     func activateMediaSession(documentIdentifier: String) {
         call(
-            "return globalThis.__ohmMediaSessionBridge?.activate(documentIdentifier);",
+            "globalThis.__ohmMediaSessionRelay?.activate(documentIdentifier);",
             ["documentIdentifier": documentIdentifier]
         )
     }
@@ -23,10 +23,10 @@ final class BrowserWebKitMediaSessionTransport: BrowserMediaSessionTransport {
     func setMediaSessionMuted(_ muted: Bool, documentIdentifier: String) {
         call(
             """
-            return globalThis.__ohmMediaSessionBridge?.setMuted(
+            globalThis.__ohmMediaSessionRelay?.setMuted(
               muted,
               documentIdentifier
-            ) === true;
+            );
             """,
             ["muted": muted, "documentIdentifier": documentIdentifier]
         )

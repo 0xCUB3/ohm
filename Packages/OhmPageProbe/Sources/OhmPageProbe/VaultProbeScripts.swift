@@ -6,12 +6,15 @@ extension ProbeScript {
 
     /// Wraps an arbitrary JS `expression` evaluated on a page so any live value held by
     /// `<input type="password">`, `autocomplete="current-password"|"new-password"|"one-time-code"`,
-    /// or `[data-ohm-vault-filled]` elements is scrubbed to `[REDACTED]` before leaving the page.
+    /// or vault-filled elements recorded in the isolated-world `WeakSet` is scrubbed to
+    /// `[REDACTED]` before leaving the page.
     public static func redactedEvaluateScript(_ expression: String) -> String {
         let encodedExpr = ProbeScript.encodeJSONString(expression)
         return """
             (async () => {
             const REDACTED = '[REDACTED]';
+            const vaultFilled = globalThis.__ohmVaultFilledElements instanceof WeakSet
+              ? globalThis.__ohmVaultFilledElements : null;
             const collectSecretValues = () => {
             const secrets = new Set();
             const walk = (root) => {
@@ -29,12 +32,14 @@ extension ProbeScript {
             if (singleChars.length >= 3) secrets.add(singleChars.join(''));
             singleChars.length = 0;
             };
-            for (const el of root.querySelectorAll(selector)) {
+            for (const el of root.querySelectorAll('input, textarea, [data-ohm-vault-filled], [data-ohm-sensitive]')) {
+            const isVaultFilled = vaultFilled?.has(el) === true || el.hasAttribute('data-ohm-vault-filled');
+            if (!isVaultFilled && !el.matches(selector)) continue;
             const val = typeof el.value === 'string' ? el.value : '';
             if (val.length >= 3) {
             flushSingleChars();
             secrets.add(val);
-            } else if (val.length === 1 && el.hasAttribute('data-ohm-vault-filled')) {
+            } else if (val.length === 1 && isVaultFilled) {
             singleChars.push(val);
             } else {
             flushSingleChars();
@@ -149,10 +154,22 @@ extension ProbeScript {
             el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
             el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
             };
+            const vaultFilledElements = (() => {
+            if (globalThis.__ohmVaultFilledElements instanceof WeakSet) return globalThis.__ohmVaultFilledElements;
+            const set = new WeakSet();
+            try {
+            Object.defineProperty(globalThis, '__ohmVaultFilledElements', {
+            value: set,
+            enumerable: false,
+            writable: false,
+            configurable: false
+            });
+            } catch (_) {}
+            return set;
+            })();
             const setSecret = (el, val) => {
             markVaultFilled();
-            el.setAttribute('data-ohm-vault-filled', '1');
-            el.setAttribute('data-ohm-sensitive', '1');
+            vaultFilledElements.add(el);
             el.style.setProperty('-webkit-text-security', 'disc', 'important');
             setNativeValue(el, val);
             };
@@ -170,8 +187,8 @@ extension ProbeScript {
         vaultPreamble(expectedOrigin: expectedOrigin) + "\nmarkVaultFilled();"
     }
 
-    /// Injects `username` and/or `password` natively into the page's login form, stamping filled
-    /// password fields with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`, and returns
+    /// Injects `username` and/or `password` natively into the page's login form, recording filled
+    /// password fields in the isolated-world `WeakSet` without mutating DOM attributes, and returns
     /// ONLY `{ ok, filled: [...] }` with zero secret values.
     public static func vaultFillLoginScript(
         username: String?,
@@ -221,7 +238,7 @@ extension ProbeScript {
     }
 
     /// Injects a TOTP `code` natively into the one OTP input or the split single-digit OTP boxes the page has for one,
-    /// marking every filled field with `data-ohm-vault-filled="1"` and `data-ohm-sensitive="1"`,
+    /// recording every filled field in the isolated-world `WeakSet` without mutating DOM attributes,
     /// and returns ONLY `{ ok, filled: ["totp"] }` without echoing the code.
     public static func vaultFillTOTPScript(code: String, expectedOrigin: String? = nil) -> String {
         let codeLiteral = ProbeScript.encodeJSONString(code)
@@ -301,17 +318,24 @@ extension ProbeScript {
 
     // MARK: - Actions - WebAuthn Virtual Authenticator Bridge
 
-    /// Shared WebAuthn `navigator.credentials.get` / `.create` override that constructs
+    /// Shared WebAuthn `CredentialsContainer.prototype.get` / `.create` override that constructs
     /// prototype-linked `PublicKeyCredential` and `AuthenticatorAssertionResponse` /
-    /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`.
+    /// `AuthenticatorAttestationResponse` objects and delegates transport to `sendPayload`
+    /// without exposing `globalThis.__ohm*` globals.
     private static func webAuthnOverrideBody(transportSetupJS: String) -> String {
         """
             (() => {
-            if (globalThis.__ohmWebAuthnInstalled) return;
-            if (!navigator.credentials || typeof navigator.credentials.get !== 'function') return;
-            globalThis.__ohmWebAuthnInstalled = true;
-            const origGet = navigator.credentials.get.bind(navigator.credentials);
-            const origCreate = navigator.credentials.create.bind(navigator.credentials);
+            if (!navigator.credentials) return;
+            const credsProto = globalThis.CredentialsContainer?.prototype;
+            const getOwner = credsProto && Object.getOwnPropertyDescriptor(credsProto, 'get')
+            ? credsProto : navigator.credentials;
+            const createOwner = credsProto && Object.getOwnPropertyDescriptor(credsProto, 'create')
+            ? credsProto : navigator.credentials;
+            const getDesc = Object.getOwnPropertyDescriptor(getOwner, 'get');
+            const createDesc = Object.getOwnPropertyDescriptor(createOwner, 'create');
+            if (typeof getDesc?.value !== 'function' || typeof createDesc?.value !== 'function') return;
+            const origGet = getDesc.value;
+            const origCreate = createDesc.value;
             const pending = new Map();
             let seq = 0;
             const toBase64URL = (buf) => {
@@ -336,8 +360,8 @@ extension ProbeScript {
             pending.delete(requestId);
             cb(response);
             };
-            globalThis.__ohmResolveWebAuthn = resolvePending;
             \(transportSetupJS)
+            if (typeof sendToBridge !== 'function') return;
             const askNative = (payload, { patience = 300000, signal } = {}) => new Promise((resolve, reject) => {
             if (signal?.aborted) { reject(signal.reason); return; }
             const requestId = 'webauthn-' + (++seq) + '-' + Date.now();
@@ -390,7 +414,7 @@ extension ProbeScript {
             signature: res.signature,
             userHandle: res.userHandle || null
             });
-            const waitForChoice = (options, payload) => new Promise((resolve, reject) => {
+            const waitForChoice = (receiver, options, payload) => new Promise((resolve, reject) => {
             const signal = options.signal;
             if (signal?.aborted) { reject(signal.reason); return; }
             const system = new AbortController();
@@ -409,7 +433,7 @@ extension ProbeScript {
             resolve(buildAssertionCredential(response));
             });
             sendToBridge({ ...payload, requestId });
-            origGet({ ...options, signal: system.signal }).then(
+            origGet.call(receiver, { ...options, signal: system.signal }).then(
             (credential) => settle(() => resolve(credential)),
             (error) => {
             if (error?.name !== 'NotAllowedError' && error?.name !== 'AbortError') settle(() => reject(error));
@@ -420,11 +444,15 @@ extension ProbeScript {
             return support.supported ? ours(support, native) : await native();
             };
             const override = (name, ours) => {
-            const native = PublicKeyCredential[name]?.bind(PublicKeyCredential);
+            const descriptor = Object.getOwnPropertyDescriptor(PublicKeyCredential, name);
+            const native = descriptor?.value?.bind(PublicKeyCredential);
             if (!native) return;
+            const wrapped = { async [name]() { return await answers(native, ours); } }[name];
             Object.defineProperty(PublicKeyCredential, name, {
-            value: { async [name]() { return await answers(native, ours); } }[name],
-            configurable: true, enumerable: true, writable: true
+            value: wrapped,
+            configurable: descriptor.configurable,
+            enumerable: descriptor.enumerable,
+            writable: descriptor.writable
             });
             };
             if (typeof PublicKeyCredential === 'function') {
@@ -460,9 +488,23 @@ extension ProbeScript {
             transports: ['internal']
             }, res.isDiscoverable ? { credProps: { rk: true } } : {});
             };
-            navigator.credentials.get = async function(options) {
+            const defineMethod = (owner, name, descriptor, fn) => {
+            Object.defineProperty(fn, 'length', {
+            value: descriptor.value.length,
+            configurable: true,
+            enumerable: false,
+            writable: false
+            });
+            Object.defineProperty(owner, name, {
+            value: fn,
+            configurable: descriptor.configurable,
+            enumerable: descriptor.enumerable,
+            writable: descriptor.writable
+            });
+            };
+            defineMethod(getOwner, 'get', getDesc, async function get(options) {
             const pk = options && options.publicKey;
-            if (!pk) return origGet(options);
+            if (!pk) return origGet.call(this, options);
             const named = Array.isArray(pk.allowCredentials) ? pk.allowCredentials : [];
             const payload = {
             kind: 'get',
@@ -476,15 +518,15 @@ extension ProbeScript {
             mediation: options.mediation || 'optional',
             userVerification: pk.userVerification || 'preferred'
             };
-            if (payload.mediation === 'conditional') return waitForChoice(options, payload);
+            if (payload.mediation === 'conditional') return waitForChoice(this, options, payload);
             const res = await askNative(payload, { signal: options.signal });
-            if (!res || res.fallback) return origGet(options);
+            if (!res || res.fallback) return origGet.call(this, options);
             if (res.refused) throw refusal(res.refused);
             return buildAssertionCredential(res);
-            };
-            navigator.credentials.create = async function(options) {
+            });
+            defineMethod(createOwner, 'create', createDesc, async function create(options) {
             const pk = options && options.publicKey;
-            if (!pk) return origCreate(options);
+            if (!pk) return origCreate.call(this, options);
             const res = await askNative({
             kind: 'create',
             rpId: pk.rp?.id || location.hostname,
@@ -500,17 +542,17 @@ extension ProbeScript {
             isActivated: navigator.userActivation?.isActive ?? true,
             mediation: options.mediation || 'optional'
             }, { signal: options.signal });
-            if (!res || res.fallback) return origCreate(options);
+            if (!res || res.fallback) return origCreate.call(this, options);
             if (res.refused) throw refusal(res.refused);
             return buildAttestationCredential(res);
-            };
+            });
             })();
         """
     }
 
-    /// Direct page-world bridge script (used on WebKit where the message handler is registered
-    /// in `.page` world). Intercepts `navigator.credentials.get` / `.create`, queries Ohm Vault,
-    /// and transparently falls back to macOS `ASAuthorization` when Ohm Vault returns `{ fallback: true }`.
+    /// Direct page-world bridge script kept for source compatibility; WebKit and
+    /// Chromium both route through `webAuthnIsolatedRelayScript` and
+    /// `webAuthnMainWorldRelayBridgeScript` so `.page` exposes zero message handlers or globals.
     public static let webAuthnPageBridgeScript = webAuthnOverrideBody(transportSetupJS: postToNative)
 
     /// Defines `sendToBridge`, which posts a request to the native message handler and says whether
@@ -530,57 +572,145 @@ extension ProbeScript {
         };
         """
 
-    /// Main-world bridge script for engines whose content scripts run in an isolated world
-    /// (such as Chromium). Communicates with `webAuthnIsolatedRelayScript` over a per-page
-    /// random-nonce `CustomEvent` pair and also accepts direct `globalThis.__ohmResolveWebAuthn` calls.
+    /// Main-world bridge script for engines with isolated content worlds (WebKit `.ohm`
+    /// and Chromium). Negotiates a per-document random-nonce `CustomEvent` pair with
+    /// `webAuthnIsolatedRelayScript` via a symmetric order-independent handshake.
     public static func webAuthnMainWorldRelayBridgeScript(channelNonce: String) -> String {
-        let reqEvent = ProbeScript.encodeJSONString("__ohm_webauthn_req_\(channelNonce)")
-        let resEvent = ProbeScript.encodeJSONString("__ohm_webauthn_res_\(channelNonce)")
+        let handshakeEvent = ProbeScript.encodeJSONString("ohm-wa-hs-\(channelNonce)")
+        let readyEvent = ProbeScript.encodeJSONString("ohm-wa-rdy-\(channelNonce)")
         let transport = """
-            const REQ_EVENT = \(reqEvent);
-            const RES_EVENT = \(resEvent);
-            document.addEventListener(RES_EVENT, (ev) => {
+            const HANDSHAKE_EVENT = \(handshakeEvent);
+            const READY_EVENT = \(readyEvent);
+            const add = EventTarget.prototype.addEventListener;
+            const remove = EventTarget.prototype.removeEventListener;
+            const dispatch = EventTarget.prototype.dispatchEvent;
+            const stop = Event.prototype.stopImmediatePropagation;
+            const CE = CustomEvent;
+            const stringify = JSON.stringify;
+            const parse = JSON.parse;
+            const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, 'detail')?.get;
+            const randomName = () => {
+            if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+            const bytes = new Uint8Array(16);
+            globalThis.crypto.getRandomValues(bytes);
+            return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+            };
+            const reqEvent = randomName();
+            const resEvent = randomName();
+            let relayReady = false;
+            const pendingToRelay = [];
+            const flushToRelay = () => {
+            while (relayReady && pendingToRelay.length) {
+            try { dispatch.call(document, new CE(reqEvent, { detail: stringify(pendingToRelay.shift()) })); } catch (_) {}
+            }
+            };
+            let sendToBridge = null;
+            const sendHandshake = () => dispatch.call(document, new CE(HANDSHAKE_EVENT, {
+            detail: stringify({ reqEvent, resEvent }),
+            cancelable: true
+            }));
+            const onRelayReady = (ev) => {
+            stop.call(ev);
+            remove.call(document, READY_EVENT, onRelayReady, true);
+            if (!relayReady) sendHandshake();
+            };
+            add.call(document, resEvent, (ev) => {
+            stop.call(ev);
             try {
-            const data = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+            const raw = detailOf ? detailOf.call(ev) : ev.detail;
+            const data = typeof raw === 'string' ? parse(raw) : raw;
+            if (data && data.__ohmAck === true) {
+            relayReady = true;
+            remove.call(document, READY_EVENT, onRelayReady, true);
+            flushToRelay();
+            return;
+            }
             if (data && data.requestId) resolvePending(data.requestId, data.response);
             } catch (_) {}
-            });
-            const sendToBridge = (payload) => {
+            }, { capture: true });
+            add.call(document, READY_EVENT, onRelayReady, { capture: true });
+            if (sendHandshake()) {
+            sendToBridge = (payload) => {
+            if (!relayReady) {
+            if (pendingToRelay.length < 32) pendingToRelay.push(payload);
+            return true;
+            }
             try {
-            document.dispatchEvent(new CustomEvent(REQ_EVENT, { detail: JSON.stringify(payload) }));
+            dispatch.call(document, new CE(reqEvent, { detail: stringify(payload) }));
             return true;
             } catch (_) {
             return false;
             }
             };
+            } else {
+            remove.call(document, READY_EVENT, onRelayReady, true);
+            }
             """
         return webAuthnOverrideBody(transportSetupJS: transport)
     }
 
-    /// Isolated-world relay script installed via `BrowserPageContentScripting` on Chromium.
-    /// Listens for main-world WebAuthn requests keyed by `channelNonce`, forwards them to the
-    /// native message handler, and exposes `globalThis.__ohmResolveWebAuthnRelay` for relaying
-    /// responses back into the main world.
+    /// Isolated-world relay script installed in `WKContentWorld.ohm` on WebKit and via
+    /// `BrowserPageContentScripting` on Chromium. Performs a symmetric order-independent
+    /// handshake keyed by `channelNonce`, binds per-document random-nonce request/response
+    /// events, forwards requests to native, and exposes `globalThis.__ohmResolveWebAuthnRelay`
+    /// solely inside the isolated world.
     public static func webAuthnIsolatedRelayScript(channelNonce: String) -> String {
-        let reqEvent = ProbeScript.encodeJSONString("__ohm_webauthn_req_\(channelNonce)")
-        let resEvent = ProbeScript.encodeJSONString("__ohm_webauthn_res_\(channelNonce)")
+        let handshakeEvent = ProbeScript.encodeJSONString("ohm-wa-hs-\(channelNonce)")
+        let readyEvent = ProbeScript.encodeJSONString("ohm-wa-rdy-\(channelNonce)")
         return """
             (() => {
             if (globalThis.__ohmWebAuthnRelayInstalled) return;
             globalThis.__ohmWebAuthnRelayInstalled = true;
-            const REQ_EVENT = \(reqEvent);
-            const RES_EVENT = \(resEvent);
+            const HANDSHAKE_EVENT = \(handshakeEvent);
+            const READY_EVENT = \(readyEvent);
+            const add = EventTarget.prototype.addEventListener;
+            const dispatch = EventTarget.prototype.dispatchEvent;
+            const stop = Event.prototype.stopImmediatePropagation;
+            const prevent = Event.prototype.preventDefault;
+            const CE = CustomEvent;
+            const stringify = JSON.stringify;
+            const parse = JSON.parse;
+            const detailOf = Object.getOwnPropertyDescriptor(CE.prototype, 'detail')?.get;
+            let resEvent = null;
+            let claimed = false;
             \(postToNative)
             globalThis.__ohmResolveWebAuthnRelay = (requestId, response) => {
-            document.dispatchEvent(new CustomEvent(RES_EVENT, { detail: JSON.stringify({ requestId, response }) }));
-            };
-            document.addEventListener(REQ_EVENT, (ev) => {
+            if (!resEvent) return;
             try {
-            const payload = typeof ev.detail === 'string' ? JSON.parse(ev.detail) : ev.detail;
+            dispatch.call(document, new CE(resEvent, { detail: stringify({ requestId, response }) }));
+            } catch (_) {}
+            };
+            add.call(document, HANDSHAKE_EVENT, (ev) => {
+            stop.call(ev);
+            if (claimed) {
+            prevent.call(ev);
+            return;
+            }
+            let info;
+            try {
+            const raw = detailOf ? detailOf.call(ev) : ev.detail;
+            info = typeof raw === 'string' ? parse(raw) : raw;
+            } catch (_) {
+            return;
+            }
+            if (!info || typeof info.reqEvent !== 'string' || !info.reqEvent) return;
+            if (typeof info.resEvent !== 'string' || !info.resEvent) return;
+            claimed = true;
+            resEvent = info.resEvent;
+            add.call(document, info.reqEvent, (reqEv) => {
+            stop.call(reqEv);
+            try {
+            const raw = detailOf ? detailOf.call(reqEv) : reqEv.detail;
+            const payload = typeof raw === 'string' ? parse(raw) : raw;
             if (!payload || !payload.requestId) return;
             if (!sendToBridge(payload)) globalThis.__ohmResolveWebAuthnRelay(payload.requestId, { fallback: true });
             } catch (_) {}
-            });
+            }, { capture: true });
+            try {
+            dispatch.call(document, new CE(resEvent, { detail: stringify({ __ohmAck: true }) }));
+            } catch (_) {}
+            }, { capture: true });
+            dispatch.call(document, new CE(READY_EVENT));
             })();
             """
     }
