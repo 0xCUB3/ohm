@@ -9,8 +9,8 @@ struct OrbitVisualEffectRepresentable: NSViewRepresentable {
         let view = NSVisualEffectView()
         view.material = material
         view.blendingMode = blendingMode
-        view.state = .active
-        view.isEmphasized = true
+        // What shows the desktop dims with the window, as the sidebar beside it does.
+        view.state = blendingMode == .behindWindow ? .followsWindowActiveState : .active
         view.wantsLayer = true
         return view
     }

@@ -322,7 +322,15 @@ struct OrbitMacShellView: View {
     }
 
     private var sidebarTitlebar: Bool {
-        stylesWindow && layout.showsSidebar && showsSidebar && !isContentFullscreen && !isReaderFocusMode
+        stylesWindow && layout.showsSidebar && (showsSidebar || askHoldsWindowControls) && !isContentFullscreen
+            && !isReaderFocusMode
+    }
+
+    /// Whether the full Ask tab is where the window's buttons are once the sidebar is hidden. A page keeps its own
+    /// top-left corner until the pointer comes for them.
+    private var askHoldsWindowControls: Bool {
+        layout.showsSidebar && !showsSidebar && !isReaderFocusMode && !model.selectedSpaceIsLocked
+            && model.browser.shownCards.first?.nativeView == .ask
     }
 
     private var toolbarAccent: BrowserTabIconAccent? {
@@ -548,7 +556,7 @@ struct OrbitMacShellView: View {
             .ignoresSafeArea(.container, edges: layout.showsSidebar ? .top : [])
 
             if layout.showsSidebar && !showsSidebar && !isReaderFocusMode {
-                CollapsedSidebarControls(show: toggleSidebarLayout)
+                CollapsedSidebarControls(isPinned: askHoldsWindowControls, show: toggleSidebarLayout)
                     .ignoresSafeArea(.container, edges: .top)
             }
 
@@ -605,7 +613,7 @@ struct OrbitMacShellView: View {
             BrowserReloadButton(model: model, symbolSize: 14, frameSize: CGSize(width: 30, height: 30))
         }
         .padding(.trailing, 8)
-        .frame(height: 52)
+        .frame(height: OrbitTokens.titlebarHeight)
     }
 
     private var sidebarActions: some View {
@@ -654,6 +662,7 @@ struct OrbitMacShellView: View {
                     onDockAskToSidebar: !dockableTabs.isEmpty ? { dockAskTabToSidebar($0) } : nil
                 )
                 .environment(\.browserPagePresentationWindowID, model.pages.windowID)
+                .environment(\.askHoldsWindowControls, askHoldsWindowControls)
                 .modifier(OrbitShellPane())
                 BrowserExtensionSidePanelColumn(host: model.extensionSidePanel)
             }
@@ -1060,18 +1069,23 @@ private struct SidebarPageCard: ViewModifier {
 }
 
 private struct CollapsedSidebarControls: View {
+    /// Whether they always show, on what makes room for them.
+    let isPinned: Bool
     let show: () -> Void
     @State private var revealed = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
-        let visible = revealed || voiceOver
+        let visible = isPinned || revealed || voiceOver
         Button("Show Sidebar", systemImage: "sidebar.left", action: show)
             .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
-            .padding(.leading, 76)
-            .frame(width: 114, height: 34)
-            .background(.regularMaterial, in: UnevenRoundedRectangle(bottomTrailingRadius: 10))
+            .frame(width: OrbitTokens.controlHeight)
+            .frame(width: OrbitTokens.windowControlsWidth, alignment: .trailing)
+            .frame(height: isPinned ? OrbitTokens.titlebarHeight : 34)
+            .background {
+                if !isPinned { UnevenRoundedRectangle(bottomTrailingRadius: 10).fill(.regularMaterial) }
+            }
             .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)
             .background {
