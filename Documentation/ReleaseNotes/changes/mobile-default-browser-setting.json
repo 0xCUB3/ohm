@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "mobile-default-browser-setting",
+      "category": "new",
+      "message": "General settings on iPhone and iPad now include a shortcut to set Ohm as your default browser.",
+      "platforms": ["ios"]
+    }
+  ]
+}

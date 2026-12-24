@@ -80,6 +80,12 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
         }
     }
 
+    private func currentHostRoutes() async -> [OhmCore.LinkRoute] {
+        guard isHosting else { return [] }
+        return await TailscaleRouteDetector.buildHostRoutes(
+            serviceName: await bridge.identity().name, port: listeningPort)
+    }
+
     func stop() async {
         isHosting = false
         bridge.ownRoutes = nil
@@ -230,7 +236,7 @@ final class OhmMacDeviceLinkHost: BrowserDeviceLinkHosting {
                 onTakePiece: { OhmChatMover.take($0) },
                 onTakeChat: { [weak self] arrival in await self?.mover.take(arrival) },
                 onHearRoutes: { [weak self] routes, peer in await self?.bridge.learn(routes, of: peer.peerID) },
-                onProvideRoutes: { [weak self] in await self?.bridge.ownRoutes?() ?? [] },
+                onProvideRoutes: { [weak self] in await self?.currentHostRoutes() ?? [] },
                 onViewChat: { [weak self] id, peer in await self?.view(id, on: peer.peerID) },
                 onFetchProviderSettings: { [weak self] forceRefresh in
                     let snapshot = await Task.detached(priority: .userInitiated) {

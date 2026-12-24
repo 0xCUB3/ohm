@@ -21,6 +21,7 @@ struct OrbitGeneralSettingsPane: View {
     #if os(iOS)
         let core: OhmKernel
         @AppStorage(BrowserTabLayout.storageKey) private var tabLayout = BrowserTabLayout.standard
+        @State private var isDefaultBrowser = Self.checkMobileDefaultBrowser()
     #endif
     @State private var preferences = BrowserAppPreferenceStore.shared
     @State private var appearance = BrowserDeviceAppearanceStore.shared
@@ -42,6 +43,29 @@ struct OrbitGeneralSettingsPane: View {
         defaults.set(legacyValue, forKey: workingShelfKey)
         return legacyValue
     }
+
+    #if os(iOS)
+        @MainActor
+        private static func checkMobileDefaultBrowser() -> Bool {
+            if #available(iOS 18.2, *) {
+                return (try? UIApplication.shared.isDefault(.webBrowser)) ?? false
+            }
+            return false
+        }
+
+        @MainActor
+        private static func openMobileDefaultBrowserSettings() {
+            let urlString: String
+            if #available(iOS 18.2, *) {
+                urlString = UIApplication.openDefaultApplicationsSettingsURLString
+            } else {
+                urlString = UIApplication.openSettingsURLString
+            }
+            if let url = URL(string: urlString) {
+                UIApplication.shared.open(url)
+            }
+        }
+    #endif
 
     // MARK: - Body
 
@@ -88,6 +112,18 @@ struct OrbitGeneralSettingsPane: View {
             }
         #else
             Form {
+                if !isDefaultBrowser {
+                    Section {
+                        Button {
+                            Self.openMobileDefaultBrowserSettings()
+                        } label: {
+                            Label("Set as Default Browser", systemImage: "globe")
+                        }
+                    } footer: {
+                        Text("Opens Settings so you can choose Ohm as your default browser app.")
+                    }
+                }
+
                 Section("Appearance") {
                     Picker("Theme", selection: $appearance.mode) {
                         ForEach(BrowserAppearanceMode.all, id: \.self) { mode in
@@ -116,6 +152,9 @@ struct OrbitGeneralSettingsPane: View {
                         Text(SettingsItem.startupBehavior.title)
                     }
                     Toggle(isOn: focusesNewTabs) { Text("When a link opens a new tab, make it active") }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                    isDefaultBrowser = Self.checkMobileDefaultBrowser()
                 }
 
                 Section("Search") {
