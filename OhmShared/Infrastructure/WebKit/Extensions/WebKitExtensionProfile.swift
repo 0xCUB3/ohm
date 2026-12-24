@@ -113,6 +113,10 @@ final class WebKitExtensionProfile {
         starts[record.id] = isAdded ? nil : .now
         try controller.load(context)
         contexts[record.id] = context
+        for tab in tabs.values {
+            guard let page = tab.page, page.ownsUserContentController else { continue }
+            WebKitExtensionPageScripts.install(in: page.webView.configuration.userContentController)
+        }
         if current.isNew == true { update(record.id) { $0.isNew = nil } }
         if current.options != context.optionsPageURL?.absoluteString {
             update(record.id) { $0.options = context.optionsPageURL?.absoluteString }

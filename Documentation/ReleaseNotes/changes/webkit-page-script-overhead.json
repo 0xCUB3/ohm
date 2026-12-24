@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "webkit-page-script-overhead",
+      "category": "improved",
+      "message": "Pages use less memory and fewer background messages by attaching extension, store, and local-note scripts only where needed and releasing detached video elements.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

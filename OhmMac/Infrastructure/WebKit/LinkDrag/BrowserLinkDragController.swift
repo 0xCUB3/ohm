@@ -15,6 +15,7 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
     private let dragsLinksToPeek: () -> Bool
     private let pullHandler: BrowserLinkPullHandler
     private var frames: [String: WKFrameInfo] = [:]
+    private var frameConfig: [String: (enabled: Bool, available: Bool)] = [:]
     private var gesture: Gesture?
     private var eventMonitor: Any?
     private var nativeMouseDownMonitor: Any?
@@ -134,6 +135,7 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
 
     func retire(_ message: BrowserLinkPullMessage) {
         frames[message.document] = nil
+        frameConfig[message.document] = nil
         if gesture?.document == message.document { cancel() }
     }
 
@@ -268,11 +270,18 @@ final class BrowserLinkDragController: BrowserLinkPullReceiver {
     }
 
     private func configure(_ frame: WKFrameInfo) {
+        let enabled = dragsLinksToPeek()
+        let available = context() != nil && !isNavigating
+        let key = frames.first(where: { $0.value === frame })?.key
+        if let key, let last = frameConfig[key], last.enabled == enabled, last.available == available {
+            return
+        }
+        if let key { frameConfig[key] = (enabled, available) }
         webView?.callAsyncJavaScript(
             "globalThis.__ohmLinkDrag?.configure(enabled, available);",
             arguments: [
-                "enabled": dragsLinksToPeek(),
-                "available": context() != nil && !isNavigating,
+                "enabled": enabled,
+                "available": available,
             ],
             in: frame, in: BrowserLinkDragContentBridge.world, completionHandler: nil
         )

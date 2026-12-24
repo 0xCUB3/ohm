@@ -154,10 +154,13 @@ extension BrowserPage {
     }
 
     private static let noteWorld = WKContentWorld.ohm
+    private static let noteInstalled = NSHashTable<WKUserContentController>.weakObjects()
 
     /// Installs the note bridge in every main document `controller` serves. A popup shares its opener's controller, so
     /// each message goes to the page that owns the web view it came from.
     static func installNoteBridge(in controller: WKUserContentController) {
+        guard !noteInstalled.contains(controller) else { return }
+        noteInstalled.add(controller)
         controller.add(
             BrowserScriptMessageProxy { message in
                 guard message.frameInfo.isMainFrame, let webView = message.webView as? BrowserDesktopWebView else {
@@ -203,6 +206,9 @@ extension BrowserPage: WebKitPageHosting {
     /// The page shows itself heading to `url`, which only an app-initiated
     /// load may reach when it is a local file.
     func prepareToLoad(_ url: URL) {
+        if url.isFileURL, let webKitView, webKitAdapter?.ownsUserContentController == true {
+            Self.installNoteBridge(in: webKitView.configuration.userContentController)
+        }
         appInitiatedURL = url
         prepareForNavigation(to: url)
     }

@@ -22,6 +22,7 @@ protocol WebKitExtensionHosting: AnyObject {
     /// Lets the profile's extensions run in pages built from `configuration`,
     /// which keep their website data in `store`.
     func prepare(_ configuration: WKWebViewConfiguration, for profileID: UUID, store: WKWebsiteDataStore)
+    func prepareStorefront(for url: URL?, on page: WebKitEnginePage)
     func opened(_ page: WebKitEnginePage)
     func closed(_ pageID: UUID)
 }

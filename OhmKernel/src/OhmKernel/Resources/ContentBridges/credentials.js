@@ -408,8 +408,13 @@
     || (element.matches("button, input") && element.form?.getAttribute("action")) || "";
   const nameOf = (element) => controlLabelOf(element).toLowerCase();
 
-  const isSignInField = (input) => input instanceof HTMLInputElement && isVisible(input) && (isPassword(input)
-    ? !/\bnew-password\b/.test(autocompleteOf(input)) : /\b(username|current-password|webauthn)\b/.test(autocompleteOf(input)));
+  const isSignInField = (input) => {
+    if (!(input instanceof HTMLInputElement)) return false;
+    const matchesKind = isPassword(input)
+      ? !/\bnew-password\b/.test(autocompleteOf(input))
+      : /\b(username|current-password|webauthn)\b/.test(autocompleteOf(input));
+    return matchesKind && isVisible(input);
+  };
 
   // A control that leads to signing in: one named so, or a link to an
   // address that says so. A long text that links there, such as a news
@@ -448,7 +453,7 @@
     if (typed) return textOf(typed.value);
     const login = document.querySelector("meta[name='user-login']")?.content;
     if (login) return textOf(login);
-    if (document.querySelectorAll("*").length > 3000) return null;
+    if (document.getElementsByTagName("*").length > 3000) return null;
     const emails = new Set((document.body?.innerText || "").split("\n").map(emailIn).filter(Boolean));
     return emails.size === 1 ? [...emails][0] : null;
   };
@@ -457,7 +462,7 @@
     const controls = everywhere(`${pressable}, form[action]`);
     const offersWayOut = controls.some((element) => wayOutAddress.test(element.getAttribute("href") || element.getAttribute("action") || ""));
     const asks = !offersWayOut && (everywhere("input").some(isSignInField)
-      || controls.some((element) => element.localName !== "form" && isShown(element) && isWayIn(element)));
+      || controls.some((element) => element.localName !== "form" && isWayIn(element) && isShown(element)));
     return { asks, offersWayOut, account: accountShown(pressed) };
   };
 
@@ -911,7 +916,7 @@
     const input = inputFromEvent(event);
     if (!isReadable(input) || input.type === "hidden") return;
     reportFocus(input);
-  }, true);
+  }, { capture: true, passive: true });
 
   // The prompt is anchored under the focused field, so it stops
   // following once the page moves focus somewhere else. Focus leaving
@@ -925,7 +930,7 @@
       trackedFieldRect = null;
       heldForm = null;
     }
-  }, true);
+  }, { capture: true, passive: true });
 
   // Recorded before the page's own handlers run, and for a field that
   // isn't a password, again after them in case they reformat what was
@@ -939,13 +944,12 @@
     const formID = heldForm || offeredForm;
     if (formID && idsByRoot.get(rootFor(input)) === formID) dismissOffer();
   };
-  document.addEventListener("input", noteEntered, true);
+  document.addEventListener("input", noteEntered, { capture: true, passive: true });
   addEventListener("input", (event) => {
     const input = event.isTrusted ? inputFromEvent(event) : null;
     if (input && !isPassword(input)) noteEntered(event);
-  });
+  }, { passive: true });
 
-  addEventListener("scroll", reportFieldGeometry, { capture: true, passive: true });
   addEventListener("resize", reportFieldGeometry, { passive: true });
 
   // A frame from another site can't see the pages around it scroll,
@@ -964,7 +968,10 @@
       try { frame.contentWindow?.postMessage(frameMovedSignal, "*"); } catch (_) {}
     });
   };
-  addEventListener("scroll", tellFocusedFrame, { capture: true, passive: true });
+  addEventListener("scroll", () => {
+    reportFieldGeometry();
+    tellFocusedFrame();
+  }, { capture: true, passive: true });
   addEventListener("message", (event) => {
     if (window === window.top || event.source !== window.parent) return;
     if (event.data === frameMovedSignal) {
@@ -991,13 +998,13 @@
     const field = trackedField?.input.deref();
     if ((field && path.includes(field)) || (focused && focused !== document.body && path.includes(focused))) return;
     pressedOutside();
-  }, true);
+  }, { capture: true, passive: true });
 
   document.addEventListener("submit", (event) => {
     if (!event.isTrusted || !(event.target instanceof HTMLFormElement)) return;
     capture(event.target, "submit", event.submitter);
     if (!event.submitter) reportPress(event.target);
-  }, true);
+  }, { capture: true, passive: true });
 
   document.addEventListener("click", (event) => {
     if (!event.isTrusted) return;
@@ -1013,7 +1020,7 @@
       || (control instanceof HTMLInputElement && (control.type === "submit" || control.type === "image"));
     const root = rootFor(control);
     queueMicrotask(() => capture(root, sendsForm ? "submitControl" : "button", control));
-  }, true);
+  }, { capture: true, passive: true });
 
   // Captured at the window, ahead of the page's document listeners and
   // of window listeners it adds later, so a held key never reaches

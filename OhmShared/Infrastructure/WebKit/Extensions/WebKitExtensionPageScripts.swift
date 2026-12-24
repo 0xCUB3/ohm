@@ -13,10 +13,13 @@ final class WebKitExtensionPageScripts: NSObject, WKScriptMessageHandlerWithRepl
     private static let shared = WebKitExtensionPageScripts()
     private static let handlerName = "ohmExtensionScript"
     private static let world = WKContentWorld.world(name: "OhmExtensionScripts")
+    private static let installed = NSHashTable<WKUserContentController>.weakObjects()
 
     // MARK: - Actions - Pages
 
     static func install(in controller: WKUserContentController) {
+        guard !installed.contains(controller) else { return }
+        installed.add(controller)
         controller.addScriptMessageHandler(shared, contentWorld: world, name: handlerName)
         controller.addUserScript(
             WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: world))

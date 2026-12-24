@@ -42,6 +42,23 @@ enum BrowserGeolocationContentBridge {
           const watches = new Map();
           let nextIdentifier = 1;
           let permissionState = "prompt";
+          let permissionReady = null;
+          let resolvePermissionReady = null;
+          const ensurePermissionQueried = () => {
+            if (!permissionReady) {
+              permissionReady = new Promise((resolve) => {
+                const timer = setTimeout(() => resolvePermissionReady?.(), 2000);
+                resolvePermissionReady = () => {
+                  if (!resolvePermissionReady) return;
+                  resolvePermissionReady = null;
+                  clearTimeout(timer);
+                  resolve(permissionStatus);
+                };
+              });
+              post({ action: "queryPermission" });
+            }
+            return permissionReady;
+          };
 
           const post = (body) => {
             try { handler.postMessage({ version: 1, documentIdentifier, ...body }); } catch (_) {}
@@ -115,6 +132,7 @@ enum BrowserGeolocationContentBridge {
                 "current", identifier, success, error, options
               );
               pending.set(identifier, registration);
+              ensurePermissionQueried();
               post({ action: "getCurrentPosition", identifier, options: registration.options });
             },
 
@@ -132,6 +150,7 @@ enum BrowserGeolocationContentBridge {
                 "watch", identifier, success, error, options
               );
               watches.set(watchID, registration);
+              ensurePermissionQueried();
               post({ action: "watchPosition", identifier, options: registration.options });
               return watchID;
             },
@@ -171,6 +190,7 @@ enum BrowserGeolocationContentBridge {
                   permissionState = nextState;
                   permissionStatus.dispatchEvent(new Event("change"));
                 }
+                resolvePermissionReady?.();
                 return;
               }
               const current = pending.get(message.identifier);
@@ -240,18 +260,21 @@ enum BrowserGeolocationContentBridge {
               Object.defineProperty(permissions, "query", {
                 configurable: true,
                 value(descriptor) {
-                  return descriptor?.name === "geolocation"
-                    ? Promise.resolve(permissionStatus)
-                    : nativeQuery(descriptor);
+                  if (descriptor?.name === "geolocation") {
+                    return ensurePermissionQueried();
+                  }
+                  return nativeQuery(descriptor);
                 }
               });
             } catch (_) {}
           }
 
-          addEventListener("pagehide", () => post({ action: "cancelAll" }), {
-            once: true
+          addEventListener("pagehide", () => {
+            if (pending.size || watches.size) post({ action: "cancelAll" });
+          }, {
+            once: true,
+            passive: true
           });
-          post({ action: "queryPermission" });
         })();
         """#
 }

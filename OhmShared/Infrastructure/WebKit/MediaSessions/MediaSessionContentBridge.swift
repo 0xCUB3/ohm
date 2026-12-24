@@ -301,6 +301,7 @@ enum BrowserMediaSessionContentBridge {
             }
           };
 
+          let lastPostedSignature = "";
           const post = extra => {
             // A player inserted since the last batch counts at once.
             if (discoveryTimer !== null) flushDiscovery();
@@ -312,6 +313,10 @@ enum BrowserMediaSessionContentBridge {
               : (explicit ? session.playbackState : "none");
             const actions = new Set(actionHandlers.keys());
             if (players.length) { actions.add("play"); actions.add("pause"); }
+            const isEmpty = !active && !extra?.invalidated && !shown.title && !shown.artist && !shown.album
+              && !shownArtworkDataURL && playbackState === "none" && actions.size === 0;
+            if (isEmpty && lastPostedSignature === "empty") return;
+            lastPostedSignature = isEmpty ? "empty" : "";
             try {
               messageHandler.postMessage({
                 version: 1,
@@ -395,7 +400,10 @@ enum BrowserMediaSessionContentBridge {
             const media = event.target;
             if (!(media instanceof HTMLMediaElement)) return;
             if (["play", "playing"].includes(event.type)) didObservePlayback = true;
-            if (event.type === "emptied" || event.type === "ended") qualifiedElements.delete(media);
+            if (event.type === "emptied" || event.type === "ended") {
+              qualifiedElements.delete(media);
+              forgetDisconnected();
+            }
             if (event.type === "emptied") {
               sounded.delete(media);
               previews.delete(media);
@@ -480,22 +488,23 @@ enum BrowserMediaSessionContentBridge {
             for (const record of records) for (const node of record.addedNodes) queueDiscovery(node);
             schedule();
           });
-          discover(document);
+          if (document.readyState !== "loading") discover(document);
           syncObservation();
           for (const type of ['DOMContentLoaded', 'load']) {
-            addEventListener(type, () => queueDiscovery(document), { once:true });
+            addEventListener(type, () => queueDiscovery(document), { once: true, passive: true });
           }
           for (const type of mediaEvents) document.addEventListener(type, observeMedia, { capture:true, passive:true });
           const observeInteraction = event => {
             if (!event.isTrusted || (event.type === 'keydown' && ![' ', 'Enter', 'k', 'K'].includes(event.key))) return;
-            // A press may be the first sign of a player in a shadow root.
+            // A press may be the first sign of a player in a shadow root: walk
+            // only shadow roots along the event path instead of running a full
+            // XPath scan of the document synchronously inside every click.
             if (!knownElements.size) {
-              if (event.type === 'keydown') queueDiscovery(document);
-              else {
-                discover(document);
-                for (const node of event.composedPath()) if (node instanceof ShadowRoot) enter(node);
-                syncObservation();
+              let foundShadow = false;
+              for (const node of event.composedPath()) {
+                if (node instanceof ShadowRoot) { enter(node); foundShadow = true; }
               }
+              if (foundShadow) syncObservation();
             }
             for (const media of knownElements) {
               let container = media;
@@ -504,28 +513,30 @@ enum BrowserMediaSessionContentBridge {
                 if (event.composedPath().includes(container)) { interacted.add(media); break; }
               }
             }
-            schedule();
+            if (knownElements.size || hasExplicitAudioSession()) schedule();
           };
-          document.addEventListener('pointerdown', observeInteraction, true);
-          document.addEventListener('keydown', observeInteraction, true);
+          document.addEventListener('pointerdown', observeInteraction, { capture: true, passive: true });
+          document.addEventListener('keydown', observeInteraction, { capture: true, passive: true });
           // Opening the video a preview showed may name nothing new, so what the
           // page named for the preview waits for its player again.
           const addressChanged = () => {
             if (previewed) hold();
-            schedule();
+            if (knownElements.size || explicitPlaybackQualified || hasExplicitAudioSession()) schedule();
           };
           for (const name of ['pushState', 'replaceState']) {
             const original = history[name];
             history[name] = function(...args) {
               const result = Reflect.apply(original, this, args);
-              addressChanged();
+              if (previewed || knownElements.size || explicitPlaybackQualified || hasExplicitAudioSession()) {
+                addressChanged();
+              }
               return result;
             };
           }
-          addEventListener('popstate', addressChanged);
-          addEventListener('hashchange', addressChanged);
-          addEventListener('resize', schedule);
-          document.addEventListener('visibilitychange', schedule);
+          addEventListener('popstate', addressChanged, { passive: true });
+          addEventListener('hashchange', addressChanged, { passive: true });
+          addEventListener('resize', schedule, { passive: true });
+          document.addEventListener('visibilitychange', schedule, { passive: true });
 
           const bridge = Object.freeze({
             activate(identifier) {
