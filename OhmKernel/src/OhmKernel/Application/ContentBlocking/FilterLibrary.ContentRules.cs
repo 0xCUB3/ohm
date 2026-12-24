@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 
@@ -177,25 +177,34 @@ internal sealed partial class FilterLibrary {
     /// Whether a converted rule hides elements rather than blocking a load:
     /// its action's type, never a trigger that merely spells the same word.
     private static bool Hides(string rule) {
-        var reader = new Utf8JsonReader(Encoding.UTF8.GetBytes(rule));
-        if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return false;
-        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName) {
-            bool action = reader.ValueTextEquals("action"u8);
-            reader.Read();
-            if (!action) {
-                reader.Skip();
-                continue;
-            }
-            if (reader.TokenType != JsonTokenType.StartObject) return false;
+        if (!rule.Contains("css-display-none", StringComparison.Ordinal)) return false;
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(rule.Length);
+        byte[]? rented = maxBytes > 512 ? ArrayPool<byte>.Shared.Rent(maxBytes) : null;
+        Span<byte> buffer = rented is null ? stackalloc byte[512] : rented;
+        try {
+            int length = Encoding.UTF8.GetBytes(rule, buffer);
+            var reader = new Utf8JsonReader(buffer[..length]);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return false;
             while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName) {
-                bool type = reader.ValueTextEquals("type"u8);
+                bool action = reader.ValueTextEquals("action"u8);
                 reader.Read();
-                if (type) return reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("css-display-none"u8);
-                reader.Skip();
+                if (!action) {
+                    reader.Skip();
+                    continue;
+                }
+                if (reader.TokenType != JsonTokenType.StartObject) return false;
+                while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName) {
+                    bool type = reader.ValueTextEquals("type"u8);
+                    reader.Read();
+                    if (type) return reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("css-display-none"u8);
+                    reader.Skip();
+                }
+                return false;
             }
             return false;
+        } finally {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented);
         }
-        return false;
     }
 
     /// Whether `text` holds a hiding rule, or an exception to one, by the
@@ -218,7 +227,7 @@ internal sealed partial class FilterLibrary {
         string exceptions = string.Join(',', rules.Exceptions);
         for (int start = 0; start < rules.Rules.Count; start += room) {
             int end = Math.Min(start + room, rules.Rules.Count);
-            var source = new StringBuilder("[");
+            var source = new StringBuilder((end - start) * 96 + exceptions.Length + 2).Append('[');
             for (int index = start; index < end; index++) {
                 if (index > start) source.Append(',');
                 source.Append(rules.Rules[index]);
@@ -230,12 +239,7 @@ internal sealed partial class FilterLibrary {
 
     /// The key of the rules `inputs` convert to on this platform: it changes
     /// with any list's text, with the converter and with the conditions.
-    private string RulesKey(IReadOnlyList<Input> inputs) {
-        var description = new StringBuilder(RulesRevision).Append(':').Append(BaselineDigest).Append('\n');
-        description.AppendJoin(',', conditions.Order(StringComparer.Ordinal)).Append('\n');
-        foreach (var input in inputs) description.Append(input).Append('\n');
-        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(description.ToString())));
-    }
+    private string RulesKey(IReadOnlyList<Input> inputs) => FilterKey(RulesRevision, conditions, inputs);
 
     private static string Identifier(string key, int index) => $"{IdentifierPrefix}{key[..16]}.{index}";
 

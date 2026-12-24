@@ -128,8 +128,7 @@ internal sealed partial class FilterLibrary {
     /// split into compiled lists, which no saved engine filter depends on.
     private const string RulesRevision = EngineRevision + ";140k-shards;quick-patterns";
 
-    private static readonly string BaselineDigest =
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(BaselineRules)));
+    private static readonly string BaselineDigest = Digest(BaselineRules);
 
     internal const string IdentifierPrefix = "app.ohm.browser.content-filter.";
 
@@ -363,7 +362,16 @@ internal sealed partial class FilterLibrary {
 
     private static string HostOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var address) ? address.Host : url;
 
-    private static string Digest(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+    private static string Digest(ReadOnlySpan<byte> bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static string Digest(string text) => Digest(Encoding.UTF8.GetBytes(text));
+
+    private static string FilterKey(string prefix, IReadOnlySet<string> activeConditions, IReadOnlyList<Input> inputs) {
+        var description = new StringBuilder(prefix).Append(':').Append(BaselineDigest).Append('\n');
+        description.AppendJoin(',', activeConditions.Order(StringComparer.Ordinal)).Append('\n');
+        foreach (var input in inputs) description.Append(input).Append('\n');
+        return Digest(description.ToString());
+    }
 
     /// The lists the device subscribes to: the catalog's, then the person's.
     private IEnumerable<Download> Lists(FilterPreferences chosen) =>
@@ -511,7 +519,7 @@ internal sealed partial class FilterLibrary {
         ArgumentNullException.ThrowIfNull(text);
         if (DownloadOf(id, nativeAddress) is not { } source) return false;
         var bytes = Encoding.UTF8.GetBytes(text);
-        string digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        string digest = Digest(bytes);
         // Resources run in pages, so only the pinned bytes are kept.
         if (source == resourcesDownload && digest != resourcesDigest) {
             Fail(source, tooLarge: false);
@@ -571,7 +579,7 @@ internal sealed partial class FilterLibrary {
         lock (gate) {
             WriteText(key, bytes, text);
             RecordCopyWrite(key);
-            copies[key] = new(Convert.ToHexStringLower(SHA256.HashData(bytes)), null, null, now, DateTimeOffset.MaxValue, UsualRefresh, 0,
+            copies[key] = new(Digest(bytes), null, null, now, DateTimeOffset.MaxValue, UsualRefresh, 0,
                 new FilterListText(text).Title() ?? (name.Length > 0 ? name : copies.GetValueOrDefault(key)?.Title));
             SaveState();
         }
@@ -652,12 +660,18 @@ internal sealed partial class FilterLibrary {
     public void SubscriptionsChanged() {
         var kept = preferences().CustomLists.Select(NameOf).ToHashSet();
         lock (gate) {
-            foreach (var gone in copies.Keys.Where(name => name.StartsWith("custom-", StringComparison.Ordinal) && !kept.Contains(name)).ToList()) {
-                copies.Remove(gone);
-                leases.Remove(gone);
-                heldTexts.Remove(gone);
-                RecordCopyWrite(gone);
-                if (folder is not null && !closed) File.Delete(Path.Combine(folder, "lists", gone + ".txt"));
+            List<string>? removed = null;
+            foreach (var name in copies.Keys)
+                if (name.StartsWith("custom-", StringComparison.Ordinal) && !kept.Contains(name))
+                    (removed ??= []).Add(name);
+            if (removed is not null) {
+                foreach (var gone in removed) {
+                    copies.Remove(gone);
+                    leases.Remove(gone);
+                    heldTexts.Remove(gone);
+                    RecordCopyWrite(gone);
+                    if (folder is not null && !closed) File.Delete(Path.Combine(folder, "lists", gone + ".txt"));
+                }
             }
             SaveState();
         }

@@ -102,7 +102,13 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     public IReadOnlyCollection<Page> All => open.Values;
 
     /// The engines a page is open on.
-    public IReadOnlySet<EngineKind> HostingEngines => open.Values.Select(page => page.Engine.Kind).ToHashSet();
+    public IReadOnlySet<EngineKind> HostingEngines {
+        get {
+            var kinds = new HashSet<EngineKind>();
+            foreach (var page in open.Values) kinds.Add(page.Engine.Kind);
+            return kinds;
+        }
+    }
 
     /// Whether the engine new pages open on shows internal pages, such as an
     /// engine's settings.
@@ -353,27 +359,31 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     internal void PutAway(TabPagePutAway putAway, PageTurn turn) {
         var page = PageShowing(putAway.WorkspaceId, putAway.WindowId, putAway.TabId);
         if (page is null) return;
-        var otherWindows = device.WindowsShowingTab(putAway.WorkspaceId, putAway.TabId)
-            .Where(window => window != putAway.WindowId).ToArray();
-        if (otherWindows.Any(window => ReferenceEquals(PageShowing(putAway.WorkspaceId, window, putAway.TabId), page))) return;
+        foreach (var window in device.WindowsShowingTab(putAway.WorkspaceId, putAway.TabId))
+            if (window != putAway.WindowId && ReferenceEquals(PageShowing(putAway.WorkspaceId, window, putAway.TabId), page)) return;
         new ReleasePage(page.Id, putAway.KeepsState).Apply(this, turn);
     }
 
     internal void UnloadTabs(Guid workspaceId, Guid spaceId, IReadOnlySet<Guid> tabIds, PageTurn turn) {
-        foreach (var page in open.Values.Where(page => page.WorkspaceId == workspaceId && page.SpaceId == spaceId
-                     && page.TabId is { } tabId && tabIds.Contains(tabId)).ToArray())
-            new ReleasePage(page.Id, KeepsState: true).Apply(this, turn);
+        List<Page>? targets = null;
+        foreach (var page in open.Values)
+            if (page.WorkspaceId == workspaceId && page.SpaceId == spaceId && page.TabId is { } tabId && tabIds.Contains(tabId))
+                (targets ??= []).Add(page);
+        if (targets is not null)
+            foreach (var page in targets) new ReleasePage(page.Id, KeepsState: true).Apply(this, turn);
     }
 
     /// Releases pages whose tabs left the sidebar, preserving the history
     /// and engine state of those that can be reopened from the Archive.
     internal void ReleaseDismissedTabs(Guid workspaceId, IReadOnlySet<Guid> tabIds, PageTurn turn) {
         if (!device.Platform.Tabs.ManagesTabPageResidency) return;
-        foreach (var page in open.Values.Where(page => page.WorkspaceId == workspaceId
-                     && page.TabId is not null).ToArray()) {
-            if (page.TabId is not { } tabId || !tabIds.Contains(tabId) || Tab(page) is not null) continue;
-            new ReleasePage(page.Id, KeepsState: IsArchived(workspaceId, page.SpaceId, tabId)).Apply(this, turn);
-        }
+        List<Page>? targets = null;
+        foreach (var page in open.Values)
+            if (page.WorkspaceId == workspaceId && page.TabId is { } tabId && tabIds.Contains(tabId) && Tab(page) is null)
+                (targets ??= []).Add(page);
+        if (targets is not null)
+            foreach (var page in targets)
+                new ReleasePage(page.Id, KeepsState: IsArchived(workspaceId, page.SpaceId, page.TabId!.Value)).Apply(this, turn);
     }
 
     #endregion
@@ -509,23 +519,32 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
 
     /// The tabs of `workspaceId` whose page is loaded in some window: one
     /// that holds its engine's page, which the recent tabs list.
-    internal IReadOnlySet<Guid> LoadedTabs(Guid workspaceId) =>
-        open.Values.Where(page => page.WorkspaceId == workspaceId && page.Phase.HoldsEnginePage).Select(page => page.TabId)
-            .OfType<Guid>().ToHashSet();
+    internal IReadOnlySet<Guid> LoadedTabs(Guid workspaceId) {
+        var loaded = new HashSet<Guid>();
+        foreach (var page in open.Values)
+            if (page.WorkspaceId == workspaceId && page.Phase.HoldsEnginePage && page.TabId is { } tabId) loaded.Add(tabId);
+        return loaded;
+    }
 
     /// The tabs of `workspaceId` whose page the window `windowId` shows
     /// without loading one: a loaded page it hosts, or one another of the
     /// workspace's windows hosts where they share their pages.
-    internal IReadOnlySet<Guid> LoadedTabs(Guid workspaceId, Guid windowId) =>
-        open.Values.Where(page => page.WorkspaceId == workspaceId && page.Phase.HoldsEnginePage
-                && (page.WindowId == windowId || !GoesWithItsWindow(page)))
-            .Select(page => page.TabId).OfType<Guid>().ToHashSet();
+    internal IReadOnlySet<Guid> LoadedTabs(Guid workspaceId, Guid windowId) {
+        var loaded = new HashSet<Guid>();
+        foreach (var page in open.Values)
+            if (page.WorkspaceId == workspaceId && page.Phase.HoldsEnginePage && page.TabId is { } tabId
+                && (page.WindowId == windowId || !GoesWithItsWindow(page))) loaded.Add(tabId);
+        return loaded;
+    }
 
     /// The tabs of `workspaceId` whose pages run media, which stay open and
     /// loaded however long nobody looks at them.
-    internal IReadOnlySet<Guid> TabsRunningMedia(Guid workspaceId) =>
-        open.Values.Where(page => page.WorkspaceId == workspaceId && page.RunsMedia).Select(page => page.TabId).OfType<Guid>()
-            .ToHashSet();
+    internal IReadOnlySet<Guid> TabsRunningMedia(Guid workspaceId) {
+        var media = new HashSet<Guid>();
+        foreach (var page in open.Values)
+            if (page.WorkspaceId == workspaceId && page.RunsMedia && page.TabId is { } tabId) media.Add(tabId);
+        return media;
+    }
 
     /// Forgets what a tab kept once both its sidebar and Archive records are gone.
     public void PruneRestoreStates() {
@@ -779,12 +798,18 @@ internal sealed partial class Pages(Device device, Engines engines, IClock clock
     }
 
     /// The page this window owns for the tab, including a failed view the card can retry.
-    internal Page? PageForTab(Guid workspaceId, Guid windowId, Guid tabId) =>
-        open.Values.FirstOrDefault(page => page.WorkspaceId == workspaceId && page.WindowId == windowId && page.TabId == tabId);
+    internal Page? PageForTab(Guid workspaceId, Guid windowId, Guid tabId) {
+        foreach (var page in open.Values)
+            if (page.WorkspaceId == workspaceId && page.WindowId == windowId && page.TabId == tabId) return page;
+        return null;
+    }
 
     /// A transient page the tab has kept, while its native surface travels to the window.
-    internal bool AwaitsPromotedPage(Guid workspaceId, Guid windowId, Guid tabId) =>
-        open.Values.Any(page => page.WorkspaceId == workspaceId && page.PromotionDestination == (windowId, tabId));
+    internal bool AwaitsPromotedPage(Guid workspaceId, Guid windowId, Guid tabId) {
+        foreach (var page in open.Values)
+            if (page.WorkspaceId == workspaceId && page.PromotionDestination == (windowId, tabId)) return true;
+        return false;
+    }
 
     #endregion
 }

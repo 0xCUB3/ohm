@@ -84,7 +84,7 @@ public sealed class NativeSyncJournal {
 
     /// The journal of a device that has staged nothing yet: no records, the
     /// clock at zero, and every record category synced.
-    public static NativeSyncJournal Fresh(Guid deviceId) => new(Encoding.UTF8.GetBytes(new JsonObject {
+    public static NativeSyncJournal Fresh(Guid deviceId) => new(new JsonObject {
         [Key.SchemaVersion] = 1,
         [SyncJournalRecord.Key.DeviceId] = deviceId.ToString("D").ToUpperInvariant(),
         [SyncJournalRecord.Key.LogicalClock] = 0,
@@ -93,10 +93,8 @@ public sealed class NativeSyncJournal {
             [Key.CurrentTabs] = true,
             [Key.HistoryAndArchive] = true,
             [Key.ExtensionSettings] = true
-        },
-        [Key.Records] = new JsonArray(),
-        [Key.PendingRecordIds] = new JsonArray()
-    }.ToJsonString()));
+        }
+    }, new(StringComparer.Ordinal), new(StringComparer.Ordinal));
 
     #endregion
 
@@ -175,7 +173,8 @@ public sealed class NativeSyncJournal {
             draft.Records[name] = draft.Save(payload);
             draft.Pending.Add(name);
         }
-        foreach (var (name, json) in draft.Records.ToArray()) {
+        List<(string Name, JsonObject Updated)>? updates = null;
+        foreach (var (name, json) in draft.Records) {
             var record = new SyncJournalRecord(json);
             if (cleaning.Contains(record.SpaceId)) continue;
             if (record.Payload is not { } payload) continue;
@@ -190,8 +189,7 @@ public sealed class NativeSyncJournal {
                 var removal = removals?.GetValueOrDefault(name);
                 if (spaceStays && emptied?.Contains(name) == true && type.Emptied(payload, now) is { } marked) {
                     if (NativeSyncEvaluator.Equivalent(payload, marked)) continue;
-                    draft.Records[name] = draft.Save(marked);
-                    draft.Pending.Add(name);
+                    (updates ??= []).Add((name, draft.Save(marked)));
                     continue;
                 }
                 if (spaceStays && removal is null && type.HidesWhenEmpty(value)) continue;
@@ -200,9 +198,13 @@ public sealed class NativeSyncJournal {
                     : type.DeletionReason(value, archiveReasons.GetValueOrDefault(record.Id), spaceStays, removal ?? reason);
             }
             if (deletion is null) continue;
-            draft.Records[name] = draft.Delete(json, deletion, now);
-            draft.Pending.Add(name);
+            (updates ??= []).Add((name, draft.Delete(json, deletion, now)));
         }
+        if (updates is not null)
+            foreach (var (name, updated) in updates) {
+                draft.Records[name] = updated;
+                draft.Pending.Add(name);
+            }
         return draft.Finish();
     }
 
@@ -488,10 +490,15 @@ public sealed class NativeSyncJournal {
             arrived.TryGetValue(held.Key, out var other) && new SyncJournalRecord(held.Value) is var record
             && record.SpaceId == other.Space && record.IsTombstone == other.IsTombstone
             && NativeSyncEvaluator.Equivalent(CloudForm(record), other.Body));
-        return new(matches, device.Count, arrived.Count,
-            device.Values.Select(json => new SyncJournalRecord(json))
-                .Count(record => record.KindName == SyncRecordKind.Space.Name && record.Payload is not null),
-            arrived.Count(record => record.Key.StartsWith(SyncRecordKind.Space.RecordPrefix, StringComparison.Ordinal) && !record.Value.IsTombstone));
+        int localSpaces = 0;
+        foreach (var json in device.Values)
+            if (new SyncJournalRecord(json) is var held && held.KindName == SyncRecordKind.Space.Name && held.Payload is not null)
+                localSpaces++;
+        int cloudSpaces = 0;
+        foreach (var entry in arrived)
+            if (entry.Key.StartsWith(SyncRecordKind.Space.RecordPrefix, StringComparison.Ordinal) && !entry.Value.IsTombstone)
+                cloudSpaces++;
+        return new(matches, device.Count, arrived.Count, localSpaces, cloudSpaces);
     }
 
     /// The body of `record`, which this journal holds, in the CloudKit form, or

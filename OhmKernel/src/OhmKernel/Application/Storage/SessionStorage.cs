@@ -239,8 +239,7 @@ internal sealed class SessionStorage : IDisposable {
         }
     }
 
-    private static Dictionary<string, byte[]> ReadAll(SqliteConnection source) =>
-        source.Parts().ToDictionary(part => part, part => source.Read(part)!, StringComparer.Ordinal);
+    private static Dictionary<string, byte[]> ReadAll(SqliteConnection source) => source.ReadAllParts();
 
     private static bool SameParts(Dictionary<string, byte[]> first, Dictionary<string, byte[]> second) =>
         first.Count == second.Count
@@ -474,17 +473,17 @@ internal sealed class SessionStorage : IDisposable {
         if (session is not null) {
             var checkpoint = encoded ?? new NativeSessionCheckpoint(session);
             AddIfChanged(puts, StoragePart.Core, checkpoint.Core());
-            var previous = writtenSession?.Spaces.ToDictionary(space => space.Id) ?? [];
-            var retained = new HashSet<string>(StringComparer.Ordinal);
+            var previousSpaces = writtenSession?.Spaces;
+            var retained = new HashSet<string>(session.Spaces.Count, StringComparer.Ordinal);
             foreach (var space in session.Spaces) {
                 var part = StoragePart.History(space.Id);
                 retained.Add(part.Name);
                 // History that is the same list the file already holds needs no encoding.
-                if (written.ContainsKey(part.Name) && previous.TryGetValue(space.Id, out var earlier)
-                    && ReferenceEquals(earlier.History, space.History)) continue;
+                if (written.ContainsKey(part.Name) && HoldsSameHistory(previousSpaces, space)) continue;
                 AddIfChanged(puts, part, checkpoint.History(space.Id));
             }
-            removals.AddRange(written.Keys.Where(name => new StoragePart(name).IsHistory && !retained.Contains(name)));
+            foreach (var name in written.Keys)
+                if (new StoragePart(name).IsHistory && !retained.Contains(name)) removals.Add(name);
         }
         if (journal is not null && !ReferenceEquals(journal, writtenJournal)) AddIfChanged(puts, StoragePart.Journal, journal.Read());
         bool writesDevice = device is not null && !device.Equals(writtenDevice);
@@ -500,6 +499,13 @@ internal sealed class SessionStorage : IDisposable {
         }
         if (session is not null) writtenSession = session;
         if (journal is not null) writtenJournal = journal;
+    }
+
+    private static bool HoldsSameHistory(IReadOnlyList<SpaceState>? previous, SpaceState space) {
+        if (previous is null) return false;
+        for (int index = 0; index < previous.Count; index++)
+            if (previous[index].Id == space.Id) return ReferenceEquals(previous[index].History, space.History);
+        return false;
     }
 
     private void AddIfChanged(List<(string Part, byte[] Data)> puts, StoragePart part, byte[] data) {

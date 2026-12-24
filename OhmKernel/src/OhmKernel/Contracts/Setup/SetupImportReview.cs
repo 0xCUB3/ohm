@@ -37,7 +37,12 @@ public sealed partial record SetupImportReview(ImportSource Source, IReadOnlyLis
     [Resolved]
     public Guid? NextSpaceId {
         get {
-            int shown = Spaces.Select(space => space.Source.Id).ToList().IndexOf(ShownSpaceId ?? Guid.Empty);
+            int shown = -1;
+            for (int index = 0; index < Spaces.Count; index++)
+                if (Spaces[index].Source.Id == ShownSpaceId) {
+                    shown = index;
+                    break;
+                }
             if (shown < 0) return Spaces.FirstOrDefault()?.Source.Id;
             return shown + 1 < Spaces.Count ? Spaces[shown + 1].Source.Id : null;
         }

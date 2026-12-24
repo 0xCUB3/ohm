@@ -12,7 +12,12 @@ public sealed record RestoreArchivedTab(Guid WorkspaceId, Guid WindowId, Guid Sp
     /// Reopens the archived tab as an open tab, which the issuing window shows.
     internal override SessionEdit? Edit(NativeSessionAuthority workspace, SessionTurn turn) {
         var space = workspace.Editable(turn.Basis, SpaceId);
-        var index = space.ArchivedTabs.ToList().FindIndex(archived => archived.Tab.Id == TabId);
+        int index = -1;
+        for (int position = 0; position < space.ArchivedTabs.Count; position++)
+            if (space.ArchivedTabs[position].Tab.Id == TabId) {
+                index = position;
+                break;
+            }
         if (index < 0) throw new Rejected(new UnknownArchivedTab(TabId));
         if (turn.Basis.Spaces.Any(candidate => candidate.Tabs.Any(tab => tab.Id == TabId)))
             throw new Rejected(new TabAlreadyExists(TabId));
