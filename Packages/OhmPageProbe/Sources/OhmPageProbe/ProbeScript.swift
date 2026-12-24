@@ -1787,17 +1787,20 @@ public enum ProbeScript {
         """
     }
 
-    /// For the next second, remembers a file field the page's own scripts press until it has files, and unless the chooser
-    /// `opens` keeps it from opening. A page may hold such a field nowhere else, and one nothing holds can go before its
-    /// files come. It runs in the page's world, whose scripts press it.
+    /// For the next second, remembers a file field created or clicked in the isolated agent world until it has files,
+    /// and unless the chooser `opens` keeps it from opening. Never writes `globalThis.__ohm*` or `stand.__ohm` into
+    /// the page's world.
     public static func catchFileField(opens: Bool) -> String {
         """
             (() => {
             const kept = {};
+            const wrappers = globalThis.__ohmFileWrappers instanceof WeakSet
+            ? globalThis.__ohmFileWrappers
+            : (globalThis.__ohmFileWrappers = new WeakSet());
             globalThis.__ohmFileField = null;
             for (const name of ['click', 'showPicker']) {
             const own = HTMLInputElement.prototype[name];
-            if (typeof own !== 'function' || own.__ohm) continue;
+            if (typeof own !== 'function' || wrappers.has(own)) continue;
             kept[name] = own;
             const stand = function (...values) {
             if (this.type !== 'file') return own.apply(this, values);
@@ -1805,7 +1808,7 @@ public enum ProbeScript {
             this.addEventListener('change', () => { globalThis.__ohmFileField = null; }, { capture: true, once: true });
             if (\(opens)) return own.apply(this, values);
             };
-            stand.__ohm = true;
+            wrappers.add(stand);
             HTMLInputElement.prototype[name] = stand;
             }
             setTimeout(() => Object.assign(HTMLInputElement.prototype, kept), 1000);

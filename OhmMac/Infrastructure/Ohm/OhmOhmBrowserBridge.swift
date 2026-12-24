@@ -76,6 +76,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// The console and network sequence each tab's reads start after.
     private var consoleRead: [UUID: Int64] = [:]
     private var networkRead: [UUID: Int64] = [:]
+    /// Engine pages and document tokens where custom agent scripts ran (kept in Swift so `.page` never sees a marker).
+    private var customScriptDocuments: [UUID: Set<Int>] = [:]
     let hiddenCopies = OhmHiddenCopies()
     /// What each page in use asks, which this agent answers, and its frames of other sites as its last outline had them.
     private var desks: [UUID: OhmPageDesk] = [:]
@@ -467,14 +469,18 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     private func rejectIfCustomScriptRan(
         on target: VaultTarget, origin: String, credentialID: UUID, action: VaultAuditEntry.Action
     ) async throws {
-        // Check the immutable window flag first (async), then check shared native conflict state last
-        // so nothing suspends between the final native check and `markVaultFilled`.
+        // Check Swift's per-page/document set and the isolated `.agent`-world marker first (async),
+        // then check shared native conflict state last so nothing suspends between the final native
+        // check and `markVaultFilled`.
+        let documentToken = target.page.committedNavigationCount
+        let swiftRecorded = customScriptDocuments[target.page.enginePage.id]?.contains(documentToken) == true
         let domCustomFlag =
             (try? await probe(target.page, world: .agent).evaluateJSON(Self.customScriptMarkerCheckScript)) as? Bool
         let customScriptDetected =
-            domCustomFlag != false
+            swiftRecorded
+            || domCustomFlag != false
             || application.vault.hasCustomEvaluationConflict(
-                forTab: target.tabID, documentToken: target.page.committedNavigationCount)
+                forTab: target.tabID, documentToken: documentToken)
         guard customScriptDetected else { return }
         throw await customScriptRefusal(action, credentialID: credentialID, in: target.space.id, origin: origin)
     }
@@ -1122,12 +1128,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     if known?.actions.contains("upload") == true {
                         return (PageActionResult(succeeded: false, error: OhmPageDesk.fileHint), true)
                     }
-                    _ = try await self.probe(page, world: .page).evaluate(ProbeScript.catchFileField(opens: false))
+                    _ = try await self.probe(page, world: .agent).evaluate(ProbeScript.catchFileField(opens: false))
                 }
                 if kind == .upload {
                     let result = try await upload(
                         files, to: target, hasField: known?.actions.contains("upload") == true, origin: known?.origin,
-                        page: page, probe: probe, desk: desk)
+                        tabID: tabID, page: page, probe: probe, desk: desk)
                     return (result, true)
                 }
                 if scripts == nil,
@@ -1141,7 +1147,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 let result = try await probe.act(
                     ref: target, action: kind, expectedOrigin: known?.origin, point: place.at)
                 if let rect = result.rect { await mark(kind, at: rect, on: page, tabID: tabID) }
-                return (result, true)
+                return (result, false)
             }
         }
         guard let (result, trusted) = outcome else {
@@ -1149,7 +1155,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         if page.committedNavigationCount != document { forget(tabID) }
         if kind == .click, page.corePage.state?.engine != .webKit,
-            (try? await self.probe(page, world: .page).evaluate(ProbeScript.hasCaughtFileField)) == "yes"
+            (try? await self.probe(page, world: .agent).evaluate(ProbeScript.hasCaughtFileField)) == "yes"
         {
             desk.note(OhmPageDesk.fileHint)
         }
@@ -1161,34 +1167,33 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// Gives `files` to the chooser that pressing `ref` opens, or to the file field it is or labels where the engine
     /// opens a chooser of its own.
     private func upload(
-        _ files: [URL], to ref: String, hasField: Bool, origin: String?, page: BrowserPage, probe: OhmPageProbeExecutor,
-        desk: OhmPageDesk
+        _ files: [URL], to ref: String, hasField: Bool, origin: String?, tabID: UUID, page: BrowserPage,
+        probe: OhmPageProbeExecutor, desk: OhmPageDesk
     ) async throws -> PageActionResult {
-        // A page may make its field only as it is pressed.
-        let pageScripts = self.probe(page, world: .page)
+        // Keep file-input catch state strictly inside the isolated agent world so `.page` never sees `__ohm` globals.
+        let agentScripts = self.probe(page, world: .agent)
         var isMade = false
         if page.corePage.state?.engine == .webKit {
-            _ = try await pageScripts.evaluate(ProbeScript.catchFileField(opens: true))
             desk.give(files)
             defer { desk.takeBackFiles() }
-            let pressed = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
+            let pressed: PageActionResult
+            if let native = try await actNatively(
+                .click, on: ref, origin: origin, tabID: tabID, expectedGeneration: nil,
+                page: page, probe: probe, point: nil)
+            {
+                pressed = native.0
+            } else {
+                pressed = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
+            }
             guard pressed.succeeded else { return pressed }
             for _ in 0..<20 where desk.hasFiles { try await Task.sleep(for: .milliseconds(50)) }
-            if !desk.hasFiles {
-                for _ in 0..<20 {
-                    guard try await pageScripts.evaluate(ProbeScript.hasCaughtFileField) == "yes" else {
-                        return pressed
-                    }
-                    try await Task.sleep(for: .milliseconds(50))
-                }
-                isMade = true
-            }
+            if !desk.hasFiles { return pressed }
         } else if !hasField {
-            _ = try await pageScripts.evaluate(ProbeScript.catchFileField(opens: false))
+            _ = try await agentScripts.evaluate(ProbeScript.catchFileField(opens: false))
             _ = try await probe.act(ref: ref, action: .click, expectedOrigin: origin)
-            isMade = try await pageScripts.evaluate(ProbeScript.hasCaughtFileField) == "yes"
+            isMade = try await agentScripts.evaluate(ProbeScript.hasCaughtFileField) == "yes"
         }
-        let probe = isMade ? pageScripts : probe
+        let uploadProbe = isMade ? agentScripts : probe
         for (index, file) in files.enumerated() {
             let handle = try FileHandle(forReadingFrom: file)
             defer { try? handle.close() }
@@ -1197,15 +1202,15 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             repeat {
                 let part = try handle.read(upToCount: 3_000_000) ?? Data()
                 if part.isEmpty, !isStart { break }
-                _ = try await probe.evaluate(
+                _ = try await uploadProbe.evaluate(
                     ProbeScript.filePartScript(
                         part.base64EncodedString(), name: file.lastPathComponent, type: type, startsFile: isStart,
                         startsUpload: isStart && index == 0))
                 isStart = false
             } while true
         }
-        guard isMade else { return try await probe.act(ref: ref, action: .upload, expectedOrigin: origin) }
-        _ = try await probe.evaluate(ProbeScript.fillCaughtFileField)
+        guard isMade else { return try await uploadProbe.act(ref: ref, action: .upload, expectedOrigin: origin) }
+        _ = try await uploadProbe.evaluate(ProbeScript.fillCaughtFileField)
         return PageActionResult(succeeded: true)
     }
 
@@ -1300,15 +1305,17 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let targetPage = try validateCustomScriptTarget(
             tabID: tabID, expectedOrigin: expectedOrigin, blocked: blocked, originMismatch: originMismatch)
         let documentToken = targetPage.committedNavigationCount
+        customScriptDocuments[targetPage.enginePage.id, default: []].insert(documentToken)
         application.vault.beginCustomEvaluation(forTab: tabID, documentToken: documentToken)
         defer { application.vault.endCustomEvaluation(forTab: tabID) }
 
         let knownSecretsBefore = application.vault.recentSecrets(forTab: tabID)
         if inPageWorld {
             // Check untamperable `.agent`-world Vault markers and stamp `window.__ohmCustomScriptRan`
-            // in `.agent` BEFORE executing in `.page`. Vault fills on `tabID` remain blocked for the
-            // entire `beginCustomEvaluation`..`endCustomEvaluation` critical section, and a post-eval
-            // `.agent` stamp closes any same-origin document replacement that raced before `.page`.
+            // strictly in `.agent` (never in `.page`) BEFORE executing in `.page`. Vault fills on
+            // `tabID` remain blocked for the entire `beginCustomEvaluation`..`endCustomEvaluation`
+            // critical section, and a post-eval `.agent` stamp closes any same-origin document
+            // replacement that raced before `.page`.
             let preflightWrapped =
                 "(async () => {\n"
                 + Self.agentWorldPreflightBody(expectedOrigin: expectedOrigin)
@@ -1336,7 +1343,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             + Self.atomicEvaluateBody(
                 expectedOrigin: expectedOrigin,
                 scriptBody: ProbeScript.redactedEvaluateScript(expression),
-                isExpression: true
+                isExpression: true,
+                stampMarker: !inPageWorld
             )
             + "\n})()"
         let raw: Any?
@@ -1360,6 +1368,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                     "(async () => {\n" + Self.agentWorldPostStampBody + "\n})()"
                 )) as? Bool
             let postStampToken = targetPage.committedNavigationCount
+            customScriptDocuments[targetPage.enginePage.id, default: []].insert(postEvalToken)
+            customScriptDocuments[targetPage.enginePage.id, default: []].insert(postStampToken)
             application.vault.finalizePageWorldEvaluation(
                 forTab: tabID,
                 expectedDocumentToken: documentToken,
@@ -1485,12 +1495,6 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         _ kind: PageActionKind, on ref: String, origin: String?, tabID: UUID, expectedGeneration: Int?,
         page: BrowserPage, probe: OhmPageProbeExecutor, point: CGPoint?
     ) async throws -> (PageActionResult, Bool)? {
-        // WebKit has no input of its own to give, so its page script does what a plain press doesn't say.
-        if page.corePage.state?.engine == .webKit,
-            kind == .doubleClick || kind == .rightClick || (kind == .click && point != nil)
-        {
-            return nil
-        }
         let inputs: (PagePoint) -> [EnginePageInput]
         let preparing: PageActionKind
         switch kind {
@@ -1533,10 +1537,13 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
         if case .type = kind {
             let focused = try await probe.evaluate(Self.focusedFieldScript)
-            // Standard <input>/<textarea> controls fill cleanly via a single atomic in-page probe.act call (<2 ms)
-            // without slow character-by-character native keystroke synthesis; reserve native typing for
-            // contentEditable rich-text editors (ProseMirror, Quill, Slate, Docs) and embedded iframes.
-            guard focused == "contenteditable" || focused == "iframe" else { return nil }
+            // Non-text inputs (range, date/time, color) and non-editable ARIA sliders/spinbuttons
+            // need atomic value coercion in probe.act; standard text inputs, textareas, contentEditable,
+            // and iframes receive native trusted input.
+            let atomicOnlyTypes: Set<String> = [
+                "none", "range", "date", "time", "datetime-local", "month", "week", "color",
+            ]
+            guard !atomicOnlyTypes.contains(focused) else { return nil }
         }
         try ensureSnapshotGeneration(expectedGeneration, for: tabID, ref: ref)
         let point = PagePoint(x: rect.midX, y: rect.midY)
@@ -1924,10 +1931,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         }
     }
 
-    /// Builds a single atomic JS async function body that verifies `expectedOrigin` (when non-nil),
-    /// rejects Vault-filled documents, stamps the immutable `window.__ohmCustomScriptRan` flag so
-    /// pushState, hash changes, and BFCache restores preserve the isolation boundary, and runs
-    /// `scriptBody` in the same document tick.
+    /// Encodes `value` as a JSON string literal, or `"null"` when absent.
     private static func jsonStringLiteralOrNull(_ value: String?) -> String {
         guard let value,
             let data = try? JSONSerialization.data(withJSONObject: [value]),
@@ -1950,53 +1954,60 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         """
 
     /// What every script of an agent's runs behind: the page still at `expectedOrigin`, nothing the vault filled in
-    /// it, and the mark that keeps the vault from filling it afterwards.
-    private static func agentScriptGuard(expectedOrigin: String?) -> String {
-        """
-        const __ohmExpectedOrigin = \(jsonStringLiteralOrNull(expectedOrigin?.lowercased()));
-        if (__ohmExpectedOrigin !== null) {
-          const __ohmActualOrigin = String(window.location.origin || '').toLowerCase();
-          if (__ohmActualOrigin !== __ohmExpectedOrigin) {
-            return { ok: false, error: 'origin_mismatch' };
-          }
-        }
-        if (window.__ohmVaultDocumentFilled === true) {
-          return { ok: false, error: 'vault_filled' };
-        }
-        const __ohmHasFilled = (root) => {
-          if (!root || typeof root.querySelector !== 'function') return false;
-          if (root.querySelector('[data-ohm-vault-filled]')) return true;
-          for (const node of root.querySelectorAll('*')) {
-            if (node.shadowRoot && __ohmHasFilled(node.shadowRoot)) return true;
-            if (node.tagName === 'IFRAME') {
-              try {
-                if (node.contentDocument && __ohmHasFilled(node.contentDocument)) return true;
-              } catch (_) {}
+    /// it, and (when `stampMarker` is true, reserved strictly for the isolated `.agent` world) the mark that keeps
+    /// the vault from filling it afterwards.
+    private static func agentScriptGuard(expectedOrigin: String?, stampMarker: Bool) -> String {
+        let markerCheck =
+            stampMarker
+            ? """
+            \(stampCustomScriptRanJS)
+            if (window.__ohmCustomScriptRan !== true) {
+              return { ok: false, error: 'vault_filled' };
             }
-          }
-          return false;
-        };
-        if (__ohmHasFilled(document)) {
-          return { ok: false, error: 'vault_filled' };
-        }
-        \(stampCustomScriptRanJS)
-        if (window.__ohmCustomScriptRan !== true) {
-          return { ok: false, error: 'vault_filled' };
-        }
-        """
+            """ : ""
+        return """
+            const __ohmExpectedOrigin = \(jsonStringLiteralOrNull(expectedOrigin?.lowercased()));
+            if (__ohmExpectedOrigin !== null) {
+              const __ohmActualOrigin = String(window.location.origin || '').toLowerCase();
+              if (__ohmActualOrigin !== __ohmExpectedOrigin) {
+                return { ok: false, error: 'origin_mismatch' };
+              }
+            }
+            if (window.__ohmVaultDocumentFilled === true) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            const __ohmHasFilled = (root) => {
+              if (!root || typeof root.querySelector !== 'function') return false;
+              if (root.querySelector('[data-ohm-vault-filled]')) return true;
+              for (const node of root.querySelectorAll('*')) {
+                if (node.shadowRoot && __ohmHasFilled(node.shadowRoot)) return true;
+                if (node.tagName === 'IFRAME') {
+                  try {
+                    if (node.contentDocument && __ohmHasFilled(node.contentDocument)) return true;
+                  } catch (_) {}
+                }
+              }
+              return false;
+            };
+            if (__ohmHasFilled(document)) {
+              return { ok: false, error: 'vault_filled' };
+            }
+            \(markerCheck)
+            """
     }
 
     static func atomicEvaluateBody(
         expectedOrigin: String?,
         scriptBody: String,
-        isExpression: Bool
+        isExpression: Bool,
+        stampMarker: Bool = false
     ) -> String {
         let invoke =
             isExpression
             ? "const __ohmValue = await (\(scriptBody));"
             : "const __ohmValue = await (async () => {\n\(scriptBody)\n})();"
         return """
-            \(agentScriptGuard(expectedOrigin: expectedOrigin))
+            \(agentScriptGuard(expectedOrigin: expectedOrigin, stampMarker: stampMarker))
             try {
               \(invoke)
               return { ok: true, value: __ohmValue ?? null };
@@ -2014,7 +2025,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// and stamps immutable `window.__ohmCustomScriptRan = true` in `.agent` before any `.page`-world eval.
     static func agentWorldPreflightBody(expectedOrigin: String?) -> String {
         """
-        \(agentScriptGuard(expectedOrigin: expectedOrigin))
+        \(agentScriptGuard(expectedOrigin: expectedOrigin, stampMarker: true))
         return { ok: true };
         """
     }
@@ -2031,7 +2042,8 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
     /// area, an editable element or a frame, or `none`.
     private static let focusedFieldScript = """
         (() => {
-          const el = document.activeElement;
+          let el = document.activeElement;
+          while (el && el.shadowRoot && el.shadowRoot.activeElement) el = el.shadowRoot.activeElement;
           if (!el || el === document.body) return 'none';
           if (el.isContentEditable) return 'contenteditable';
           if (el.tagName === 'IFRAME') return 'iframe';

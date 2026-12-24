@@ -501,31 +501,41 @@ struct OhmPageProbeTests {
             #expect(await page.page("changed") == "1")
         }
 
-        @Test("A field the page makes as it is pressed gets its files once, though the page empties it at once")
+        @Test("A field caught in the isolated world gets its files once and leaks nothing into the page world")
         func uploadThroughMadeField() async {
             let page = await LiveProbePage(
                 html: """
-                    <script>window.got = ''; function choose() {
-                      const field = document.createElement('input'); field.type = 'file';
-                      field.onchange = () => { got += field.files[0].name; field.value = ''; }; field.click(); }</script>
+                    <script>window.got = '';</script>
                     """)
-            await page.run(ProbeScript.catchFileField(opens: false), world: .page)
-            #expect(await page.page("(choose(), got)") == "")
-            #expect(await page.run(ProbeScript.hasCaughtFileField, world: .page) as? String == "yes")
+            let chooseInAgent = """
+                (() => {
+                  const field = document.createElement('input');
+                  field.type = 'file';
+                  field.onchange = () => { window.got = field.files[0].name; field.value = ''; };
+                  field.click();
+                })()
+                """
+            await page.run(ProbeScript.catchFileField(opens: false))
+            _ = await page.run(chooseInAgent)
+            #expect(await page.run(ProbeScript.hasCaughtFileField) as? String == "yes")
+            #expect(await page.page("typeof globalThis.__ohmFileField") == "undefined")
+            #expect(await page.page("typeof globalThis.__ohmFiles") == "undefined")
+            #expect(await page.page("typeof globalThis.__ohmFileWrappers") == "undefined")
+            #expect(await page.page("String(Boolean(HTMLInputElement.prototype.click.__ohm))") == "false")
+            #expect(await page.page("String(Boolean(HTMLInputElement.prototype.showPicker?.__ohm))") == "false")
             await page.run(
                 ProbeScript.filePartScript(
-                    "cGRm", name: "resume.pdf", type: "application/pdf", startsFile: true, startsUpload: true),
-                world: .page)
-            await page.run(ProbeScript.fillCaughtFileField, world: .page)
-            #expect(await page.page("got") == "resume.pdf")
+                    "cGRm", name: "resume.pdf", type: "application/pdf", startsFile: true, startsUpload: true))
+            await page.run(ProbeScript.fillCaughtFileField)
+            #expect(await page.run("window.got") as? String == "resume.pdf")
             // A chooser's answer is only a change event, and it settles the field too.
-            await page.run(ProbeScript.catchFileField(opens: false), world: .page)
-            _ = await page.page(
+            await page.run(ProbeScript.catchFileField(opens: false))
+            _ = await page.run(
                 """
-                (HTMLInputElement.prototype.click.call(window.kept = Object.assign(document.createElement('input'), \
+                (HTMLInputElement.prototype.click.call(globalThis.kept = Object.assign(document.createElement('input'), \
                 { type: 'file' })), kept.dispatchEvent(new Event('change')))
                 """)
-            #expect(await page.run(ProbeScript.hasCaughtFileField, world: .page) as? String == "no")
+            #expect(await page.run(ProbeScript.hasCaughtFileField) as? String == "no")
         }
 
         @Test("State flags from ARIA and class tokens: selected, check-in, unavailable, disabled, expanded")

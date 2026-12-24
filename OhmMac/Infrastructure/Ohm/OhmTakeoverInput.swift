@@ -154,19 +154,15 @@ final class OhmTakeoverInput {
             let windowPoint = view.convert(lastPointerPoint, to: nil)
             for button in buttons {
                 let eventType: NSEvent.EventType = button == 1 ? .rightMouseUp : .leftMouseUp
-                if let event = NSEvent.mouseEvent(
-                    with: eventType, location: windowPoint, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
+                if let event = WebKitPageAgents.mouseEvent(
+                    type: eventType, location: windowPoint, in: window, clickCount: 1, pressure: 0)
                 {
                     if button == 1 { view.rightMouseUp(with: event) } else { view.mouseUp(with: event) }
                 }
             }
             for keyCode in keys {
-                if let event = NSEvent.keyEvent(
-                    with: .keyUp, location: .zero, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: keyCode)
+                if let event = WebKitPageAgents.keyEvent(
+                    type: .keyUp, in: window, keyCode: keyCode, characters: "")
                 {
                     view.keyUp(with: event)
                 }
@@ -211,14 +207,13 @@ final class OhmTakeoverInput {
         switch event.kind {
         case .pointerMove:
             guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
-            lastPointerPoint = Self.viewPoint(fromTopLeft: topLeft, in: view, size: size)
+            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
             if !heldMouseButtons.isEmpty, let window = view.window {
                 let windowPoint = view.convert(lastPointerPoint, to: nil)
                 let type: NSEvent.EventType = heldMouseButtons.contains(1) ? .rightMouseDragged : .leftMouseDragged
-                if let drag = NSEvent.mouseEvent(
-                    with: type, location: windowPoint, modifierFlags: Self.nsModifiers(event.modifierSet),
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                if let drag = WebKitPageAgents.mouseEvent(
+                    type: type, location: windowPoint, in: window, modifierFlags: Self.nsModifiers(event.modifierSet),
+                    clickCount: 1, pressure: 1)
                 {
                     if heldMouseButtons.contains(1) {
                         view.rightMouseDragged(with: drag)
@@ -235,15 +230,14 @@ final class OhmTakeoverInput {
             guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
             let button = event.button ?? 0
             heldMouseButtons.insert(button)
-            lastPointerPoint = Self.viewPoint(fromTopLeft: topLeft, in: view, size: size)
+            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
             if let window = view.window {
                 window.makeFirstResponder(view)
                 let windowPoint = view.convert(lastPointerPoint, to: nil)
                 let type: NSEvent.EventType = button == 1 ? .rightMouseDown : .leftMouseDown
-                if let mouse = NSEvent.mouseEvent(
-                    with: type, location: windowPoint, modifierFlags: Self.nsModifiers(event.modifierSet),
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: max(1, event.clickCount ?? 1), pressure: 1)
+                if let mouse = WebKitPageAgents.mouseEvent(
+                    type: type, location: windowPoint, in: window, modifierFlags: Self.nsModifiers(event.modifierSet),
+                    clickCount: max(1, event.clickCount ?? 1), pressure: 1)
                 {
                     if button == 1 { view.rightMouseDown(with: mouse) } else { view.mouseDown(with: mouse) }
                     return
@@ -261,14 +255,13 @@ final class OhmTakeoverInput {
             let button = event.button ?? 0
             heldMouseButtons.remove(button)
             guard let topLeft = Self.clampedPoint(u: event.u, v: event.v, size: size) else { return }
-            lastPointerPoint = Self.viewPoint(fromTopLeft: topLeft, in: view, size: size)
+            lastPointerPoint = WebKitPageAgents.viewPoint(fromTopLeft: topLeft, in: view, size: size)
             if let window = view.window {
                 let windowPoint = view.convert(lastPointerPoint, to: nil)
                 let type: NSEvent.EventType = button == 1 ? .rightMouseUp : .leftMouseUp
-                if let mouse = NSEvent.mouseEvent(
-                    with: type, location: windowPoint, modifierFlags: Self.nsModifiers(event.modifierSet),
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 0, clickCount: max(1, event.clickCount ?? 1), pressure: 0)
+                if let mouse = WebKitPageAgents.mouseEvent(
+                    type: type, location: windowPoint, in: window, modifierFlags: Self.nsModifiers(event.modifierSet),
+                    clickCount: max(1, event.clickCount ?? 1), pressure: 0)
                 {
                     if button == 1 { view.rightMouseUp(with: mouse) } else { view.mouseUp(with: mouse) }
                 }
@@ -278,17 +271,11 @@ final class OhmTakeoverInput {
             guard let dx = event.deltaX, let dy = event.deltaY, dx.isFinite, dy.isFinite else { return }
             let clampedDX = max(-2400, min(2400, dx))
             let clampedDY = max(-2400, min(2400, dy))
+            let windowPoint = view.convert(lastPointerPoint, to: nil)
             if let window = view.window,
-                let cgEvent = CGEvent(
-                    scrollWheelEvent2Source: CGEventSource(stateID: .privateState),
-                    units: .pixel,
-                    wheelCount: 2,
-                    wheel1: Int32(clampedDY.rounded()),
-                    wheel2: Int32(clampedDX.rounded()),
-                    wheel3: 0),
-                let scrollEvent = NSEvent(cgEvent: cgEvent)
+                let scrollEvent = WebKitPageAgents.scrollEvent(
+                    wheelDeltaX: clampedDX, wheelDeltaY: clampedDY, at: windowPoint, in: window)
             {
-                _ = window
                 view.scrollWheel(with: scrollEvent)
             } else {
                 let script = "window.scrollBy(\((-clampedDX).rounded()), \((-clampedDY).rounded()));"
@@ -305,11 +292,9 @@ final class OhmTakeoverInput {
                     return
                 }
                 if let window = view.window,
-                    let keyEvent = NSEvent.keyEvent(
-                        with: .keyDown, location: .zero, modifierFlags: Self.nsModifiers(event.modifierSet),
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, characters: event.text ?? "", charactersIgnoringModifiers: event.text ?? "",
-                        isARepeat: false, keyCode: keyCode)
+                    let keyEvent = WebKitPageAgents.keyEvent(
+                        type: .keyDown, in: window, keyCode: keyCode, characters: event.text ?? "",
+                        modifierFlags: Self.nsModifiers(event.modifierSet))
                 {
                     view.keyDown(with: keyEvent)
                 }
@@ -319,11 +304,9 @@ final class OhmTakeoverInput {
             if let keyCode = event.keyCode {
                 heldKeyCodes.remove(keyCode)
                 if let window = view.window,
-                    let keyEvent = NSEvent.keyEvent(
-                        with: .keyUp, location: .zero, modifierFlags: Self.nsModifiers(event.modifierSet),
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                        context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
-                        keyCode: keyCode)
+                    let keyEvent = WebKitPageAgents.keyEvent(
+                        type: .keyUp, in: window, keyCode: keyCode, characters: "",
+                        modifierFlags: Self.nsModifiers(event.modifierSet))
                 {
                     view.keyUp(with: keyEvent)
                 }
@@ -431,10 +414,6 @@ final class OhmTakeoverInput {
     }
 
     // MARK: - Actions - Mapping
-
-    private static func viewPoint(fromTopLeft point: CGPoint, in view: NSView, size: CGSize) -> CGPoint {
-        view.isFlipped ? point : CGPoint(x: point.x, y: max(0, size.height - point.y))
-    }
 
     private static func nsModifiers(_ modifiers: TakeoverModifiers) -> NSEvent.ModifierFlags {
         var flags: NSEvent.ModifierFlags = []

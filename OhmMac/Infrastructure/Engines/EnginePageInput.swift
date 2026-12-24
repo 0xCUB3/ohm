@@ -41,6 +41,15 @@ struct EnginePageInput: Sendable {
         }
     }
 
+    /// Scrolls at viewport point (`x`, `y`) by DOM pixel deltas (`deltaX`, `deltaY`).
+    static func scroll(x: Double, y: Double, deltaX: Double, deltaY: Double) -> Self {
+        Self(mayStartLoad: false) { pages, pageID, inputID in
+            pages.request(
+                ScrollPage(
+                    pageID: pageID, inputID: inputID, point: PagePoint(x: x, y: y), deltaX: deltaX, deltaY: deltaY))
+        }
+    }
+
     /// Types `text` into whatever the page has focused.
     static func type(_ text: String) -> Self {
         Self(mayStartLoad: text.contains(where: \.isNewline)) { pages, pageID, inputID in

@@ -29,6 +29,8 @@ final class WebKitAgentStage {
     // MARK: - Static Variables
 
     private static let occlusionSelector = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+    private static let topChromeHeight: CGFloat = 52
+    private static let defaultWindowInset = CGPoint(x: 40, y: 40)
 
     // MARK: - Variables
 
@@ -72,25 +74,43 @@ final class WebKitAgentStage {
     private func stage(_ webView: WKWebView) {
         // A host that let the view go for a moment, as in a tab switch, may still hold it out of a window.
         guard webView.superview == nil || webView.superview?.window == nil else { return }
-        let frame = CGRect(origin: .zero, size: webView.frame.isEmpty ? size : webView.frame.size)
-        let window = window ?? makeWindow(frame)
+        let contentSize = webView.frame.isEmpty ? size : webView.frame.size
+        let referenceWindow = Self.activeReferenceWindow()
+        let screen = referenceWindow?.screen ?? NSScreen.main ?? NSScreen.screens.first
+        let contentRect = Self.contentRect(size: contentSize, matching: referenceWindow, on: screen)
+        let window = window ?? makeWindow(contentRect, on: screen)
         self.window = window
-        window.setContentSize(frame.size)
+        // Place the window at the target screen's global coordinates so backingScaleFactor, screenX/Y,
+        // and outerHeight > innerHeight reflect the active browser display.
+        window.setFrame(window.frameRect(forContentRect: contentRect), display: false)
         webView.translatesAutoresizingMaskIntoConstraints = true
-        webView.frame = frame
+        webView.frame = CGRect(origin: .zero, size: contentSize)
         webView.alphaValue = 1
         window.contentView?.addSubview(webView)
         window.orderBack(nil)
         window.makeFirstResponder(webView)
     }
 
-    private func makeWindow(_ frame: CGRect) -> StageWindow {
-        let window = StageWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+    private func makeWindow(_ contentRect: CGRect, on screen: NSScreen?) -> StageWindow {
+        // `NSWindow(contentRect:styleMask:backing:defer:screen:)` interprets `contentRect.origin`
+        // relative to `screen.frame.origin` when `screen` is non-nil.
+        let localOrigin =
+            screen.map { CGPoint(x: contentRect.origin.x - $0.frame.minX, y: contentRect.origin.y - $0.frame.minY) }
+            ?? contentRect.origin
+        let localRect = CGRect(origin: localOrigin, size: contentRect.size)
+        let window = StageWindow(
+            contentRect: localRect, styleMask: [.titled], backing: .buffered, defer: false, screen: screen)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.standardWindowButton(.closeButton)?.isHidden = true
+        window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        window.standardWindowButton(.zoomButton)?.isHidden = true
         window.isReleasedWhenClosed = false
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopWindow)) - 1)
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenNone]
         window.isExcludedFromWindowsMenu = true
         window.animationBehavior = .none
+        window.acceptsMouseMovedEvents = true
         window.ignoresMouseEvents = true
         window.sharingType = .none
         window.hasShadow = false
@@ -98,6 +118,29 @@ final class WebKitAgentStage {
         window.backgroundColor = .clear
         window.alphaValue = 0
         return window
+    }
+
+    private static func activeReferenceWindow() -> NSWindow? {
+        guard let app = NSApp else { return nil }
+        if let main = app.mainWindow, !(main is StageWindow), main.isVisible { return main }
+        if let key = app.keyWindow, !(key is StageWindow), key.isVisible { return key }
+        return app.windows.first { !($0 is StageWindow) && $0.isVisible && $0.canBecomeMain }
+    }
+
+    private static func contentRect(
+        size contentSize: CGSize, matching referenceWindow: NSWindow?, on screen: NSScreen?
+    ) -> CGRect {
+        let origin: CGPoint
+        if let referenceWindow {
+            origin = referenceWindow.convertToScreen(referenceWindow.contentLayoutRect).origin
+        } else if let visibleFrame = screen?.visibleFrame {
+            origin = CGPoint(
+                x: visibleFrame.minX + defaultWindowInset.x,
+                y: max(visibleFrame.minY, visibleFrame.maxY - contentSize.height - topChromeHeight))
+        } else {
+            origin = defaultWindowInset
+        }
+        return CGRect(origin: origin, size: contentSize)
     }
 
     private func close() {
