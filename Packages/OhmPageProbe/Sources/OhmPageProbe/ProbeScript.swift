@@ -335,7 +335,7 @@ public enum ProbeScript {
         const topOriginStr = originForDocument(document, 'null');
         const SKIP_TAGS = new Set(['script', 'style', 'noscript', 'template', 'head', 'meta', 'link', 'br', 'hr']);
         const computeDiff = (tree) => {
-        if (PREV_TREE === null) return '';
+        if (PREV_TREE === null || PREV_TREE === tree) return '';
         const oldLines = PREV_TREE.length ? PREV_TREE.split('\\n') : [];
         const newLines = tree.length ? tree.split('\\n') : [];
         const oldSet = new Set(oldLines);
@@ -923,7 +923,9 @@ public enum ProbeScript {
         const role = isEditor ? 'editor' : plainScroller ? 'scrollbox' : roleOf(stateEl);
         const rawHref = tag === 'a' ? (hrefOf(el) || null) : null;
         const sensitive = isSensitiveElement(el) || isSensitiveHref(rawHref);
-        const href = (rawHref && sensitive) ? REDACTED : (rawHref ? clean(rawHref) : null);
+        const rawHrefTrimmed = rawHref ? clean(rawHref) : null;
+        const isNoOpHref = rawHrefTrimmed && /^(?:javascript:|#$)/i.test(rawHrefTrimmed);
+        const href = (rawHrefTrimmed && sensitive) ? REDACTED : (isNoOpHref ? null : rawHrefTrimmed);
         const name = sensitive
         ? (clean(el.getAttribute('aria-label')) || clean(el.getAttribute('placeholder')) || clean(el.getAttribute('name')) || (tag === 'a' ? 'Sensitive link' : 'Password'))
         : isEditor ? (clean(el.getAttribute('aria-label')) || clean(el.id) || 'Code editor')
@@ -1639,6 +1641,7 @@ public enum ProbeScript {
         return { succeeded: true, rect: rectObj, navigatedURL: location.href };
         }
         if (PREPARE_ONLY) {
+        let focusedField = null;
         if (ACTION.kind === 'type') {
         if (el.isContentEditable) {
         editRichText(el, elWin, '', ACTION.clearFirst);
@@ -1649,6 +1652,13 @@ public enum ProbeScript {
         el.dispatchEvent(new elWin.Event('input', { bubbles: true }));
         }
         }
+        let active = document.activeElement;
+        while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+        if (!active || active === document.body) focusedField = 'none';
+        else if (active.isContentEditable) focusedField = 'contenteditable';
+        else if (active.tagName === 'IFRAME') focusedField = 'iframe';
+        else if (active.tagName === 'INPUT') focusedField = (active.type || 'text').toLowerCase();
+        else focusedField = active.tagName === 'TEXTAREA' ? 'textarea' : 'none';
         } else if (ACTION.kind === 'focus') {
         focusWithEvents(field, elWin);
         } else if (ACTION.kind === 'select') {
@@ -1662,7 +1672,7 @@ public enum ProbeScript {
         } else if (ACTION.kind === 'scroll') {
         applyScrollAction(el, ACTION.deltaX || 0, ACTION.deltaY || 0, elWin);
         }
-        return { succeeded: true, rect: rectObj, navigatedURL: location.href };
+        return { succeeded: true, rect: rectObj, navigatedURL: location.href, focusedField };
         }
         switch (ACTION.kind) {
         case 'click':
@@ -1850,7 +1860,7 @@ public enum ProbeScript {
 
     /// Computes a deterministic line-level diff between two snapshot trees.
     public static func computeLineDiff(previous: String?, current: String) -> String {
-        guard let previous else { return "" }
+        guard let previous, previous != current else { return "" }
         let oldLines = previous.isEmpty ? [] : previous.components(separatedBy: "\n")
         let newLines = current.isEmpty ? [] : current.components(separatedBy: "\n")
         let oldSet = Set(oldLines)
@@ -1905,7 +1915,7 @@ public enum ProbeScript {
         let navigatedURL = dict["navigatedURL"] as? String
         return PageActionResult(
             succeeded: succeeded, error: error, rect: rect, navigatedURL: navigatedURL,
-            editor: intValue(dict["editor"]))
+            editor: intValue(dict["editor"]), focusedField: dict["focusedField"] as? String)
     }
 
     public static func decodeRef(_ raw: Any?) -> PageRef? {

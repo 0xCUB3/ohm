@@ -68,7 +68,7 @@ struct OhmCLI {
 
         USAGE:
           ohm tabs [--json]
-          ohm open <url> [--background]
+          ohm open <url> [--show|--foreground] [--background]
           ohm space [<name|id> [--name <new>] [--symbol <sf-symbol>] [--color indigo|orange|teal|rose]
                     [--pin <url|file>]... [--folder <name>] [--save <url|file>]... [--open <url|file>]...
                     [--chat] [--cwd <folder>] [--message <text>] [--note <text>]
@@ -206,7 +206,7 @@ struct OhmCLI {
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-b", ohmBundleID, url.absoluteString]
+        process.arguments = (background ? ["-g"] : []) + ["-b", ohmBundleID, url.absoluteString]
         process.standardError = FileHandle.nullDevice
         do {
             try process.run()
@@ -221,11 +221,16 @@ struct OhmCLI {
     }
 
     private static func handleOpenCommand(_ args: [String], target: OhmLiveTarget) {
-        let positional = args.filter { $0 != "--background" }
-        guard positional.count == 1, let url = OhmCLIArgParser.normalizedOpenURL(positional[0]) else {
-            fail("Usage: ohm open <url> [--background]", code: 2)
+        let flags: Set<String> = ["--background", "--show", "--foreground"]
+        let positional = args.filter { !flags.contains($0) }
+        let wantsShow = args.contains("--show") || args.contains("--foreground")
+        let wantsBackground = args.contains("--background")
+        guard positional.count == 1, !(wantsShow && wantsBackground),
+            let url = OhmCLIArgParser.normalizedOpenURL(positional[0])
+        else {
+            fail("Usage: ohm open <url> [--show|--foreground] [--background]", code: 2)
         }
-        handleOpen(url: url, background: args.contains("--background"), target: target)
+        handleOpen(url: url, background: !wantsShow, target: target)
     }
 
     private static func handleStatus(_ args: [String], target: OhmLiveTarget) {
@@ -412,7 +417,15 @@ struct OhmCLI {
                 let title = (obj["title"] as? String) ?? ""
                 let url = (obj["url"] as? String) ?? ""
                 if !title.isEmpty || !url.isEmpty { print("# \(title) (\(url))") }
-                if !diff.isEmpty { print(diff) } else if !tree.isEmpty { print(tree) } else { print(reply) }
+                if !diff.isEmpty {
+                    print(diff)
+                } else if !tree.isEmpty {
+                    print(tree)
+                } else if (obj["unchanged"] as? Bool) == true {
+                    print("(no change)")
+                } else {
+                    print(reply)
+                }
             } else {
                 print(reply)
             }
@@ -455,6 +468,9 @@ struct OhmCLI {
                 fail(usage, code: 2)
             }
         }
+        if (arguments["annotated"] as? Bool) != true {
+            arguments["show"] = true
+        }
         do {
             let reply = try OhmSocketClient(target: target).callTool("browser_screenshot", arguments: arguments)
             guard let obj = OhmJSON.parseObject(reply) else {
@@ -475,13 +491,16 @@ struct OhmCLI {
             try data.write(to: URL(fileURLWithPath: destination), options: .atomic)
             chmod(destination, 0o600)
             if asJSON {
-                print(
-                    OhmJSONPretty.string([
-                        "path": destination,
-                        "byteCount": data.count,
-                        "mimeType": isPNG ? "image/png" : "image/jpeg",
-                        "tabID": (obj["tabID"] as? String) ?? "",
-                    ]))
+                var result: [String: Any] = [
+                    "path": destination,
+                    "byteCount": data.count,
+                    "mimeType": isPNG ? "image/png" : "image/jpeg",
+                    "tabID": (obj["tabID"] as? String) ?? "",
+                ]
+                if let markdown = obj["markdown"] as? String, !markdown.isEmpty {
+                    result["markdown"] = markdown
+                }
+                print(OhmJSONPretty.string(result))
             } else {
                 print(destination)
             }

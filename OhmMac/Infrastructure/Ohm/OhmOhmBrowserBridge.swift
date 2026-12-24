@@ -236,7 +236,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
                 throw BrowserBridgeError.navigationFailed("\(url.absoluteString) did not load.")
             }
         }
-        if opensForPerson, !isRunningScript { keep(id, in: space) }
+        if opensForPerson, !isRunningScript, !background { keep(id, in: space) }
         guard let (space, tab) = locate(id) else { throw BrowserBridgeError.tabNotFound(id) }
         return summary(of: tab, in: space, activeID: await activeTabID())
     }
@@ -915,8 +915,16 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
         let requestedGeneration = Self.nextSnapshotGeneration
         var snapshot = try await probe(page).snapshot(
             generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
-            selector: selector, rootRef: rootRef, previousTree: trees[tabID],
-            editors: await editors(of: page, tabID: tabID))
+            selector: selector, rootRef: rootRef, previousTree: trees[tabID], editors: "[]")
+        // Only run the extra DOM editor-model query when the snapshot actually contains a code editor.
+        if snapshot.refs.contains(where: { $0.role == "editor" }) {
+            let modelJSON = await editors(of: page, tabID: tabID)
+            if modelJSON != "[]" {
+                snapshot = try await probe(page).snapshot(
+                    generation: requestedGeneration, interactiveOnly: interactiveOnly, showHidden: showHidden,
+                    selector: selector, rootRef: rootRef, previousTree: trees[tabID], editors: modelJSON)
+            }
+        }
         if rootRef == nil, selector == nil {
             snapshot = await addingFrames(
                 to: snapshot, of: page, tabID: tabID, interactiveOnly: interactiveOnly, showHidden: showHidden)
@@ -1547,7 +1555,12 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             _ = await deliver([.click(at: PagePoint(x: point.x, y: point.y))], to: page)
         }
         if case .type = kind {
-            let focused = try await probe.evaluate(Self.focusedFieldScript)
+            let focused: String
+            if let inline = prepared.focusedField {
+                focused = inline
+            } else {
+                focused = try await probe.evaluate(Self.focusedFieldScript)
+            }
             // Non-text inputs (range, date/time, color) and non-editable ARIA sliders/spinbuttons
             // need atomic value coercion in probe.act; standard text inputs, textareas, contentEditable,
             // and iframes receive native trusted input.
@@ -1586,7 +1599,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             else { return index == 0 ? nil : trusted }
             trusted = trusted && delivered.trusted
             // As fast as a person presses keys. What still answers the last one, such as a game, drops the next.
-            if paced { try? await Task.sleep(for: .milliseconds(100)) }
+            if paced, index + 1 < inputs.count { try? await Task.sleep(for: .milliseconds(35)) }
         }
         return trusted
     }
@@ -1838,11 +1851,11 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
             let now = ContinuousClock.now
             if page.committedNavigationCount > 0 && page.live.pendingURL == nil {
                 if let since = committedSince {
-                    if now - since >= .milliseconds(350),
-                        lastReadyCheck.map({ now - $0 >= .milliseconds(150) }) ?? true
+                    if now - since >= .milliseconds(120),
+                        lastReadyCheck.map({ now - $0 >= .milliseconds(60) }) ?? true
                     {
                         lastReadyCheck = now
-                        if let rs = try? await probe(page, timeout: .milliseconds(300)).evaluate("document.readyState"),
+                        if let rs = try? await probe(page, timeout: .milliseconds(250)).evaluate("document.readyState"),
                             rs == "complete" || rs == "interactive"
                         {
                             break

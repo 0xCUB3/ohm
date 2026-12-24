@@ -1,1 +1,1 @@
-Bring a tab to the front whenever the person would want to see it: they asked for it, or it's where they take over. Every other tool works in a background tab just as in a shown one, so your own work doesn't need this.
+Bring a tab to the front only when the person explicitly asked to view or interact with it, or when it is where they take over. Background tabs support full browsing and native actions, so never call this as part of your own work.

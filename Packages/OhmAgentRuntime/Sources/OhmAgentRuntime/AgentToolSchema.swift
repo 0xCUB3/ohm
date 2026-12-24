@@ -1034,7 +1034,10 @@ public actor AgentToolDispatcher {
                 context: context
             )
             return await sayingSignIn(
-                part(of: snap, from: max(0, Self.intArg(args["offset"]) ?? 0)), tabID: tabID, bridge: bridge)
+                part(
+                    of: snap, from: max(0, Self.intArg(args["offset"]) ?? 0),
+                    includeRefs: (args["includeRefs"] as? Bool) ?? false),
+                tabID: tabID, bridge: bridge)
 
         case "browser_read":
             guard let bridge else { throw AgentDispatchError.invalidArguments("Browser bridge unavailable") }
@@ -1127,7 +1130,9 @@ public actor AgentToolDispatcher {
             ]
             if shows, let picture {
                 let folder = picturesDirectory ?? artifactsDirectory.appending(path: "pictures")
-                output["markdown"] = try await Task.detached { try picture.save(in: folder) }.value
+                let saved = try await Task.detached { try picture.saveFile(in: folder) }.value
+                output["path"] = saved.path
+                output["markdown"] = saved.markdown
                 output["parts"] = nil
                 output["note"] =
                     "The user sees nothing yet. They see this picture, all of it, once your reply has the line in `markdown` as it is. Its passwords and card numbers are covered already."
@@ -1756,14 +1761,31 @@ public actor AgentToolDispatcher {
                 after = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
             }
             if let snap = after {
-                return encodeJSON([
-                    "openedTabs": opened.map { ["id": $0.id.uuidString, "title": $0.title, "url": $0.urlString] },
-                    "ok": result.ok, "ref": result.ref, "action": result.action, "detail": result.detail,
-                    "url": snap.url, "title": snap.title, "generation": snap.generation,
-                    "diff": Self.compactSnapshotTree(snap.diff, maxChars: Self.outlineChars),
-                    "tree": Self.compactedTree(snap, previousURL: previousURL),
+                let navigated = !previousURL.isEmpty && snap.url != previousURL
+                var payload: [String: Any] = [
+                    "ok": result.ok,
+                    "ref": result.ref,
+                    "action": result.action,
+                    "generation": snap.generation,
                     "refsCount": snap.refsCount,
-                ])
+                ]
+                if !opened.isEmpty {
+                    payload["openedTabs"] = opened.map {
+                        ["id": $0.id.uuidString, "title": $0.title, "url": $0.urlString]
+                    }
+                }
+                if !result.detail.isEmpty { payload["detail"] = result.detail }
+                if !snap.url.isEmpty { payload["url"] = snap.url }
+                if !snap.title.isEmpty { payload["title"] = snap.title }
+                if !snap.diff.isEmpty {
+                    payload["diff"] = Self.compactSnapshotTree(snap.diff, maxChars: Self.outlineChars)
+                }
+                if navigated {
+                    payload["tree"] = Self.compactedTree(snap, previousURL: previousURL)
+                } else if snap.diff.isEmpty {
+                    payload["unchanged"] = true
+                }
+                return encodeJSON(payload)
             }
         }
         return try encodeCodable(result)
@@ -1890,10 +1912,23 @@ public actor AgentToolDispatcher {
         return encodeJSON(["ok": true, "did": command.title])
     }
 
-    /// `snap` from line `offset` on, as far as one answer goes.
-    private func part(of snap: AgentSnapshotResult, from offset: Int) -> [String: Any] {
-        var output = OhmJSON.object(snap) as? [String: Any] ?? [:]
-        guard offset > 0 || snap.tree.count > Self.outlineChars else { return output }
+    /// `snap` from line `offset` on, as far as one answer goes. Omits raw `refs` metadata
+    /// unless explicitly requested so normal snapshots stay compact for LLM context.
+    private func part(of snap: AgentSnapshotResult, from offset: Int, includeRefs: Bool = false) -> [String: Any] {
+        var output: [String: Any] = [
+            "generation": snap.generation,
+            "url": snap.url,
+            "refsCount": snap.refsCount,
+        ]
+        if !snap.title.isEmpty { output["title"] = snap.title }
+        if includeRefs, !snap.refs.isEmpty {
+            output["refs"] = OhmJSON.object(snap.refs)
+        }
+        guard offset > 0 || snap.tree.count > Self.outlineChars else {
+            output["tree"] = snap.tree
+            if !snap.diff.isEmpty { output["diff"] = snap.diff }
+            return output
+        }
         let lines = snap.tree.split(separator: "\n", omittingEmptySubsequences: false)
         var (kept, size) = ([Substring](), 0)
         for line in lines.dropFirst(offset) where size + line.count <= Self.outlineChars || kept.isEmpty {
@@ -1902,7 +1937,6 @@ public actor AgentToolDispatcher {
             if size > Self.outlineChars { break }
         }
         output["tree"] = kept.joined(separator: "\n")
-        output["diff"] = ""
         if offset + kept.count < lines.count { output["nextOffset"] = offset + kept.count }
         return output
     }
@@ -1930,10 +1964,11 @@ public actor AgentToolDispatcher {
                 let stepResult = try await perform(
                     rawAction, step, toolName: "browser_batch", tabID: tabID, bridge: bridge, context: context)
                 if Self.mayNavigate(action: rawAction) { ranInteractiveTrigger = true }
-                results.append([
+                var stepEntry: [String: Any] = [
                     "index": index, "ok": stepResult.ok, "ref": stepResult.ref, "action": stepResult.action,
-                    "detail": stepResult.detail,
-                ])
+                ]
+                if !stepResult.detail.isEmpty { stepEntry["detail"] = stepResult.detail }
+                results.append(stepEntry)
                 if !stepResult.ok {
                     stopErrorMessage =
                         stepResult.detail.isEmpty ? "Action failed at batch step \(index)" : stepResult.detail
@@ -1954,17 +1989,27 @@ public actor AgentToolDispatcher {
             }
             finalSnap = try? await captureAndRecordSnapshot(tabID: tabID, bridge: bridge, context: context)
         }
+        let resolvedURL = finalSnap?.url ?? previousURL
+        let navigated = !previousURL.isEmpty && !resolvedURL.isEmpty && resolvedURL != previousURL
         var payload: [String: Any] = [
             "ok": stopErrorMessage == nil,
             "completedCount": completedCount,
             "totalCount": rawActions.count,
             "results": results,
-            "diff": finalSnap?.diff ?? "",
-            "tree": finalSnap.map { Self.compactedTree($0, previousURL: previousURL) } ?? "",
-            "url": finalSnap?.url ?? previousURL,
-            "title": finalSnap?.title ?? "",
             "refsCount": finalSnap?.refsCount ?? 0,
         ]
+        if !resolvedURL.isEmpty { payload["url"] = resolvedURL }
+        if let title = finalSnap?.title, !title.isEmpty { payload["title"] = title }
+        if let finalSnap {
+            if !finalSnap.diff.isEmpty {
+                payload["diff"] = Self.compactSnapshotTree(finalSnap.diff, maxChars: Self.outlineChars)
+            }
+            if navigated {
+                payload["tree"] = Self.compactedTree(finalSnap, previousURL: previousURL)
+            } else if finalSnap.diff.isEmpty {
+                payload["unchanged"] = true
+            }
+        }
         if let stopErrorMessage {
             payload["error"] = stopErrorMessage
             throw RichToolError.stopped(contentJSON: encodeJSON(payload))
@@ -3144,7 +3189,7 @@ public actor AgentToolDispatcher {
         {
             if !snap.title.isEmpty { dict["title"] = snap.title }
             dict["tree"] = Self.compactSnapshotTree(snap.tree, maxChars: 4000)
-            dict["diff"] = snap.diff
+            if !snap.diff.isEmpty { dict["diff"] = snap.diff }
             dict["generation"] = snap.generation
             dict["refsCount"] = snap.refsCount
             dict["url"] = snap.url
@@ -3153,7 +3198,9 @@ public actor AgentToolDispatcher {
             await recordPageRead(readResult, in: tab.id)
             if !readResult.title.isEmpty { dict["title"] = readResult.title }
             dict["paragraphs"] = readResult.paragraphs
-            dict["links"] = readResult.links.map { ["text": $0.text, "url": $0.url] }
+            if !readResult.links.isEmpty {
+                dict["links"] = readResult.links.map { ["text": $0.text, "url": $0.url] }
+            }
         }
         return await sayingSignIn(dict, tabID: tab.id, bridge: bridge)
     }
@@ -3491,7 +3538,7 @@ public actor AgentToolDispatcher {
 
     private func settleAfterAction(mayNavigate: Bool, tabID: UUID, bridge: any OhmBrowserBridge) async {
         guard mayNavigate else { return }
-        try? await Task.sleep(nanoseconds: 15_000_000)
+        try? await Task.sleep(for: .milliseconds(5))
         await bridge.waitForNavigationSettle(tabID: tabID, timeoutMs: 1_500)
     }
 

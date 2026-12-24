@@ -52,12 +52,12 @@ final class WebKitPageAgents {
     private static let handlerName = "ohmAgentActivity"
     private static let removeUserScriptSelector = NSSelectorFromString("_removeUserScript:")
     private static let maxPerKeystrokeTypeLength = 32
-    private static let clickApproachSteps = 3
-    private static let clickApproachStepDelay: Duration = .milliseconds(7)
-    private static let clickHoldDelay: Duration = .milliseconds(25)
-    private static let multiClickGapDelay: Duration = .milliseconds(20)
-    private static let keyHoldDelay: Duration = .milliseconds(10)
-    private static let typeKeystrokeGapDelay: Duration = .milliseconds(2)
+    private static let clickApproachSteps = 2
+    private static let clickApproachStepDelay: Duration = .milliseconds(3)
+    private static let clickHoldDelay: Duration = .milliseconds(10)
+    private static let multiClickGapDelay: Duration = .milliseconds(12)
+    private static let keyHoldDelay: Duration = .milliseconds(3)
+    private static let typeKeystrokeGapDelay: Duration = .milliseconds(1)
 
     // MARK: - Variables
 
@@ -231,6 +231,7 @@ final class WebKitPageAgents {
 
     func click(_ request: ClickPage) -> Bool {
         guard let page = pages.page(request.pageID) else { return false }
+        stages[request.pageID]?.ensureStaged()
         guard page.webView.window != nil else {
             return synthesize(
                 request.pageID, request.inputID,
@@ -253,6 +254,7 @@ final class WebKitPageAgents {
 
     func hover(_ request: HoverPage) -> Bool {
         guard let page = pages.page(request.pageID) else { return false }
+        stages[request.pageID]?.ensureStaged()
         guard let window = page.webView.window else {
             return synthesize(
                 request.pageID, request.inputID, ["kind": "hover", "x": request.point.x, "y": request.point.y])
@@ -270,6 +272,7 @@ final class WebKitPageAgents {
 
     func scroll(_ request: ScrollPage) -> Bool {
         guard let page = pages.page(request.pageID) else { return false }
+        stages[request.pageID]?.ensureStaged()
         guard let window = page.webView.window else {
             return synthesize(
                 request.pageID, request.inputID,
@@ -300,6 +303,7 @@ final class WebKitPageAgents {
 
     func type(_ request: TypeInPage) -> Bool {
         guard let page = pages.page(request.pageID) else { return false }
+        stages[request.pageID]?.ensureStaged()
         guard page.webView.window != nil else {
             return synthesize(request.pageID, request.inputID, ["kind": "type", "text": request.text])
         }
@@ -317,6 +321,7 @@ final class WebKitPageAgents {
 
     func press(_ request: PressKeyInPage) -> Bool {
         guard let page = pages.page(request.pageID) else { return false }
+        stages[request.pageID]?.ensureStaged()
         guard page.webView.window != nil else {
             return synthesize(
                 request.pageID, request.inputID,

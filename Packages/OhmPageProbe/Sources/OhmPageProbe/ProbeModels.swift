@@ -166,18 +166,22 @@ public struct PageActionResult: Sendable, Equatable, Codable {
     public let navigatedURL: String?
     /// Which of the page's code editors it is, by `PageEditors`, when its model is to be asked to take the text.
     public let editor: Int?
+    /// Active input kind after `prepareOnly` focus, avoiding an extra IPC round trip for native typing.
+    public let focusedField: String?
 
     public init(
         succeeded: Bool,
         error: String? = nil,
         rect: CGRect? = nil,
         navigatedURL: String? = nil,
-        editor: Int? = nil
+        editor: Int? = nil,
+        focusedField: String? = nil
     ) {
         self.succeeded = succeeded
         self.error = error
         self.rect = rect
         self.navigatedURL = navigatedURL
         self.editor = editor
+        self.focusedField = focusedField
     }
 }

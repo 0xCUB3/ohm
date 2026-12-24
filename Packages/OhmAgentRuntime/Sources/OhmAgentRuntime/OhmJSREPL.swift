@@ -1012,7 +1012,7 @@ public final class OhmJSREPL: @unchecked Sendable {
               const refAt = async (tabID, ref) => {
                 if (at(ref).ref) return ref;
                 if (!ref.trim()) throw new Error("Name what to act on: a ref from page.snapshot(), such as 'e3', or a CSS selector.");
-                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), selector: ref, interactiveOnly: false });
+                const snap = await __ohmDispatch('browser_snapshot', { ...(tabID ? { tabID } : {}), selector: ref, interactiveOnly: false, includeRefs: true });
                 if (!snap?.refs?.length) throw new Error(`"${ref}" matches nothing shown. page.snapshot() lists what is there with refs.`);
                 return snap.refs[0].raw;
               };

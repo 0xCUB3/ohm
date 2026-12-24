@@ -64,6 +64,12 @@ final class WebKitAgentStage {
         close()
     }
 
+    /// Re-stages a held page immediately before native input delivery so a recent
+    /// detach never falls back to synthetic events while `onWindowChange` drains.
+    func ensureStaged() {
+        settle()
+    }
+
     /// Takes the page in when it is in no window, and folds the stage once a window of the person's has it.
     private func settle() {
         guard isHeld, let webView else { return close() }
