@@ -1,14 +1,13 @@
 import SwiftUI
 import UIKit
 
-/// What Ohm adds to the system's AutoFill on a page. The system offers saved
-/// passwords, passkeys and codes above the keyboard, and Ohm's extension fills
-/// them, once the person turned that on, which they are asked at the first
-/// field Ohm could fill. A bar of Ohm's own offers only what the system knows
-/// nothing of: an account from elsewhere the person signs in to the site with,
-/// a strong password that Ohm makes to the site's rules and saves, and, until
-/// Apple lets Ohm's pages ask the system, a passkey the page waits for. A
-/// password the page signed in with is offered to be saved.
+/// What a page's sign-in field offers above the keyboard: saved passwords,
+/// passkeys and codes, an account from elsewhere the person signs in to the
+/// site with, or a strong password Ohm makes to the site's rules and saves.
+/// The system matches no site for an app without Apple's browser entitlement,
+/// so Ohm does. On iPad they are items of the system's own bar over the
+/// keyboard, which stays when a keyboard is attached; iPhone has no such bar,
+/// and gets Ohm's. A password the page signed in with is offered to be saved.
 ///
 /// The page reports its fields and nothing more, and every rule is checked
 /// again when something fills.
@@ -18,8 +17,7 @@ final class MobilePageAutofill: PageAutofilling {
 
     /// What the bar holds for the focused field.
     enum Offer: Equatable {
-        /// The passkeys the page waits for and the accounts from elsewhere that
-        /// sign in here, best first.
+        /// The accounts that sign in here, best first.
         case accounts([AutofillAccount])
         /// A password Ohm makes.
         case newPassword
@@ -48,6 +46,7 @@ final class MobilePageAutofill: PageAutofilling {
     var answersInPlace: ((SavePasswordQuestion, @escaping @MainActor (SavePasswordQuestion.Answer) -> Void) -> Void)?
     private(set) var offer: Offer? { didSet { placeBar() } }
     var strongPassword: AutofillStrongPassword?
+    var authenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
     var passkeyAuthenticator: any BrowserDeviceAuthenticating = SystemBrowserDeviceAuthenticator()
     /// A page often asks after its field took the focus, so the bar follows.
     var passkeyRequest: PasskeyChoiceRequest? {
@@ -61,6 +60,8 @@ final class MobilePageAutofill: PageAutofilling {
     private var requestID: UUID?
     private var candidateID: UUID?
     private var bar: UIView?
+    /// The offer among the items of the system's bar over an iPad's keyboard.
+    private var group: UIBarButtonItemGroup?
     private var isFilling = false
     private var loading: Task<Void, Never>?
 
@@ -104,7 +105,6 @@ final class MobilePageAutofill: PageAutofilling {
 
     private func offer(_ request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
         guard let page, let frame = page.credentialState.fillTarget(for: request.id)?.frame else { return hide() }
-        await askForSystemAutofill(for: request, from: browser)
         let found = await found(for: request, from: browser)
         let holdsFocus = await holdsFocus(in: frame, marks: true)
         guard !Task.isCancelled, requestID == request.id, store(offering: request) != nil else { return }
@@ -124,21 +124,16 @@ final class MobilePageAutofill: PageAutofilling {
 
     private func found(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async -> Offer? {
         if takesNewPassword(request) { return .newPassword }
-        guard request.codeFields == nil else { return nil }
-        let accounts = AutofillAccount.ranked(
-            await passkeys(for: request).map { AutofillAccount($0) }
-                + providerSignIns(for: request, from: browser).map { AutofillAccount($0) }, for: request)
+        let accounts =
+            if request.codeFields != nil {
+                await codeAccounts(for: request, from: browser)
+            } else {
+                AutofillAccount.ranked(
+                    await passkeys(for: request).map { AutofillAccount($0) }
+                        + logins(for: request, from: browser).map { AutofillAccount($0) }
+                        + providerSignIns(for: request, from: browser).map { AutofillAccount($0) }, for: request)
+            }
         return accounts.isEmpty ? nil : .accounts(accounts)
-    }
-
-    /// Has the system ask, now and then, whether Ohm may fill, as the person comes
-    /// to a field it keeps something for. A yes gives the field its suggestions
-    /// at once.
-    private func askForSystemAutofill(for request: BrowserCredentialFillRequest, from browser: BrowserStore) async {
-        guard !takesNewPassword(request), await !logins(for: request, from: browser).isEmpty,
-            await SystemAutofill.shared.askOnce()
-        else { return }
-        page?.webView.reloadInputViews()
     }
 
     /// Whether `request` asks for a password that is not made yet.
@@ -175,17 +170,18 @@ final class MobilePageAutofill: PageAutofilling {
 
     // MARK: - Actions - Filling
 
-    /// Signs in with `account`: with its passkey, once the person verified
-    /// themselves, or with its provider, who asks who they are.
+    /// Signs in with `account`: with its passkey, password or code, once the
+    /// person verified themselves, or with its provider, who asks who they are.
     func take(_ account: AutofillAccount) async {
         guard !isFilling, let request = page?.credentialState.fillRequest else { return }
         isFilling = true
         defer { isFilling = false }
         do {
-            if account.mark == .passkey {
-                try await sign(with: account.id, for: request)
-            } else {
-                try await signIn(with: account.id, for: request)
+            switch account.mark {
+            case .passkey: try await sign(with: account.id, for: request)
+            case .provider: try await signIn(with: account.id, for: request)
+            case .code: try await fillCode(of: account.id, for: try await proven(request))
+            default: try await fillLogin(account.id, for: try await proven(request))
             }
             hide()
         } catch BrowserCredentialSensitiveAccessError.authenticationDenied {
@@ -221,7 +217,15 @@ final class MobilePageAutofill: PageAutofilling {
     private func placeBar() {
         bar?.removeFromSuperview()
         bar = nil
+        if let group { page?.webView.inputAssistantItem.leadingBarButtonGroups.removeAll { $0 === group } }
+        group = nil
         guard let offer, let webView = page?.webView else { return }
+        guard webView.traitCollection.userInterfaceIdiom != .pad else {
+            let group = UIBarButtonItemGroup(barButtonItems: items(for: offer), representativeItem: nil)
+            webView.inputAssistantItem.leadingBarButtonGroups.append(group)
+            self.group = group
+            return
+        }
         let content = UIHostingConfiguration {
             MobileAutofillBar(
                 offer: offer,
@@ -247,6 +251,32 @@ final class MobilePageAutofill: PageAutofilling {
             aboveKeyboard,
         ])
         bar = view
+    }
+
+    /// The best account, and a menu of all where there are more.
+    private func items(for offer: Offer) -> [UIBarButtonItem] {
+        guard case .accounts(let accounts) = offer, let best = accounts.first else {
+            return [
+                UIBarButtonItem(
+                    title: String(localized: "Suggest New Password"), image: UIImage(systemName: "key.fill"),
+                    primaryAction: UIAction(title: String(localized: "Suggest New Password")) { [weak self] _ in
+                        Task { await self?.takeStrongPassword() }
+                    })
+            ]
+        }
+        func action(_ account: AutofillAccount) -> UIAction {
+            UIAction(
+                title: account.title, subtitle: account.detail, image: UIImage(systemName: account.mark.symbol)
+            ) { [weak self] _ in
+                Task { await self?.take(account) }
+            }
+        }
+        let first = UIBarButtonItem(primaryAction: action(best))
+        guard accounts.count > 1 else { return [first] }
+        let more = UIBarButtonItem(
+            title: String(localized: "More Accounts"), image: UIImage(systemName: "chevron.up.chevron.down"),
+            menu: UIMenu(children: accounts.map(action)))
+        return [first, more]
     }
 
     /// Takes the bar away.

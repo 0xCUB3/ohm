@@ -11,32 +11,16 @@ final class SystemAutofill {
     // MARK: - Static Variables
 
     static let shared = SystemAutofill()
-    private static let askedKey = "ohm.autofill.askedAt"
-    /// How long a no, or a question the system never showed, holds.
-    private static let patience: TimeInterval = 7 * 24 * 60 * 60
 
     // MARK: - Variables
 
     /// Whether the person turned Ohm on for AutoFill, or nil until the system
     /// said.
     private(set) var isOn: Bool?
-    @ObservationIgnored private var isAsking = false
     @ObservationIgnored private var latest: SavedSignInIndex?
     @ObservationIgnored private let isAvailable = !BrowserLaunchEnvironment.current.requiresIsolation
 
     // MARK: - Actions - Turning on
-
-    /// Asks the person to turn Ohm on for AutoFill as they come to a field Ohm
-    /// could fill, at most once a week. Answers whether they just did.
-    func askOnce() async -> Bool {
-        let asked = UserDefaults.standard.double(forKey: Self.askedKey)
-        guard isAvailable, !isAsking, Date.now.timeIntervalSince1970 - asked > Self.patience else { return false }
-        isAsking = true
-        defer { isAsking = false }
-        guard await !ASCredentialIdentityStore.shared.state().isEnabled else { return false }
-        UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: Self.askedKey)
-        return await turnOn()
-    }
 
     /// Has the system ask, or shows where it is turned on and off.
     func turnOnOrShowSettings() async {
