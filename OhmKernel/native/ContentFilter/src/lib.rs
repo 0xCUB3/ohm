@@ -6,6 +6,9 @@
 //! the caller passes are borrowed for the call; buffers the library returns
 //! are released with `ohm_content_filter_buffer_free`.
 
+#[cfg(target_vendor = "apple")]
+mod memory;
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, RwLock};
 

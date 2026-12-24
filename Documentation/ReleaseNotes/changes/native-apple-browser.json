@@ -2252,6 +2252,18 @@
       "category": "new",
       "message": "Ask can show you a page, all of it or just a part, as a picture in its reply. Click it to look closer, or its caption to open the page.",
       "platforms": ["mac", "ios"]
+    },
+    {
+      "id": "ask-long-chats-send-at-once",
+      "category": "improved",
+      "message": "Sending a message in a long chat no longer waits while Ohm gathers the chat for the agent.",
+      "platforms": ["mac"]
+    },
+    {
+      "id": "memory-goes-back",
+      "category": "improved",
+      "message": "Ohm gives back the memory that updating the ad blocker takes.",
+      "platforms": ["mac", "ios"]
     }
   ]
 }

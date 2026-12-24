@@ -663,10 +663,8 @@ final class OhmMacAskBackend: BrowserAskBackend {
         if !request.priorTurns.isEmpty {
             let targetName = harnesses[providerID]?.displayName ?? providerID
             let activeURLs = [request.page?.address].compactMap { $0 }
-            let handoff = OhmContextLayer.buildHandoffContext(
-                messages: Self.handoffTurns(from: request.priorTurns),
-                targetHarness: targetName,
-                activeURLs: activeURLs,
+            let handoff = await Self.handoff(
+                from: request.priorTurns, to: targetName, activeURLs: activeURLs,
                 isPrivateSpace: origin.access.isPrivateSpace)
             let wrapped = handoff?.wrapping(prompt)
             if needsHandoff {
@@ -1086,7 +1084,7 @@ final class OhmMacAskBackend: BrowserAskBackend {
     }
 
     /// What a finished step worked on, as a fresh session hears it. Which account signed in stays on this Mac.
-    private static func handoffDetail(of step: BrowserAskStep) -> String? {
+    nonisolated private static func handoffDetail(of step: BrowserAskStep) -> String? {
         let detail = OrbitAskWorkSummary.scrubbedDetail(for: step)
         return switch OrbitAskWorkSummary.category(for: step.toolName, kind: step.kind) {
         case .login: nil
@@ -1096,7 +1094,17 @@ final class OhmMacAskBackend: BrowserAskBackend {
         }
     }
 
-    static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
+    /// What another agent, or a fresh session, needs of the chat so far. Every message of a chat gathers it, and
+    /// a long chat takes a while to read and clear of secrets, which the message on its way to the screen can't wait for.
+    @concurrent nonisolated private static func handoff(
+        from priorTurns: [BrowserAskTurn], to harness: String, activeURLs: [String], isPrivateSpace: Bool
+    ) async -> HarnessHandoffPacket? {
+        OhmContextLayer.buildHandoffContext(
+            messages: handoffTurns(from: priorTurns), targetHarness: harness, activeURLs: activeURLs,
+            isPrivateSpace: isPrivateSpace)
+    }
+
+    nonisolated static func handoffTurns(from priorTurns: [BrowserAskTurn]) -> [HarnessHandoffTurn] {
         var out: [HarnessHandoffTurn] = []
         for turn in priorTurns {
             let cleanPrompt = turn.promptMarkdown
