@@ -143,7 +143,10 @@ struct OrbitCommandPaletteOverlay: View {
             let rows =
                 activeMode == .search && !floating ? inlineCompletionTopRow() : []
             addressField(flatRows: rows)
-                .background { ToolbarFieldAnchor(controller: controller).allowsHitTesting(false) }
+                .background {
+                    ToolbarFieldAnchor(controller: controller, isPresented: controller.isPresented)
+                        .allowsHitTesting(false)
+                }
         } else {
             resultOverlay
         }
@@ -1195,19 +1198,31 @@ struct OrbitCommandPaletteOverlay: View {
 // NSTextField alone excludes the icon and the variable-width Ask accessory.
 private struct ToolbarFieldAnchor: NSViewRepresentable {
     let controller: OrbitCommandPaletteController
+    let isPresented: Bool
 
     func makeNSView(context: Context) -> AnchorView {
         let view = AnchorView()
         view.controller = controller
+        view.isActive = isPresented
         return view
     }
 
-    func updateNSView(_ view: AnchorView, context: Context) {}
+    func updateNSView(_ view: AnchorView, context: Context) {
+        view.controller = controller
+        view.isActive = isPresented
+    }
 
-    static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.stop() }
+    static func dismantleNSView(_ view: AnchorView, coordinator: ()) { view.stopObserving() }
 
     final class AnchorView: OrbitEventMonitorView {
         weak var controller: OrbitCommandPaletteController?
+        var isActive = false {
+            didSet {
+                guard isActive != oldValue else { return }
+                updateObservation()
+            }
+        }
+        private var observedWindow: NSWindow?
 
         override var events: NSEvent.EventTypeMask { [.leftMouseDown, .rightMouseDown, .otherMouseDown] }
 
@@ -1227,12 +1242,26 @@ private struct ToolbarFieldAnchor: NSViewRepresentable {
         }
 
         override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
+            updateObservation()
+        }
+
+        func stopObserving() {
+            stop()
             let center = NotificationCenter.default
-            center.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
+            if let observedWindow {
+                center.removeObserver(self, name: NSWindow.didResizeNotification, object: observedWindow)
+                self.observedWindow = nil
+            }
             center.removeObserver(self, name: NSView.frameDidChangeNotification, object: self)
+        }
+
+        private func updateObservation() {
+            stopObserving()
+            guard isActive, let window else { return }
+            super.viewDidMoveToWindow()
+            observedWindow = window
             postsFrameChangedNotifications = true
-            guard let window else { return }
+            let center = NotificationCenter.default
             center.addObserver(
                 self, selector: #selector(measure), name: NSWindow.didResizeNotification, object: window)
             center.addObserver(

@@ -52,6 +52,7 @@ final class OhmAgentRunSender {
         guard sending == nil else { return }
         sending = Task {
             let mac = await bridge.identity()
+            var failures = 0
             while let next = waiting {
                 waiting = nil
                 let runs = next.runs.map { run in
@@ -61,9 +62,12 @@ final class OhmAgentRunSender {
                 }
                 do {
                     try await cloud.write(runs, of: mac.deviceID, rings: next.rings)
+                    failures = 0
                 } catch {
                     Self.logger.error("Couldn't write runs: \(error.localizedDescription, privacy: .public)")
-                    try? await Task.sleep(for: Self.retryDelay)
+                    let delay = Self.retryDelay * (1 << min(failures, 5))
+                    failures += 1
+                    try? await Task.sleep(for: delay)
                     waiting = waiting.map { ($0.runs, $0.rings || next.rings) } ?? next
                 }
             }

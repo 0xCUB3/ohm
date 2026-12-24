@@ -1,0 +1,10 @@
+{
+  "entries": [
+    {
+      "id": "reduce-idle-energy-and-wakeups",
+      "category": "improved",
+      "message": "Ohm wakes up less often while idle by stopping unnecessary background timers, backing off failed sync and filter-list retries, and observing window updates only while the command palette is open.",
+      "platforms": ["mac", "ios"]
+    }
+  ]
+}

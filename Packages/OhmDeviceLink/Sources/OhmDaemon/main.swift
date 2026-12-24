@@ -365,24 +365,37 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self, !self.stopped else { return }
             self.installDirSourceIfNeeded()
-            let timer = DispatchSource.makeTimerSource(queue: self.queue)
-            timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2), leeway: .milliseconds(500))
-            timer.setEventHandler { [weak self] in
-                self?.checkForChange()
-            }
-            self.fallbackTimer = timer
-            timer.resume()
+            self.updateFallbackTimer()
         }
     }
 
     func stop() {
         queue.sync {
             stopped = true
-            fallbackTimer?.cancel()
-            fallbackTimer = nil
+            cancelFallbackTimer()
             dirSource?.cancel()
             dirSource = nil
         }
+    }
+
+    private func updateFallbackTimer() {
+        if dirSource != nil {
+            cancelFallbackTimer()
+            return
+        }
+        guard fallbackTimer == nil, !stopped else { return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2), leeway: .milliseconds(500))
+        timer.setEventHandler { [weak self] in
+            self?.checkForChange()
+        }
+        fallbackTimer = timer
+        timer.resume()
+    }
+
+    private func cancelFallbackTimer() {
+        fallbackTimer?.cancel()
+        fallbackTimer = nil
     }
 
     private func installDirSourceIfNeeded() {
@@ -412,6 +425,7 @@ private final class PairedDevicesWatcher: @unchecked Sendable {
     private func checkForChange() {
         guard !stopped else { return }
         installDirSourceIfNeeded()
+        updateFallbackTimer()
         let current = Self.readStamp(path: fileURL.path)
         guard current != lastStamp else { return }
         lastStamp = current
