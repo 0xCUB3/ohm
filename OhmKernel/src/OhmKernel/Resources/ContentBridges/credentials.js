@@ -92,7 +92,10 @@
   // The field's rect in the top page's viewport, adding the place of
   // each frame on the way up, as far as this frame can reach; the rect
   // in its own viewport, unmoved, from a frame it can't reach.
-  const followedViews = new WeakSet();
+  // The pages around the frame that it follows, until it goes: one of them
+  // would keep the whole frame in memory through a listener left behind.
+  let followedViews = new WeakSet();
+  let following = new AbortController();
   const placementOf = (element) => {
     const rect = rectOf(element);
     if (!rect) return null;
@@ -110,7 +113,7 @@
         // A page around the frame scrolling moves the field too.
         if (!followedViews.has(view)) {
           followedViews.add(view);
-          view.addEventListener("scroll", () => reportFieldGeometry(), { capture: true, passive: true });
+          view.addEventListener("scroll", () => reportFieldGeometry(), { capture: true, passive: true, signal: following.signal });
         }
       }
     } catch (_) {
@@ -904,8 +907,9 @@
   });
 
   document.addEventListener("focusin", (event) => {
+    if (!event.isTrusted || fillingFocus || agentInputs.size) return;
     const input = inputFromEvent(event);
-    if (!event.isTrusted || fillingFocus || agentInputs.size || !isReadable(input) || input.type === "hidden") return;
+    if (!isReadable(input) || input.type === "hidden") return;
     reportFocus(input);
   }, true);
 
@@ -927,8 +931,8 @@
   // isn't a password, again after them in case they reformat what was
   // typed. A password the page rewrites is no longer the person's.
   const noteEntered = (event) => {
-    const input = inputFromEvent(event);
-    if (!event.isTrusted || !input) return;
+    const input = event.isTrusted ? inputFromEvent(event) : null;
+    if (!input) return;
     enteredValues.set(input, input.value);
     // Typing in the field closes the popup, or the one still loading,
     // and gives its keys back, so Return sends what the person typed.
@@ -937,7 +941,7 @@
   };
   document.addEventListener("input", noteEntered, true);
   addEventListener("input", (event) => {
-    const input = inputFromEvent(event);
+    const input = event.isTrusted ? inputFromEvent(event) : null;
     if (input && !isPassword(input)) noteEntered(event);
   });
 
@@ -1028,14 +1032,18 @@
   }, true);
 
   document.addEventListener("keydown", (event) => {
+    if (!event.isTrusted || event.isComposing || event.key !== "Enter") return;
     const input = inputFromEvent(event);
-    if (!event.isTrusted || event.isComposing || event.key !== "Enter" || !input) return;
+    if (!input) return;
     capture(rootFor(input), "return", null);
   }, true);
 
   addEventListener("pagehide", (event) => {
     if (!event.isTrusted) return;
     dismissOffer();
+    following.abort();
+    following = new AbortController();
+    followedViews = new WeakSet();
     trackedField = null;
     trackedFieldRect = null;
     rootsByID.clear();
