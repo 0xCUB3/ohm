@@ -49,7 +49,8 @@ enum OrbitAskMarkdown {
         let line = text.suffix(from: text.lastIndex(where: \.isNewline).map(text.index(after:)) ?? text.startIndex)
         // `[words`, `[words]`, `[words](address`, or an address that goes on.
         guard
-            let link = line.firstMatch(of: /!?\[[^\[\]]{0,300}(?:\](?:\([^()\s]*)?)?$/)?.range
+            let link = line.firstMatch(of: /\[!\[[^\[\]]*(?:\](?:\([^()\s]*(?:\)(?:\](?:\([^()\s]*)?)?)?)?)?$/)?.range
+                ?? line.firstMatch(of: /!?\[[^\[\]]{0,300}(?:\](?:\([^()\s]*)?)?$/)?.range
                 ?? line.firstMatch(of: /https?:\/\/\S*$/)?.range,
             // Code has brackets of its own, and so has an equation.
             !line[..<link.lowerBound].hasSuffix("\\"),
@@ -68,7 +69,10 @@ enum OrbitAskMarkdown {
             guard case .blocks(let blocks) = piece else { return [] }
             return blocks.flatMap { block -> [String] in
                 switch block {
-                case .picture(_, let source): [path(of: source)].compactMap(\.self)
+                case .pictures(let pictures): pictures.compactMap { path(of: $0.source) }
+                case .table(let headers, _, let rows):
+                    (headers + rows.flatMap(\.self)).compactMap(BrowserAskMathParser.pictures).flatMap(\.self)
+                        .compactMap { path(of: $0.source) }
                 case .details(_, let body): files(in: body)
                 default: []
                 }

@@ -1439,7 +1439,7 @@ final class OhmOhmBrowserBridge: OhmBrowserBridge {
 
     /// Whether the page shows in plain sight something Ohm filled into its tab, as one with a button that
     /// reveals a password can. The page's text comes to Ohm to be compared; no secret goes to the page.
-    private func showsFilledSecret(_ tabID: UUID, on page: BrowserPage) async -> Bool {
+    func showsFilledSecret(_ tabID: UUID, on page: BrowserPage) async -> Bool {
         let secrets = application.vault.recentSecrets(forTab: tabID)
         guard !secrets.isEmpty else { return false }
         guard let text = try? await probe(page).evaluate(ProbeScript.plainlyVisibleText) else { return true }

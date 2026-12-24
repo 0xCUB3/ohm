@@ -2546,6 +2546,33 @@ final class BrowserAskArchiveTests: XCTestCase {
         XCTAssertEqual(piece("shown.png", in: fixture.openSpaceID, from: whole)?.offset, 0, "It starts over.")
     }
 
+    func testPicturesOfPagesGoWithTheLastChatThatShowsThem() async throws {
+        let backend = Self.makeReadyEventStreamBackend()
+        let store = makeStore(local: backend)
+        await store.refreshProviders()
+        store.isSpaceLocked = { _ in false }
+        let chat = store.startThread(in: UUID())
+        let folder = dir.appending(path: "Pictures/\(chat.id.uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let (shown, spare) = (folder.appending(path: "Page 1.heic"), folder.appending(path: "Page 2.heic"))
+        for picture in [shown, spare] { try Data("picture".utf8).write(to: picture) }
+        func isThere(_ file: URL) -> Bool { FileManager.default.fileExists(atPath: file.path(percentEncoded: false)) }
+
+        store.send("Show me", in: chat.id)
+        await backend.waitForRun()
+        backend.emit(.completed("| Page |\n|---|\n| [![Page](\(shown.path()))](https://example.com) |"))
+        backend.finishStream()
+        while store.thread(chat.id)?.turns.last?.state != .done || isThere(spare) { await Task.yield() }
+        XCTAssertTrue(isThere(shown), "In a table too.")
+
+        store.branch(chat.id, after: try XCTUnwrap(store.thread(chat.id)?.turns.last?.id))
+        let branch = try XCTUnwrap(store.threads.first { $0.id != chat.id })
+        store.deleteThread(chat.id)
+        XCTAssertTrue(isThere(shown), "The chat that branched off still shows it.")
+        store.deleteThread(branch.id)
+        XCTAssertFalse(isThere(folder))
+    }
+
     func testALinkWithAnIconIsCopiedAndFoundAsTheReplyWroteIt() {
         let store = makeStore()
         let sites = OrbitAskSites(core: OhmKernel.hostingPages()) { _ in false }

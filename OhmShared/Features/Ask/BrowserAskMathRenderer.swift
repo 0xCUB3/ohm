@@ -43,10 +43,18 @@ enum BrowserAskMathParser {
         case code(language: String?, code: String)
         case displayMath(String)
         case table(headers: [String], alignments: [TableAlignment], rows: [[String]])
-        case picture(name: String, source: String)
+        /// One after another, which go side by side.
+        case pictures([Picture])
         /// What a reply folds away behind a line.
         case details(summary: String, body: String)
         case divider
+    }
+
+    /// A picture, video or sound, and the page it is of where the reply says so.
+    struct Picture: Hashable {
+        let name: String
+        let source: String
+        var page: String?
     }
 
     struct ListItem: Hashable {
@@ -73,6 +81,22 @@ enum BrowserAskMathParser {
     static func isQuoteLine(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
         return trimmed == ">" || trimmed.hasPrefix("> ")
+    }
+
+    /// What `line` shows when it is nothing but pictures, each `![name](file)` or, with its page, `[![name](file)](page)`.
+    static func pictures(in line: String) -> [Picture]? {
+        guard line.hasPrefix("![") || line.hasPrefix("[![") else { return nil }
+        var (rest, found): (Substring, [Picture]) = (line[...], [])
+        while !rest.isEmpty {
+            guard
+                let next = rest.prefixMatch(
+                    of: /(\[)?!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?(?:\s+"[^"]*")?\s*\)(?:\]\(\s*<?([^)>\s]+)>?\s*\))?\s*/),
+                (next.1 == nil) == (next.4 == nil)
+            else { return nil }
+            found.append(Picture(name: String(next.2), source: String(next.3), page: next.4.map(String.init)))
+            rest = rest[next.range.upperBound...]
+        }
+        return found
     }
 
     static func blocks(in text: String) -> [Block] {
@@ -184,11 +208,13 @@ enum BrowserAskMathParser {
                 }
             }
 
-            if trimmed.hasPrefix("!["),
-                let picture = trimmed.wholeMatch(of: /!\[([^\]]*)\]\(\s*<?([^)>\s]+)>?(?:\s+"[^"]*")?\s*\)/)
-            {
+            if let pictures = pictures(in: trimmed) {
                 endParagraph()
-                result.append(.picture(name: String(picture.1), source: String(picture.2)))
+                if case .pictures(let before)? = result.last {
+                    result[result.count - 1] = .pictures(before + pictures)
+                } else {
+                    result.append(.pictures(pictures))
+                }
             } else if trimmed.hasPrefix("<details"),
                 let end = lines[lineIndex...].firstIndex(where: closesDetails)
             {

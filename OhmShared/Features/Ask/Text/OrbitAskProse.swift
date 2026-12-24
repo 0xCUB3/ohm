@@ -324,7 +324,7 @@ extension BrowserAskMathParser.Block {
     fileprivate var isText: Bool {
         switch self {
         case .paragraph, .heading, .list: true
-        case .code, .displayMath, .table, .divider, .picture, .details: false
+        case .code, .displayMath, .table, .divider, .pictures, .details: false
         }
     }
 }
