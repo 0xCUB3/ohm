@@ -28,9 +28,7 @@ public final class TabsLinkCapability: LinkCapability, @unchecked Sendable {
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
         switch call.method {
         case "list":
-            let tabs = await fetchShareableTabs()
-            let data = try JSONEncoder().encode(tabs)
-            return LinkReply(callID: call.callID, payload: data)
+            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(await fetchShareableTabs()))
         case "send":
             let req = try JSONDecoder().decode(SendTabRequest.self, from: call.payload)
             let ok = await onReceiveSharedTab(req, peer)
@@ -134,119 +132,98 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
         switch call.method {
         case "run":
-            let req = try JSONDecoder().decode(RemoteAskRequest.self, from: call.payload)
-            let response = await onRunRemoteAsk(req, peer)
-            let data = try JSONEncoder().encode(response)
-            return LinkReply(callID: call.callID, ok: response.accepted, payload: data)
+            let response = await onRunRemoteAsk(try Self.decode(RemoteAskRequest.self, from: call), peer)
+            return LinkReply(callID: call.callID, ok: response.accepted, payload: try JSONEncoder().encode(response))
         case "sessions":
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(await onListChatSessions()))
+            return try Self.reply(call, await onListChatSessions())
         case "session":
-            let req = try JSONDecoder().decode(RemoteChatSessionRequest.self, from: call.payload)
-            return try Self.detailReply(call, await onFetchChatSession(req.sessionID))
+            let req = try Self.decode(RemoteChatSessionRequest.self, from: call)
+            return try Self.optionalReply(call, await onFetchChatSession(req.sessionID))
         case "work":
-            let request = try JSONDecoder().decode(RemoteStepWorkRequest.self, from: call.payload)
-            guard let work = await onFetchStepWork(request) else {
-                return .failure(callID: call.callID, message: Self.unavailable)
-            }
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(work))
+            return try Self.optionalReply(
+                call, await onFetchStepWork(try Self.decode(RemoteStepWorkRequest.self, from: call)))
         case "file":
-            let request = try JSONDecoder().decode(ChatFileRequest.self, from: call.payload)
-            guard let piece = await onFetchFile(request) else {
-                return .failure(callID: call.callID, message: Self.unavailable)
-            }
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(piece))
+            return try Self.optionalReply(call, await onFetchFile(try Self.decode(ChatFileRequest.self, from: call)))
         case "send":
-            let req = try JSONDecoder().decode(RemoteChatSendRequest.self, from: call.payload)
-            return try Self.detailReply(call, await onSendChatMessage(req, peer))
+            return try Self.optionalReply(
+                call, await onSendChatMessage(try Self.decode(RemoteChatSendRequest.self, from: call), peer))
         case "stop":
-            let req = try JSONDecoder().decode(RemoteChatSessionRequest.self, from: call.payload)
+            let req = try Self.decode(RemoteChatSessionRequest.self, from: call)
             let ok = await onStopChatSession(req.sessionID, req.turnID, peer)
             return LinkReply(
                 callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
                 errorMessage: ok ? nil : Self.unavailable)
         case "change":
-            let request = try JSONDecoder().decode(RemoteChatChangeRequest.self, from: call.payload)
-            guard await onChangeChat(request.sessionID, request.change) else {
-                return .failure(callID: call.callID, message: Self.unavailable)
-            }
-            return LinkReply(callID: call.callID)
+            let req = try Self.decode(RemoteChatChangeRequest.self, from: call)
+            return Self.ack(call, await onChangeChat(req.sessionID, req.change))
         case "changeFolder":
-            let request = try JSONDecoder().decode(RemoteFolderChangeRequest.self, from: call.payload)
-            guard await onChangeFolder(request.path, request.settings) else {
-                return .failure(callID: call.callID, message: Self.unavailable)
-            }
-            return LinkReply(callID: call.callID)
+            let req = try Self.decode(RemoteFolderChangeRequest.self, from: call)
+            return Self.ack(call, await onChangeFolder(req.path, req.settings))
         case "browseFolders":
-            let request = try JSONDecoder().decode(FolderBrowseRequest.self, from: call.payload)
-            guard let listing = await onBrowseFolders(request) else {
-                return .failure(callID: call.callID, message: Self.unavailable)
-            }
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(listing))
+            return try Self.optionalReply(
+                call, await onBrowseFolders(try Self.decode(FolderBrowseRequest.self, from: call)))
         case "moveChat":
-            let request = try JSONDecoder().decode(ChatMoveRequest.self, from: call.payload)
-            return try Self.moveReply(call, await onMoveChat(request, peer))
+            return try Self.optionalReply(
+                call, await onMoveChat(try Self.decode(ChatMoveRequest.self, from: call), peer))
         case "movePiece":
-            guard await onTakePiece(try JSONDecoder().decode(ChatMovePiece.self, from: call.payload)) else {
-                return .failure(callID: call.callID, message: Self.unavailable)
-            }
-            return LinkReply(callID: call.callID)
+            return Self.ack(call, await onTakePiece(try Self.decode(ChatMovePiece.self, from: call)))
         case "takeChat":
-            let arrival = try JSONDecoder().decode(ChatMoveArrival.self, from: call.payload)
-            return try Self.moveReply(call, await onTakeChat(arrival))
+            return try Self.optionalReply(call, await onTakeChat(try Self.decode(ChatMoveArrival.self, from: call)))
         case "routes":
-            let routes = try JSONDecoder().decode([LinkRoute].self, from: call.payload)
+            let routes = try Self.decode([LinkRoute].self, from: call)
             await onHearRoutes(Array(routes.filter(\.staysInOwnNetworks).prefix(8)), peer)
             return LinkReply(callID: call.callID)
         case "view":
-            await onViewChat(try JSONDecoder().decode(UUID?.self, from: call.payload), peer)
+            await onViewChat(try Self.decode(UUID?.self, from: call), peer)
             return LinkReply(callID: call.callID)
         case "settings":
             let req =
-                (try? JSONDecoder().decode(RemoteProviderSettingsRequest.self, from: call.payload))
-                ?? RemoteProviderSettingsRequest()
-            guard let snapshot = await onFetchProviderSettings(req.forceRefresh) else {
-                return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
-            }
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot.redactedForRemote()))
+                (try? Self.decode(RemoteProviderSettingsRequest.self, from: call)) ?? RemoteProviderSettingsRequest()
+            let snapshot = await onFetchProviderSettings(req.forceRefresh)?.redactedForRemote()
+            return try Self.optionalReply(call, snapshot, unavailable: Self.settingsUnavailable)
         case "updateSettings":
-            let patch = try JSONDecoder().decode(RemoteProviderSettingsPatch.self, from: call.payload)
+            let patch = try Self.decode(RemoteProviderSettingsPatch.self, from: call)
             let localOnlyFields = patch.localOnlyRemoteFields
             guard localOnlyFields.isEmpty else {
                 return .failure(
                     callID: call.callID,
-                    message:
-                        "Modifying \(localOnlyFields.joined(separator: ", ")) can only be changed on that Mac."
-                )
+                    message: "Modifying \(localOnlyFields.joined(separator: ", ")) can only be changed on that Mac.")
             }
-            guard let snapshot = await onUpdateProviderSettings(patch, peer) else {
-                return .failure(callID: call.callID, message: "Provider settings unavailable on this Mac")
-            }
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(snapshot.redactedForRemote()))
+            let snapshot = await onUpdateProviderSettings(patch, peer)?.redactedForRemote()
+            return try Self.optionalReply(call, snapshot, unavailable: Self.settingsUnavailable)
         case "title":
-            let request = try JSONDecoder().decode(ChatTitleRequest.self, from: call.payload)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(await onWriteTitle(request)))
+            return try Self.reply(call, await onWriteTitle(try Self.decode(ChatTitleRequest.self, from: call)))
         case "requestAccess":
-            if peer.effectiveScope >= .approve {
-                let response = RemoteAccessUpgradeResponse(approved: true, grantedScope: peer.effectiveScope)
-                return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
-            }
-            let response = await onRequestAskAccess(peer)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+            let response =
+                peer.effectiveScope >= .approve
+                ? RemoteAccessUpgradeResponse(approved: true, grantedScope: peer.effectiveScope)
+                : await onRequestAskAccess(peer)
+            return try Self.reply(call, response)
         default:
             return .failure(callID: call.callID, message: "Unknown agents method '\(call.method)'")
         }
     }
 
     private static let unavailable = "Chat unavailable on this Mac"
+    private static let settingsUnavailable = "Provider settings unavailable on this Mac"
 
-    private static func moveReply(_ call: LinkCall, _ answer: ChatMoveAnswer?) throws -> LinkReply {
-        guard let answer else { return .failure(callID: call.callID, message: unavailable) }
-        return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(answer))
+    private static func decode<T: Decodable>(_ type: T.Type, from call: LinkCall) throws -> T {
+        try JSONDecoder().decode(type, from: call.payload)
     }
 
-    private static func detailReply(_ call: LinkCall, _ detail: RemoteChatSessionDetail?) throws -> LinkReply {
-        guard let detail else { return .failure(callID: call.callID, message: unavailable) }
-        return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(detail))
+    private static func reply<T: Encodable>(_ call: LinkCall, _ value: T) throws -> LinkReply {
+        LinkReply(callID: call.callID, payload: try JSONEncoder().encode(value))
+    }
+
+    private static func optionalReply<T: Encodable>(
+        _ call: LinkCall, _ value: T?, unavailable: String = AgentRelayCapability.unavailable
+    ) throws -> LinkReply {
+        guard let value else { return .failure(callID: call.callID, message: unavailable) }
+        return try reply(call, value)
+    }
+
+    private static func ack(_ call: LinkCall, _ ok: Bool) -> LinkReply {
+        ok ? LinkReply(callID: call.callID) : .failure(callID: call.callID, message: unavailable)
     }
 }
 
@@ -266,25 +243,24 @@ public final class SyncLinkCapability: LinkCapability {
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
         switch call.method {
         case "manifest":
-            let request: PeerSyncManifestRequest
-            if call.payload.isEmpty {
-                request = PeerSyncManifestRequest()
-            } else {
-                request = try JSONDecoder().decode(PeerSyncManifestRequest.self, from: call.payload)
-            }
-            let response = try await engine.serveManifest(request, for: peer)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+            let request =
+                call.payload.isEmpty
+                ? PeerSyncManifestRequest()
+                : try JSONDecoder().decode(PeerSyncManifestRequest.self, from: call.payload)
+            return LinkReply(
+                callID: call.callID,
+                payload: try JSONEncoder().encode(try await engine.serveManifest(request, for: peer)))
         case "pull":
             let request = try JSONDecoder().decode(PeerSyncPullRequest.self, from: call.payload)
-            let response = try await engine.servePull(request, for: peer)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+            return LinkReply(
+                callID: call.callID, payload: try JSONEncoder().encode(try await engine.servePull(request, for: peer)))
         case "stop":
             await engine.serveStop(for: peer)
-            return LinkReply(callID: call.callID, payload: Data())
+            return LinkReply(callID: call.callID)
         case "push":
             let request = try JSONDecoder().decode(PeerSyncPushRequest.self, from: call.payload)
-            let response = try await engine.servePush(request, for: peer)
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(response))
+            return LinkReply(
+                callID: call.callID, payload: try JSONEncoder().encode(try await engine.servePush(request, for: peer)))
         default:
             return .failure(callID: call.callID, message: "Unknown sync method '\(call.method)'")
         }

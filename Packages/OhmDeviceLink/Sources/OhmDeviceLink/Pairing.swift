@@ -87,14 +87,10 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
     /// Universal link encoded into QR codes and `"Copy Invite Link"`.
     public func toUniversalURL() -> URL? {
         guard let json = try? JSONEncoder().encode(self) else { return nil }
-        let b64 = json.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
         var comps = URLComponents()
         comps.scheme = "ohm"
         comps.host = "pair"
-        comps.queryItems = [URLQueryItem(name: "d", value: b64)]
+        comps.queryItems = [URLQueryItem(name: "d", value: VaultBase64URL.encode(json))]
         return comps.url
     }
 
@@ -102,16 +98,11 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
         guard let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
             (comps.scheme?.lowercased() == "ohm" && comps.host?.lowercased() == "pair")
                 || (comps.host?.lowercased() == "pair.ohm.app"),
-            let raw = comps.queryItems?.first(where: { $0.name == "d" })?.value
+            let raw = comps.queryItems?.first(where: { $0.name == "d" })?.value,
+            let data = VaultBase64URL.decode(raw)
         else {
             return nil
         }
-        var b64 =
-            raw
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        while b64.count % 4 != 0 { b64.append("=") }
-        guard let data = Data(base64Encoded: b64) else { return nil }
         return try? JSONDecoder().decode(DeviceInvitePayload.self, from: data)
     }
 }

@@ -74,11 +74,7 @@ public struct DeviceIdentity: Sendable {
 
     /// Base64url-encoded SHA-256 digest of the P-256 public key (compact, URL-safe, unambiguous).
     public static func fingerprint(for publicKeyData: Data) -> String {
-        let digest = Data(SHA256.hash(data: publicKeyData))
-        return digest.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        VaultBase64URL.encode(Data(SHA256.hash(data: publicKeyData)))
     }
 
     public var shortFingerprint: String {
@@ -430,7 +426,7 @@ public actor SecureChannel {
         let counter = sendCounter
         sendCounter += 1
         var beCounter = counter.bigEndian
-        let counterBytes = Data(bytes: &beCounter, count: 8)
+        let counterBytes = withUnsafeBytes(of: &beCounter) { Data($0) }
         let nonce = try makeNonce(counter: counter)
         let sealed = try ChaChaPoly.seal(plaintext, using: sendKey, nonce: nonce, authenticating: counterBytes)
         var frame = Data(capacity: 8 + sealed.combined.count)
@@ -446,8 +442,8 @@ public actor SecureChannel {
         guard frame.count > 8 + 28 else {
             throw DeviceLinkError.invalidFrame("frame too short")
         }
-        let counterBytes = Data(frame.prefix(8))
-        let counter = counterBytes.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+        let header = frame.prefix(8)
+        let counter = header.reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
         guard counter == recvCounter else {
             throw DeviceLinkError.invalidFrame("out-of-order or replayed counter \(counter)")
         }
@@ -463,7 +459,7 @@ public actor SecureChannel {
         )
         let plaintext: Data
         do {
-            plaintext = try ChaChaPoly.open(box, using: recvKey, authenticating: counterBytes)
+            plaintext = try ChaChaPoly.open(box, using: recvKey, authenticating: header)
         } catch {
             throw DeviceLinkError.invalidFrame("authentication tag failed")
         }
@@ -525,7 +521,7 @@ public actor SecureChannel {
     private static func canonicalBytes(for body: HandshakeHelloBody) -> Data {
         var out = Data()
         var beVersion = UInt32(body.version).bigEndian
-        out.append(Data(bytes: &beVersion, count: 4))
+        withUnsafeBytes(of: &beVersion) { out.append(contentsOf: $0) }
         appendLengthPrefixed(Data(body.role.utf8), to: &out)
         appendLengthPrefixed(Data(body.deviceID.uuidString.utf8), to: &out)
         appendLengthPrefixed(Data(body.deviceName.utf8), to: &out)
@@ -539,7 +535,7 @@ public actor SecureChannel {
 
     private static func appendLengthPrefixed(_ value: Data, to buffer: inout Data) {
         var length = UInt32(value.count).bigEndian
-        buffer.append(Data(bytes: &length, count: 4))
+        withUnsafeBytes(of: &length) { buffer.append(contentsOf: $0) }
         buffer.append(value)
     }
 }

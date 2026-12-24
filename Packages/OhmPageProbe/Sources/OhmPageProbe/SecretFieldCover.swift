@@ -9,72 +9,72 @@ public struct SecretFieldCover: Decodable, Equatable, Sendable {
     /// Reads the viewport's size and the secrets in it, as `[x, y, width, height]` in CSS pixels.
     public static let script = """
         (() => {
-          const number = /cc-?number|card.?(number|num|no\\b|[1-4]\\b)|\\bpan\\b|kartennummer|num[eé]ro de (la )?carte|n[uú]mero de (la )?tarjeta/i;
-          const code = /cc-?csc|cvv|cvc|\\bcsc\\b|\\bcid\\b|security.?code|card.?code|verification.?(value|code)|pr[uü]fnummer/i;
-          const provider = /stripe|braintree|adyen|checkout|paypal|square|worldpay|cybersource|authorize\\.net|spreedly|recurly|mollie|klarna|hosted.?field|payment|card/i;
-          const boxes = [];
-          const names = (el) => ['autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'title', 'data-testid']
-            .map((key) => el.getAttribute(key) || '').join(' ') + ' '
-            + Array.from(el.labels || []).map((label) => label.textContent).join(' ');
-          const isCard = (text) => (text.match(/\\d[\\d \\-\\u00a0]{11,22}\\d/g) || []).some((run) => {
-            const digits = run.replace(/\\D/g, '');
-            if (digits.length < 13 || digits.length > 19 || /^0+$/.test(digits)) return false;
-            let sum = 0;
-            for (let i = 0; i < digits.length; i++) {
-              let digit = +digits[digits.length - 1 - i];
-              if (i % 2 && (digit *= 2) > 9) digit -= 9;
-              sum += digit;
-            }
-            return sum % 10 === 0;
-          });
-          const add = (rect, at) => {
-            if (rect.width > 1 && rect.height > 1) boxes.push([rect.x + at.x, rect.y + at.y, rect.width, rect.height]);
-          };
-          const takesCard = (doc) => /card number|credit card|debit card|security code|cvv|cvc|payment|checkout/i
-            .test((doc.body?.innerText || '').slice(0, 60000) + ' ' + doc.location.href);
-          const read = (root, doc, at) => {
-            for (const el of root.querySelectorAll('input, textarea, select')) {
-              if (el.type === 'hidden' || !el.value) continue;
-              if (el.type === 'password' || number.test(names(el)) || code.test(names(el)) || isCard(el.value)) {
-                add(el.getBoundingClientRect(), at);
-              }
-            }
-            for (const el of root.querySelectorAll('iframe, frame, object, embed')) {
-              const rect = el.getBoundingClientRect();
-              let inner = null;
-              try { inner = el.contentDocument; } catch {}
-              if (inner?.body) {
-                read(inner, inner, { x: at.x + rect.x + el.clientLeft, y: at.y + rect.y + el.clientTop });
-              } else if (provider.test((el.src || '') + ' ' + names(el)) || takesCard(doc)) {
-                add(rect, at);
-              }
-            }
-            for (const el of root.querySelectorAll('*')) {
-              if (el.shadowRoot) read(el.shadowRoot, doc, at);
-              else if (el.localName.includes('-') && (number.test(el.localName + ' ' + names(el))
-                || code.test(el.localName + ' ' + names(el)))) add(el.getBoundingClientRect(), at);
-            }
-            const texts = doc.createTreeWalker(root === doc ? doc.body || doc : root, NodeFilter.SHOW_TEXT);
-            for (let node = texts.nextNode(); node; node = texts.nextNode()) {
-              if (!/\\d{4}/.test(node.data)) continue;
-              if (isCard(node.data)) {
-                const range = doc.createRange();
-                range.selectNodeContents(node);
-                for (const rect of range.getClientRects()) add(rect, at);
-                continue;
-              }
-              for (let el = node.parentElement, up = 0; el && up < 3 && el.textContent.length <= 60;
-                el = el.parentElement, up++) {
-                if (isCard(el.textContent)) { add(el.getBoundingClientRect(), at); break; }
-              }
-            }
-          };
-          read(document, document, { x: 0, y: 0 });
-          const view = window.visualViewport;
-          const scale = view?.scale || 1;
-          const seen = ([x, y, w, h]) => [
-            (x - (view?.offsetLeft || 0)) * scale, (y - (view?.offsetTop || 0)) * scale, w * scale, h * scale];
-          return JSON.stringify({ width: innerWidth, height: innerHeight, boxes: boxes.map(seen) });
+        const number = /cc-?number|card.?(number|num|no\\b|[1-4]\\b)|\\bpan\\b|kartennummer|num[eé]ro de (la )?carte|n[uú]mero de (la )?tarjeta/i;
+        const code = /cc-?csc|cvv|cvc|\\bcsc\\b|\\bcid\\b|security.?code|card.?code|verification.?(value|code)|pr[uü]fnummer/i;
+        const provider = /stripe|braintree|adyen|checkout|paypal|square|worldpay|cybersource|authorize\\.net|spreedly|recurly|mollie|klarna|hosted.?field|payment|card/i;
+        const boxes = [];
+        const names = (el) => ['autocomplete', 'name', 'id', 'placeholder', 'aria-label', 'title', 'data-testid']
+        .map((key) => el.getAttribute(key) || '').join(' ') + ' '
+        + Array.from(el.labels || []).map((label) => label.textContent).join(' ');
+        const isCard = (text) => (text.match(/\\d[\\d \\-\\u00a0]{11,22}\\d/g) || []).some((run) => {
+        const digits = run.replace(/\\D/g, '');
+        if (digits.length < 13 || digits.length > 19 || /^0+$/.test(digits)) return false;
+        let sum = 0;
+        for (let i = 0; i < digits.length; i++) {
+        let digit = +digits[digits.length - 1 - i];
+        if (i % 2 && (digit *= 2) > 9) digit -= 9;
+        sum += digit;
+        }
+        return sum % 10 === 0;
+        });
+        const add = (rect, at) => {
+        if (rect.width > 1 && rect.height > 1) boxes.push([rect.x + at.x, rect.y + at.y, rect.width, rect.height]);
+        };
+        const takesCard = (doc) => /card number|credit card|debit card|security code|cvv|cvc|payment|checkout/i
+        .test((doc.body?.innerText || '').slice(0, 60000) + ' ' + doc.location.href);
+        const read = (root, doc, at) => {
+        for (const el of root.querySelectorAll('input, textarea, select')) {
+        if (el.type === 'hidden' || !el.value) continue;
+        if (el.type === 'password' || number.test(names(el)) || code.test(names(el)) || isCard(el.value)) {
+        add(el.getBoundingClientRect(), at);
+        }
+        }
+        for (const el of root.querySelectorAll('iframe, frame, object, embed')) {
+        const rect = el.getBoundingClientRect();
+        let inner = null;
+        try { inner = el.contentDocument; } catch {}
+        if (inner?.body) {
+        read(inner, inner, { x: at.x + rect.x + el.clientLeft, y: at.y + rect.y + el.clientTop });
+        } else if (provider.test((el.src || '') + ' ' + names(el)) || takesCard(doc)) {
+        add(rect, at);
+        }
+        }
+        for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) read(el.shadowRoot, doc, at);
+        else if (el.localName.includes('-') && (number.test(el.localName + ' ' + names(el))
+        || code.test(el.localName + ' ' + names(el)))) add(el.getBoundingClientRect(), at);
+        }
+        const texts = doc.createTreeWalker(root === doc ? doc.body || doc : root, NodeFilter.SHOW_TEXT);
+        for (let node = texts.nextNode(); node; node = texts.nextNode()) {
+        if (!/\\d{4}/.test(node.data)) continue;
+        if (isCard(node.data)) {
+        const range = doc.createRange();
+        range.selectNodeContents(node);
+        for (const rect of range.getClientRects()) add(rect, at);
+        continue;
+        }
+        for (let el = node.parentElement, up = 0; el && up < 3 && el.textContent.length <= 60;
+        el = el.parentElement, up++) {
+        if (isCard(el.textContent)) { add(el.getBoundingClientRect(), at); break; }
+        }
+        }
+        };
+        read(document, document, { x: 0, y: 0 });
+        const view = window.visualViewport;
+        const scale = view?.scale || 1;
+        const seen = ([x, y, w, h]) => [
+        (x - (view?.offsetLeft || 0)) * scale, (y - (view?.offsetTop || 0)) * scale, w * scale, h * scale];
+        return JSON.stringify({ width: innerWidth, height: innerHeight, boxes: boxes.map(seen) });
         })()
         """
 
