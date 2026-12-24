@@ -28,9 +28,9 @@ public final class TabsLinkCapability: LinkCapability, @unchecked Sendable {
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
         switch call.method {
         case "list":
-            return LinkReply(callID: call.callID, payload: try JSONEncoder().encode(await fetchShareableTabs()))
+            return try DeviceLinkCodec.reply(call, await fetchShareableTabs())
         case "send":
-            let req = try JSONDecoder().decode(SendTabRequest.self, from: call.payload)
+            let req = try DeviceLinkCodec.decode(SendTabRequest.self, from: call)
             let ok = await onReceiveSharedTab(req, peer)
             return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Rejected non-web URL")
         default:
@@ -139,7 +139,7 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
         switch call.method {
         case "run":
             let response = await onRunRemoteAsk(try Self.decode(RemoteAskRequest.self, from: call), peer)
-            return LinkReply(callID: call.callID, ok: response.accepted, payload: try JSONEncoder().encode(response))
+            return LinkReply(callID: call.callID, ok: response.accepted, payload: try DeviceLinkCodec.encode(response))
         case "sessions":
             return try Self.reply(call, await onListChatSessions())
         case "session":
@@ -157,19 +157,19 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
             let req = try Self.decode(RemoteChatSessionRequest.self, from: call)
             let ok = await onStopChatSession(req.sessionID, req.turnID, peer)
             return LinkReply(
-                callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
+                callID: call.callID, ok: ok, payload: try DeviceLinkCodec.encode(ok),
                 errorMessage: ok ? nil : Self.unavailable)
         case "revokeLease":
             let req = try Self.decode(RemoteChatSessionRequest.self, from: call)
             let ok = await onRevokeLease(req.sessionID, peer)
             return LinkReply(
-                callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
+                callID: call.callID, ok: ok, payload: try DeviceLinkCodec.encode(ok),
                 errorMessage: ok ? nil : Self.unavailable)
         case "restoreLease":
             let req = try Self.decode(RemoteChatSessionRequest.self, from: call)
             let ok = await onRestoreLease(req.sessionID, peer)
             return LinkReply(
-                callID: call.callID, ok: ok, payload: try JSONEncoder().encode(ok),
+                callID: call.callID, ok: ok, payload: try DeviceLinkCodec.encode(ok),
                 errorMessage: ok ? nil : Self.unavailable)
         case "change":
             let req = try Self.decode(RemoteChatChangeRequest.self, from: call)
@@ -226,22 +226,21 @@ public final class AgentRelayCapability: LinkCapability, @unchecked Sendable {
     private static let settingsUnavailable = "Provider settings unavailable on this Mac"
 
     private static func decode<T: Decodable>(_ type: T.Type, from call: LinkCall) throws -> T {
-        try JSONDecoder().decode(type, from: call.payload)
+        try DeviceLinkCodec.decode(type, from: call)
     }
 
     private static func reply<T: Encodable>(_ call: LinkCall, _ value: T) throws -> LinkReply {
-        LinkReply(callID: call.callID, payload: try JSONEncoder().encode(value))
+        try DeviceLinkCodec.reply(call, value)
     }
 
     private static func optionalReply<T: Encodable>(
         _ call: LinkCall, _ value: T?, unavailable: String = AgentRelayCapability.unavailable
     ) throws -> LinkReply {
-        guard let value else { return .failure(callID: call.callID, message: unavailable) }
-        return try reply(call, value)
+        try DeviceLinkCodec.optionalReply(call, value, unavailable: unavailable)
     }
 
     private static func ack(_ call: LinkCall, _ ok: Bool) -> LinkReply {
-        ok ? LinkReply(callID: call.callID) : .failure(callID: call.callID, message: unavailable)
+        DeviceLinkCodec.ack(call, ok, unavailable: unavailable)
     }
 }
 
@@ -264,21 +263,17 @@ public final class SyncLinkCapability: LinkCapability {
             let request =
                 call.payload.isEmpty
                 ? PeerSyncManifestRequest()
-                : try JSONDecoder().decode(PeerSyncManifestRequest.self, from: call.payload)
-            return LinkReply(
-                callID: call.callID,
-                payload: try JSONEncoder().encode(try await engine.serveManifest(request, for: peer)))
+                : try DeviceLinkCodec.decode(PeerSyncManifestRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, try await engine.serveManifest(request, for: peer))
         case "pull":
-            let request = try JSONDecoder().decode(PeerSyncPullRequest.self, from: call.payload)
-            return LinkReply(
-                callID: call.callID, payload: try JSONEncoder().encode(try await engine.servePull(request, for: peer)))
+            let request = try DeviceLinkCodec.decode(PeerSyncPullRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, try await engine.servePull(request, for: peer))
         case "stop":
             await engine.serveStop(for: peer)
             return LinkReply(callID: call.callID)
         case "push":
-            let request = try JSONDecoder().decode(PeerSyncPushRequest.self, from: call.payload)
-            return LinkReply(
-                callID: call.callID, payload: try JSONEncoder().encode(try await engine.servePush(request, for: peer)))
+            let request = try DeviceLinkCodec.decode(PeerSyncPushRequest.self, from: call)
+            return try DeviceLinkCodec.reply(call, try await engine.servePush(request, for: peer))
         default:
             return .failure(callID: call.callID, message: "Unknown sync method '\(call.method)'")
         }
@@ -302,7 +297,7 @@ public final class ApprovalsLinkCapability: LinkCapability, @unchecked Sendable 
     public func serve(_ call: LinkCall, peer: PeerContext) async throws -> LinkReply {
         switch call.method {
         case "respond":
-            let req = try JSONDecoder().decode(RemoteApprovalDecisionRequest.self, from: call.payload)
+            let req = try DeviceLinkCodec.decode(RemoteApprovalDecisionRequest.self, from: call)
             let ok = await onDecision(req, peer)
             return LinkReply(callID: call.callID, ok: ok, errorMessage: ok ? nil : "Approval no longer pending")
         default:

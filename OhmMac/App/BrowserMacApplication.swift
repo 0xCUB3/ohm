@@ -198,7 +198,9 @@ final class BrowserMacApplication {
             guard let browser, let spaceAccess, let space = browser.spaceModel(spaceID) else { return true }
             return spaceAccess.isLocked(space)
         }
-        Task { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
+        Task(priority: .utility) { [vault, vaultStore = browser.credentialVault, spaces = browser.spaceModels.map(\.id)] in
+            // Defer legacy policy migration past first window paint so launch avoids Keychain contention.
+            try? await Task.sleep(for: .milliseconds(500))
             await vault.adoptSpacePolicies(of: vaultStore, spaces: spaces)
         }
         let permissionCenter = BrowserSitePermissionCenter(core: core)

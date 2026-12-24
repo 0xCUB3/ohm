@@ -12,14 +12,17 @@ final class OhmIntelligence {
     let ask: AskSessionStore
     let memory: MemorySessionStore
     let deviceLink: DeviceLinkSessionStore
+    private let onMemoryPressure: @MainActor () async -> Void
 
     /// `local` runs Ask on this device and `hosting` lets it host Device Link;
     /// both take the store's Device Link bridge, which they share, and
     /// `local` the memory vault Settings › Memory shows too.
     init(
         local: (OhmDeviceLinkBridge, OhmLocalMemoryBackend) -> (any BrowserAskBackend)?,
-        hosting: (OhmDeviceLinkBridge, @escaping @MainActor () -> AskSessionStore?) -> (any BrowserDeviceLinkHosting)?
+        hosting: (OhmDeviceLinkBridge, @escaping @MainActor () -> AskSessionStore?) -> (any BrowserDeviceLinkHosting)?,
+        onMemoryPressure: @escaping @MainActor () async -> Void = {}
     ) {
+        self.onMemoryPressure = onMemoryPressure
         let bridge = OhmDeviceLinkBridge()
         let vault = OhmLocalMemoryBackend()
         weak var askStore: AskSessionStore?
@@ -36,9 +39,10 @@ final class OhmIntelligence {
         self.deviceLink = deviceLink
     }
 
-    /// Closes the memory index and drops its caches, as memory pressure asks.
+    /// Closes the memory index and drops its caches and idle JS VMs, as memory pressure asks.
     func relieveMemoryPressure() async {
         await memory.relieveMemoryPressure()
+        await onMemoryPressure()
     }
 
     /// Stops every turn, hosting and link, as the app quits.

@@ -86,7 +86,7 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
 
     /// Universal link encoded into QR codes and `"Copy Invite Link"`.
     public func toUniversalURL() -> URL? {
-        guard let json = try? JSONEncoder().encode(self) else { return nil }
+        guard let json = try? DeviceLinkCodec.encode(self) else { return nil }
         var comps = URLComponents()
         comps.scheme = "ohm"
         comps.host = "pair"
@@ -103,7 +103,7 @@ public struct DeviceInvitePayload: Codable, Sendable, Equatable {
         else {
             return nil
         }
-        return try? JSONDecoder().decode(DeviceInvitePayload.self, from: data)
+        return try? DeviceLinkCodec.decode(DeviceInvitePayload.self, from: data)
     }
 }
 

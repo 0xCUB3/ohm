@@ -253,8 +253,8 @@ public actor SecureChannel {
         )
 
         let domainTag = localIdentity.isIsolated ? "ohm-link-v2-test" : "ohm-link-v2"
-        let encoder = JSONEncoder()
-        let decoder = JSONDecoder()
+        let encoder = DeviceLinkCodec.encoder
+        let decoder = DeviceLinkCodec.decoder
         let remoteBody: HandshakeHelloBody
         let transcriptHash: Data
         let pskDigest: Data
@@ -399,7 +399,7 @@ public actor SecureChannel {
     // MARK: - Transport Actions
 
     public func send(_ message: LinkWireMessage) async throws {
-        let plaintext = try JSONEncoder().encode(message)
+        let plaintext = try DeviceLinkCodec.encode(message)
         // Reject frames exceeding the pipe's ceiling before consuming `sendCounter` so an
         // oversized reply fails cleanly without desynchronizing the AEAD counter or reusing a nonce.
         let projectedFrameBytes = 8 + 12 + plaintext.count + 16
@@ -426,11 +426,12 @@ public actor SecureChannel {
         let counter = sendCounter
         sendCounter += 1
         var beCounter = counter.bigEndian
-        let counterBytes = withUnsafeBytes(of: &beCounter) { Data($0) }
         let nonce = try makeNonce(counter: counter)
-        let sealed = try ChaChaPoly.seal(plaintext, using: sendKey, nonce: nonce, authenticating: counterBytes)
+        let sealed = try withUnsafeBytes(of: &beCounter) { counterBytes in
+            try ChaChaPoly.seal(plaintext, using: sendKey, nonce: nonce, authenticating: counterBytes)
+        }
         var frame = Data(capacity: 8 + sealed.combined.count)
-        frame.append(counterBytes)
+        withUnsafeBytes(of: &beCounter) { frame.append(contentsOf: $0) }
         frame.append(sealed.combined)
         try await pipe.sendFrame(frame)
     }
@@ -449,7 +450,7 @@ public actor SecureChannel {
         }
         let expectedNonce = try makeNonce(counter: recvCounter)
         let combinedBox = try ChaChaPoly.SealedBox(combined: frame.dropFirst(8))
-        guard Data(combinedBox.nonce) == Data(expectedNonce) else {
+        guard combinedBox.nonce.elementsEqual(expectedNonce) else {
             throw DeviceLinkError.invalidFrame("nonce mismatch for counter \(counter)")
         }
         let box = try ChaChaPoly.SealedBox(
@@ -464,7 +465,7 @@ public actor SecureChannel {
             throw DeviceLinkError.invalidFrame("authentication tag failed")
         }
         recvCounter += 1
-        return try JSONDecoder().decode(LinkWireMessage.self, from: plaintext)
+        return try DeviceLinkCodec.decode(LinkWireMessage.self, from: plaintext)
     }
 
     public func close() async {
@@ -474,12 +475,18 @@ public actor SecureChannel {
     // MARK: - Helpers
 
     private func makeNonce(counter: UInt64) throws -> ChaChaPoly.Nonce {
-        var bytes = Data(repeating: 0, count: 12)
-        var be = counter.bigEndian
-        withUnsafeBytes(of: &be) { src in
-            bytes.replaceSubrange(4..<12, with: src)
-        }
-        return try ChaChaPoly.Nonce(data: bytes)
+        var bytes: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+            0, 0, 0, 0,
+            UInt8(truncatingIfNeeded: counter >> 56),
+            UInt8(truncatingIfNeeded: counter >> 48),
+            UInt8(truncatingIfNeeded: counter >> 40),
+            UInt8(truncatingIfNeeded: counter >> 32),
+            UInt8(truncatingIfNeeded: counter >> 24),
+            UInt8(truncatingIfNeeded: counter >> 16),
+            UInt8(truncatingIfNeeded: counter >> 8),
+            UInt8(truncatingIfNeeded: counter)
+        )
+        return try withUnsafeBytes(of: &bytes) { try ChaChaPoly.Nonce(data: $0) }
     }
 
     private static func validateHelloBody(_ body: HandshakeHelloBody, expectedRole: String) throws {

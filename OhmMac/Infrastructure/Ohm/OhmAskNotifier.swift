@@ -26,6 +26,8 @@ final class OhmAskNotifier {
     /// The chats `sender` tells of, which exist once the person opened Ask.
     private weak var knownAsk: AskSessionStore?
     private var isScreenOff = false
+    private var followScheduled = false
+    private var presenceObservers: [(NotificationCenter, NSObjectProtocol)] = []
     private var ask: AskSessionStore? { application.intelligence?.ask }
 
     // MARK: - Initializers
@@ -38,14 +40,26 @@ final class OhmAskNotifier {
         follow()
     }
 
+    isolated deinit {
+        for (center, observer) in presenceObservers {
+            center.removeObserver(observer)
+        }
+    }
+
     // MARK: - Actions
 
     private func follow() {
+        followScheduled = false
         let (runs, usesCloud) = withObservationTracking {
             (currentRuns(), application.sync.choice.usesICloud)
         } onChange: { [weak self] in
-            // The change is made once this returns.
-            Task { @MainActor in self?.follow() }
+            // The change is made once this returns; coalesce rapid token bursts into one pass.
+            Task { @MainActor [weak self] in
+                guard let self, !self.followScheduled else { return }
+                self.followScheduled = true
+                await Task.yield()
+                self.follow()
+            }
         }
         let due = bell.rings(for: runs)
         let old = calls
@@ -114,13 +128,14 @@ final class OhmAskNotifier {
         _ name: Notification.Name, in center: NotificationCenter,
         _ change: @escaping @MainActor (OhmAskNotifier) -> Void
     ) {
-        center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+        let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 change(self)
                 self.ask?.isPersonHere = self.isPersonHere
             }
         }
+        presenceObservers.append((center, token))
     }
 
     // MARK: - Actions - Notifications

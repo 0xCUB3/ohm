@@ -78,21 +78,26 @@ public actor NWConnectionPipe: LinkPipe {
         let conn = connection
         let q = queue
         let box = ResumeOnceBox<Void>()
+        let timeoutTask = Task {
+            do { try await Task.sleep(for: .seconds(timeoutSeconds)) } catch { return }
+            if box.resume(throwing: DeviceLinkError.timeout) {
+                conn.cancel()
+            }
+        }
+        defer { timeoutTask.cancel() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
                 box.install(cont)
-                q.asyncAfter(deadline: .now() + timeoutSeconds) {
-                    if box.resume(throwing: DeviceLinkError.timeout) {
-                        conn.cancel()
-                    }
-                }
                 conn.stateUpdateHandler = { state in
                     switch state {
                     case .ready:
+                        timeoutTask.cancel()
                         _ = box.resume(returning: ())
                     case .failed(let err):
+                        timeoutTask.cancel()
                         _ = box.resume(throwing: err)
                     case .cancelled:
+                        timeoutTask.cancel()
                         _ = box.resume(throwing: DeviceLinkError.transportClosed)
                     default:
                         break
@@ -101,6 +106,7 @@ public actor NWConnectionPipe: LinkPipe {
                 conn.start(queue: q)
             }
         } onCancel: {
+            timeoutTask.cancel()
             if box.resume(throwing: CancellationError()) {
                 conn.cancel()
             }

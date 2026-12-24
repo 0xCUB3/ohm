@@ -12,7 +12,8 @@ extension OhmIntelligenceHost {
             var host: OhmMacDeviceLinkHost?
             var localBackend: OhmMacAskBackend?
             let intelligence = OhmIntelligence(
-                local: { _, memory in
+                local: { bridge, memory in
+                    bridge.installMacSleepObservers()
                     let backend = OhmMacAskBackend(browser: browser, memory: memory)
                     localBackend = backend
                     return backend
@@ -20,7 +21,8 @@ extension OhmIntelligenceHost {
                 hosting: { bridge, ask in
                     host = OhmMacDeviceLinkHost(application: application, bridge: bridge, ask: ask)
                     return host
-                })
+                },
+                onMemoryPressure: { await localBackend?.relieveMemoryPressure() })
             localBackend?.makeOrchestrationHost = { [weak ask = intelligence.ask] threadID, turnID in
                 ask?.orchestrationHost(for: threadID, turnID: turnID)
             }

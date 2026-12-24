@@ -41,9 +41,7 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     func read() -> Value? {
         flush()
         guard let data = try? Data(contentsOf: url) else { return nil }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        return try? decoder.decode(Value.self, from: data)
+        return try? OhmLocalArchiveQueue.decoder.decode(Value.self, from: data)
     }
 
     /// Writes `value`, with any credential its strings hold, such as an API token, a bearer header, a private key
@@ -68,9 +66,8 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
     func flush() { OhmLocalArchiveQueue.queue.sync {} }
 
     private func save(_ value: Value) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        guard let encoded = try? encoder.encode(value), let data = SecretRedactor.redactStrings(inJSON: encoded)
+        guard let encoded = try? OhmLocalArchiveQueue.encoder.encode(value),
+            let data = SecretRedactor.redactStrings(inJSON: encoded)
         else { return }
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
@@ -80,6 +77,16 @@ struct OhmLocalArchive<Value: Codable & Sendable>: Sendable {
 /// Where archives are written, one after another, so an older value never lands on a newer one.
 private enum OhmLocalArchiveQueue {
     static let queue = DispatchQueue(label: "ohm.local-archive", qos: .userInitiated)
+    nonisolated(unsafe) static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+    nonisolated(unsafe) static let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
     /// How often each file was asked for, which tells the newest value.
     static let latest = Mutex<[URL: Int]>([:])
 }

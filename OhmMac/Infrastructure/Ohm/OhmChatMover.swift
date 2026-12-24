@@ -26,6 +26,8 @@ final class OhmChatMover {
     private static let bundleName = "folder.bundle"
     private static let chatName = "chat.json"
     private static let pieceSize = 512 * 1024
+    private nonisolated(unsafe) static let encoder = JSONEncoder()
+    private nonisolated(unsafe) static let decoder = JSONDecoder()
 
     // MARK: - Variables
 
@@ -103,7 +105,7 @@ final class OhmChatMover {
             parcel.files[name] = attachment.path
         }
         let written = scratch.appending(path: Self.chatName)
-        try JSONEncoder().encode(parcel).write(to: written)
+        try Self.encoder.encode(parcel).write(to: written)
         files[Self.chatName] = written
         return files
     }
@@ -144,7 +146,7 @@ final class OhmChatMover {
         }
         defer { try? FileManager.default.removeItem(at: scratch) }
         guard let data = try? Data(contentsOf: scratch.appending(path: Self.chatName)),
-            let parcel = try? JSONDecoder().decode(Parcel.self, from: data)
+            let parcel = try? Self.decoder.decode(Parcel.self, from: data)
         else { return .refused(String(localized: "The chat didn’t arrive whole.")) }
         if let spaceID = parcel.chat.spaceID, application.browser.core.state.space(spaceID) != nil,
             !OhmMacDeviceLinkHost.isShareableSpace(

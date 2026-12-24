@@ -606,7 +606,7 @@ public struct RemoteChatSessionDetail: Codable, Sendable, Equatable {
     /// messages first while retaining the newest message, then sheds bulky optional details
     /// and truncates `text` on Unicode scalar boundaries if a single message is still oversized.
     public func boundedForTransport(maxEncodedBytes: Int = defaultMaxEncodedBytes) -> RemoteChatSessionDetail {
-        let encoder = JSONEncoder()
+        let encoder = DeviceLinkCodec.encoder
         func encodedSize(_ value: RemoteChatSessionDetail) -> Int {
             (try? encoder.encode(value).count) ?? Int.max
         }
@@ -1058,7 +1058,7 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
             capability: Self.capabilityID,
             sessionID: sessionID,
             kind: Self.wireKind,
-            payload: try JSONEncoder().encode(self),
+            payload: try DeviceLinkCodec.encode(self),
             turnID: turnID,
             sequence: sequence
         )
@@ -1066,7 +1066,7 @@ public enum RemoteAgentStreamEvent: Codable, Sendable, Equatable {
 
     public static func decode(from event: LinkStreamEvent) -> RemoteAgentStreamEvent? {
         guard event.capability == Self.capabilityID, event.kind == Self.wireKind else { return nil }
-        return try? JSONDecoder().decode(RemoteAgentStreamEvent.self, from: event.payload)
+        return try? DeviceLinkCodec.decode(RemoteAgentStreamEvent.self, from: event.payload)
     }
 
     public static func decodeFrame(from event: LinkStreamEvent) -> RemoteAgentStreamFrame? {
@@ -1104,21 +1104,28 @@ public struct DeviceLinkClient: Sendable {
     }
 
     func call<R: Decodable>(_ capability: String, _ method: String, timeout: Double = 10.0) async throws -> R {
-        try JSONDecoder().decode(R.self, from: try await invokeOK(capability, method, timeout: timeout))
+        try DeviceLinkCodec.decode(R.self, from: try await invokeOK(capability, method, timeout: timeout))
     }
 
     func call<B: Encodable, R: Decodable>(
         _ capability: String, _ method: String, _ body: B, timeout: Double = 10.0
     ) async throws -> R {
-        let payload = try JSONEncoder().encode(body)
-        return try JSONDecoder().decode(
+        let payload = try DeviceLinkCodec.encode(body)
+        return try DeviceLinkCodec.decode(
             R.self, from: try await invokeOK(capability, method, payload: payload, timeout: timeout))
     }
 
     func send<B: Encodable>(_ capability: String, _ method: String, _ body: B, timeout: Double = 10.0)
         async throws
     {
-        _ = try await invokeOK(capability, method, payload: try JSONEncoder().encode(body), timeout: timeout)
+        _ = try await invokeOK(capability, method, payload: try DeviceLinkCodec.encode(body), timeout: timeout)
+    }
+
+    private func callBool(_ method: String, sessionID: UUID, turnID: String? = nil) async throws -> Bool {
+        let payload = try await invokeOK(
+            "agents", method,
+            payload: try DeviceLinkCodec.encode(RemoteChatSessionRequest(sessionID: sessionID, turnID: turnID)))
+        return (try? DeviceLinkCodec.decode(Bool.self, from: payload)) ?? true
     }
 
     func mapEvents<T: Sendable>(
@@ -1208,7 +1215,8 @@ public struct DeviceLinkClient: Sendable {
 
     /// Tells the host where this device can be reached, for when the host has something to ask of it.
     public func tellRoutes(_ routes: [LinkRoute]) async throws {
-        _ = try await session.invoke(capability: "agents", method: "routes", payload: try JSONEncoder().encode(routes))
+        _ = try await session.invoke(
+            capability: "agents", method: "routes", payload: try DeviceLinkCodec.encode(routes))
     }
 
     /// Has the host move a chat of its own to another Mac, which takes as long as the chat's folder does.
@@ -1227,23 +1235,18 @@ public struct DeviceLinkClient: Sendable {
 
     /// Tells the host which of its chats the person reads here, or that they read none.
     public func viewChat(_ sessionID: UUID?) async throws {
-        _ = try await session.invoke(capability: "agents", method: "view", payload: try JSONEncoder().encode(sessionID))
+        _ = try await session.invoke(
+            capability: "agents", method: "view", payload: try DeviceLinkCodec.encode(sessionID))
     }
 
     /// Revokes the agent's lease on `sessionID` on the host Mac (manual Take Over).
     public func revokeLease(sessionID: UUID) async throws -> Bool {
-        let payload = try await invokeOK(
-            "agents", "revokeLease",
-            payload: try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID)))
-        return (try? JSONDecoder().decode(Bool.self, from: payload)) ?? true
+        try await callBool("revokeLease", sessionID: sessionID)
     }
 
     /// Restores the agent's lease on `sessionID` on the host Mac (Hand Back).
     public func restoreLease(sessionID: UUID) async throws -> Bool {
-        let payload = try await invokeOK(
-            "agents", "restoreLease",
-            payload: try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID)))
-        return (try? JSONDecoder().decode(Bool.self, from: payload)) ?? true
+        try await callBool("restoreLease", sessionID: sessionID)
     }
 
     /// Yields when the host's list of chats changed. Changes nobody has read yet count as one.
@@ -1254,10 +1257,7 @@ public struct DeviceLinkClient: Sendable {
     }
 
     public func stopChatSession(_ sessionID: UUID, turnID: String? = nil) async throws -> Bool {
-        let payload = try await invokeOK(
-            "agents", "stop",
-            payload: try JSONEncoder().encode(RemoteChatSessionRequest(sessionID: sessionID, turnID: turnID)))
-        return (try? JSONDecoder().decode(Bool.self, from: payload)) ?? true
+        try await callBool("stop", sessionID: sessionID, turnID: turnID)
     }
 
     public func requestAskAccess(timeoutSeconds: Double = 65.0) async throws -> RemoteAccessUpgradeResponse {
@@ -1311,13 +1311,13 @@ public struct DeviceLinkClient: Sendable {
         cursor: Int = 0, limit: Int = PeerSyncEngine.defaultManifestPageSize, known: UUID? = nil,
         takes: Set<String>? = nil
     ) async throws -> PeerSyncManifestResponse {
-        let data = try JSONEncoder().encode(
+        let data = try DeviceLinkCodec.encode(
             PeerSyncManifestRequest(cursor: cursor, limit: limit, known: known, takes: takes))
         let reply = try await session.invoke(
             capability: "sync", method: "manifest", payload: data, timeoutSeconds: 15.0)
         // The first question of an exchange, which only a device whose sync is off turns down.
         guard reply.ok else { throw PeerSyncError.refused }
-        return try JSONDecoder().decode(PeerSyncManifestResponse.self, from: reply.payload)
+        return try DeviceLinkCodec.decode(PeerSyncManifestResponse.self, from: reply.payload)
     }
 
     public func pullSyncRecords(keys: [PeerSyncRecordKey]) async throws -> PeerSyncPullResponse {

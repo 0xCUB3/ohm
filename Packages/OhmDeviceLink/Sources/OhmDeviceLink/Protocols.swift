@@ -3,6 +3,80 @@ import Foundation
 import OhmCore
 import Security
 
+// MARK: - Shared Device Link Codecs & File Stamp
+
+/// Shared immutable JSON codecs and reply helpers used across `OhmDeviceLink`, `OhmDeviceLinkHost`,
+/// `ohmd`, and the app bridge to avoid allocating a fresh `JSONEncoder`/`JSONDecoder` per frame.
+public enum DeviceLinkCodec {
+    // MARK: - Static Variables
+
+    nonisolated(unsafe) public static let encoder = JSONEncoder()
+    nonisolated(unsafe) public static let decoder = JSONDecoder()
+    nonisolated(unsafe) public static let iso8601Encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
+    nonisolated(unsafe) public static let iso8601Decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+
+    // MARK: - Actions
+
+    public static func encode<T: Encodable>(_ value: T) throws -> Data {
+        try encoder.encode(value)
+    }
+
+    public static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        try decoder.decode(type, from: data)
+    }
+
+    public static func decode<T: Decodable>(_ type: T.Type, from call: LinkCall) throws -> T {
+        try decoder.decode(type, from: call.payload)
+    }
+
+    public static func reply<T: Encodable>(_ call: LinkCall, _ value: T) throws -> LinkReply {
+        LinkReply(callID: call.callID, payload: try encoder.encode(value))
+    }
+
+    public static func optionalReply<T: Encodable>(_ call: LinkCall, _ value: T?, unavailable: String) throws
+        -> LinkReply
+    {
+        guard let value else { return .failure(callID: call.callID, message: unavailable) }
+        return try reply(call, value)
+    }
+
+    public static func ack(_ call: LinkCall, _ ok: Bool, unavailable: String) -> LinkReply {
+        ok ? LinkReply(callID: call.callID) : .failure(callID: call.callID, message: unavailable)
+    }
+}
+
+/// Lightweight POSIX `stat` stamp used to skip re-reading and JSON-decoding `paired.json`
+/// when the file has not changed on disk across `Ohm.app` and `ohmd`.
+public struct PairedArchiveStamp: Equatable, Sendable {
+    // MARK: - Variables
+
+    public let inode: ino_t
+    public let size: off_t
+    public let mtimeSec: Int
+    public let mtimeNsec: Int
+
+    // MARK: - Actions
+
+    public static func read(path: String) -> PairedArchiveStamp? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return PairedArchiveStamp(
+            inode: st.st_ino,
+            size: st.st_size,
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec
+        )
+    }
+}
+
 // MARK: - Modular Device Link Protocol Boundaries
 
 public enum DeviceLinkError: Error, Sendable, Equatable, LocalizedError {
@@ -413,7 +487,7 @@ public enum DeviceLinkSharedStorage {
             }
 
             let fresh = DeviceIdentity(name: name, kind: kind)
-            if let data = try? JSONEncoder().encode(
+            if let data = try? DeviceLinkCodec.encode(
                 StoredIdentity(deviceID: fresh.deviceID, signingKeyData: fresh.signingKeyData))
             {
                 switch addKeychain(service: service, data: data) {
@@ -438,7 +512,7 @@ public enum DeviceLinkSharedStorage {
     }
 
     private static func decodeIdentity(from data: Data, name: String, kind: DeviceKind) -> DeviceIdentity? {
-        guard let stored = try? JSONDecoder().decode(StoredIdentity.self, from: data) else { return nil }
+        guard let stored = try? DeviceLinkCodec.decode(StoredIdentity.self, from: data) else { return nil }
         return DeviceIdentity(deviceID: stored.deviceID, name: name, kind: kind, signingKeyData: stored.signingKeyData)
     }
 

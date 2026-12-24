@@ -383,7 +383,7 @@ public enum TakeoverWire {
             capability: capabilityID,
             sessionID: frame.takeoverID,
             kind: frameKind,
-            payload: try JSONEncoder().encode(frame),
+            payload: try DeviceLinkCodec.encode(frame),
             sequence: frame.sequence
         )
     }
@@ -393,7 +393,7 @@ public enum TakeoverWire {
             capability: capabilityID,
             sessionID: ended.takeoverID,
             kind: endedKind,
-            payload: try JSONEncoder().encode(ended)
+            payload: try DeviceLinkCodec.encode(ended)
         )
     }
 
@@ -401,9 +401,9 @@ public enum TakeoverWire {
         guard event.capability == capabilityID else { return nil }
         switch event.kind {
         case frameKind:
-            return (try? JSONDecoder().decode(TakeoverFrameEvent.self, from: event.payload)).map { .frame($0) }
+            return (try? DeviceLinkCodec.decode(TakeoverFrameEvent.self, from: event.payload)).map { .frame($0) }
         case endedKind:
-            return (try? JSONDecoder().decode(TakeoverEndedEvent.self, from: event.payload)).map { .ended($0) }
+            return (try? DeviceLinkCodec.decode(TakeoverEndedEvent.self, from: event.payload)).map { .ended($0) }
         default:
             return nil
         }

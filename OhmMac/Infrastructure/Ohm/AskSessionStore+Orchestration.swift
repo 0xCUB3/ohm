@@ -4,6 +4,10 @@ import OhmCore
 
 /// Cross-provider, multi-Mac subagent delegation and thread orchestration backed by `AskSessionStore`.
 extension AskSessionStore {
+    // MARK: - Static Variables
+
+    private nonisolated(unsafe) static let isoFormatter = ISO8601DateFormatter()
+
     // MARK: - Actions - Host Factory
 
     /// Builds an `AgentOrchestrationHost` scoped to `threadID` / `turnID`.
@@ -344,7 +348,7 @@ extension AskSessionStore {
         let targetHost = try (macFilter?.isEmpty == false ? resolveHost(named: macFilter) : nil)
         let needle = request.query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         let hostNames = Dictionary(hosts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let formatter = ISO8601DateFormatter()
+        let formatter = Self.isoFormatter
 
         let matched = visibleThreads.filter { thread in
             if !request.includeSubagents && thread.isDelegatedChild { return false }

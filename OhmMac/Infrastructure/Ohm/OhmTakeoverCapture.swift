@@ -472,6 +472,7 @@ final class OhmTakeoverCapture {
             sleepTask = sleeper
             await sleeper.value
             if sleepTask == sleeper { sleepTask = nil }
+            guard !Task.isCancelled && !isStopped else { break }
         }
     }
 

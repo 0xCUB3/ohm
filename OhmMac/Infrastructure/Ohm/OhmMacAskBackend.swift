@@ -48,6 +48,10 @@ final class OhmMacAskBackend: BrowserAskBackend {
             repl = made
             return made
         }
+
+        func releaseREPL() {
+            repl = nil
+        }
     }
 
     // MARK: - Static Variables
@@ -999,16 +1003,24 @@ final class OhmMacAskBackend: BrowserAskBackend {
         transportLastUsed[threadID] = transportUseSequence
     }
 
-    /// Stops the oldest idle warm agent subprocesses beyond `maxWarmIdleTransports`
+    /// Relieves memory pressure by hibernating all idle warm transports and releasing idle JS VMs.
+    func relieveMemoryPressure() async {
+        hibernateIdleTransports(excluding: [], maxIdle: 0, releaseIdleREPLs: true)
+    }
+
+    /// Stops the oldest idle warm agent subprocesses beyond `maxIdle`
     /// while preserving persisted session state so hibernated threads resume transparently.
-    private func hibernateIdleTransports(excluding protectedIDs: Set<UUID>) {
+    private func hibernateIdleTransports(
+        excluding protectedIDs: Set<UUID>, maxIdle: Int? = nil, releaseIdleREPLs: Bool = false
+    ) {
+        let limit = maxIdle ?? maxWarmIdleTransports
         let activeIDs = Set(transports.keys.filter { hasActiveTurn(for: $0) })
         let tracked = transportLastUsed.filter { transports[$0.key] != nil }
         let toHibernate = SubprocessLifecycle.idleIDsToHibernate(
             lastUsed: tracked,
             activeIDs: activeIDs,
             protectedIDs: protectedIDs,
-            maxIdle: maxWarmIdleTransports
+            maxIdle: limit
         )
         for threadID in toHibernate {
             guard !hasActiveTurn(for: threadID),
@@ -1020,6 +1032,9 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 transports[threadID]?.handoffDelivered = false
                 transports[threadID]?.lastPrefetchedPage = nil
             }
+            if let host = threadHosts[threadID], host.activeTurn == nil {
+                host.releaseREPL()
+            }
             let token = UUID()
             let priorStop = hibernatingTasks[threadID]?.task
             let stopTask = Task { @MainActor [weak self] in
@@ -1029,6 +1044,12 @@ final class OhmMacAskBackend: BrowserAskBackend {
                 self.hibernatingTasks.removeValue(forKey: threadID)
             }
             hibernatingTasks[threadID] = (token, stopTask)
+        }
+        if releaseIdleREPLs {
+            for (threadID, host) in threadHosts
+            where host.activeTurn == nil && !hasActiveTurn(for: threadID) && !protectedIDs.contains(threadID) {
+                host.releaseREPL()
+            }
         }
     }
 

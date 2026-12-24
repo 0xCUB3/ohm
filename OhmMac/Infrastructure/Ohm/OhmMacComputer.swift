@@ -712,9 +712,13 @@ actor OhmMacComputer {
 
     // MARK: - Actions - Answers
 
-    private static func json(_ value: some Encodable) throws -> String {
+    private nonisolated(unsafe) static let answerEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return String(decoding: try encoder.encode(value), as: UTF8.self)
+        return encoder
+    }()
+
+    private static func json(_ value: some Encodable) throws -> String {
+        String(decoding: try answerEncoder.encode(value), as: UTF8.self)
     }
 }

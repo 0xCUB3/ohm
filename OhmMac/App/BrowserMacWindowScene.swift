@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct BrowserMacWindowScene: View {
+    private static var didScheduleLaunchCleanup = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.browserMacWindows) private var windows
 
@@ -79,10 +80,16 @@ struct BrowserMacWindowScene: View {
         }
         .onDisappear(perform: closeWindowRuntime)
         .task {
+            guard !Self.didScheduleLaunchCleanup else { return }
+            Self.didScheduleLaunchCleanup = true
+            // Let the first window paint before scanning pending WebKit data stores.
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
             await BrowserDeferredWebsiteDataStoreCleanup.cleanupPendingStores()
         }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
+            // Launch already ran the initial sweep; defer the active-scene sweep past first paint.
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
             await browser.sweepExpiredBrowsingDataWhileSceneIsActive()
         }
         .onChange(of: chrome.columnVisibility, initial: true) { _, visibility in

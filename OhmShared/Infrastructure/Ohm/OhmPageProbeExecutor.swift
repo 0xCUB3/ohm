@@ -62,6 +62,8 @@ struct OhmPageProbeExecutor {
         let metadata: [String: String]
     }
 
+    private nonisolated(unsafe) static let decoder = JSONDecoder()
+
     /// The page's readable text from `offset` on, with its links and media,
     /// read without moving it.
     func read(
@@ -82,7 +84,7 @@ struct OhmPageProbeExecutor {
         }
         let media = (answer?["media"] as? [Any])
             .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
-            .flatMap { try? JSONDecoder().decode([PageMediaItem].self, from: $0) }
+            .flatMap { try? Self.decoder.decode([PageMediaItem].self, from: $0) }
         return ReadPart(
             title: answer?["title"] as? String ?? "", blocks: answer?["blocks"] as? [String] ?? [], links: links,
             nextOffset: answer?["nextOffset"] as? Int, startsAtFragment: answer?["startsAtFragment"] as? Bool ?? false,
