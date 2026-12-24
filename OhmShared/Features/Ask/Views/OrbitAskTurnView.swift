@@ -67,11 +67,15 @@ struct OrbitAskTurnView: View, Equatable {
         // A reply that took no steps takes the place of its "Working" line, rather than losing it from above as it ends.
         let showsTimeline = turn.hasWorkLog || (turn.state.isRunning && !hasReply)
         VStack(alignment: .leading, spacing: 14) {
-            OrbitAskPromptView(
-                turn: turn, isRemote: isRemoteTurn, found: found, isCompact: isCompact, fontSize: bodyFontSize
-            ) {
-                ask.setQuotes(turn.quotes, for: thread.id)
-                onEditAndResend(turn.displayPrompt)
+            if let wake = turn.wakeNotification {
+                OrbitAskSystemWakeRow(wake: wake, startedAt: turn.startedAt)
+            } else {
+                OrbitAskPromptView(
+                    turn: turn, isRemote: isRemoteTurn, found: found, isCompact: isCompact, fontSize: bodyFontSize
+                ) {
+                    ask.setQuotes(turn.quotes, for: thread.id)
+                    onEditAndResend(turn.displayPrompt)
+                }
             }
 
             if showsTimeline {
@@ -99,7 +103,9 @@ struct OrbitAskTurnView: View, Equatable {
                             \.orbitAskFound,
                             found.current == nil
                                 ? found
-                                : found.after(OrbitAskTextView.places(of: found.words, in: turn.displayPrompt).count))
+                                : found.after(
+                                    turn.isSystemWake
+                                        ? 0 : OrbitAskTextView.places(of: found.words, in: turn.displayPrompt).count))
 
                     #if os(macOS)
                         if !isRemoteTurn {
@@ -123,6 +129,13 @@ struct OrbitAskTurnView: View, Equatable {
             #endif
 
             statusAndFootnotes(showsTimeline: showsTimeline)
+
+            // iOS renders this once in OrbitMobileAskConversation's transcript footer.
+            #if os(macOS)
+                if isLast, !turn.state.isRunning {
+                    OrbitAskWaitingForBackgroundRow(thread: thread, ask: ask)
+                }
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(
@@ -324,6 +337,99 @@ struct OrbitAskTurnView: View, Equatable {
                 onRevealPath: isRemoteTurn ? nil : onRevealMemoryPath,
                 onForgetMemory: onForgetMemory
             )
+        }
+    }
+}
+
+// MARK: - System Wake Row
+
+/// Quiet horizontal divider rendered in place of a user bubble for automated wake turns.
+private struct OrbitAskSystemWakeRow: View, Equatable {
+    // MARK: - Variables
+
+    let wake: AskWakeNotification
+    let startedAt: Date
+
+    private var symbol: String {
+        switch wake.source {
+        case .delegatedTask: "arrow.triangle.branch"
+        case .backgroundTask: "terminal"
+        case .monitor: "eye"
+        case .scheduledTask: "clock"
+        case .system: "arrow.triangle.2.circlepath"
+        }
+    }
+
+    private var label: String {
+        let trimmed = wake.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        return switch wake.source {
+        case .delegatedTask: String(localized: "Delegated task finished")
+        case .backgroundTask: String(localized: "Background task finished")
+        case .monitor: String(localized: "Monitor update")
+        case .scheduledTask: String(localized: "Scheduled task")
+        case .system: String(localized: "System update")
+        }
+    }
+
+    // MARK: - Actions - Comparing
+
+    nonisolated static func == (one: Self, other: Self) -> Bool {
+        one.wake == other.wake && one.startedAt == other.startedAt
+    }
+
+    // MARK: - Body
+
+    var body: some View {
+        let timestamp = startedAt.formatted(date: .omitted, time: .shortened)
+        HStack(spacing: 8) {
+            Divider()
+                .frame(minWidth: 16)
+            HStack(spacing: 5) {
+                Image(systemName: symbol)
+                    .font(.orbitAsk(10.5, weight: .medium, iOS: .caption2))
+                Text(verbatim: label)
+                    .font(.orbitAsk(11, iOS: .caption2))
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .multilineTextAlignment(.center)
+            }
+            .foregroundStyle(.secondary)
+            .layoutPriority(1)
+            .help("\(label) · \(timestamp)")
+            Divider()
+                .frame(minWidth: 16)
+        }
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(Text(verbatim: "\(label), \(timestamp)"))
+    }
+}
+
+// MARK: - Waiting For Background Row
+
+/// Minimal footer indicator shown below the last turn while delegated or background work keeps the thread alive.
+struct OrbitAskWaitingForBackgroundRow: View {
+    // MARK: - Variables
+
+    let thread: BrowserAskThread
+    let ask: AskSessionStore
+
+    // MARK: - Body
+
+    var body: some View {
+        if !thread.isRunning, ask.delegatedWorkState(for: thread.id) == .waitingForBackground {
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                Text(String(localized: "Waiting for background work…"))
+                    .font(.orbitAsk(12, iOS: .caption))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
         }
     }
 }

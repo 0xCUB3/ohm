@@ -225,6 +225,7 @@ struct OrbitMobileAskConversation: View {
                 }
             } footer: {
                 OrbitAskHandoffRow.pendingTransition(for: chat, ask: ask)
+                OrbitAskWaitingForBackgroundRow(thread: chat, ask: ask)
             }
             .padding(.vertical, 16)
             .frame(maxWidth: Self.readingWidth, alignment: .leading)
